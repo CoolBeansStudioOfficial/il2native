@@ -7,6 +7,7 @@
 // system and no threads. The page must be
 // cross-origin isolated (the module's memory is shared): host/web/server.mjs sends the headers.
 import { webImports, memoryLimits } from './il2native-web.mjs';
+import { checkAbi } from '../wasm-contract.mjs';
 import { nativeLibraries, linkNatives, bindNatives, loadHostImports } from '../natives.mjs';
 
 /**
@@ -23,6 +24,7 @@ export async function runOnPage(options) {
   const bytes = options.bytes ?? new Uint8Array(await (await fetch(moduleUrl)).arrayBuffer());
   const beside = options.files ?? new Map();
   const module = await WebAssembly.compile(bytes);
+  checkAbi(module);
   const memory = new WebAssembly.Memory(memoryLimits(bytes)); // (shared or not, as the module declares)
   let instance = null, ended = false, asyncMain = false, settle;
   const mainDone = new Promise((r) => { settle = r; });

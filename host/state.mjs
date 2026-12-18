@@ -11,6 +11,7 @@
 // memory is kept. With worker threads, `park` brings every worker to a safe point first (the module's
 // il2native_park_request, il2native_parked, il2native_workers); `unpark` lets them go.
 import { dirname, join } from 'node:path';
+import { checkAbi } from './wasm-contract.mjs';
 import { fileURLToPath } from 'node:url';
 
 const PAGE = 65536;
@@ -46,6 +47,7 @@ function memoryLimits(bytes) {
 export async function makeInstance(bytes, out) {
   engine ??= await import('file://' + join(here, 'engine.mjs').replace(/\\/g, '/'));
   const module = new WebAssembly.Module(bytes);
+  checkAbi(module);
   const [pages, maxPages, shared] = memoryLimits(bytes);
   const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared });
   const host = { mainCanBlock: true, ...out };

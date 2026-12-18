@@ -11,6 +11,8 @@ on:
       - '**/Directory.Packages.props'
       - 'global.json'
       - 'tools/run-resident.mjs'
+      - 'host/**'
+      - 'tools/check-wasm-host-contract.mjs'
       - 'tools/check-resident-boundaries.mjs'
       - 'il2native.sln'
       - 'src/Il2Native/IL/Il2Native.IL.csproj'
@@ -50,6 +52,8 @@ jobs:
           node-version: 24
       - name: Resident scalar checks against .NET
         run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release -- --resident-only
+      - name: Shipped hosts reject incompatible WASM contracts
+        run: node --no-experimental-wasm-exnref tools/check-wasm-host-contract.mjs
       - name: Hash published artifacts and record rejection statuses
         run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release --no-build -- --resident-determinism resident-${{ runner.os }}.txt
       - name: Reject forbidden cross-phase references in the actual projects

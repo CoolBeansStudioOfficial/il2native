@@ -5,6 +5,7 @@
 // the page's own thread, pageNet below).
 import { debugInfo } from './debuginfo.mjs';
 import { inlineNet, usesNet } from '../io-core.mjs';
+import { checkAbi } from '../wasm-contract.mjs';
 
 /** The network for a module run on the page's own thread, which may not block (a build with one thread, driven by the
  * page's event loop: Boundary/EventLoop.cs): the http_* and ws_* imports run the fetches and sockets on the page, and
@@ -14,15 +15,6 @@ import { inlineNet, usesNet } from '../io-core.mjs';
 export function pageNet(getMemory, getExports, options = {}) {
   const deliver = getExports ? (op, result, length) => getExports().il2native_host_complete(op, result, length) : undefined;
   return inlineNet(getMemory, { warn: (text) => console.warn(text), deliver, ...options });
-}
-
-// (the ABI check of host/engine.mjs, for the browser: the module's il2native.version section)
-const abiVersions = [1];
-function checkAbi(module) {
-  const s = WebAssembly.Module.customSections(module, 'il2native.version');
-  if (!s.length) return;
-  const m = /^abi (\d+)$/m.exec(new TextDecoder().decode(s[0]));
-  if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2native ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
 }
 
 /** The memory a module imports (env.memory: its least and greatest size in pages, and whether it is shared: the limits'

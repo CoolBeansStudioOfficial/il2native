@@ -1651,7 +1651,7 @@ internal static class ResidentWasmChecks
                 File.WriteAllBytes(file, bytes);
                 var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
                 if (disableEh) start.ArgumentList.Add("--no-experimental-wasm-exnref");
-                start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "run-resident.mjs"));
+                start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "tools", "run-resident.mjs"));
                 start.ArgumentList.Add(file);
                 using var node = Process.Start(start)!;
                 var output = node.StandardOutput.ReadToEndAsync();

@@ -68,7 +68,7 @@ export async function check(args) {
   // (the Godot bridge is the proofs' own, tests/Godot/host; the rest is the repository's host)
   cpSync(join(root, 'tests', 'Godot', 'host', 'godot-bridge.mjs'), join(site, 'host', 'godot-bridge.mjs'));
   cpSync(join(root, 'tests', 'Godot', 'host', 'web', 'godot-web.mjs'), join(site, 'host', 'web', 'godot-web.mjs'));
-  for (const f of ['io-core.mjs', 'table.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
+  for (const f of ['io-core.mjs', 'table.mjs', 'wasm-contract.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
   for (const f of ['il2native-web.mjs', 'debuginfo.mjs', 'module-worker.mjs', 'run-module.mjs', 'vfs.mjs', 'io-worker.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
   // host/web/debuginfo.mjs is host/engine.mjs's reader of the debug sections: the two must not drift
   {

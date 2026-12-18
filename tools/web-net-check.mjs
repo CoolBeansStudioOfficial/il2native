@@ -31,7 +31,7 @@ const api = `http://127.0.0.1:${port}`;
 // the site: the browser host and the modules
 const site = mkdtempSync(join(tmpdir(), 'il2native-web-net-'));
 mkdirSync(join(site, 'host', 'web'), { recursive: true });
-for (const f of ['io-core.mjs', 'natives.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
+for (const f of ['io-core.mjs', 'natives.mjs', 'wasm-contract.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
 for (const f of ['il2native-web.mjs', 'debuginfo.mjs', 'module-worker.mjs', 'run-module.mjs', 'run-page.mjs', 'vfs.mjs', 'io-worker.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
 modules.forEach((m, i) => cpSync(m, join(site, `m${i}.wasm`)));
 writeFileSync(join(site, 'index.html'), `<!DOCTYPE html><meta charset="utf-8"><title>net check</title><script type="module">

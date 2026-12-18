@@ -9,6 +9,7 @@
 // async Main has ended, a timer or host operation still pending no longer counts, as in .NET),
 // or at an unhandled exception; the end-of-run reports (IL2NATIVE_PRINT_LIVE, the heap check) are made then.
 import { readFileSync, writeFileSync } from 'node:fs';
+import { checkAbi } from './wasm-contract.mjs';
 import { il2nativeImports, threadImports, writeAll, UnhandledExitCode } from './engine.mjs';
 import { startIo, hostDrivenCompletions } from './http.mjs';
 import { inlineNet, usesNet } from './io-core.mjs';
@@ -32,6 +33,7 @@ for (let i = 1; i < args.length; i++) {
 const bytes = readFileSync(file);
 const tRead = performance.now();
 const module = new WebAssembly.Module(bytes);
+checkAbi(module);
 const tModule = performance.now();
 // the memory the module asks for (its import of env.memory: at least, at most, shared or not), unless the command line says more
 {

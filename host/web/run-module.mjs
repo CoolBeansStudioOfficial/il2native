@@ -5,6 +5,7 @@
 // fetch and WebSocket: same-origin rules and CORS apply as to the page), and resolves with what the run wrote.
 // The page must be cross-origin isolated (shared memory): host/web/server.mjs sends the headers.
 import { memoryLimits } from './il2native-web.mjs';
+import { checkAbi } from '../wasm-contract.mjs';
 import { openPack, sharePacks } from './vfs.mjs';
 import { IO_BYTES, usesNet } from '../io-core.mjs';
 
@@ -31,6 +32,7 @@ export async function runModule(options) {
   const [mod, ...packs] = await Promise.all([download(options.module), ...(options.packs ?? []).map(download)]);
   const t1 = performance.now();
   const module = await WebAssembly.compile(mod.bytes);
+  checkAbi(module);
   const t2 = performance.now();
   const limits = memoryLimits(mod.bytes);
   // (this host runs the module in workers that share its memory, and its network in an I/O worker that reads and writes

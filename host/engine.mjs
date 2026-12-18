@@ -3,6 +3,8 @@ import { availableParallelism, hostname, tmpdir, homedir } from 'node:os';
 import { writeSync } from 'node:fs';
 import { fsImports, fsShared } from './fs.mjs';
 import { httpImports, ioShared } from './http.mjs';
+import { checkAbi } from './wasm-contract.mjs';
+export { abiVersions, checkAbi } from './wasm-contract.mjs';
 
 /** The exit code of a process an unhandled exception ended, as .NET's: on Windows the CLR's exception code (0xE0434352; a
  * parent's Process.ExitCode reads it as -532462766), elsewhere SIGABRT's (128 + 6: .NET reports the exception, then aborts). */
@@ -218,17 +220,6 @@ export function debugInfo(module) {
     get names() { const all = []; for (let k = 0; k < Math.max(count, nameStart.length); k++) { const v = nameOf(k); if (v !== undefined) all[k] = v; } return all; },
     lineAt, framesAt, countAt, frameOf, nameOf,
   };
-}
-
-/** The ABI versions this host understands (the module's il2native.version section, src/Il2Native/IL/Lower/Sections.cs). */
-export const abiVersions = [1];
-
-/** Refuses a module built for an ABI this host does not understand; a module with no version section is taken as is. */
-export function checkAbi(module) {
-  const s = WebAssembly.Module.customSections(module, 'il2native.version');
-  if (!s.length) return;
-  const m = /^abi (\d+)$/m.exec(new TextDecoder().decode(s[0]));
-  if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2native ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
 }
 
 export function il2nativeImports(module, getMemory, out) {
