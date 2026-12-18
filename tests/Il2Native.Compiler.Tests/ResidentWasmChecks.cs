@@ -317,7 +317,7 @@ internal static class ResidentWasmChecks
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
         var faults = new Dictionary<int, int>();
-        foreach (var test in FaultableIntegerCases())
+        foreach (var test in FaultableIntegerCases().Concat(CheckedConversionCases(wideTarget: false)))
         {
             faults[images.Count] = test.Fault;
             images.Add(test.Image);
@@ -609,10 +609,48 @@ internal static class ResidentWasmChecks
         }
     }
 
+    private static IEnumerable<(byte[] Image, int Expected, int Fault)> CheckedConversionCases(bool wideTarget)
+    {
+        foreach (var (op, code, value, sourceWide, high) in new (OpCode, byte, long, bool, bool)[]
+        {
+            (OpCodes.Conv_Ovf_I1, 0xb3, -128, false, false), (OpCodes.Conv_Ovf_I1, 0xb3, -129, false, false),
+            (OpCodes.Conv_Ovf_U1, 0xb4, 255, false, false), (OpCodes.Conv_Ovf_U1, 0xb4, -1, false, false),
+            (OpCodes.Conv_Ovf_I2, 0xb5, -32768, true, false), (OpCodes.Conv_Ovf_I2, 0xb5, 32768, true, false),
+            (OpCodes.Conv_Ovf_U2, 0xb6, 65535, false, false), (OpCodes.Conv_Ovf_U2, 0xb6, 65536, false, false),
+            (OpCodes.Conv_Ovf_I4, 0xb7, int.MinValue, true, false), (OpCodes.Conv_Ovf_I4, 0xb7, 0x100000000, true, false),
+            (OpCodes.Conv_Ovf_U4, 0xb8, uint.MaxValue, true, false), (OpCodes.Conv_Ovf_U4, 0xb8, -1, true, false),
+            (OpCodes.Conv_Ovf_I8, 0xb9, long.MinValue, true, true), (OpCodes.Conv_Ovf_U8, 0xba, -1, true, false),
+            (OpCodes.Conv_Ovf_I1_Un, 0x82, 127, false, false), (OpCodes.Conv_Ovf_I1_Un, 0x82, -1, false, false),
+            (OpCodes.Conv_Ovf_I2_Un, 0x83, 32768, false, false), (OpCodes.Conv_Ovf_I4_Un, 0x84, -1, true, false),
+            (OpCodes.Conv_Ovf_I8_Un, 0x85, -1, false, true), (OpCodes.Conv_Ovf_I8_Un, 0x85, -1, true, false),
+            (OpCodes.Conv_Ovf_U1_Un, 0x86, 256, false, false), (OpCodes.Conv_Ovf_U2_Un, 0x87, 65535, true, false),
+            (OpCodes.Conv_Ovf_U4_Un, 0x88, -1, false, false), (OpCodes.Conv_Ovf_U8_Un, 0x89, -1, true, true),
+            (wideTarget ? OpCodes.Conv_Ovf_I8 : OpCodes.Conv_Ovf_I4, 0xd4, 0x100000001, true, false),
+            (wideTarget ? OpCodes.Conv_Ovf_U8 : OpCodes.Conv_Ovf_U4, 0xd5, 0x100000001, true, false),
+            (wideTarget ? OpCodes.Conv_Ovf_I8_Un : OpCodes.Conv_Ovf_I4_Un, 0x8a, -1, false, false),
+            (wideTarget ? OpCodes.Conv_Ovf_U8_Un : OpCodes.Conv_Ovf_U4_Un, 0x8b, -1, true, false)
+        })
+        {
+            var oracle = new DynamicMethod("CheckedConversion", typeof(int), Type.EmptyTypes);
+            ILGenerator il = oracle.GetILGenerator();
+            var bytes = new List<byte> { sourceWide ? (byte)0x21 : (byte)0x20 };
+            for (int i = 0; i < (sourceWide ? 8 : 4); i++) bytes.Add(unchecked((byte)(value >> (8 * i))));
+            if (sourceWide) il.Emit(OpCodes.Ldc_I8, value); else il.Emit(OpCodes.Ldc_I4, (int)value);
+            il.Emit(op); bytes.Add(code);
+            if (high) { il.Emit(OpCodes.Ldc_I4, 32); il.Emit(OpCodes.Shr_Un); bytes.AddRange([0x1f, 32, 0x64]); }
+            il.Emit(OpCodes.Conv_I4); bytes.Add(0x69);
+            il.Emit(OpCodes.Ret); bytes.Add(0x2a);
+            int result = 0, fault = 0;
+            try { result = oracle.CreateDelegate<Func<int>>()(); }
+            catch (OverflowException) { fault = WasmArrays.Overflow; }
+            yield return (EntryImages.Build(0, false, maxStack: 2, instructions: bytes.ToArray()), result, fault);
+        }
+    }
+
     private static (PeBatch Batch, byte[][] Artifacts) WideNativeOutput()
     {
         var wideInputs = NativeCases().Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
-            .Concat(WideProgramCases().Select(v => v.Image)).Concat(FaultableIntegerCases().Select(v => v.Image))
+            .Concat(WideProgramCases().Select(v => v.Image)).Concat(FaultableIntegerCases().Select(v => v.Image)).Concat(CheckedConversionCases(wideTarget: true).Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
@@ -874,7 +912,7 @@ internal static class ResidentWasmChecks
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
         var widePrograms = WideProgramCases().Select(test => (test.Image, test.Expected, Fault: 0))
-            .Concat(FaultableIntegerCases()).Select(test => new { test.Expected, test.Fault,
+            .Concat(FaultableIntegerCases()).Concat(CheckedConversionCases(wideTarget: true)).Select(test => new { test.Expected, test.Fault,
             Bytes = ResidentCompiler.CompileWasm(test.Image, new WasmTarget(Width: AddressWidth.Bits64))
         }).ToArray();
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };

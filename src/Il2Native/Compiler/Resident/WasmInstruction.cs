@@ -27,13 +27,18 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T branch = Range(kind, BranchEqual, 10), comparison = Range(kind, Equal, 5);
         T cond = Range(kind, IfFalse, 2), table = Eq(kind, Switch);
         T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
-        T shift = Range(kind, ShiftLeft, 3), convert = Eq(kind, ConvertInteger);
+        T checkedConversion = CheckedConversion(op, kind);
+        T shift = Range(kind, ShiftLeft, 3), convert = op.Or(Eq(kind, ConvertInteger), checkedConversion);
+        T input = Field(RegisterPlan.Input);
+        T input32 = wide ? Eq(input, 1) : op.Or(Eq(input, 1), Eq(input, 4));
+        T unsignedSource = Eq(kind, ConvertOvfUn);
         T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
         T shortShift = op.And(shift, narrowResult);
         T division = Division(op, kind), checkedSum = CheckedSum(op, kind);
         T checkedProduct = CheckedProduct(op, kind);
-        T integerFault = op.Or(division, op.Or(checkedSum, checkedProduct));
-        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, integerFault)));
+        T faultableBinary = op.Or(division, op.Or(checkedSum, checkedProduct));
+        T integerFault = op.Or(faultableBinary, checkedConversion);
+        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, faultableBinary)));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
         hasLeft = op.Or(hasLeft, op.And(ret, Eq(nothing, 0)));
@@ -66,6 +71,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
         EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, release, markLocal);
         EmitProductGuard(ref w, kind, checkedProduct, narrowResult, left, right, release, markLocal);
+        EmitConversionGuard(ref w, checkedConversion, unsignedSource, input32, storage, left, release, markLocal);
 
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
@@ -149,11 +155,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // CLI small integers truncate at a storage boundary, then extend on
         // load. Native integers stay distinct in the IR; their physical
         // width is selected here, alongside the module's memory width.
-        T input = Field(RegisterPlan.Input);
-        T input32 = wide ? Eq(input, 1) : op.Or(Eq(input, 1), Eq(input, 4));
         T zeroExtend = Eq(storage, IntegerSignatures.U8);
         if (wide) zeroExtend = op.Or(zeroExtend, Eq(storage, IntegerSignatures.NativeUInt));
-        T unsigned = op.And(convert, op.And(zeroExtend, input32));
+        T unsigned = op.And(input32, op.Or(unsignedSource, op.And(Eq(kind, ConvertInteger), zeroExtend)));
         w.When(unsigned, 0xa7); w.When(unsigned, 0xad);
         T narrow = Range(storage, IntegerSignatures.Boolean, 6);
         T bits8 = op.Or(Eq(storage, IntegerSignatures.Boolean), Range(storage, IntegerSignatures.I1, 2));
@@ -310,6 +314,47 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Byte(op.IfEqual(narrow, one, C(0x47), C(0x52)), enabled);
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
         w.When(enabled, 0x0b);
+    }
+
+    private static readonly (uint Type, long Min, ulong Max)[] ConversionBounds =
+    [
+        (IntegerSignatures.I1, sbyte.MinValue, (ulong)sbyte.MaxValue), (IntegerSignatures.U1, 0, byte.MaxValue),
+        (IntegerSignatures.I2, short.MinValue, (ulong)short.MaxValue), (IntegerSignatures.U2, 0, ushort.MaxValue),
+        (IntegerSignatures.I4, int.MinValue, int.MaxValue), (IntegerSignatures.U4, 0, uint.MaxValue),
+        (IntegerSignatures.I8, long.MinValue, long.MaxValue), (IntegerSignatures.U8, 0, ulong.MaxValue)
+    ];
+
+    private void EmitConversionGuard(ref WasmWriter<T, TOps> w, T enabled, T unsignedSource, T input32,
+        T storage, T input, T release, T mark)
+    {
+        T one = C(1), loMin = C(0), hiMin = C(0), loMax = C(0), hiMax = C(0);
+        T target = op.IfEqual(storage, C(IntegerSignatures.NativeInt),
+            C(wide ? IntegerSignatures.I8 : IntegerSignatures.I4), storage);
+        target = op.IfEqual(storage, C(IntegerSignatures.NativeUInt),
+            C(wide ? IntegerSignatures.U8 : IntegerSignatures.U4), target);
+        foreach (var (type, min, max) in ConversionBounds)
+        {
+            T kind = Eq(target, type);
+            loMin = op.IfEqual(kind, one, C(unchecked((uint)min)), loMin);
+            hiMin = op.IfEqual(kind, one, C(unchecked((uint)(min >> 32))), hiMin);
+            loMax = op.IfEqual(kind, one, C((uint)max), loMax);
+            hiMax = op.IfEqual(kind, one, C((uint)(max >> 32)), hiMax);
+        }
+
+        T signedSource = op.And(enabled, Eq(unsignedSource, 0));
+        // A signed negative source is below the lower bound of any unsigned
+        // destination, including u64. Unsigned sources have no lower check.
+        w.Index(signedSource, 0x20, input);
+        w.Integer(signedSource, loMin, hiMin);
+        w.When(signedSource, 0x53); // i64.lt_s
+        FaultIf(ref w, signedSource, WasmArrays.Overflow, release, mark);
+
+        w.Index(enabled, 0x20, input);
+        w.Optional(op.And(unsignedSource, input32), 0xa7, 0xad);
+        w.Integer(enabled, loMax, hiMax);
+        T unsigned = op.Or(unsignedSource, Eq(op.And(target, one), 1));
+        w.Byte(op.IfEqual(unsigned, one, C(0x56), C(0x55)), enabled);
+        FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
     }
 
     private void FaultIf(ref WasmWriter<T, TOps> w, T enabled, byte code, T release, T mark)

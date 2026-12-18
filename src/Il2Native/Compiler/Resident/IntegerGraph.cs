@@ -28,7 +28,7 @@ internal static class IntegerGraph
         NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51,
         Divide = 52, DivideUn = 53, Remainder = 54, RemainderUn = 55,
         AddOvf = 56, AddOvfUn = 57, SubtractOvf = 58, SubtractOvfUn = 59,
-        MultiplyOvf = 60, MultiplyOvfUn = 61;
+        MultiplyOvf = 60, MultiplyOvfUn = 61, ConvertOvf = 62, ConvertOvfUn = 63;
     // A Leave has no call arity and never defines an SSA stack value. A
     // second resume edge may use those otherwise empty words.
     internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
@@ -44,8 +44,14 @@ internal static class IntegerGraph
     internal static T CheckedProduct<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.IfLess(op.Subtract(kind, op.Literal(MultiplyOvf)), op.Literal(2), op.Literal(1), op.Literal(0));
 
-    internal static T FaultableInteger<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+    internal static T CheckedConversion<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(kind, op.Literal(ConvertOvf)), op.Literal(2), op.Literal(1), op.Literal(0));
+
+    internal static T FaultableBinary<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.Or(Division(op, kind), op.Or(CheckedSum(op, kind), CheckedProduct(op, kind)));
+
+    internal static T FaultableInteger<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.Or(FaultableBinary(op, kind), CheckedConversion(op, kind));
 
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -170,7 +176,7 @@ internal static class IntegerGraph
             // These known one-byte operations need exception effects that the
             // resident subset cannot lower yet. Keep their instruction
             // boundaries even in dead blocks; only a reached use blocks SSA.
-            T deferredNumeric = op.Or(Range(code, 0x82, 10), op.Or(Range(code, 0xb3, 8), Range(code, 0xd4, 2)));
+            T deferredNumeric = op.Or(Range(code, 0x6b, 2), Eq(code, 0x76)); // floating-point conversions
             kind = op.IfEqual(Range(code, 0xd8, 2), one, op.Add(C(MultiplyOvf), op.Subtract(code, C(0xd8))), kind);
             kind = op.IfEqual(Range(code, 0xd6, 2), one, op.Add(C(AddOvf), op.Subtract(code, C(0xd6))), kind);
             kind = op.IfEqual(Range(code, 0xda, 2), one, op.Add(C(SubtractOvf), op.Subtract(code, C(0xda))), kind);
@@ -192,6 +198,18 @@ internal static class IntegerGraph
             conversion = op.IfEqual(code, C(0xd3), C(IntegerSignatures.NativeInt), conversion);
             conversion = op.IfEqual(code, C(0xe0), C(IntegerSignatures.NativeUInt), conversion);
             kind = op.IfEqual(conversion, zero, kind, C(ConvertInteger));
+            T checkedUn = Range(code, 0x82, 10);
+            T checkedSigned = op.Or(Range(code, 0xb3, 8), Range(code, 0xd4, 2));
+            T checkedFixed = op.IfEqual(Range(code, 0x82, 4), one,
+                op.Add(C(IntegerSignatures.I1), op.ShiftLeft(op.Subtract(code, C(0x82)), 1)),
+                op.Add(C(IntegerSignatures.U1), op.ShiftLeft(op.Subtract(code, C(0x86)), 1)));
+            T checkedType = op.IfEqual(Range(code, 0x8a, 2), one,
+                op.Add(C(IntegerSignatures.NativeInt), op.Subtract(code, C(0x8a))), checkedFixed);
+            T signedType = op.IfEqual(Range(code, 0xd4, 2), one,
+                op.Add(C(IntegerSignatures.NativeInt), op.Subtract(code, C(0xd4))),
+                op.Add(C(IntegerSignatures.I1), op.Subtract(code, C(0xb3))));
+            conversion = op.IfEqual(checkedUn, one, checkedType, op.IfEqual(checkedSigned, one, signedType, conversion));
+            kind = op.IfEqual(checkedUn, one, C(ConvertOvfUn), op.IfEqual(checkedSigned, one, C(ConvertOvf), kind));
 
             kind = op.IfEqual(code, C(0x8d), C(NewArray), kind);
             kind = op.IfEqual(code, C(0x8e), C(ArrayLength), kind);
@@ -448,13 +466,14 @@ internal static class IntegerGraph
             T depth = op.Subtract(op.Load(Field(row, In)), one);
             T arithmetic = op.IfLess(op.Subtract(kind, C(Add)), C(6), one, zero);
             T shift = op.IfLess(op.Subtract(kind, C(ShiftLeft)), C(3), one, zero);
-            T faultableInteger = FaultableInteger(op, kind);
-            arithmetic = op.Or(arithmetic, op.Or(shift, faultableInteger));
+            T faultableBinary = FaultableBinary(op, kind);
+            T convert = op.Or(Eq(kind, ConvertInteger), CheckedConversion(op, kind));
+            arithmetic = op.Or(arithmetic, op.Or(shift, faultableBinary));
             T comparison = op.IfLess(op.Subtract(kind, C(Equal)), C(5), one, zero);
             T compareBranch = op.IfLess(op.Subtract(kind, C(BranchEqual)), C(10), one, zero);
             T binary = op.Or(op.Or(arithmetic, comparison), compareBranch);
             T unary = op.Or(Eq(kind, Negate), Eq(kind, Not));
-            unary = op.Or(unary, Eq(kind, ConvertInteger));
+            unary = op.Or(unary, convert);
             T returns = IntegerSignatures.Stack(op, result);
             T retCount = op.IfEqual(returns, zero, zero, one);
             T storage = IntegerSignatures.Stack(op, op.Load(Field(row, Storage)));
@@ -481,7 +500,7 @@ internal static class IntegerGraph
             produced = op.IfEqual(arithmetic, one, numericResult, produced);
             produced = op.IfEqual(op.Or(unary, Eq(kind, Dup)), one, right, produced);
             T typed = op.Or(op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal)),
-                op.Or(Eq(kind, ConvertInteger), Eq(kind, Call)));
+                op.Or(convert, Eq(kind, Call)));
             produced = op.IfEqual(typed, one, storage, produced);
             // Stack kinds 3 and 4 are a managed int[] reference and a native integer.
             produced = op.IfEqual(op.Or(allocate, Eq(kind, Null)), one, C(3), produced);
@@ -536,7 +555,7 @@ internal static class IntegerGraph
             T symbolicFlow = op.Or(op.Or(Eq(kind, Dup), Eq(kind, Pop)),
                 op.Or(store, op.Or(Eq(kind, Return), Eq(kind, Call))));
             T unsupportedSymbolic = op.And(symbolicUse, Eq(symbolicFlow, 0));
-            T mixedFaultableInteger = op.And(faultableInteger, mixedNative);
+            T mixedFaultableInteger = op.And(faultableBinary, mixedNative);
             T deferred = op.And(active, op.Or(op.Or(unsupportedSymbolic, mixedFaultableInteger), op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
             state[Error] = op.IfEqual(deferred, one, C(Unsupported), state[Error]);
