@@ -37,3 +37,21 @@ jobs:
           node-version: 24
       - name: Resident scalar checks against .NET
         run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release -- --resident-only
+      - name: Hash published artifacts and record rejection statuses
+        run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release --no-build -- --resident-determinism resident-${{ runner.os }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resident-${{ runner.os }}
+          path: resident-${{ runner.os }}.txt
+          if-no-files-found: error
+  determinism:
+    needs: scalar
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: resident-*
+          merge-multiple: true
+      - name: Compare Linux and Windows publication
+        run: diff -u resident-Linux.txt resident-Windows.txt

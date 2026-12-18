@@ -523,21 +523,37 @@ internal static class ResidentWasmChecks
             .Append((Entry(GenericPrograms.ForwardedFlow), GenericPrograms.ForwardedFlow()))
             .Append((Entry(GenericPrograms.ForwardedLater), GenericPrograms.ForwardedLater()));
 
-    internal static object Vectors()
+    private static (PeBatch Batch, byte[][] Artifacts) WideNativeOutput()
     {
-        var (batch, cases) = Compile();
-        var linked = Link();
-        var native = NativeCases().ToArray();
-        var wideInputs = native.Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
+        var wideInputs = NativeCases().Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
             .Concat(WideProgramCases().Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
                 Exceptions: FeaturePolicy.Required));
         var wideOutput = wideNative.ExecuteScalar();
+        return (wideNative, Enumerable.Range(0, wideInputs.Length).Select(wideOutput.Artifact).ToArray());
+    }
+
+    // Compare published payloads only, not PE fixtures or machine-specific paths.
+    internal static void WriteDeterminismManifest(string path)
+    {
+        static string Hash(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        var (_, cases) = Compile();
+        var (_, artifacts) = WideNativeOutput();
+        var lines = cases.Select((c, i) => FormattableString.Invariant($"wasm32/{i} {c.Status} {Hash(c.Bytes)}"))
+            .Concat(artifacts.Select((bytes, i) => FormattableString.Invariant($"wasm64/{i} 0 {Hash(bytes)}")))
+            .Append($"linked 0 {Hash(Link().Module)}");
+        File.WriteAllText(path, string.Join('\n', lines) + "\n");
+    }
+
+    internal static object Vectors()
+    {
+        var (batch, cases) = Compile();
+        var linked = Link();
+        var (wideNative, artifacts) = WideNativeOutput();
         return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide,
-            wideNative = new { upload = ResidentCompiler.Upload(wideNative),
-                artifacts = wideInputs.Select((v, i) => wideOutput.Artifact(i)).ToArray() },
+            wideNative = new { upload = ResidentCompiler.Upload(wideNative), artifacts },
             linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module,
                 unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
     }

@@ -24,6 +24,12 @@ if (args is ["--pe-vectors", var peOutput])
     PeHeaderChecks.Run(peOutput);
     return;
 }
+if (args is ["--resident-determinism", var manifestPath])
+{
+    ResidentWasmChecks.WriteDeterminismManifest(manifestPath);
+    return;
+}
+
 RunResidentChecks();
 if (args is ["--resident-only"]) return;
 
