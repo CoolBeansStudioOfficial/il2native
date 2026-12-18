@@ -533,6 +533,10 @@ public sealed partial class IlCompiler
             // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key
             // marked: the plan keys' resume stays where the full rounds have it)
             c.LightSolve = discovery && keysSettled;
+            // A legacy resume can change live guards without adding a node.
+            // Carry every declared method's source uses, then select live warnings.
+            var diagnosticInputs = RequiresWarnings.Prepare(r.NodesOf<MethodNode>().Select(n => n.Method),
+                m => m != _ctx.SystemModule && !IsFrameworkName(m.Assembly.GetName().Name ?? ""), _attempt.Sources);
             var before = RoundFacts.Current;
             RoundFacts.Current = new FinalView(r);
             bool published = false;
@@ -678,7 +682,7 @@ public sealed partial class IlCompiler
                 var lowered = c.SealLowProgram();
                 DataflowResumes = resume - discCount;
                 ReportMisses(c, entry, earlierPrimaryMisses);
-                c.ReportRequiresWarnings(r);
+                c.ReportRequiresWarnings(diagnosticInputs, r);
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape;
                 if (KeepLowerer) Lowerer = c;

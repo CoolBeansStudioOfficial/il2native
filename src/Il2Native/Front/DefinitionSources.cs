@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using Internal.IL;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
@@ -13,6 +14,14 @@ internal sealed class DefinitionSources(TypeSystemContext context)
 {
     readonly ConcurrentDictionary<EcmaMethod, Lazy<MethodSourceShape>> _sources = new();
     readonly ConcurrentDictionary<EcmaModule, ModuleSourceFacts> _modules = new();
+    readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceMemberUse>>> _memberUses = new();
+
+    internal ImmutableArray<SourceMemberUse> ReadMemberUses(EcmaMethod method)
+    {
+        if (!ReferenceEquals(method.Context, context))
+            throw new InvalidOperationException("A definition came from another compilation's type context.");
+        return _memberUses.GetOrAdd(method, static m => new(() => SourceMemberUse.Read(m))).Value;
+    }
 
     internal ModuleSourceFacts ReadModule(EcmaModule module)
     {
@@ -45,5 +54,6 @@ internal sealed class DefinitionSources(TypeSystemContext context)
     {
         _sources.Clear();
         _modules.Clear();
+        _memberUses.Clear();
     }
 }

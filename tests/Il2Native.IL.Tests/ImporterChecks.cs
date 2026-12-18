@@ -32,6 +32,8 @@ static class ImporterChecks
             public static void Store(Box b, object o) { b.Value = o; }
             public static long Wide(int a, long b) => a + b;
             public static int Generic<T>(bool b) => b ? 1 : 2;
+            static int Flag;
+            public static int UseStatics(int n) { Flag = n; return Twice(Flag); }
         }
         public class Box { public object Value; }
         public class Program { public static void Main() { } }
@@ -164,6 +166,13 @@ static class ImporterChecks
         var lexicalModule = ctx.Load("moduleLexical");
         var sources = new DefinitionSources(ctx);
         var metadata = sources.ReadModule(lexicalModule);
+        var memberUses = sources.ReadMemberUses((EcmaMethod)type.GetMethods().Single(x => x.GetName() == "UseStatics"));
+        c.True("resolved static accesses and the call preserve their source order",
+            memberUses.Length == 3 &&
+            memberUses[0].Member is FieldDesc f && f.GetName() == "Flag" &&
+            ReferenceEquals(memberUses[1].Member, f) &&
+            memberUses[2].Member is MethodDesc target && target.GetName() == "Twice" &&
+            memberUses[0].Offset < memberUses[1].Offset && memberUses[1].Offset < memberUses[2].Offset);
         c.True("front publishes raw user strings independently of imported method bodies",
             metadata.UserStrings.Contains("reflection name inventory") && sources.Count == 0);
         c.True("front resolves external type tokens but not type definitions in the same module",
@@ -173,6 +182,7 @@ static class ImporterChecks
             ReferenceEquals(metadata, sources.ReadModule(lexicalModule)));
         sources.Clear();
         c.True("the next lifetime does not share mutable module source state", !ReferenceEquals(metadata, sources.ReadModule(lexicalModule)));
+        c.Eq("published member uses survive release of the front-end cache", memberUses.Length, 3);
         Body Import(string name)
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);
