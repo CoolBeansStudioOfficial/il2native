@@ -79,7 +79,7 @@ internal static class MetadataRows
         Span<T> row, Span<T> signature, Span<T> layout)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 21)
+        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 22)
             throw new ArgumentException("Invalid metadata row width");
         var read = new ImageReader<T, TOps, TSource>(op, image);
         T C(uint n) => op.Literal(n);
@@ -190,6 +190,7 @@ internal static class MetadataRows
         Advance(counts[29], op.Add(four, fieldWidth));
         Advance(counts[30], C(8));
         Advance(counts[31], four);
+        T identity = position;
         Advance(counts[32], op.Add(C(16), op.Add(blobs, names)));
         Advance(counts[33], four);
         Advance(counts[34], C(12));
@@ -255,5 +256,6 @@ internal static class MetadataRows
         layout[18] = Emit(counts[12]);
         layout[19] = Emit(ownerWidth);
         layout[20] = Emit(ctorWidth);
+        layout[21] = Emit(op.IfEqual(counts[32], one, op.IfEqual(assemblies, zero, zero, identity), zero));
     }
 }

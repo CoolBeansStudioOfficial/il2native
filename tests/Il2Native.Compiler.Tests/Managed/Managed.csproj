@@ -3,4 +3,7 @@
     <OutputType>Exe</OutputType>
     <Optimize>true</Optimize>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Bridge/Bridge.csproj" />
+  </ItemGroup>
 </Project>

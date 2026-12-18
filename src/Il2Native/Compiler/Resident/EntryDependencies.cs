@@ -55,7 +55,7 @@ internal static class EntryDependencies
         // type. Other methods only contribute additional obligations.
         T root = layout[7];
         T sameOwner = op.IfLess(root, types[OwnerStart], zero, op.IfLess(root, types[OwnerEnd], one, zero));
-        moduleCount = op.IfEqual(entry, root, moduleCount, zero);
+        moduleCount = op.IfEqual(root, zero, moduleCount, op.IfEqual(entry, root, moduleCount, zero));
         ownerCount = op.IfEqual(entry, root, ownerCount, op.IfEqual(sameOwner, one, zero, ownerCount));
         T names = op.Add(metadata[1], op.Literal(8));
         MethodState<T> module = default, declaring = default;

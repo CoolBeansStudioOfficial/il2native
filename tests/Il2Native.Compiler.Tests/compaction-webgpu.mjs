@@ -259,7 +259,20 @@ try {
         if (!acceptedConstants || acceptedConstants >= constants || typed === acceptedConstants)
             throw Error('Missing constant or control flow coverage');
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
+        await fetch('./imported', {method:'POST'});
         const {compileResident} = await import('./resident-wasm.mjs');
+        const [linked, wrong, reverse] = await compileResident(device, wasm.linked.upload);
+        const expectedModule = Uint8Array.from(atob(wasm.linked.module), c => c.charCodeAt(0));
+        if (linked.status !== 0 || linked.bytes.length !== expectedModule.length ||
+            linked.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Linked artifact mismatch ' + linked.status);
+        if (reverse.status !== 0 || reverse.bytes.length !== expectedModule.length ||
+            reverse.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Reference order changed artifact');
+        if (wrong.status !== wasm.linked.unresolved || wrong.bytes.length) throw Error('Wrong assembly identity accepted');
+        const multi = await WebAssembly.instantiate(linked.bytes, {env:{memory:new WebAssembly.Memory({initial:1})}});
+        multi.instance.exports.start();
+        if (multi.instance.exports.main() !== wasm.linked.expected) throw Error('Wrong linked result');
+        executed++;
+        await fetch('./linked', {method:'POST'});
         const artifacts = await compileResident(device, wasm.upload);
         for (const [lane, {status, bytes}] of artifacts.entries()) {
             const test = wasm.cases[lane];
@@ -295,6 +308,7 @@ try {
 const prefix = '/' + randomUUID() + '/';
 const profile = await mkdtemp(join(await realpath(tmpdir()), 'il2native-webgpu-'));
 const { promise, resolve, reject } = Promise.withResolvers();
+let stage = 'import';
 const server = createServer((req, res) => {
     if (!req.url.startsWith(prefix)) return res.writeHead(404).end();
     const key = req.url.slice(prefix.length);
@@ -302,6 +316,13 @@ const server = createServer((req, res) => {
     if (key === 'webgpu.mjs') return res.writeHead(200, {'Content-Type':'text/javascript'}).end(source);
     if (peSources.has(key)) return res.writeHead(200, {'Content-Type':key.endsWith('.mjs') ? 'text/javascript' : 'application/json'}).end(peSources.get(key));
     if (key === 'vectors') return res.writeHead(200, {'Content-Type':'application/json'}).end(vectors);
+    if (req.method === 'POST' && !benchmark &&
+        ((stage === 'import' && key === 'imported') || (stage === 'link' && key === 'linked'))) {
+        console.log('Completed WebGPU ' + stage);
+        stage = key === 'imported' ? 'link' : 'single-assembly compilation';
+        timer.refresh();
+        return res.end();
+    }
     if (req.method !== 'POST' || !['pass','fail'].includes(key)) return res.writeHead(404).end();
     let body = '';
     req.on('data', chunk => { if (body.length < 4096) body += chunk; });
@@ -318,7 +339,7 @@ const browser = spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome
     { windowsHide:true, stdio:'ignore' });
 browser.once('error', reject);
 browser.once('exit', code => reject(Error('Browser stopped ' + code)));
-const timer = setTimeout(() => reject(Error('WebGPU test timed out')), benchmark ? 120000 : 45000);
+const timer = setTimeout(() => reject(Error('WebGPU test timed out in ' + stage)), benchmark ? 120000 : 45000);
 try {
     console.log('PASS WebGPU compaction', await promise);
 } finally {

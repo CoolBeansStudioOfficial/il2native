@@ -33,7 +33,7 @@ internal static class IntegerGraph
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, IntegerList<T> arguments, IntegerList<T> locals,
-            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T available)
+            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T available, bool linked = false)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -47,7 +47,7 @@ internal static class IntegerGraph
         op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments.Count, 16), locals.Count), limit);
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
-        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature));
+        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature, linked));
 
         // Each offset can enter the queue only once. A second incoming edge
         // must agree on the whole stack shape, even if its block ran already.
@@ -204,7 +204,7 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct CheckTargets<T, TOps, TSource>(TOps op, TSource source, T start, T size,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature)
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, bool linked)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -223,7 +223,7 @@ internal static class IntegerGraph
             T allocation = op.IfEqual(op.Load(row), op.Literal(NewArray), op.Literal(1), zero);
             op.Fold(allocation, state, new ResolveArray<T, TOps, TSource>(op, image, methods, info, row));
             T call = op.IfEqual(op.Load(row), op.Literal(Call), op.Literal(1), zero);
-            op.Fold(call, state, new Resolve<T, TOps, TSource>(op, image, methods, info, row));
+            op.Fold(call, state, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
             T count = op.IfEqual(op.Load(row), op.Literal(Switch), op.Load(op.Add(row, op.Literal(Literal))), zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
             op.Fold(count, state, new CaseTarget<T, TOps, TSource>(op, image, start, size, pc, end));
@@ -245,7 +245,7 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct Resolve<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> signature, T row) : IRowStep<T>
+        ReadOnlySpan<T> signature, T row, bool linked) : IRowStep<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -261,8 +261,21 @@ internal static class IntegerGraph
             T blob = IntegerSignatures.Blob(op, image, info, at);
             T valid = op.IfEqual(op.ShiftRight(token, 24), C(6), C(1), zero);
             valid = op.IfLess(methods[2], rid, zero, op.IfEqual(rid, zero, zero, valid));
+            T external = zero;
+            if (linked)
+            {
+                external = op.IfEqual(op.ShiftRight(token, 24), C(10),
+                    op.IfLess(op.Subtract(rid, C(1)), info[23], C(1), zero), zero);
+                T stride = op.Add(info[24], op.Add(info[7], info[6]));
+                T member = op.Add(info[22], op.Multiply(rid, stride));
+                T sig = op.Subtract(member, info[6]);
+                T indexBlob = op.IfEqual(info[6], C(2), read.U16(sig), read.U32(sig));
+                blob = op.IfEqual(external, C(1), indexBlob, blob);
+                valid = op.Or(valid, external);
+            }
             var args = IntegerSignatures.List(op, image, methods, op.IfEqual(valid, zero, zero, blob), false);
             T error = IntegerSignatures.CheckMethod(op, read.U16(at, 6), read.U16(at, 4), args.Status);
+            error = op.IfEqual(external, C(1), args.Status, error);
             error = op.IfEqual(error, C(IntegerSignatures.Unsupported), C(Unsupported), error);
             error = op.IfEqual(valid, zero, C(Unsupported), error);
             state[Error] = op.IfEqual(state[Error], zero, error, state[Error]);

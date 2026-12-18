@@ -1,6 +1,13 @@
 // Tests select each method as the PE entry point in an isolated copy.
 public static class ArrayPrograms
 {
+    public static int Linked()
+    {
+        int left = Samples.Numeric.Compute(0x12345678, 17);
+        long right = Samples.Numeric.Compute(-4294967297L, 3);
+        return left + (int)right + Samples.Numeric.Compute(123, 9);
+    }
+
     static int Use(int[] old, int[] current)
     {
         current[1] = old[0] + 2;

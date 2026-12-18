@@ -24,7 +24,7 @@ internal static class MethodQueue
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, int budget, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
-            ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, bool includeExports, TOps exports)
+            ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, bool includeExports, TOps exports, bool linked, TOps catalog)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -39,8 +39,8 @@ internal static class MethodQueue
         state[Error] = includeExports ? exports.Load(zero) : zero;
         state[Tail] = op.Add(state[Tail], extra);
         op.Drain(Workers, state, Head, Tail,
-            new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs, includeExports, exports, extra),
-            new ImportBody<T, TOps, TSource>(op, image, metadata, info, jobs),
+            new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs, includeExports, exports, extra, linked, catalog),
+            new ImportBody<T, TOps, TSource>(op, image, metadata, info, jobs, linked, catalog),
             new Merge<T, TOps>(op, capacity, first, jobs));
         op.Store(end, state[Tail], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
@@ -62,7 +62,7 @@ internal static class MethodQueue
     }
 
     private readonly ref struct Reserve<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, T root, T capacity, T first, T jobs, bool includeExports, TOps exports, T extra)
+        ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, T root, T capacity, T first, T jobs, bool includeExports, TOps exports, T extra, bool linked, TOps catalog)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -84,8 +84,13 @@ internal static class MethodQueue
             op.Store(Key(op, jobs, token), head, one);
             op.Store(op.Add(slot, one), args, one);
             Row<T> selected = default, body = default;
-            DependencyMethod.Define(op, image, methods, op.IfEqual(main, one, zero, token), selected);
-            EntryBody.Define(op, image, header, selected, body);
+            ImageCatalog.Record<T> record = default;
+            if (linked) ImageCatalog.Locate(catalog, token, record);
+            var view = new ImageWindow<T, TOps, TSource>(op, image, record[0], record[1], linked);
+            T local = linked ? op.Subtract(token, record[2]) : token;
+            DependencyMethod.Define(op, view, linked ? record[ImageCatalog.Methods..ImageCatalog.Info] : methods,
+                op.IfEqual(main, one, zero, local), selected);
+            EntryBody.Define(op, view, linked ? record[ImageCatalog.Header..ImageCatalog.Methods] : header, selected, body);
             T job = op.Add(jobs, op.Multiply(index, C(Job)));
             for (int i = 0; i < 8; i++)
             {
@@ -104,11 +109,11 @@ internal static class MethodQueue
     }
 
     private readonly ref struct ImportBody<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> info, T jobs) : IWorker<T>
+        ReadOnlySpan<T> info, T jobs, bool linked, TOps catalog) : IWorker<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        private readonly TSource image = source;
-        private readonly ReadOnlySpan<T> methods = metadata, data = info;
+        private readonly TSource bytes = source;
+        private readonly ReadOnlySpan<T> rootMethods = metadata, rootInfo = info;
         private T C(uint n) => op.Literal(n);
 
         public void Run(T index)
@@ -117,7 +122,13 @@ internal static class MethodQueue
             Row<T> body = default;
             for (int i = 0; i < 8; i++) body[i] = op.Load(op.Add(job, C((uint)i)));
             T token = op.Load(op.Add(job, C(8)));
-            T rid = op.And(token, C(0xffffff));
+            ImageCatalog.Record<T> record = default;
+            if (linked) ImageCatalog.Locate(catalog, token, record);
+            var image = new ImageWindow<T, TOps, TSource>(op, bytes, record[0], record[1], linked);
+            ReadOnlySpan<T> methods = linked ? record[ImageCatalog.Methods..ImageCatalog.Info] : rootMethods;
+            ReadOnlySpan<T> data = linked ? record[ImageCatalog.Info..] : rootInfo;
+            T local = linked ? op.Subtract(token, record[2]) : token;
+            T rid = op.And(local, C(0xffffff));
             T at = op.Add(methods[1], op.Multiply(op.Subtract(rid, one), methods[3]));
             T blob = IntegerSignatures.Blob(op, image, data, at);
             var signature = IntegerSignatures.List(op, image, methods, blob, locals: false);
@@ -125,15 +136,15 @@ internal static class MethodQueue
             // Decode its body under that contract even for a malformed entry blob.
             var args = signature with
             {
-                Count = op.IfEqual(token, data[3], zero, signature.Count),
-                Result = op.IfEqual(token, data[3], C(IntegerSignatures.I4), signature.Result)
+                Count = op.IfEqual(token, rootInfo[3], zero, signature.Count),
+                Result = op.IfEqual(token, rootInfo[3], C(IntegerSignatures.I4), signature.Result)
             };
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
             var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7]);
             T offset = op.Multiply(start, C(Stride));
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
-            var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, TSource>(window, image, body, args,
-                locals, methods, data, available);
+            var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, ImageWindow<T, TOps, TSource>>(window, image, body, args,
+                locals, methods, data, available, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[6], zero, error, C(IntegerSignatures.Unsupported));
@@ -144,6 +155,13 @@ internal static class MethodQueue
             CallCount<T> calls = default;
             calls[0] = zero;
             op.Fold(op.IfEqual(error, zero, available, zero), calls, new Collect<T, TOps>(op, offset));
+            if (linked)
+            {
+                CallCount<T> binding = default;
+                binding[0] = error;
+                op.Fold(calls[0], binding, new MemberBinding.Bind<T, TOps, TSource>(op, catalog, bytes, record, offset));
+                error = binding[0];
+            }
             op.Store(op.Add(job, C(7)), calls[0], one);
             op.Store(job, error, one);
             op.Store(op.Add(job, one), graph.Instructions, one);

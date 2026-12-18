@@ -20,6 +20,24 @@ internal static class DependencyMap
         output[4] = count;
     }
 
+    internal static void ResolveLinked<T, TOps, TSource>(TOps op, TOps catalog, TSource bytes,
+        int graphWidth, T part, Span<T> output)
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T end = op.Literal((uint)(graphWidth - 1)), count = op.Load(end);
+        T active = op.IfLess(part, count, op.Literal(1), op.Literal(0));
+        T slot = op.Subtract(end, op.Multiply(op.Add(part, op.Literal(1)), op.Literal(MethodQueue.Fields)));
+        T token = op.Load(slot);
+        ImageCatalog.Record<T> row = default;
+        ImageCatalog.Locate(catalog, token, row);
+        T rid = op.Subtract(op.And(token, op.Literal(0xffffff)), row[2]);
+        var image = new ImageWindow<T, TOps, TSource>(op, bytes, row[0], row[1]);
+        row[ImageCatalog.Info + 15] = op.IfEqual(row[2], op.Literal(0), row[ImageCatalog.Info + 15], op.Literal(0));
+        EntryDependencies.Define(op, image, row[ImageCatalog.Methods..ImageCatalog.Info],
+            row[(ImageCatalog.Info + 8)..(ImageCatalog.Info + 16)], rid, active, output[..4]);
+        output[4] = count;
+    }
+
     [InlineArray(1)]
     private struct Status<T> { private T first; }
 

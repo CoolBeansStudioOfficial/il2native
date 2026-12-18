@@ -3,16 +3,18 @@ using System.Text.Json.Serialization;
 
 namespace Il2Native.Compiler.Resident;
 
-/// <summary>Compile a single assembly from Main and named UnmanagedCallersOnly roots.</summary>
+/// <summary>Compile an assembly set from Main and named UnmanagedCallersOnly roots.</summary>
 public static class ResidentCompiler
 {
     /// <summary>Prepare the immutable upload for compileResident in resident-wasm.mjs.</summary>
     public static string PrepareWebGpu(byte[] assembly, WasmTarget? target = null)
+        => PrepareWebGpu(assembly, [], target);
+
+    public static string PrepareWebGpu(byte[] assembly, IReadOnlyList<byte[]> references, WasmTarget? target)
     {
-        ArgumentNullException.ThrowIfNull(assembly);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         options.Converters.Add(new JsonStringEnumConverter());
-        return JsonSerializer.Serialize(Upload(PeBatch.Pack([assembly], target: target ?? new WasmTarget())), options);
+        return JsonSerializer.Serialize(Upload(PeBatch.Link(assembly, references, target ?? new WasmTarget())), options);
     }
 
     internal static object Upload(PeBatch batch)
@@ -31,8 +33,10 @@ public static class ResidentCompiler
     /// region exhaustion, null reference and out of bounds. faultMethod is the
     /// zero-based directory index and faultOffset is its IL byte offset.</remarks>
     public static byte[] CompileWasm(byte[] assembly, WasmTarget? target = null)
+        => CompileWasm(assembly, [], target);
+
+    public static byte[] CompileWasm(byte[] assembly, IReadOnlyList<byte[]> references, WasmTarget? target)
     {
-        ArgumentNullException.ThrowIfNull(assembly);
-        return PeBatch.Pack([assembly], target: target ?? new WasmTarget()).ExecuteScalar().Artifact(0);
+        return PeBatch.Link(assembly, references, target ?? new WasmTarget()).ExecuteScalar().Artifact(0);
     }
 }

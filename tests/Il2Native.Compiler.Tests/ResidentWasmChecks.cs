@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Text.Json;
 using Il2Native.Compiler;
 using Il2Native.Compiler.Resident;
@@ -102,10 +104,44 @@ internal static class ResidentWasmChecks
         from count in new[] { 0, 1, 3 }
         select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() }).ToArray();
 
+    private static (PeBatch Batch, byte[] Module) Link()
+    {
+        var root = Entry(ArrayPrograms.Linked);
+        var bridge = File.ReadAllBytes(typeof(Samples.Numeric).Assembly.Location);
+        var leaf = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
+        var batch = PeBatch.Link(root, [bridge, leaf], new());
+        var module = batch.ExecuteScalar().Artifact(0);
+        if (!module.SequenceEqual(ResidentCompiler.CompileWasm(root, [leaf, bridge], new())))
+            throw new Exception("Reference order affected linked artifact");
+        var wrongVersion = leaf.ToArray();
+        using (var pe = new PEReader(new MemoryStream(wrongVersion)))
+        {
+            int identity = pe.PEHeaders.MetadataStartOffset + pe.GetMetadataReader().GetTableMetadataOffset(TableIndex.Assembly);
+            wrongVersion[identity + 4] ^= 1;
+        }
+        if (!module.SequenceEqual(ResidentCompiler.CompileWasm(root, [wrongVersion, leaf, bridge], new())))
+            throw new Exception("Unrelated version changed binding");
+        foreach (byte[][] refs in new byte[][][] { [bridge], [leaf], [bridge, bridge, leaf], [bridge, wrongVersion], [bridge, leaf[..128]] })
+        {
+            var result = PeBatch.Link(root, refs, new()).ExecuteScalar();
+            if (result.Publication is not [MemberBinding.Unresolved, 0])
+                throw new Exception($"Unexpected binding failure {result.Publication[0]}");
+        }
+        var lanes = PeBatch.LinkBatch([[root, bridge, leaf], [root, bridge, wrongVersion], [root, leaf, bridge]], new());
+        var results = lanes.ExecuteScalar();
+        if (!results.Artifact(0).SequenceEqual(module) || !results.Artifact(2).SequenceEqual(module) ||
+            results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0)
+            throw new Exception("Cross-lane binding error");
+        return (lanes, module);
+    }
+
     internal static object Vectors()
     {
         var (batch, cases) = Compile();
-        return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide };
+        var linked = Link();
+        return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide,
+            linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module,
+                unresolved = MemberBinding.Unresolved, expected = ArrayPrograms.Linked() } };
     }
 
     private static void VerifyLifetimePlan()
@@ -137,6 +173,8 @@ internal static class ResidentWasmChecks
     internal static void Run()
     {
         VerifyLifetimePlan();
+        var linked = Link().Module;
+        int linkedValue = ArrayPrograms.Linked();
         var managed = PeBatch.Pack([File.ReadAllBytes(typeof(Radix).Assembly.Location)]).ExecuteScalar();
         if (managed.Closure[0] != 0 || managed.Graph[^1] != 5)
             throw new Exception("Managed sorter did not close over its five methods");
@@ -185,7 +223,7 @@ internal static class ResidentWasmChecks
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -223,6 +261,7 @@ internal static class ResidentWasmChecks
                 run(t.Short, 0, new WebAssembly.Memory({initial:1}), 2, 3, t.Bytes - 1);
                 run(t.Wide, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}), 0, 3, t.Bytes);
             }
+            run(linked, linkedValue, new WebAssembly.Memory({initial:1}));
             run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12, 2124);
             run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12, 2123);
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
@@ -230,7 +269,7 @@ internal static class ResidentWasmChecks
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -238,6 +277,7 @@ internal static class ResidentWasmChecks
             throw new TimeoutException("Resident WASM did not terminate");
         }
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
+        Console.WriteLine($"PASS: resident three-assembly calls = {linkedValue}, overloads, reference order, identity and ambiguity checks.");
         Console.WriteLine($"PASS: {Bits.Length + Wide.Length} resident export comparisons each on executable and library.");
         Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
