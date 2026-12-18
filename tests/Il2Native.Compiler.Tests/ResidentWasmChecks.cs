@@ -257,6 +257,28 @@ internal static class ResidentWasmChecks
         return image;
     }
 
+    private static byte[] SubstitutedGenericCalls(bool mismatch = false)
+    {
+        // The same identity body carries an I4 and an I8 through real calls.
+        // The conversion happens after the I8 result returns to the caller.
+        byte[] image = EntryImages.Build(0, false, maxStack: 2, genericMetadata: true,
+            unconstrainedGeneric: true, genericIdentity: true,
+            instructions: mismatch
+                ? [0x1f, 25, 0x28, 3, 0, 0, 0x2b, 0x69, 0x2a]
+                : [0x1f, 17, 0x28, 1, 0, 0, 0x2b, 0x21, 25, 0, 0, 0, 0, 0, 0, 0,
+                    0x28, 3, 0, 0, 0x2b, 0x69, 0x58, 0x2a]);
+        if (mismatch) return image;
+        var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+        try
+        {
+            using var stream = new MemoryStream(image, writable: false);
+            if (context.LoadFromStream(stream).EntryPoint?.Invoke(null, null) is not 42)
+                throw new Exception("Incorrect CLR substituted-argument oracle");
+        }
+        finally { context.Unload(); }
+        return image;
+    }
+
     private static (PeBatch Batch, Case[] Cases) Compile()
     {
         var images = new List<byte[]> { File.ReadAllBytes(typeof(Fixture).Assembly.Location) };
@@ -268,6 +290,12 @@ internal static class ResidentWasmChecks
             images.Add(ClosedPrimitiveInstances(wideHeaps));
             results.Add((369, 0));
         }
+        images.Add(SubstitutedGenericCalls());
+        results.Add((42, 0));
+        images.Add(Entry(GenericPrograms.EchoTwoWidths));
+        results.Add((GenericPrograms.EchoTwoWidths(), 0));
+        images.Add(SubstitutedGenericCalls(mismatch: true));
+        results.Add((0, IntegerGraph.Invalid));
         var faults = new Dictionary<int, int>();
         foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive, ArrayPrograms.LoopAllocation,
             ArrayPrograms.Escape, ArrayPrograms.Returned, ArrayPrograms.ReturnedAlias, ArrayPrograms.ReturnedNull,
@@ -456,7 +484,8 @@ internal static class ResidentWasmChecks
     }
 
     private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
-        FinallyCases().Append((ClosedPrimitiveInstances(), 369));
+        FinallyCases().Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
+            .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()));
 
     internal static object Vectors()
     {

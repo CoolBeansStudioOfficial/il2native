@@ -6,6 +6,8 @@ namespace Il2Native.Compiler.Resident;
 // still needs binding before a definition can be assigned.
 internal static class GenericMethodSpec
 {
+    internal const uint ParameterlessScalar = 1, SubstitutedUnary = 2;
+
     internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument, T ClosedScalar) Read<T, TOps, TSource>(
         TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
@@ -76,7 +78,7 @@ internal static class GenericMethodSpec
     }
 
     // Initial executable slice: one unconstrained method parameter on a
-    // nongeneric declaring type, with a parameterless static i32 signature.
+    // nongeneric declaring type, with a static i32() or substituted T(T) signature.
     // The normal IL importer still verifies the body after instantiation.
     private static T ClosedScalarTemplate<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> generics,
         T definition, T token, T signature, T length, T argument)
@@ -94,10 +96,20 @@ internal static class GenericMethodSpec
         T belongs = op.IfEqual(owner, op.Or(op.ShiftLeft(rid, 1), one), one, zero);
         T facts = op.And(Eq(parameter[1], 1), Eq(constraints[1], 0));
         facts = op.And(facts, op.And(Eq(read.U32(row), 0), belongs));
-        T exact = op.And(Eq(length, 4), Eq(read.U32(signature), 0x08000110));
+        T prefix = read.U32(signature);
+        T closedConstant = op.And(Eq(length, 4), Eq(prefix, 0x08000110));
+        T closedUnary = op.And(Eq(length, 7), Eq(prefix, 0x1e010110));
+        closedUnary = op.And(closedUnary, Eq(read.U16(signature, 4), 0x1e00));
+        closedUnary = op.And(closedUnary, Eq(read.Byte(signature, 6), 0));
+        T integer = op.IfLess(op.Subtract(argument, C(IntegerSignatures.Boolean)), C(10), one, zero);
+        integer = op.Or(integer, op.IfLess(op.Subtract(argument, C(IntegerSignatures.NativeInt)), C(2), one, zero));
+        closedUnary = op.And(closedUnary, integer);
         T status = IntegerSignatures.CheckMethod(op, read.U16(definition, 6), read.U16(definition, 4), zero);
         T known = op.And(Eq(Eq(token, 0), 0), Eq(Eq(argument, 0), 0));
-        return op.And(known, op.And(facts, op.And(exact, Eq(status, 0))));
+        T legal = op.And(known, op.And(facts, Eq(status, 0)));
+        T shape = op.IfEqual(closedConstant, one, C(ParameterlessScalar),
+            op.IfEqual(closedUnary, one, C(SubstitutedUnary), zero));
+        return op.IfEqual(legal, one, shape, zero);
     }
 
     private static T Prefix<T, TOps>(TOps op, T lead) where TOps : IWordOps<T> =>

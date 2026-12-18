@@ -12,7 +12,12 @@ internal static class IntegerSignatures
     internal const uint Void = 1, Boolean = 2, Char = 3, I1 = 4, U1 = 5, I2 = 6, U2 = 7,
         I4 = 8, U4 = 9, I8 = 10, U8 = 11, NativeInt = 0x18, NativeUInt = 0x19, IntArray = 0x1d;
 
+    internal const uint GenericParameter0 = 0xfe, GenericStackType = 5; // symbolic until instance projection
+
     internal static T Stack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
+        op.IfEqual(type, op.Literal(GenericParameter0), op.Literal(GenericStackType), ConcreteStack(op, type));
+
+    private static T ConcreteStack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfLess(type, op.Literal(Boolean), op.Literal(0),
             op.IfLess(type, op.Literal(I8), op.Literal(1),
                 op.IfEqual(type, op.Literal(IntArray), op.Literal(3),

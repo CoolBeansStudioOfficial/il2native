@@ -18,10 +18,10 @@ internal static class MethodQueue
     // without inspecting metadata before executor selection.
     internal static int Width(int bytes, int maxImage) =>
         checked(bytes * (Stride + Fields) + Scratch + maxImage / 14 + 1);
-    private const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10;
+    private const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10, SymbolicInstances = 11;
     // After the ordered join, the first worker slot becomes a program fact.
     internal static int EffectFlagIndex(int bytes) => checked(bytes * Stride);
-    [InlineArray(11)]
+    [InlineArray(12)]
     private struct State<T> { private T first; }
     [InlineArray(8)]
     private struct Row<T> { private T first; }
@@ -37,7 +37,7 @@ internal static class MethodQueue
         T first = op.Subtract(end, op.Literal(Fields));
         T jobs = op.Multiply(capacity, op.Literal(Stride));
         State<T> state = default;
-        for (int i = 0; i < 11; i++) state[i] = zero;
+        for (int i = 0; i < 12; i++) state[i] = zero;
         state[Tail] = op.IfEqual(info[3], zero, zero, one);
         T extra = includeExports ? exports.Load(one) : zero;
         state[Error] = includeExports ? exports.Load(zero) : zero;
@@ -46,6 +46,11 @@ internal static class MethodQueue
             new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs, includeExports, exports, extra, linked, catalog),
             new ImportBody<T, TOps, TSource>(op, image, metadata, info, generics, jobs, linked, catalog),
             new Merge<T, TOps>(op, capacity, first, jobs));
+        // No template consumer remains after the ordered drain. Turn each
+        // private symbolic graph into its concrete instance in place.
+        T project = op.IfEqual(state[Error], zero,
+            op.IfEqual(state[SymbolicInstances], one, state[Tail], zero), zero);
+        op.Fold(project, state, new SpecializeInstance<T, TOps>(op, first));
         op.Store(end, state[Tail], one);
         op.Store(jobs, state[ProtectedCalls], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
@@ -87,6 +92,9 @@ internal static class MethodQueue
             T args = op.IfEqual(main, one, zero, op.Load(op.Add(slot, one)));
             op.Store(slot, token, one);
             T ordinary = op.IfEqual(op.And(args, C(CallSubstitutionMask)), zero, one, zero);
+            T typed = op.IfEqual(op.And(args, C(CallArityMask)), one,
+                op.IfEqual(ordinary, one, zero, one), zero);
+            state[SymbolicInstances] = op.Or(state[SymbolicInstances], typed);
             // Reserve runs in queue order, so a duplicate can see the
             // canonical definition even within the same worker wave.
             T key = Key(op, jobs, token), hint = op.Load(key);
@@ -124,7 +132,7 @@ internal static class MethodQueue
             op.Store(op.Add(job, C(8)), token, one);
             op.Store(op.Add(job, C(9)), start, one);
             op.Store(op.Add(job, C(10)), size, one);
-            op.Store(op.Add(job, C(11)), op.And(args, C(CallSubstitutionMask)), one);
+            op.Store(op.Add(job, C(11)), args, one);
             T source = op.Add(op.Load(op.Add(known, C(2))), one);
             op.Store(op.Add(job, C(12)), op.IfEqual(template, one, source, zero), one);
             state[Used] = op.Add(start, size);
@@ -155,12 +163,18 @@ internal static class MethodQueue
             T at = op.Add(methods[1], op.Multiply(op.Subtract(rid, one), methods[3]));
             T blob = IntegerSignatures.Blob(op, image, data, at);
             var signature = IntegerSignatures.List(op, image, methods, blob, locals: false);
-            T ordinary = op.IfEqual(op.Load(op.Add(job, C(11))), zero, one, zero);
-            // The closed generic call path already verified the scalar template.
+            T packed = op.Load(op.Add(job, C(11)));
+            T substitution = op.ShiftRight(op.And(packed, C(CallSubstitutionMask)), 16);
+            T ordinary = op.IfEqual(substitution, zero, one, zero);
+            T count = op.And(packed, C(CallArityMask));
+            T symbolic = op.And(op.IfEqual(ordinary, one, zero, one), op.IfEqual(count, one, one, zero));
+            T templateArgument = op.IfEqual(symbolic, one, C(IntegerSignatures.GenericParameter0), zero);
+            T result = op.IfEqual(symbolic, one, templateArgument, C(IntegerSignatures.I4));
+            // The call path verified the closed template before appending it.
             signature = signature with
             {
-                Count = op.IfEqual(ordinary, one, signature.Count, zero),
-                Result = op.IfEqual(ordinary, one, signature.Result, C(IntegerSignatures.I4))
+                Count = op.IfEqual(ordinary, one, signature.Count, count),
+                Result = op.IfEqual(ordinary, one, signature.Result, result)
             };
             // EntrySsa separately validates the required parameterless i32 signature.
             // Decode its body under that contract even for a malformed entry blob.
@@ -172,10 +186,19 @@ internal static class MethodQueue
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
             var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7]);
             T offset = op.Multiply(start, C(Stride));
+            // The first symbolic body admitted is the identity shape. Its
+            // argument and return carry the type witness, not a host type or
+            // the first caller's substitution.
+            T identity = op.IfEqual(body[3], C(2),
+                op.IfEqual(image.Read8(body[2]), C(2),
+                    op.IfEqual(image.Read8(op.Add(body[2], one)), C(0x2a), one, zero), zero), zero);
+            T executable = op.IfEqual(symbolic, one, identity, one);
+            T verifiedBudget = op.IfEqual(executable, one, available, zero);
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, ImageWindow<T, TOps, TSource>>(window, image, body, args,
-                locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, available, linked);
+                locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, verifiedBudget, templateArgument, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
+            error = op.IfEqual(executable, one, error, C(IntegerSignatures.Unsupported));
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[0], zero, error, body[0]);
             T template = op.Load(op.Add(job, C(12)));
@@ -254,6 +277,38 @@ internal static class MethodQueue
             T count = op.IfEqual(state[Error], zero, op.Load(op.Add(job, C(7))), zero);
             op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs));
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
+        }
+    }
+
+    private readonly struct SpecializeInstance<T, TOps>(TOps op, T first) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T slot = op.Subtract(first, op.Multiply(index, C(Fields)));
+            T packed = op.Load(op.Add(slot, C(1)));
+            T substitution = op.ShiftRight(op.And(packed, C(CallSubstitutionMask)), 16);
+            T active = op.IfEqual(substitution, C(0), C(0),
+                op.IfEqual(op.And(packed, C(CallArityMask)), C(1), C(1), C(0)));
+            T start = op.Load(op.Add(slot, C(2)));
+            T size = op.IfEqual(active, C(1), op.Load(op.Add(slot, C(3))), C(0));
+            op.Fold(size, state, new SpecializeRow<T, TOps>(op, start, substitution));
+        }
+    }
+
+    private readonly struct SpecializeRow<T, TOps>(TOps op, T start, T substitution) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T row = op.Multiply(op.Add(start, pc), C(Stride));
+            T storage = op.Add(row, C(Storage)), result = op.Add(row, C(ResultType));
+            T replaceStorage = op.IfEqual(op.Load(storage), C(IntegerSignatures.GenericParameter0), C(1), C(0));
+            T replaceResult = op.IfEqual(op.Load(result), C(IntegerSignatures.GenericStackType), C(1), C(0));
+            op.Store(storage, substitution, replaceStorage);
+            op.Store(result, IntegerSignatures.Stack(op, substitution), replaceResult);
         }
     }
 

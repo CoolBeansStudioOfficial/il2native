@@ -50,7 +50,7 @@ internal static class IntegerGraph
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, IntegerList<T> arguments, IntegerList<T> locals,
-            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, T available, bool linked = false)
+            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, T available, T templateArgument, bool linked = false)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -61,7 +61,7 @@ internal static class IntegerGraph
         State<T> decode = default;
         decode[Cursor] = decode[Count] = decode[Last] = zero;
         decode[Error] = op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded));
-        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals, protectedBody));
+        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals, protectedBody, templateArgument));
         // Unsupported protected bodies never acquire a normal-only graph.
         decode[Error] = op.IfEqual(protectedBody, zero, decode[Error],
             op.IfEqual(decode[Error], zero, zero, op.Literal(IntegerSignatures.Unsupported)));
@@ -94,7 +94,7 @@ internal static class IntegerGraph
     }
 
 
-    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, IntegerList<T> arguments, IntegerList<T> locals, T protectedBody)
+    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, IntegerList<T> arguments, IntegerList<T> locals, T protectedBody, T templateArgument)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -199,6 +199,8 @@ internal static class IntegerGraph
             T validSlot = op.And(active, op.IfLess(ordinal, slotCount, slot, zero));
             T type = IntegerSignatures.Slot(op, image, list, listEnd, slotCount,
                 op.IfEqual(validSlot, one, ordinal, zero));
+            T typedArgument = op.IfEqual(templateArgument, zero, type, templateArgument);
+            type = op.IfEqual(argSlot, one, typedArgument, type);
             T storage = op.IfEqual(slot, one, type, conversion);
             storage = op.IfEqual(kind, C(Return), arguments.Result, storage);
 
@@ -287,15 +289,18 @@ internal static class IntegerGraph
         {
             T zero = op.Literal(0);
             var spec = GenericMethodSpec.Read(op, image, methods, signature, tables, token);
-            T one = op.Literal(1), accepted = spec.ClosedScalar;
+            T one = op.Literal(1);
+            T accepted = op.IfEqual(spec.ClosedScalar, zero, zero, one);
+            T unary = op.IfEqual(spec.ClosedScalar, op.Literal(GenericMethodSpec.SubstitutedUnary), one, zero);
             T status = op.IfEqual(spec.Valid, zero, op.Literal(Invalid),
                 op.IfEqual(accepted, one, zero, op.Literal(Unsupported)));
             state[Error] = op.IfEqual(state[Error], zero, status, state[Error]);
             // Definition and substitution stay separate until the ordered
             // closure assigns the closed instance its own ordinal.
             op.Store(op.Add(row, op.Literal(Literal)), spec.Definition, accepted);
-            op.Store(op.Add(row, op.Literal(Arity)), op.ShiftLeft(spec.PrimitiveArgument, 16), accepted);
-            op.Store(op.Add(row, op.Literal(Storage)), op.Literal(IntegerSignatures.I4), accepted);
+            op.Store(op.Add(row, op.Literal(Arity)), op.Or(op.ShiftLeft(spec.PrimitiveArgument, 16), unary), accepted);
+            T result = op.IfEqual(unary, one, spec.PrimitiveArgument, op.Literal(IntegerSignatures.I4));
+            op.Store(op.Add(row, op.Literal(Storage)), result, accepted);
         }
     }
 
@@ -390,9 +395,11 @@ internal static class IntegerGraph
         private readonly TSource image = source;
         public void Apply(T i, scoped Span<T> state)
         {
-            T one = op.Literal(1), at = op.Subtract(state[2], one);
+            T zero = op.Literal(0), one = op.Literal(1);
+            T at = op.IfEqual(state[3], zero, op.Subtract(state[2], one), one);
             T array = op.Literal(IntegerSignatures.IntArray);
             T type = op.IfEqual(image.Read8(op.Subtract(at, one)), array, array, image.Read8(at));
+            type = op.IfEqual(state[3], zero, type, state[3]);
             state[2] = op.IfEqual(type, array, op.Subtract(at, one), at);
             T actual = Node(op, state[0], ResultType);
             state[1] = op.IfEqual(actual, IntegerSignatures.Stack(op, type), state[1], op.Literal(1));
@@ -493,6 +500,7 @@ internal static class IntegerGraph
             consumed[0] = op.IfEqual(kind, C(Call), top, prefix);
             consumed[1] = consumed[2] = consumed[3] = zero;
             consumed[2] = op.Load(Field(row, High));
+            consumed[3] = op.ShiftRight(op.And(op.Load(Field(row, Arity)), C(CallSubstitutionMask)), 16);
             T validate = op.And(Eq(kind, Call), Eq(bad, 0));
             op.Fold(op.IfEqual(validate, one, pops, zero), consumed,
                 new Consume<T, TOps, TSource>(op, image));
