@@ -198,7 +198,7 @@ internal static class IntegerGraph
             T listEnd = op.IfEqual(argSlot, one, arguments.End, locals.End);
             T validSlot = op.And(active, op.IfLess(ordinal, slotCount, slot, zero));
             T type = IntegerSignatures.Slot(op, image, list, listEnd, slotCount,
-                op.IfEqual(validSlot, one, ordinal, zero));
+                op.IfEqual(validSlot, one, ordinal, zero), templateArgument);
             T typedArgument = op.IfEqual(templateArgument, zero, type, templateArgument);
             type = op.IfEqual(argSlot, one, typedArgument, type);
             T storage = op.IfEqual(slot, one, type, conversion);
@@ -513,7 +513,7 @@ internal static class IntegerGraph
             T symbolicThird = op.And(put, Eq(third, IntegerSignatures.GenericStackType));
             T symbolicUse = op.Or(symbolicRight, op.Or(symbolicLeft, symbolicThird));
             T symbolicFlow = op.Or(op.Or(Eq(kind, Dup), Eq(kind, Pop)),
-                op.Or(Eq(kind, StoreArgument), op.Or(Eq(kind, Return), Eq(kind, Call))));
+                op.Or(store, op.Or(Eq(kind, Return), Eq(kind, Call))));
             T unsupportedSymbolic = op.And(symbolicUse, Eq(symbolicFlow, 0));
             T deferred = op.And(active, op.Or(unsupportedSymbolic, op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);

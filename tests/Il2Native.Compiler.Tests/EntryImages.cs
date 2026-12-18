@@ -12,7 +12,7 @@ internal static class EntryImages
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
         int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false,
-        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false, bool genericIdentity = false, bool genericArithmetic = false)
+        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false, bool genericIdentity = false, bool genericArithmetic = false, bool genericLocal = false)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata || intArrayFixture ||
             (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
@@ -49,7 +49,7 @@ internal static class EntryImages
         }
         var bodies = new BlobBuilder();
         var stream = new MethodBodyStreamEncoder(bodies);
-        int Body(Action<InstructionEncoder> emit, int stack, int localCount = 0, ControlFlowBuilder? flow = null)
+        int Body(Action<InstructionEncoder> emit, int stack, int localCount = 0, ControlFlowBuilder? flow = null, bool symbolicLocals = false)
         {
             var il = new BlobBuilder();
             var encoder = new InstructionEncoder(il, flow);
@@ -62,7 +62,8 @@ internal static class EntryImages
                 for (int i = 0; i < localCount; i++)
                 {
                     var local = slots.AddVariable().Type();
-                    if (intArrayFixture) local.SZArray().Int32();
+                    if (symbolicLocals && i == 1) local.GenericMethodTypeParameter(0);
+                    else if (intArrayFixture) local.SZArray().Int32();
                     else if (nativeLocals) local.IntPtr();
                     else local.Int32();
                 }
@@ -242,10 +243,12 @@ internal static class EntryImages
                             il.LoadArgument(0);
                             il.OpCode(ILOpCode.Add);
                         }
+                        if (genericLocal) { il.StoreLocal(1); il.LoadLocal(1); }
                     }
                     else il.LoadConstantI4(123);
                     il.OpCode(ILOpCode.Ret);
-                }, genericArithmetic ? 2 : 1), MetadataTokens.ParameterHandle(1));
+                }, genericArithmetic ? 2 : 1, genericLocal ? 2 : 0, symbolicLocals: genericLocal),
+                MetadataTokens.ParameterHandle(1));
             var parameter = metadata.AddGenericParameter(generic, GenericParameterAttributes.None,
                 metadata.GetOrAddString("T"), 0);
             var comparable = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),

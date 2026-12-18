@@ -184,7 +184,7 @@ internal static class MethodQueue
                 Result = op.IfEqual(token, rootInfo[3], C(IntegerSignatures.I4), signature.Result)
             };
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
-            var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7]);
+            var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7], templateArgument);
             T offset = op.Multiply(start, C(Stride));
 
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));

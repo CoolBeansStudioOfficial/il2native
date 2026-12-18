@@ -257,12 +257,12 @@ internal static class ResidentWasmChecks
         return image;
     }
 
-    private static byte[] SubstitutedGenericCalls(bool mismatch = false)
+    private static byte[] SubstitutedGenericCalls(bool mismatch = false, bool locals = false)
     {
         // The same identity body carries an I4 and an I8 through real calls.
         // The conversion happens after the I8 result returns to the caller.
         byte[] image = EntryImages.Build(0, false, maxStack: 2, genericMetadata: true,
-            unconstrainedGeneric: true, genericIdentity: true,
+            unconstrainedGeneric: true, genericIdentity: true, genericLocal: locals,
             instructions: mismatch
                 ? [0x1f, 25, 0x28, 3, 0, 0, 0x2b, 0x69, 0x2a]
                 : [0x1f, 17, 0x28, 1, 0, 0, 0x2b, 0x21, 25, 0, 0, 0, 0, 0, 0, 0,
@@ -304,6 +304,8 @@ internal static class ResidentWasmChecks
             unconstrainedGeneric: true, genericIdentity: true, genericArithmetic: true,
             instructions: [0x1f, 21, 0x28, 1, 0, 0, 0x2b, 0x2a]));
         results.Add((0, IntegerGraph.Unsupported));
+        images.Add(SubstitutedGenericCalls(locals: true));
+        results.Add((42, 0));
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
         var faults = new Dictionary<int, int>();
@@ -497,7 +499,8 @@ internal static class ResidentWasmChecks
         FinallyCases().Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
             .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()))
             .Append((Entry(GenericPrograms.Combined), GenericPrograms.Combined()))
-            .Append((Entry(GenericPrograms.SymbolicFlow), GenericPrograms.SymbolicFlow()));
+            .Append((Entry(GenericPrograms.SymbolicFlow), GenericPrograms.SymbolicFlow()))
+            .Append((SubstitutedGenericCalls(locals: true), 42));
 
     internal static object Vectors()
     {

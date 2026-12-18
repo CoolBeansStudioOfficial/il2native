@@ -37,22 +37,25 @@ internal static class IntegerSignatures
     [InlineArray(2)]
     private struct Check<T> { private T first; }
 
-    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source)
+    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T templateArgument)
         : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
         public void Apply(T i, scoped Span<T> state)
         {
-            T type = image.Read8(state[1]), one = op.Literal(1);
-            T array = op.IfEqual(type, op.Literal(IntArray), one, op.Literal(0));
+            T type = image.Read8(state[1]), one = op.Literal(1), zero = op.Literal(0);
+            T next = image.Read8(op.Add(state[1], one));
+            T array = op.IfEqual(type, op.Literal(IntArray), one, zero);
+            T variable = op.IfEqual(type, op.Literal(0x1e), one, zero);
+            T symbolic = op.IfEqual(templateArgument, zero, zero, op.IfEqual(next, zero, variable, zero));
             T valid = op.IfLess(op.Subtract(type, op.Literal(Boolean)), op.Literal(U8 - Boolean + 1),
-                one, op.Or(IsNative(op, type), op.IfEqual(image.Read8(op.Add(state[1], one)), op.Literal(I4), array, op.Literal(0))));
+                one, op.Or(symbolic, op.Or(IsNative(op, type), op.IfEqual(next, op.Literal(I4), array, zero))));
             state[0] = op.IfEqual(valid, one, state[0], op.Literal(Unsupported));
-            state[1] = op.Add(state[1], op.Add(one, array));
+            state[1] = op.Add(state[1], op.Add(one, op.Or(array, variable)));
         }
     }
 
-    internal static T Slot<T, TOps, TSource>(TOps op, TSource image, T start, T end, T count, T ordinal)
+    internal static T Slot<T, TOps, TSource>(TOps op, TSource image, T start, T end, T count, T ordinal, T templateArgument)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         // Keep the fixed-width scalar signature lookup constant-time.
@@ -61,8 +64,9 @@ internal static class IntegerSignatures
         cursor[0] = op.Literal(0);
         cursor[1] = op.IfEqual(fixedWidth, op.Literal(1), op.Add(start, ordinal), start);
         op.Fold(op.IfEqual(fixedWidth, op.Literal(1), op.Literal(0), ordinal), cursor,
-            new Element<T, TOps, TSource>(op, image));
-        return image.Read8(cursor[1]);
+            new Element<T, TOps, TSource>(op, image, templateArgument));
+        T type = image.Read8(cursor[1]);
+        return op.IfEqual(type, op.Literal(0x1e), templateArgument, type);
     }
 
     internal static T CheckMethod<T, TOps>(TOps op, T attrs, T impl, T status) where TOps : IWordOps<T>
@@ -73,7 +77,7 @@ internal static class IntegerSignatures
     }
 
     internal static IntegerList<T> Locals<T, TOps, TSource>(TOps op, TSource image,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T token, T init)
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T token, T init, T templateArgument)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -85,7 +89,7 @@ internal static class IntegerSignatures
         T enabled = op.IfEqual(op.And(token, op.Literal(0xff000000)), op.Literal(0x11000000), one, zero);
         enabled = op.IfLess(signature[5], rid, zero, enabled);
         enabled = op.IfEqual(rid, zero, zero, enabled);
-        var list = List(op, image, metadata, op.IfEqual(enabled, one, index, zero), locals: true);
+        var list = List(op, image, metadata, op.IfEqual(enabled, one, index, zero), locals: true, templateArgument);
         T status = op.IfEqual(init, one, list.Status, op.Literal(Unsupported));
         status = op.IfEqual(enabled, one, status, op.Literal(Malformed));
         status = op.IfEqual(token, zero, zero, status);
@@ -94,6 +98,11 @@ internal static class IntegerSignatures
 
     internal static IntegerList<T> List<T, TOps, TSource>(TOps op, TSource image,
         ReadOnlySpan<T> metadata, T index, bool locals)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct =>
+        List(op, image, metadata, index, locals, op.Literal(0));
+
+    private static IntegerList<T> List<T, TOps, TSource>(TOps op, TSource image,
+        ReadOnlySpan<T> metadata, T index, bool locals, T templateArgument)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T C(uint n) => op.Literal(n);
@@ -133,7 +142,7 @@ internal static class IntegerSignatures
         Check<T> check = default;
         check[0] = status;
         check[1] = op.Add(payload, fixedBytes);
-        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image));
+        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image, templateArgument));
         T end = op.Add(payload, length);
         status = op.IfEqual(check[0], zero, op.IfEqual(check[1], end, zero, unsupported), check[0]);
         return new(status, op.IfEqual(status, zero, count, zero), op.Add(payload, fixedBytes), end, result);
