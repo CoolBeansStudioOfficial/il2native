@@ -21,7 +21,8 @@ public sealed class ProgramFacts : ISccpOracle
     internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCCP") == "1";
     static readonly bool s_noModeRead = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MODE_READ") == "1";
-    public readonly Substitutions Substitutions = new();
+    public readonly Substitutions Substitutions;
+    internal ResourceStrings Resources { get; }
     public readonly PureCalls Pure;
     /// <summary>The round before's facts (null in the first round).</summary>
     public RoundFacts? Previous;
@@ -34,7 +35,13 @@ public sealed class ProgramFacts : ISccpOracle
     readonly HashSet<MethodDesc> _indirect = [];
     readonly Dictionary<MethodDesc, HashSet<MethodDesc>> _directCallees = new();
 
-    public ProgramFacts() { Pure = new PureCalls(Substitutions); }
+    public ProgramFacts() : this(new Substitutions(), null) { }
+    internal ProgramFacts(Substitutions substitutions, ResourceStrings? resources)
+    {
+        Substitutions = substitutions;
+        Resources = resources ?? new ResourceStrings(substitutions);
+        Pure = new PureCalls(substitutions, Resources);
+    }
 
     /// <summary>The idioms (Lower/ConsoleIdiom.cs) are not applied (IdiomDataflowChecks: the same program with and without them).</summary>
     public bool NoIdioms;
@@ -51,7 +58,11 @@ public sealed class ProgramFacts : ISccpOracle
     /// null without plugins.</summary>
     public Func<MethodDesc, Body, Body>? Rewrite;
 
-    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null) => Rewrite is { } r ? r(m, Importer.Import(m, il, facts)) : Importer.Import(m, il, facts);
+    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null)
+    {
+        var body = Importer.Import(m, il, facts, Resources);
+        return Rewrite is { } rewrite ? rewrite(m, body) : body;
+    }
 
     public Body Import(MethodDesc m, MethodIL il, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary? summary, out ImportFacts? facts)
     {
@@ -86,7 +97,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (Previous != null) t_firstSolve = (body, s);
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, body, s);
-        facts = Sccp.Facts(body, s);
+        facts = Sccp.Facts(body, s, Resources);
         var final = body;
         // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
         if (facts is { IsEmpty: false })

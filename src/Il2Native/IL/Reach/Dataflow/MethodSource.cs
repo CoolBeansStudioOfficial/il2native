@@ -491,7 +491,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         foreach (var m in h.Roots(firstRoot)) if (rootSet.Add(m)) rootList.Add(m);
         foreach (var m in roots) if (rootSet.Add(m)) rootList.Add(m);
         // (the import cache, across the imports the engine makes again: its key is the reads' answers)
-        using var ownedImports = ImportCache.On && h.ProgramFacts.Cache == null ? new ImportCache() : null;
+        using var ownedImports = ImportCache.On && h.ProgramFacts.Cache == null
+            ? new ImportCache(h.ProgramFacts.Substitutions.FeatureKey) : null;
         if (ownedImports != null) h.ProgramFacts.Cache = ownedImports;
         var src = new MethodSource(h, rootList);
         if (facets != null) src.Facets.AddRange(facets);

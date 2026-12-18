@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Lower.Preinit;
+using Il2Native.IL.Reach;
 using Il2Native.IL.Types;
 using Internal.IL;
 using Internal.TypeSystem;
@@ -23,7 +24,7 @@ public sealed partial class IlCompiler
 {
     readonly IlContext _ctx;
     /// <summary>The whole program's facts for each import (Reach/: substitutions, feature switches, calls evaluated).</summary>
-    internal readonly Il2Native.IL.Reach.ProgramFacts Facts = new();
+    internal readonly ProgramFacts Facts;
     internal readonly LowModule Module = new();
     internal readonly RtFns Rt;
     internal readonly LowTag ExceptionTag = new("cs_exception", new LowSig([VK.I32], []));
@@ -115,9 +116,20 @@ public sealed partial class IlCompiler
 
     // The driver chooses one back end. Private legacy passes share this build's
     // preparation memo; a separately created compiler never inherits it.
-    sealed class BuildAttempt(TargetCapabilities target)
+    sealed class BuildAttempt
     {
-        internal TargetCapabilities Target { get; } = target ?? throw new ArgumentNullException(nameof(target));
+        internal readonly TargetCapabilities Target;
+        internal readonly Features Features;
+        internal readonly Substitutions Substitutions;
+        internal readonly ResourceStrings Resources;
+
+        internal BuildAttempt(TargetCapabilities target, Features features)
+        {
+            Target = target ?? throw new ArgumentNullException(nameof(target));
+            Features = features;
+            Substitutions = new Substitutions(features);
+            Resources = new ResourceStrings(Substitutions);
+        }
         internal readonly AttemptFeatureFacts FeatureFacts = new();
         internal PreinitManager? Preinit;
         internal Il2Native.IL.Reach.ImportCache? CompletedImports;
@@ -126,7 +138,8 @@ public sealed partial class IlCompiler
     readonly BuildAttempt _attempt;
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
-    public IlCompiler(IlContext ctx, TargetCapabilities target) : this(ctx, new BuildAttempt(target)) { }
+    public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null)
+        : this(ctx, new BuildAttempt(target, features ?? Features.Default)) { }
 
     IlCompiler(IlContext ctx, BuildAttempt attempt)
     {
@@ -134,6 +147,7 @@ public sealed partial class IlCompiler
             throw new ArgumentException("The target's pointer width must match the type-system layout.", nameof(ctx));
         _ctx = ctx;
         _attempt = attempt;
+        Facts = new ProgramFacts(attempt.Substitutions, attempt.Resources);
         Module.Tags.Add(ExceptionTag);
         Module.Globals.Add(StackPointer);
         // (the frame promotion follows it: IL/Opt/FrameSlots.cs; FunctionLowering records each frame's places)
@@ -210,7 +224,7 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache() : null;
+        using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache(_attempt.Features.Key) : null;
         if (ownedImports != null) { Facts.Cache = ownedImports; ConfigureImportCache(ownedImports); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
         LoweredProgram result;
@@ -309,7 +323,7 @@ public sealed partial class IlCompiler
     void ReachPhase(MethodDesc? entry)
     {
         _entryMethod = entry;
-        _solver = new Il2Native.IL.Memory.Solver(this) { Entry = entry, Discovery = LightSolve };
+        _solver = new Il2Native.IL.Memory.Solver(this, Facts.Resources) { Entry = entry, Discovery = LightSolve };
         if (_flow != null) _solver.ImportBatch = ReachImports();
         if (entry != null) _solver.Root(entry);
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);

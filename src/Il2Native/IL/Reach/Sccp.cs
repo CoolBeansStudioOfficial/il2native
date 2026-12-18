@@ -242,7 +242,7 @@ public sealed class Sccp
     public IEnumerable<Block> ExecutableBlocks => _body.Blocks.Where(_exec.Contains);
 
     /// <summary>The facts for the second import, or null when nothing was decided.</summary>
-    public static ImportFacts? Facts(Body body, Sccp s)
+    public static ImportFacts? Facts(Body body, Sccp s, ResourceStrings? resources = null)
     {
         var f = new ImportFacts();
         bool engine = RoundFacts.Current != null && !s_noCastFacts;
@@ -290,7 +290,7 @@ public sealed class Sccp
                 else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
                     f.Objects[n.ILOffset] = obj;
                 // (a format call's arguments of an exact type, for the format lowering's typed holes)
-                else if (n.Op == Opc.Call && n.ILOffset >= 0 && n.X is MethodDesc fm && Importer.IsFormatCall(fm) && n.A.Length == fm.Signature.Length)
+                else if (n.Op == Opc.Call && n.ILOffset >= 0 && n.X is MethodDesc fm && Importer.IsFormatCall(fm, resources) && n.A.Length == fm.Signature.Length)
                 {
                     var vals = new Val[n.A.Length - 1];
                     bool any = false;

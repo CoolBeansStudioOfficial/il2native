@@ -43,7 +43,12 @@ public sealed class PureCalls
     sealed class EvalState { public readonly HashSet<(MethodDesc, ArgsKey)> Active = []; public int Depth; public bool Tainted; public readonly Dictionary<(MethodDesc, ArgsKey), (bool, Val)> Local = new(); }
     readonly System.Threading.ThreadLocal<EvalState> _state = new(() => new EvalState());
 
-    public PureCalls(Substitutions subs) { _subs = subs; }
+    readonly ResourceStrings _resources;
+    public PureCalls(Substitutions subs, ResourceStrings? resources = null)
+    {
+        _subs = subs;
+        _resources = resources ?? new ResourceStrings(subs);
+    }
 
     static readonly bool s_noGenericsFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GENERICS_FOLD") == "1";
     /// <summary>IL2NATIVE_GENERICS_FOLD_BREAK=1 (test switch, the rule broken): Generics.IsNullable&lt;T&gt;() is folded as
@@ -179,7 +184,7 @@ public sealed class PureCalls
             if (il != null && il.GetILBytes().Length <= MaxIL && il.GetExceptionRegions().Length == 0)
             {
                 if (m != em) il = new InstantiatedMethodIL(m, il);
-                try { b = Importer.Import(m, il); }
+                try { b = Importer.Import(m, il, resources: _resources); }
                 catch (Exception e) when (e is NotSupportedException or InvalidProgramException or TypeSystemException) { b = null; }
             }
         }

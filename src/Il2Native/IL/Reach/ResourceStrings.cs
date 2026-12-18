@@ -20,16 +20,19 @@ namespace Il2Native.IL.Reach;
 /// non-constant key keep the call.</item>
 /// </list>
 /// IL2NATIVE_NO_SR_FOLD=1 turns it off (IL2NATIVE_NO_SUBSTITUTIONS=1 too, since it reads the substitution).</summary>
-public static class ResourceStrings
+public sealed class ResourceStrings
 {
     /// <summary>IL2NATIVE_NO_SR_FOLD=1 (settable: the tests turn the rule off and on in one process).</summary>
     public static bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SR_FOLD") == "1";
     /// <summary>IL2NATIVE_SR_FOLD_BREAK=1 (test switch, the rule broken): a key the resources have folds to the key itself,
     /// not its string.</summary>
     static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_SR_FOLD_BREAK") == "1";
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, Substitutions> s_subs = new();
-    static readonly Dictionary<EcmaModule, Dictionary<string, string>?> s_tables = new();
-    static readonly object s_lock = new();
+    readonly Substitutions _subs;
+    readonly Dictionary<EcmaModule, Dictionary<string, string>?> _tables = new();
+    readonly Dictionary<EcmaModule, bool> _keysOff = new();
+    readonly object _lock = new();
+
+    public ResourceStrings(Substitutions substitutions) { _subs = substitutions; }
 
     /// <summary>Whether m is one of a library's SR.GetResourceString(string) or (string, string).</summary>
     public static bool IsGetResourceString(MethodDesc m) =>
@@ -39,14 +42,14 @@ public static class ResourceStrings
 
     /// <summary>The neutral resource string of key in the assembly of m (an SR.GetResourceString), or null when it is not
     /// to be folded.</summary>
-    public static string? Value(MethodDesc m, string key)
+    public string? Value(MethodDesc m, string key)
     {
         if (Off || !IsGetResourceString(m)) return null;
         var t = (EcmaType)m.OwningType;
         var module = (EcmaModule)t.Module;
-        lock (s_lock)
+        lock (_lock)
         {
-            if (!s_tables.TryGetValue(module, out var table)) s_tables[module] = table = Load(module, t);
+            if (!_tables.TryGetValue(module, out var table)) _tables[module] = table = Load(module, t);
             return table != null && table.TryGetValue(key, out var v) ? (s_break ? key : v) : null;
         }
     }
@@ -54,21 +57,19 @@ public static class ResourceStrings
     /// <summary>Whether a library's SR has its resource keys off for good: the trimmer's substitution stubs
     /// UsingResourceKeys() false (System.Resources.UseSystemResourceKeys false), so SR.GetResourceString and SR.Format
     /// never take their keys-only paths.</summary>
-    public static bool KeysOff(EcmaType sr)
+    public bool KeysOff(EcmaType sr)
     {
         // (no substitutions, no stub: the keys may be on. Read before the memo, which is the substitutions' answer)
         if (Substitutions.Off) return false;
-        lock (s_lock)
+        lock (_lock)
         {
-            if (s_keysOff.TryGetValue(sr.Module, out bool v)) return v;
+            if (_keysOff.TryGetValue(sr.Module, out bool v)) return v;
             var urk = sr.GetMethods().FirstOrDefault(x => x.GetName() == "UsingResourceKeys" && x.Signature.IsStatic && x.Signature.Length == 0);
-            return s_keysOff[sr.Module] = urk != null && s_subs.GetValue(sr.Context, _ => new Substitutions()).Method(urk) is { HasValue: true, Value: 0 };
+            return _keysOff[sr.Module] = urk != null && _subs.Method(urk) is { HasValue: true, Value: 0 };
         }
     }
-    // (keyed by the module, which is one object per context: a type key would compare types of different contexts, which the Debug build asserts against)
-    static readonly Dictionary<EcmaModule, bool> s_keysOff = new();
 
-    static Dictionary<string, string>? Load(EcmaModule module, EcmaType sr)
+    Dictionary<string, string>? Load(EcmaModule module, EcmaType sr)
     {
         if (!KeysOff(sr)) return null;
         var name = "FxResources." + module.Assembly.GetName().Name + ".SR.resources";

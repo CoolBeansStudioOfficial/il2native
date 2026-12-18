@@ -27,10 +27,12 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
     /// <summary>The content hash of a tier, the name of its directory.</summary>
     public string TierHash(Tier t) => t == Tier.Framework ? FrameworkHash : ProgramHash;
 
-    /// <summary>The compiler's build: the MVIDs of the front end and the back end assemblies, hashed together.</summary>
+    /// <summary>The builds of the shared IR/type system, front end and analysis that contribute import facts.</summary>
     public static Guid CompilerBuild()
     {
-        var ids = typeof(ConfigKey).Assembly.ManifestModule.ModuleVersionId.ToString("N") + "";
+        var ids = typeof(LowModule).Assembly.ManifestModule.ModuleVersionId.ToString("N")
+            + typeof(Il2Native.IL.Types.IlContext).Assembly.ManifestModule.ModuleVersionId.ToString("N")
+            + typeof(ConfigKey).Assembly.ManifestModule.ModuleVersionId.ToString("N");
         return new Guid(SHA256.HashData(Encoding.ASCII.GetBytes(ids)).AsSpan(0, 16));
     }
 

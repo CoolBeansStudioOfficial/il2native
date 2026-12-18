@@ -50,6 +50,7 @@ public sealed class ImportCache : IDisposable
     /// <summary>The compile's import configuration (MethodSource.ImportConfig: the plugins' paths and hashes among it), hashed into
     /// the store's key; null: not given.</summary>
     public string? PluginConfig { get; set; }
+    readonly string _featureKey;
 
     /// <summary>The configuration of the store opened by this cache, retained for evidence after disposal.</summary>
     internal ConfigKey? OpenedConfig { get; private set; }
@@ -62,9 +63,14 @@ public sealed class ImportCache : IDisposable
 
     /// <summary>Each import cache is closed by the compile phase that created it.
     /// An optional predecessor supplies read-only, premise-checked import results.</summary>
-    public ImportCache(ImportCache? readFrom = null)
+    public ImportCache(ImportCache? readFrom = null) : this(readFrom, readFrom?._featureKey ?? Features.Default.Key) { }
+
+    internal ImportCache(string featureKey) : this(null, featureKey) { }
+
+    ImportCache(ImportCache? readFrom, string featureKey)
     {
         ReadFrom = readFrom;
+        _featureKey = featureKey;
         if (readFrom != null) return;
         if (s_dump == null) return;
         lock (s_all)
@@ -227,7 +233,7 @@ public sealed class ImportCache : IDisposable
             }
             else if (settings.Mode != CacheMode.Off && m.Context is Il2Native.IL.Types.IlContext ctx)
             {
-                _persisted = PersistedImports.Open(settings, ctx, HasPlugins ? PluginConfig : null);
+                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null);
                 OpenedConfig = _persisted?.StoreConfiguration;
             }
             Volatile.Write(ref _persistedTried, true);
@@ -299,11 +305,11 @@ public sealed class ImportCache : IDisposable
         internal ConfigKey StoreConfiguration { get; }
 
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
-        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string? pluginConfig = null)
+        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig = null)
         {
             try
             {
-                var (key, isFramework, programTags, fwDir) = Config(ctx, pluginConfig);
+                var (key, isFramework, programTags, fwDir) = Config(ctx, featureKey, pluginConfig);
                 var store = CacheStore.OpenDefault(fwDir, key, settings);
                 return store == null ? null : new PersistedImports(store, key, ctx, isFramework, programTags, settings);
             }
@@ -322,7 +328,7 @@ public sealed class ImportCache : IDisposable
         /// system module's directory, its natives and substitutions lists); the program tier's (every other assembly);
         /// and every switch an import depends on that is no fact (the IL2NATIVE_* environment, the feature switches,
         /// Constants' build flags).</summary>
-        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Native.IL.Types.IlContext ctx, string? pluginConfig)
+        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig)
         {
             var sys = (EcmaModule)ctx.SystemModule;
             var sysPath = ctx.PathOf(sys.Assembly.GetName().Name!) ?? throw new IOException("the core library has no file");
@@ -339,11 +345,9 @@ public sealed class ImportCache : IDisposable
             // (the program's assemblies as the type system prints them, "[Name]": an answer that names one is the program's)
             var programTags = new HashSet<string>(StringComparer.Ordinal);
             foreach (var p in prog) programTags.Add("[" + Trim(Path.GetFileNameWithoutExtension(p)) + "]");
-            var features = typeof(Features).GetField("s_values", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as Dictionary<string, string>
-                ?? throw new IOException("the feature switches cannot be read");
             var switches = ConfigKey.SwitchesFromEnvironment(
                 ("query", "import" + ImportCodec.Version),
-                ("features", FeatureText(features)),
+                ("features", featureKey),
                 ("checked", Constants.CheckedBuild ? "1" : "0"), ("counted", Constants.ObjectsCounted ? "1" : "0"),
                 ("threads", Constants.Threads ? "1" : "0"), ("generations", Constants.Generations ? "1" : "0"),
                 // (a feature restart turns these on too: an import made with Rt.FramesWanted 0 is no answer once it is 1, f503)
@@ -353,14 +357,6 @@ public sealed class ImportCache : IDisposable
                 ("plugins", pluginConfig == null ? "none" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(pluginConfig)))));
             var key = new ConfigKey(ConfigKey.CompilerBuild(), Hash(fw), Hash(prog), switches);
             return (key, m => m is EcmaModule em && fwNames.Contains(em.Assembly.GetName().Name!) && ctx.PathOf(em.Assembly.GetName().Name!) is { } p && string.Equals(Path.GetDirectoryName(Path.GetFullPath(p)), fwDir, StringComparison.Ordinal), programTags, fwDir);
-
-            static string FeatureText(Dictionary<string, string> features)
-            {
-                var sorted = new SortedDictionary<string, string>(features, StringComparer.Ordinal);
-                var parts = new List<string>(sorted.Count);
-                foreach (var kv in sorted) parts.Add(kv.Key + "=" + kv.Value);
-                return string.Join(";", parts);
-            }
 
             static string Trim(string n) => n.StartsWith("System.Private.", StringComparison.Ordinal) ? n["System.Private.".Length..] : n;
         }

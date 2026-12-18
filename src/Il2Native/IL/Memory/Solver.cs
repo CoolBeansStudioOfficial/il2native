@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
+using Il2Native.IL.Reach;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
@@ -40,7 +41,8 @@ public sealed partial class Solver
     /// <summary>IL2NATIVE_MEM_TRACE=1: the reach phase's counts on stderr.</summary>
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "1";
 
-    public Solver(IReachHost host) { _host = host; }
+    readonly ResourceStrings? _resources;
+    public Solver(IReachHost host, ResourceStrings? resources = null) { _host = host; _resources = resources; }
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     static readonly bool s_heap = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE_HEAP") == "1";
 
@@ -314,9 +316,9 @@ public sealed partial class Solver
 
     public ProgramSolution Solve()
     {
-        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound };
+        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound, ResourcePolicy = _resources };
         // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
-        sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Native.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
+        sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Native.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts, u.Resources) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
         // ExchangeDependent can run, in any round of this program, a late import included; round 0 cannot know its own
         // late imports yet, so the rule starts at round 1)
@@ -441,6 +443,7 @@ public sealed partial class ProgramSolution
     MethodFacts[]? _facts;
     bool _frozen;
 
+    internal ResourceStrings? ResourcePolicy { get; init; }
     internal ProgramSolution(IReachHost host) { _host = host; }
 
     /// <summary>The late-imported seeds with their requesters (IReachHost.SeedNeeds).</summary>
@@ -608,7 +611,7 @@ public sealed partial class ProgramSolution
             {
                 Internal.IL.MethodIL il = Internal.IL.EcmaMethodIL.Create(typical);
                 if (m != typical) il = new Internal.IL.InstantiatedMethodIL(m, il);
-                var body = Il2Native.IL.Ir.Importer.Import(m, il);
+                var body = Il2Native.IL.Ir.Importer.Import(m, il, resources: ResourcePolicy);
                 bool any = false, ok = true;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
@@ -780,7 +783,7 @@ public sealed partial class ProgramSolution
             if (writer.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod typical) return false;
             Internal.IL.MethodIL il = Internal.IL.EcmaMethodIL.Create(typical);
             if (writer != typical) il = new Internal.IL.InstantiatedMethodIL(writer, il);
-            var body = Il2Native.IL.Ir.Importer.Import(writer, il);
+            var body = Il2Native.IL.Ir.Importer.Import(writer, il, resources: ResourcePolicy);
             var looping = new HashSet<Il2Native.IL.Ir.Block>();
             foreach (var b in body.Blocks)
             {

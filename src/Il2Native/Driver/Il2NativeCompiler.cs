@@ -76,12 +76,12 @@ public static class Il2NativeCompiler
         var candidates = o.Assemblies?.Select(Path.GetFullPath) ?? Directory.GetFiles(appDir, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
         var appFiles = candidates.Where(f => !names.Contains(Path.GetFileNameWithoutExtension(f)) && !extraNames.Contains(Path.GetFileNameWithoutExtension(f))
             && !string.Equals(Path.GetFullPath(f), mainPath, StringComparison.OrdinalIgnoreCase) && AssemblyImport.IsManagedAssembly(f)).Concat(extra).ToList();
-        var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
         // (the project's feature switches: its runtimeconfig.json's configProperties)
-        Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
+        var features = Reach.Features.FromRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
+        var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
         if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
             return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
-        var c = new IlCompiler(assemblies.Context, DescribeTarget(backEnd, webBackend)) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var c = new IlCompiler(assemblies.Context, DescribeTarget(backEnd, webBackend), features) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
         c.ProgramModule = assemblies.Main;
         c.ExportModules.AddRange(assemblies.RootModules);

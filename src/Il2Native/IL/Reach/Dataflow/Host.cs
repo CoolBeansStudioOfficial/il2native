@@ -157,6 +157,6 @@ public sealed partial class IlCompiler : IDataflowHost
     {
         var paths = new List<string>(Plugins.Count);
         foreach (var p in Plugins) paths.Add(p.GetType().Assembly.Location);
-        return MethodSource.ImportConfig(ThreadBuild, Checked, paths);
+        return MethodSource.ImportConfig(ThreadBuild, Checked, paths) + "\nfeatures:" + _attempt.Features.Key;
     }
 }

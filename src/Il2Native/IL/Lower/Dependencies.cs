@@ -451,7 +451,7 @@ public sealed partial class IlCompiler
         var roots = new List<MethodDesc>();
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
-        using var ownedScanCache = ImportCache.On && x.Facts.Cache == null && Facts.Cache == null ? new ImportCache() : null;
+        using var ownedScanCache = ImportCache.On && x.Facts.Cache == null && Facts.Cache == null ? new ImportCache(_attempt.Features.Key) : null;
         if (ImportCache.On && x.Facts.Cache == null) x.Facts.Cache = Facts.Cache ?? ownedScanCache;
         if (ownedScanCache != null) x.ConfigureImportCache(ownedScanCache);
         var src = new MethodSource(h, roots);

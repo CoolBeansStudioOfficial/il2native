@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Internal.IL;
+using Il2Native.IL.Reach;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
@@ -36,12 +37,12 @@ public sealed partial class Importer
 
     /// <summary>A call the format lowering may take: <c>string.Format(string, object[, object[, object]])</c>, or a library SR's
     /// <c>SR.Format</c> of that shape whose resource keys are off for good (ResourceStrings.KeysOff).</summary>
-    public static bool IsFormatCall(MethodDesc m)
+    public static bool IsFormatCall(MethodDesc m, ResourceStrings? resources = null)
     {
         var sig = m.Signature;
         if (!sig.IsStatic || sig.Length is < 2 or > 4 || m.GetName() != "Format" || !sig.ReturnType.IsString || !sig[0].IsString) return false;
         for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
-        return m.OwningType is MetadataType ot && (ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Native.IL.Reach.ResourceStrings.KeysOff(et));
+        return m.OwningType is MetadataType ot && (ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && (resources ?? new ResourceStrings(new Substitutions())).KeysOff(et));
     }
 
     /// <summary>An LdStr's I when its text is an IL literal (ldstr, or string.Empty): string.Intern's pool holds it
@@ -121,11 +122,14 @@ public sealed partial class Importer
     /// way, static calls with a known value. Null: none.</summary>
     readonly ImportFacts? _facts;
 
-    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null) => new Importer(method, il, facts).Run();
+    ResourceStrings? _resources;
 
-    Importer(MethodDesc method, MethodIL il, ImportFacts? facts)
+    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null, ResourceStrings? resources = null) =>
+        new Importer(method, il, facts, resources).Run();
+
+    Importer(MethodDesc method, MethodIL il, ImportFacts? facts, ResourceStrings? resources)
     {
-        _method = method; _il = il; _code = il.GetILBytes(); _ctx = method.Context; _facts = facts;
+        _method = method; _il = il; _code = il.GetILBytes(); _ctx = method.Context; _facts = facts; _resources = resources;
         _body.Method = method;
         var sig = method.Signature;
         bool hasThis = !sig.IsStatic;
@@ -1593,7 +1597,7 @@ public sealed partial class Importer
         bool LowerFormat(MethodDesc m)
         {
             var sig = m.Signature;
-            if (NoFormatLowering || !IsFormatCall(m)) return false;
+            if (NoFormatLowering || !IsFormatCall(m, I._resources)) return false;
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
             var holes = new Node[argc];
@@ -1733,7 +1737,7 @@ public sealed partial class Importer
             // the (key, default) form gives the default when the string is the key, as its body does
             if (_constrained == null && Il2Native.IL.Reach.ResourceStrings.IsGetResourceString(m) && S.Count >= m.Signature.Length
                 && S[^m.Signature.Length] is { Op: Opc.LdStr, X: string key } && (m.Signature.Length == 1 || S[^1].Op == Opc.LdStr)
-                && Il2Native.IL.Reach.ResourceStrings.Value(m, key) is string text)
+                && (I._resources ??= new ResourceStrings(new Substitutions())).Value(m, key) is string text)
             {
                 var dflt = m.Signature.Length == 2 ? Pop() : null;
                 var k = Pop();

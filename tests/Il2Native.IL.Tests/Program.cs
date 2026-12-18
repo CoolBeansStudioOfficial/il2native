@@ -121,7 +121,7 @@ static class Worker
         G("split", SplitChecks.Run), G("holder", HolderChecks.Run),
         G("idswitch", IdSwitchChecks.Run, "solver", "idswitch"),   // (with the solver checks: shard 0)
         G("dataflow-values", ValuesDataflowChecks.Run), G("dataflow-idioms", IdiomDataflowChecks.Run), G("linq", LinqChecks.Run),
-        G("needs", NeedsChecks.Run), G("reflect", ReflectChecks.Run), G("trimming", TrimWarningChecks.Run), G("sections", ModuleSectionChecks.Run),
+        G("needs", NeedsChecks.Run), G("reflect", ReflectChecks.Run), G("trimming", TrimWarningChecks.Run), G("sections", ModuleSectionChecks.Run), G("featureinputs", FeatureInputChecks.Run),
         G("importcache", ImportCacheChecks.Run), G("cachechecks", CacheChecks.Run),
         G("lowbackend", LowBackEndChecks.Run), G("lowpasses", LowPassesChecks.Run), G("lowmem", LowMemChecks.Run), G("lowchecks", LowChecksChecks.Run), G("lowfold", LowFoldChecks.Run),
         Late("determinism", DeterminismChecks.Run),   // (SPEC 8: against the real CoreLib)

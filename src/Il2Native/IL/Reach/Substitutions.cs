@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection.Metadata;
@@ -15,9 +17,9 @@ namespace Il2Native.IL.Reach;
 /// browser-wasm target gives them, then the project's own (its runtimeconfig.json's configProperties, which is where
 /// RuntimeHostConfigurationOption items and MSBuild's feature properties such as EventSourceSupport land). A switch
 /// with no value here is unknown: nothing that depends on it is folded.</summary>
-public static class Features
+public sealed class Features
 {
-    static readonly Dictionary<string, string> s_values = new(StringComparer.Ordinal)
+    static readonly Features s_defaults = new(new Dictionary<string, string>(StringComparer.Ordinal)
     {
         // (the browser-wasm SDK's defaults: EventSourceSupport=false; the IL front end's CoreLib is invariant, as
         // Constants.Known folds GlobalizationMode.Invariant; resources are kept: UseSystemResourceKeys=false)
@@ -33,29 +35,47 @@ public static class Features
         // [FeatureSwitchDefinition] property, folded by FeatureSwitchDefinitions below. Its paths construct none of the
         // speed-optimized iterators that Iterator<T>.Select<TResult>, LINQ's generic virtual method, fans out over.)
         ["System.Linq.Enumerable.IsSizeOptimized"] = "true",
-    };
+    }.ToImmutableDictionary(StringComparer.Ordinal));
 
-    public static string? Value(string name) => s_values.GetValueOrDefault(name);
+    readonly ImmutableDictionary<string, string> _values;
+    public static Features Default => s_defaults;
+    internal string Key { get; }
 
-    public static bool? Bool(string name) => Value(name) is { } v ? string.Equals(v, "true", StringComparison.OrdinalIgnoreCase) : null;
-
-    /// <summary>A project's runtimeconfig.json: its configProperties override the defaults.</summary>
-    public static void LoadRuntimeConfig(string path)
+    Features(ImmutableDictionary<string, string> values)
     {
-        if (!File.Exists(path)) return;
-        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-        if (!doc.RootElement.TryGetProperty("runtimeOptions", out var ro) || !ro.TryGetProperty("configProperties", out var cp)) return;
-        foreach (var p in cp.EnumerateObject())
-            // (the IL CoreLib is built invariant: Constants.Known folds GlobalizationMode.Invariant whatever the project says)
-            if (p.Name != "System.Globalization.Invariant")
-            s_values[p.Name] = p.Value.ValueKind switch
-            {
-                System.Text.Json.JsonValueKind.True => "true", System.Text.Json.JsonValueKind.False => "false",
-                _ => p.Value.ToString(),
-            };
+        _values = values;
+        var key = new StringBuilder();
+        foreach (var (name, value) in values.OrderBy(v => v.Key, StringComparer.Ordinal))
+        {
+            key.Append(name.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(name);
+            key.Append(value.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
+        }
+        Key = Convert.ToBase64String(Encoding.UTF8.GetBytes(key.ToString()));
     }
 
-    public static void Set(string name, string value) => s_values[name] = value;
+    public string? Value(string name) => _values.GetValueOrDefault(name);
+
+    public bool? Bool(string name) => Value(name) is { } v ? string.Equals(v, "true", StringComparison.OrdinalIgnoreCase) : null;
+
+    /// <summary>Read one build's runtime configuration. The default is never modified.</summary>
+    public static Features FromRuntimeConfig(string path)
+    {
+        if (!File.Exists(path)) return Default;
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        if (!doc.RootElement.TryGetProperty("runtimeOptions", out var ro) || !ro.TryGetProperty("configProperties", out var cp)) return Default;
+        var values = Default._values.ToBuilder();
+        foreach (var p in cp.EnumerateObject())
+        {
+            // The compiler's CoreLib is invariant whatever the project says.
+            if (p.Name != "System.Globalization.Invariant")
+                values[p.Name] = p.Value.ValueKind switch
+                {
+                    System.Text.Json.JsonValueKind.True => "true", System.Text.Json.JsonValueKind.False => "false",
+                    _ => p.Value.ToString(),
+                };
+        }
+        return new(values.ToImmutable());
+    }
 }
 
 /// <summary>ILLink's substitutions (the ILLink.Substitutions.xml resource each assembly may carry, CoreLib's included:
@@ -66,6 +86,10 @@ public static class Features
 public sealed class Substitutions
 {
     public sealed record Stub(bool HasValue, long Value);
+
+    readonly Features _features;
+    internal string FeatureKey => _features.Key;
+    public Substitutions(Features? features = null) { _features = features ?? Features.Default; }
 
     readonly Dictionary<MethodDesc, Stub> _methods = new();
     readonly Dictionary<FieldDesc, long> _fields = new();
@@ -116,7 +140,7 @@ public sealed class Substitutions
                 var p = md.GetPropertyDefinition(ph);
                 foreach (var ah in p.GetCustomAttributes())
                 {
-                    if (SwitchName(md, md.GetCustomAttribute(ah)) is not { } name || Features.Bool(name) is not { } on) continue;
+                    if (SwitchName(md, md.GetCustomAttribute(ah)) is not { } name || _features.Bool(name) is not { } on) continue;
                     var getter = p.GetAccessors().Getter;
                     if (getter.IsNil) continue;
                     var m = module.GetMethod(getter);
@@ -167,12 +191,12 @@ public sealed class Substitutions
         }
     }
 
-    static bool Enabled(XElement e)
+    bool Enabled(XElement e)
     {
         var feature = (string?)e.Attribute("feature");
         if (feature == null) return true;
         var want = (string?)e.Attribute("featurevalue") ?? "true";
-        var have = Features.Value(feature);
+        var have = _features.Value(feature);
         bool on = have == null ? string.Equals((string?)e.Attribute("featuredefault"), "true", StringComparison.OrdinalIgnoreCase)
             : string.Equals(have, want, StringComparison.OrdinalIgnoreCase);
         return on != s_substitutionsBreak;

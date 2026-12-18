@@ -32,12 +32,13 @@ public sealed class ImportedMethod
     /// IL they give the same body again (import is deterministic), so the reach phase can let a body go and lowering
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
     public Il2Native.IL.Ir.ImportFacts? Facts;
+    internal ResourceStrings? Resources;
     public ImportedMethod(MethodDesc m) { Method = m; }
 
     /// <summary>The body for lowering: the one kept, or the same one imported again from the IL and the decisions.</summary>
     public Body? TakeBody()
     {
-        var b = Body ?? (Il != null && Error == null && !Substituted ? Importer.Import(Method, Il, Facts) : null);
+        var b = Body ?? (Il != null && Error == null && !Substituted ? Importer.Import(Method, Il, Facts, Resources) : null);
         Body = null;
         return b;
     }
