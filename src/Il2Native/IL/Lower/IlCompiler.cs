@@ -476,7 +476,7 @@ public sealed partial class IlCompiler
         bool embedded = main == null && HasExports(entry);
         if (embedded) Module.ExportTable = true;
         // (a native library shipped as WASM allocates from the module's heap: NativeLibraries.cs, Boundary/NativeHeap.cs)
-        if (_nativeSection || embedded)
+        if (_usesNativeOrHostImports || embedded)
         {
             var nm = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("NativeMemory"));
             var nalloc = nm.GetMethods().First(x => x.GetName() == "AlignedAlloc" && x.Signature.Length == 2);
@@ -526,7 +526,7 @@ public sealed partial class IlCompiler
         // (the thread escape the tests ask about, kept only when they say so: it holds the solution)
         if (KeepEscape && Solution != null) _escape = Solution.ThreadEscape;
         _solver = null; Solution = null; Facts.Cache = null;
-        AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
+        SealLinkage();
         Module.ArtifactSections = _attempt.ArtifactSections;
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIds = _finalIds;

@@ -50,7 +50,7 @@ public static class WasmBackEnd
         }
         var t = LowTranslation.Run(m);
         var w = t.Wasm;
-        WasmArtifactSections.Write(w, m.ArtifactSections, output.Diagnostics);
+        WasmArtifactSections.Write(w, m, output.Diagnostics);
         w.ValidateAlways = validate;
         var enc = w.Encode(o.Optimize);
         output.Bytes = WasmDebugSections.With(enc, m, w, out output.SourceMap);
@@ -222,7 +222,7 @@ public sealed class WasmTarget : IBackEnd
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });
         var bytes = options.SourceMapUrl is { } location && o.ValidationProblems.Count == 0 ?
             WithCustomSection(o.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(location)) : o.Bytes;
-        var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems, Diagnostics = o.Diagnostics };
+        var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems, Diagnostics = o.Diagnostics, Files = module.Linkage.Assets };
         if (result.Problems.Count == 0 && module.HostBindings is { } bindings)
         {
             if (HostGlue(bindings.Target.Name) is not { } glue || glue.Description != bindings.Target)

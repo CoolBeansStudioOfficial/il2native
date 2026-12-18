@@ -90,11 +90,10 @@ public static class Il2NativeCompiler
         if (assemblies.Entry == null && !c.HasExports(null))
             return Failed("IL2N0004", $"{mainPath} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
         var lowered = c.Lower(assemblies.Entry);
-        var files = c.FilesBesideModule().ToList();
         var output = Encode(lowered, backEnd, o.SourceMapUrl);
         return new CompileResult
         {
-            Module = output.Bytes, Diagnostics = c.Diagnostics.Concat(output.Diagnostics).Distinct().ToArray(), SourceMap = output.SourceMap, Files = files, GeneratedFiles = output.GeneratedFiles
+            Module = output.Bytes, Diagnostics = output.Diagnostics, SourceMap = output.SourceMap, Files = output.Files, GeneratedFiles = output.GeneratedFiles
         };
     }
 
@@ -118,6 +117,7 @@ public static class Il2NativeCompiler
         PhaseLog.Mark("back end");
         if (output.Problems.Count > 0)
             throw new InvalidOperationException("invalid module:\n" + string.Join("\n", output.Problems.Take(10)));
+        output.Diagnostics = program.Diagnostics.Concat(output.Diagnostics).Distinct().ToArray();
         return output;
     }
 

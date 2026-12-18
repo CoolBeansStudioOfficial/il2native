@@ -192,7 +192,7 @@ static class EndToEnd
         bool stress = source.Contains("// gc-stress", StringComparison.Ordinal);
         var oldStress = Environment.GetEnvironmentVariable("IL2NATIVE_GC_STRESS");
         if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1");
-        byte[] bytes;
+        Il2Native.IL.Ir.BackEndOutput output;
         // ("// no-threads": the build has one thread, as IL2NATIVE_NO_THREADS=1: timers and the pool's work run when it waits)
         // ("// no-block": the same build, run on the host of a page's main thread, whose event loop drives it: RunPrograms)
         bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
@@ -201,7 +201,7 @@ static class EndToEnd
         // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
         bool oldMemStats = Il2Native.IL.Ir.Constants.MemStats;
         if (LeakCheckOn) Il2Native.IL.Ir.Constants.MemStats = true;
-        try { bytes = Dump("fw." + name, comp.Compile(entry)); }
+        try { output = comp.Encode(entry); }
         finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
         // This fixture previously imported a virtual dependency after scan.
         // The runtime output alone would not detect that regression.
@@ -209,8 +209,8 @@ static class EndToEnd
             throw new InvalidOperationException("f110 requested a dependency after scan.");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape, comp.ScanImports);
-        comp.CopyNativeLibraries(Build.Dir); // (a framework library's native side module, beside the module the host runs: libSystem.IO.Compression.Native's Brotli)
-        return bytes;
+        output.CopyNativeLibraries(Build.Dir); // The emitted artifact includes its side-module file list.
+        return Dump("fw." + name, output.Bytes);
     }
 
     /// <summary>IL2NATIVE_IL_TESTS_DUMP=dir: every module the tests compile is also written there by name (to compare two

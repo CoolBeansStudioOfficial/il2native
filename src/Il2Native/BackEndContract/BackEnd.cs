@@ -38,6 +38,7 @@ public sealed class BackEndOutput
     public string? SourceMap;
     /// <summary>Invalid code found: the build's errors.</summary>
     public List<string> Problems = [];
+    public IReadOnlyList<string> Files = [];
     public IReadOnlyList<(string Name, byte[] Content)> GeneratedFiles = [];
     public IReadOnlyList<Diagnostic> Diagnostics = [];
 }

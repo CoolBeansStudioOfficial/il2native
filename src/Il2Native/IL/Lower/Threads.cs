@@ -41,9 +41,12 @@ public sealed partial class IlCompiler
 
     internal LoweredProgram Lower(MethodDesc? entry)
     {
-        if (_keepGenerations) return LowerWithLegacyRestarts(entry);
-        try { return LowerWithLegacyRestarts(entry); }
-        finally { _attempt.Sources.Clear(); }
+        try
+        {
+            var lowered = LowerWithLegacyRestarts(entry);
+            return lowered with { Diagnostics = [.. Diagnostics] };
+        }
+        finally { if (!_keepGenerations) _attempt.Sources.Clear(); }
     }
 
     LoweredProgram LowerWithLegacyRestarts(MethodDesc? entry)

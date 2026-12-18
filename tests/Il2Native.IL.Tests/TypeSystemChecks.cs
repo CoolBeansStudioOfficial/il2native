@@ -111,7 +111,10 @@ static class TypeSystemChecks
         c.True("native inputs snapshot the signature and read each directory once",
             known.Functions["ping"].Params.SequenceEqual([VK.I32]) && recording.Discoveries == 1);
         lowering.UseNativeInputs(nativeInputs);
+        var priorDiagnostic = new Diagnostic(DiagnosticSeverity.Info, "TEST0001", "from the predecessor");
+        lowering.Diagnostics.Add(priorDiagnostic);
         var lowered = lowering.Lower(m.EntryPoint);
+        lowering.Diagnostics.Clear();
         c.True("lowering and encoding do not need to discover libraries again", recording.Discoveries == 1);
         c.True("the verified low result does not invoke the encoder",
             recording.Encodes == 0 && lowered.Module.ValidateAlways && lowered.Module.ValidationProblems.Count == 0);
@@ -128,6 +131,8 @@ static class TypeSystemChecks
         c.True("only the driver encodes the exact low module, once",
             recording.Encodes == 1 && recording.Discoveries == 1 && ReferenceEquals(recording.Consumed, lowered.Module) &&
             emitted.Bytes.Length > 0 && emitted.Problems.Count == 0);
+        c.True("publication uses the sealed predecessor diagnostics, not the mutable compiler",
+            emitted.Diagnostics.Contains(priorDiagnostic) && lowering.Diagnostics.Count == 0);
         c.Eq("IntPtr size", ((DefType)ctx.GetWellKnownType(WellKnownType.IntPtr)).InstanceFieldSize.AsInt, 4);
 
         c.Section("reach: receiver facts and discovered classes");

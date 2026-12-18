@@ -88,7 +88,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The files a host needs beside the module: the native libraries' WASM builds any round linked and the
     /// JavaScript of the host-import modules the program uses.</summary>
-    public IEnumerable<string> FilesBesideModule()
+    IEnumerable<string> LinkedAssets()
     {
         foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Definition.Path))) yield return lib.Definition.Path;
         foreach (var mod in _hostModules) if (_hostGlue.TryGetValue(mod, out var glue)) yield return glue;
@@ -154,7 +154,7 @@ public sealed partial class IlCompiler
         }
         var wanted = new LowSig((plan.Return.Kind == MK.StructIndirect ? [VK.I32] : Array.Empty<VK>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
         _hostModules.Add(md.Module);
-        _nativeSection = true;
+        _usesNativeOrHostImports = true;
         var import = Module.AddImport(md.Module, entry, $"host {md.Module}.{entry}", wanted);
         return EmitNativeStub(m, plan, import, md.Flags.SetLastError);
     }
@@ -167,32 +167,27 @@ public sealed partial class IlCompiler
         int align = Math.Max(16, 1 << Math.Min(lib.Definition.MemoryAlign, 12));
         int size = (lib.Definition.MemorySize + 15) / 16 * 16 + NativeStackSize;
         lib.Base = NamedStatic("native." + lib.Definition.Name, size, align);
-        _nativeSection = true;
+        _usesNativeOrHostImports = true;
     }
 
-    bool _nativeSection;
+    bool _usesNativeOrHostImports;
 
-    /// <summary>The il2native.natives section (after layout: the libraries' addresses are known).</summary>
-    void AddNativeLibrarySection()
+    /// <summary>Seal link inputs after layout, without writing a host-dependent manifest.</summary>
+    void SealLinkage()
     {
-        if (!_nativeSection && _webBindings.Count == 0) return;
-        var glue = new StringBuilder();
-        foreach (var mod in _hostModules)
-            if (_hostGlue.TryGetValue(mod, out var file)) glue.Append(mod).Append('\t').Append(System.IO.Path.GetFileName(file)).Append('\n');
-        // Only the declared ABI and selected bindings cross the phase boundary.
         Module.HostBindings = MakeHostBindingPlan();
-        if (Module.HostBindings is { } plan)
-            glue.Append(plan.Target.ImportModule).Append('\t').Append(plan.Target.FileName).Append('\n');
-        if (glue.Length > 0) Module.Sections.Add(new LowSection("il2native.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
-        if (!_nativeLibraries.Values.Any(l => l.Used)) return;
-        var sb = new StringBuilder();
-        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Definition.Name, StringComparer.Ordinal))
-        {
-            int b = lib.Base!.Address;
-            int low = b + (lib.Definition.MemorySize + 15) / 16 * 16;
-            sb.Append(lib.Definition.Name).Append('\t').Append(System.IO.Path.GetFileName(lib.Definition.Path)).Append('\t').Append(b).Append('\t').Append(low).Append('\t').Append(low + NativeStackSize).Append('\t').Append(lib.Definition.TableSize).Append('\n');
-        }
-        Module.Sections.Add(new LowSection("il2native.natives", Encoding.UTF8.GetBytes(sb.ToString())));
+        var host = _usesNativeOrHostImports || Module.HostBindings is not null
+            ? _hostModules.Where(_hostGlue.ContainsKey).Select(mod => new HostImportAsset(mod, _hostGlue[mod]))
+            : Enumerable.Empty<HostImportAsset>();
+        var libraries = _nativeLibraries.Values.Distinct().Where(lib => lib.Used)
+            .OrderBy(lib => lib.Definition.Name, StringComparer.Ordinal).Select(lib =>
+            {
+                int address = lib.Base!.Address;
+                int stack = address + (lib.Definition.MemorySize + 15) / 16 * 16;
+                return new LibraryPlacement(lib.Definition.Name, lib.Definition.Path, address, stack,
+                    stack + NativeStackSize, lib.Definition.TableSize);
+            });
+        Module.Linkage = new([.. libraries], [.. host], [.. LinkedAssets()]);
     }
 
     // ------------------------------------------------------------------ marshalling (compile time)

@@ -169,6 +169,7 @@ public sealed class LowModule
     public readonly List<LowSection> Sections = [];
     public ImmutableArray<ArtifactSection> ArtifactSections { get; internal set; } = [];
     public HostBindingPlan? HostBindings;
+    public LinkagePlan Linkage { get; internal set; } = LinkagePlan.Empty;
     /// <summary>The function table: the targets of indirect calls, by index.</summary>
     public readonly List<LowFunction> Table = [];
     /// <summary>The linear memory: imported from MemoryModule.MemoryName, in pages of 64 KiB, shared between threads.</summary>
