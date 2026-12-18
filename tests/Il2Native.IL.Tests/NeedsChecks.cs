@@ -1,4 +1,5 @@
 using Il2Native.IL.Lower;
+using Il2Native.IL.Reach;
 using Il2Native.IL.Types;
 using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
@@ -104,6 +105,7 @@ static class NeedsChecks
         if (dir == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
 
         CheckGroupAlternatives(c, dir);
+        CheckReflectiveVectorWitness(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
@@ -168,6 +170,30 @@ static class NeedsChecks
             !ac.Lowerer.Module.Functions.Any(f => f.Name.StartsWith("delegate dynamic ", StringComparison.Ordinal)));
         if (arity != null) c.Eq("767 the arity table still reports the signature's arity",
             EndToEnd.Run(arity, "n767_delegate_arity", false), "1\n");
+    }
+
+    static void CheckReflectiveVectorWitness(Checks c, string framework)
+    {
+        var source = File.ReadAllText(Build.Here("FrameworkPrograms/f174_array_createinstance_setvalue.cs"));
+        var (wasm, compiler) = Compile(framework, "n768_reflective_vector", source, cm => cm.DataflowCheck = "1");
+        c.True("768 a vector element flowing through a Type parameter needs no late allocation or dispatch request",
+            wasm != null && compiler!.DataflowRequests == 0);
+        if (wasm != null) c.Eq("768 reflective vector creation and enumeration match .NET",
+            EndToEnd.Run(wasm, "n768_reflective_vector", false), Build.Oracle("n768_reflective_vector_dotnet", source));
+
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTED_ARRAYS") == "1") return;
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(Directory.GetFiles(framework, "*.dll"));
+        ctx.SetCoreLib();
+        var create = ctx.GetWellKnownType(WellKnownType.Array).GetMethods().Single(m =>
+            m.GetName() == "CreateInstance" && m.Signature.Length == 2 &&
+            m.Signature[1].IsWellKnownType(WellKnownType.Int32));
+        var query = ctx.SystemModule.GetType("System"u8, "Type"u8)!.GetMethods().First(m => m.GetName() == "MakeArrayType");
+        var element = Val.TypeObject(ctx.GetWellKnownType(WellKnownType.Int32));
+        c.True("768 an actual vector allocation has a typed witness; metadata lookup and guaranteed failure do not",
+            IlCompiler.KnownVectorConstruction(create, element, Val.Of(0))?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
+            IlCompiler.KnownVectorConstruction(create, element, Val.Of(-1)) == null &&
+            IlCompiler.KnownVectorConstruction(query, element, Val.Of(0)) == null);
     }
 
     static void CheckGroupAlternatives(Checks c, string framework)
