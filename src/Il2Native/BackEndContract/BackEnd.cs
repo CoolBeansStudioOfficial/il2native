@@ -27,6 +27,8 @@ public sealed class BackEndOptions
 {
     /// <summary>Run the back end's own cleanup passes.</summary>
     public bool Optimize = true;
+    /// <summary>The optional location of the published source map. Its target encoding is the writer's responsibility.</summary>
+    public string? SourceMapUrl;
 }
 
 public sealed class BackEndOutput

@@ -98,8 +98,6 @@ public sealed class LowFunction
     public int FieldStoreSet;
     /// <summary>Code went into this function whose place among its loops is not known.</summary>
     public bool NoFieldHoist;
-    /// <summary>A back end's own index for the function (its place in the output), -1 before one is given.</summary>
-    public int Index = -1;
     /// <summary>The builder of the body while it is open (LowBuilder.Finish closes it).</summary>
     public LowBuilder? Builder;
     /// <summary>The body taken away (a new one is built in its place).</summary>

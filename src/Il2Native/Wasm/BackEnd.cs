@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using System.Text;
 using Il2Native.IL.Ir;
 
 namespace Il2Native.Wasm;
@@ -48,7 +49,6 @@ public static class WasmBackEnd
         var w = t.Wasm;
         w.ValidateAlways = validate;
         var enc = w.Encode(o.Optimize);
-        foreach (var (lf, wf) in t.Functions) lf.Index = wf.Index;
         output.Bytes = WasmDebugSections.With(enc, m, w, out output.SourceMap);
         output.ValidationProblems.AddRange(w.ValidationProblems);
         return output;
@@ -215,7 +215,9 @@ public sealed class WasmTarget : IBackEnd
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });
-        var result = new BackEndOutput { Bytes = o.Bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems };
+        var bytes = options.SourceMapUrl is { } location && o.ValidationProblems.Count == 0 ?
+            WithCustomSection(o.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(location)) : o.Bytes;
+        var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems };
         if (result.Problems.Count == 0 && module.HostBindings is { } bindings)
         {
             if (HostGlue(bindings.Target.Name) is not { } glue || glue.Description != bindings.Target)
@@ -223,5 +225,16 @@ public sealed class WasmTarget : IBackEnd
             result.GeneratedFiles = [(bindings.Target.FileName, glue.Generate(bindings.Bindings, bindings.Layout))];
         }
         return result;
+    }
+
+    /// <summary>A module with one more custom section at its end.</summary>
+    static byte[] WithCustomSection(byte[] module, string name, byte[] data)
+    {
+        var body = new List<byte>();
+        Leb(body, (uint)Encoding.UTF8.GetByteCount(name)); body.AddRange(Encoding.UTF8.GetBytes(name)); body.AddRange(data);
+        var all = new List<byte>(module) { 0 };
+        Leb(all, (uint)body.Count); all.AddRange(body);
+        return [.. all];
+        static void Leb(List<byte> b, uint v) { do { byte x = (byte)(v & 0x7f); v >>= 7; if (v != 0) x |= 0x80; b.Add(x); } while (v != 0); }
     }
 }

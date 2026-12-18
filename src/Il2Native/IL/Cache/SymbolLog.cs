@@ -375,7 +375,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
 
     // (every instance field but the identity the target gave the function: its name, type, index and order)
     static readonly FieldInfo[] s_moved = Array.FindAll(typeof(LowFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic),
-        fi => fi.Name is not (nameof(LowFunction.Name) or nameof(LowFunction.Sig) or nameof(LowFunction.Index) or nameof(LowFunction.Order)) && !fi.IsInitOnly);
+        fi => fi.Name is not (nameof(LowFunction.Name) or nameof(LowFunction.Sig) or nameof(LowFunction.Order)) && !fi.IsInitOnly);
 
     static void MoveContent(LowFunction from, LowFunction to)
     {

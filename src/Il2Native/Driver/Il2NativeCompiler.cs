@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Lower;
 using Il2Native.IL.Types;
@@ -95,12 +94,10 @@ public static class Il2NativeCompiler
         var lowered = c.Lower(assemblies.Entry);
         var diagnostics = c.Diagnostics.Distinct().ToList();
         var files = c.FilesBesideModule().ToList();
-        var output = Encode(lowered, backEnd);
-        var bytes = o.SourceMapUrl == null ? output.Bytes :
-            WithCustomSection(output.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(o.SourceMapUrl));
+        var output = Encode(lowered, backEnd, o.SourceMapUrl);
         return new CompileResult
         {
-            Module = bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = output.GeneratedFiles
+            Module = output.Bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = output.GeneratedFiles
         };
     }
 
@@ -118,9 +115,9 @@ public static class Il2NativeCompiler
         return new(fixedAssets, appAssets, bindings);
     }
 
-    internal static BackEndOutput Encode(LoweredProgram program, IBackEnd backEnd)
+    internal static BackEndOutput Encode(LoweredProgram program, IBackEnd backEnd, string? sourceMapUrl = null)
     {
-        var output = backEnd.Compile(program.Module, new BackEndOptions { Optimize = program.Optimize });
+        var output = backEnd.Compile(program.Module, new BackEndOptions { Optimize = program.Optimize, SourceMapUrl = sourceMapUrl });
         PhaseLog.Mark("back end");
         if (output.Problems.Count > 0)
             throw new InvalidOperationException("invalid module:\n" + string.Join("\n", output.Problems.Take(10)));
@@ -128,15 +125,4 @@ public static class Il2NativeCompiler
     }
 
     static CompileResult Failed(string id, string message) => new() { Diagnostics = [new Diagnostic(DiagnosticSeverity.Error, id, message)] };
-
-    /// <summary>A module with one more custom section at its end.</summary>
-    static byte[] WithCustomSection(byte[] module, string name, byte[] data)
-    {
-        var body = new List<byte>();
-        Leb(body, (uint)Encoding.UTF8.GetByteCount(name)); body.AddRange(Encoding.UTF8.GetBytes(name)); body.AddRange(data);
-        var all = new List<byte>(module) { 0 };
-        Leb(all, (uint)body.Count); all.AddRange(body);
-        return [.. all];
-        static void Leb(List<byte> b, uint v) { do { byte x = (byte)(v & 0x7f); v >>= 7; if (v != 0) x |= 0x80; b.Add(x); } while (v != 0); }
-    }
 }
