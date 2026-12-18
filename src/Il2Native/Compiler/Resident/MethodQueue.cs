@@ -186,19 +186,12 @@ internal static class MethodQueue
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
             var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7]);
             T offset = op.Multiply(start, C(Stride));
-            // The first symbolic body admitted is the identity shape. Its
-            // argument and return carry the type witness, not a host type or
-            // the first caller's substitution.
-            T identity = op.IfEqual(body[3], C(2),
-                op.IfEqual(image.Read8(body[2]), C(2),
-                    op.IfEqual(image.Read8(op.Add(body[2], one)), C(0x2a), one, zero), zero), zero);
-            T executable = op.IfEqual(symbolic, one, identity, one);
-            T verifiedBudget = op.IfEqual(executable, one, available, zero);
+
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, ImageWindow<T, TOps, TSource>>(window, image, body, args,
-                locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, verifiedBudget, templateArgument, linked);
+                locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, available, templateArgument, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
-            error = op.IfEqual(executable, one, error, C(IntegerSignatures.Unsupported));
+
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[0], zero, error, body[0]);
             T template = op.Load(op.Add(job, C(12)));
@@ -270,8 +263,8 @@ internal static class MethodQueue
             T copy = op.IfEqual(state[Error], zero, op.IfEqual(source, zero, zero,
                 op.Multiply(op.Load(op.Add(job, C(10))), C(Stride))), zero);
             // The canonical job merged first, including its bound calls.
-            // This verified scalar template has no substitution-dependent
-            // operations. Each closed method gets its own read-only copy.
+            // Each closed method gets its own copy of that verified graph.
+            // Generic value witnesses stay symbolic until projection.
             op.Fold(copy, state, new CopyTemplate<T, TOps>(op,
                 op.Multiply(op.Subtract(source, C(1)), C(Stride)), offset));
             T count = op.IfEqual(state[Error], zero, op.Load(op.Add(job, C(7))), zero);

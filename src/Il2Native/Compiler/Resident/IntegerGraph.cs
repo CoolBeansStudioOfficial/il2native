@@ -505,7 +505,17 @@ internal static class IntegerGraph
             op.Fold(op.IfEqual(validate, one, pops, zero), consumed,
                 new Consume<T, TOps, TSource>(op, image));
             bad = op.Or(bad, consumed[1]);
-            T deferred = op.And(active, op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw)));
+            // Basic data flow is independent of the substitution. Numeric,
+            // indirect and conditional uses require an operation proven for
+            // that substitution instead of assuming the first caller's type.
+            T symbolicRight = op.And(Eq(Eq(need, 0), 0), Eq(right, IntegerSignatures.GenericStackType));
+            T symbolicLeft = op.And(op.Or(binary, op.Or(get, put)), Eq(left, IntegerSignatures.GenericStackType));
+            T symbolicThird = op.And(put, Eq(third, IntegerSignatures.GenericStackType));
+            T symbolicUse = op.Or(symbolicRight, op.Or(symbolicLeft, symbolicThird));
+            T symbolicFlow = op.Or(op.Or(Eq(kind, Dup), Eq(kind, Pop)),
+                op.Or(Eq(kind, StoreArgument), op.Or(Eq(kind, Return), Eq(kind, Call))));
+            T unsupportedSymbolic = op.And(symbolicUse, Eq(symbolicFlow, 0));
+            T deferred = op.And(active, op.Or(unsupportedSymbolic, op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
             state[Error] = op.IfEqual(deferred, one, C(Unsupported), state[Error]);
             T live = op.And(active, op.And(Eq(bad, 0), Eq(deferred, 0)));

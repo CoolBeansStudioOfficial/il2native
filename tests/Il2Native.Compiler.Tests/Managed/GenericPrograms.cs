@@ -6,6 +6,17 @@ public static class GenericPrograms
 
     public static int ConstrainedCall() => NeedsStruct<int>();
 
+    public static int SymbolicFlow() => EchoAlongFlow(11) + (int)EchoAlongFlow(31L);
+
+    private static T EchoAlongFlow<T>(T value)
+    {
+        if (Noise(12) != 0) return value;
+        _ = Noise(0);
+        return value;
+    }
+
+    private static int Noise(int value) => value - 12;
+
     private static T Echo<T>(T value) => value;
     private static int Tag<T>() => 1;
     private static int NeedsStruct<T>() where T : struct => 3;
