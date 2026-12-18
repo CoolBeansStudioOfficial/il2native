@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using Internal.IL;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
@@ -33,15 +32,8 @@ public sealed partial class Importer
     // (a universal value's box is null when it holds a Nullable without a value: Kinds.BoxMayBeNull)
     static bool BoxNeverNull(TypeDesc t) => t.IsValueType && (!t.IsNullable || BoxFoldBreak) && t != t.Context.UniversalCanonType;
 
-    /// <summary>The instruction at the offset is `box T` of a type whose box is never null (LinkBlocks: a branch on it
-    /// goes one way).</summary>
-    bool NonNullBoxAt(int at)
-    {
-        if (NoBoxFold) return false;
-        var rd = new ILReader(_code, at);
-        if (rd.ReadILOpcode() != ILOpcode.box) return false;
-        return _il.GetObject(rd.ReadILToken()) is TypeDesc t && BoxNeverNull(t);
-    }
+    /// <summary>Bind a lexical box token before determining whether the box is never null.</summary>
+    bool NonNullBoxToken(int token) => !NoBoxFold && _il.GetObject(token) is TypeDesc t && BoxNeverNull(t);
 
     sealed partial class BlockImporter
     {

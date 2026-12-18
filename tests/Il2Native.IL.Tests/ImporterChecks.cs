@@ -52,7 +52,14 @@ static class ImporterChecks
         var branch = MethodSourceShape.Read(new byte[] { 0x16, 0x2d, 1, 0x2a, 0x2a });
         c.True("a short conditional branch records its own fallthrough and target",
             branch.Transfers[0].Kind == TransferKind.WhenTrue && branch.Transfers[0].End == 3 &&
-            branch.Targets(branch.Transfers[0]).SequenceEqual([4]));
+            branch.Targets(branch.Transfers[0]).SequenceEqual([4]) &&
+            branch.Transfers[0].InputKind == ConditionalInputKind.None);
+        var lexicalCall = MethodSourceShape.Read(new byte[] { 0x28, 1, 0, 0, 6, 0x2d, 1, 0x2a, 0x2a }).Transfers[0];
+        var lexicalBox = MethodSourceShape.Read(new byte[] { 0x16, 0x8c, 2, 0, 0, 1, 0x2c, 1, 0x2a, 0x2a }).Transfers[0];
+        c.True("branch adjacency preserves a call token without resolving its meaning",
+            lexicalCall.Previous == 0 && lexicalCall.InputKind == ConditionalInputKind.Call && lexicalCall.InputToken == 0x06000001);
+        c.True("branch adjacency preserves a box token without guessing nullability",
+            lexicalBox.Previous == 1 && lexicalBox.InputKind == ConditionalInputKind.Box && lexicalBox.InputToken == 0x01000002);
 
         bool truncated = false;
         try { _ = MethodSourceShape.Read(new byte[] { 0x45, 2, 0, 0, 0, 1, 0, 0, 0 }); }
@@ -77,6 +84,14 @@ static class ImporterChecks
                 new(29, 262, VariableUseKind.AddressLocal), new(33, 263, VariableUseKind.WriteLocal)]));
         c.True("definitions without filters keep only storage writes and address-taking facts",
             MethodSourceShape.Read(variables).VariableUses.SequenceEqual(withFilter.VariableUses.Where(u => !u.IsRead)));
+
+        byte[] handlers = [0xdc, 0x12, 1, 0xfe, 0x16, 2, 0, 0, 1, 0x6f, 1, 0, 0, 6, 0xdc];
+        ILExceptionRegion FinallyRegion(int start, int length) => new(ILExceptionRegionKind.Finally, 0, 0, start, length, 0, 0);
+        var endings = MethodSourceShape.Read(handlers, [FinallyRegion(0, 1), FinallyRegion(1, 14), FinallyRegion(1, 13)]);
+        c.True("a lexical finally candidate never reads beyond the handler boundary",
+            endings.FinallyAt(0).Kind == FinallyTailKind.EndFinally &&
+            endings.FinallyAt(1) == new FinallyTail(FinallyTailKind.CallThenEndFinally, true, 0x01000002, 0x06000001) &&
+            endings.FinallyAt(2).Kind == FinallyTailKind.Other);
     }
 
     sealed class GeneratedBody(MethodDesc owner, byte[] bytes) : MethodIL

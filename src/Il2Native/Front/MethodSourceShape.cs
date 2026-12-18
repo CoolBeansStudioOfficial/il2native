@@ -1,11 +1,16 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Internal.IL;
+using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Types;
 
 internal enum TransferKind : byte { Jump, WhenTrue, WhenFalse, Compare, Switch, Exit }
 
-internal readonly record struct ControlTransfer(TransferKind Kind, int End, int Previous, int TargetStart, int TargetCount);
+internal enum ConditionalInputKind : byte { None, Call, Box }
+
+internal readonly record struct ControlTransfer(TransferKind Kind, ConditionalInputKind InputKind, int End, int Previous,
+    int TargetStart, int TargetCount, int InputToken);
 
 internal enum VariableUseKind : byte { ReadArgument, WriteArgument, AddressArgument, ReadLocal, WriteLocal, AddressLocal }
 
@@ -16,16 +21,22 @@ internal readonly record struct VariableUse(int Offset, ushort Index, VariableUs
     internal bool IsAddress => Kind is VariableUseKind.AddressArgument or VariableUseKind.AddressLocal;
 }
 
+internal enum FinallyTailKind : byte { Other, EndFinally, CallThenEndFinally }
+internal readonly record struct FinallyTail(FinallyTailKind Kind, bool HasConstraint, int ConstraintToken, int CallToken);
+internal enum SimpleBodyKind : byte { Missing, WithRegions, ReturnOnly, Other }
+
 /// <summary>Lexical control transfers, exception regions and storage-use facts decoded without build or reach facts.
 /// Targets preserve switch case order and duplicates. Storage uses are in IL order; reads are needed for filters.</summary>
 internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArray<ControlTransfer> transfers,
-    ImmutableArray<int> targets, ImmutableArray<VariableUse> variableUses, ImmutableArray<ILExceptionRegion> exceptionRegions, bool hasFilters)
+    ImmutableArray<int> targets, ImmutableArray<VariableUse> variableUses, ImmutableArray<ILExceptionRegion> exceptionRegions,
+    ImmutableArray<FinallyTail> finallyTails, bool hasFilters)
 {
     internal ReadOnlyMemory<byte> Bytes { get; } = bytes;
     internal ImmutableArray<ControlTransfer> Transfers { get; } = transfers;
     internal ImmutableArray<VariableUse> VariableUses { get; } = variableUses;
     internal ImmutableArray<ILExceptionRegion> ExceptionRegions { get; } = exceptionRegions;
     internal bool HasFilters { get; } = hasFilters;
+    internal FinallyTail FinallyAt(int region) => finallyTails.IsDefaultOrEmpty ? default : finallyTails[region];
     internal ReadOnlySpan<int> Targets(ControlTransfer row) => targets.AsSpan(row.TargetStart, row.TargetCount);
 
     internal static MethodSourceShape Read(MethodIL method) => Read(method.GetILBytes(), [.. method.GetExceptionRegions()]);
@@ -39,6 +50,7 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
         ImmutableArray<int>.Builder? targets = null;
         ImmutableArray<VariableUse>.Builder? uses = null;
         int previous = -1;
+        ILOpcode previousOpcode = default;
         while (reader.HasNext)
         {
             int offset = reader.Offset;
@@ -71,26 +83,98 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
             }
             else
             {
-                if (TryVariableUse(op, offset, ref reader, out var use))
+                // Keep common non-storage opcodes on the decoder's fast path.
+                if (op is >= ILOpcode.ldarg_0 and <= ILOpcode.stloc_s or >= ILOpcode.ldarg and <= ILOpcode.stloc)
                 {
+                    var use = ReadVariableUse(op, offset, ref reader);
                     if (hasFilters || !use.IsRead) (uses ??= ImmutableArray.CreateBuilder<VariableUse>()).Add(use);
                 }
                 else reader.Skip(op);
                 if (op is not (ILOpcode.ret or ILOpcode.throw_ or ILOpcode.rethrow or ILOpcode.endfinally or ILOpcode.endfilter or ILOpcode.jmp))
                 {
                     previous = offset;
+                    previousOpcode = op;
                     continue;
                 }
                 kind = TransferKind.Exit;
             }
 
-            transfers.Add(new(kind, reader.Offset, previous, start, (targets?.Count ?? 0) - start));
+            var input = kind is TransferKind.WhenTrue or TransferKind.WhenFalse
+                ? previousOpcode switch { ILOpcode.call => ConditionalInputKind.Call, ILOpcode.box => ConditionalInputKind.Box, _ => ConditionalInputKind.None }
+                : ConditionalInputKind.None;
+            // Both candidate opcodes have one opcode byte and a four-byte metadata token.
+            // Later analysis binds that token and decides whether the branch can fold.
+            int token = input == ConditionalInputKind.None ? 0 : BinaryPrimitives.ReadInt32LittleEndian(bytes.Span[(previous + 1)..]);
+            transfers.Add(new(kind, input, reader.Offset, previous, start, (targets?.Count ?? 0) - start, token));
             previous = offset;
+            previousOpcode = op;
         }
-        return new(bytes, transfers.ToImmutable(), targets?.ToImmutable() ?? [], uses?.ToImmutable() ?? [], regions, hasFilters);
+        return new(bytes, transfers.ToImmutable(), targets?.ToImmutable() ?? [], uses?.ToImmutable() ?? [], regions,
+            ReadFinallyTails(bytes.Span, regions), hasFilters);
     }
 
-    static bool TryVariableUse(ILOpcode op, int offset, ref ILReader reader, out VariableUse use)
+    /// <summary>A lexical summary, not a decision to omit the method or its call.</summary>
+    internal static SimpleBodyKind ClassifySimpleBody(EcmaMethod method)
+    {
+        var body = EcmaMethodIL.Create(method);
+        if (body is null) return SimpleBodyKind.Missing;
+        if (body.GetExceptionRegions().Length != 0) return SimpleBodyKind.WithRegions;
+        return body.GetILBytes() is [(byte)ILOpcode.ret] ? SimpleBodyKind.ReturnOnly : SimpleBodyKind.Other;
+    }
+
+    static ImmutableArray<FinallyTail> ReadFinallyTails(ReadOnlySpan<byte> bytes, ImmutableArray<ILExceptionRegion> regions)
+    {
+        ImmutableArray<FinallyTail>.Builder? tails = null;
+        for (int i = 0; i < regions.Length; i++)
+        {
+            var r = regions[i];
+            if (r.Kind != ILExceptionRegionKind.Finally) continue;
+            if ((uint)r.HandlerOffset > (uint)bytes.Length || (uint)r.HandlerLength > (uint)(bytes.Length - r.HandlerOffset))
+                continue;
+            var tail = ReadFinallyTail(bytes.Slice(r.HandlerOffset, r.HandlerLength));
+            if (tail.Kind == FinallyTailKind.Other) continue;
+            if (tails is null) tails = ImmutableArray.CreateBuilder<FinallyTail>(regions.Length);
+            if (tails.Count == 0) tails.Count = regions.Length;
+            tails[i] = tail;
+        }
+        return tails?.MoveToImmutable() ?? [];
+    }
+
+    static FinallyTail ReadFinallyTail(ReadOnlySpan<byte> handler)
+    {
+        var reader = new ILReader(handler);
+        if (!ReadOpcode(handler, ref reader, out var op)) return default;
+        if (op == ILOpcode.endfinally) return !reader.HasNext ? new(FinallyTailKind.EndFinally, false, 0, 0) : default;
+        if (op is not (ILOpcode.ldloca_s or ILOpcode.ldloca)) return default;
+        reader.Skip(op);
+        if (!ReadOpcode(handler, ref reader, out op)) return default;
+        bool constrained = op == ILOpcode.constrained;
+        int constraint = 0;
+        if (constrained)
+        {
+            if (reader.Size - reader.Offset < sizeof(int)) return default;
+            constraint = reader.ReadILToken();
+            if (!ReadOpcode(handler, ref reader, out op)) return default;
+        }
+        if (op != ILOpcode.call && !(op == ILOpcode.callvirt && constrained)) return default;
+        if (reader.Size - reader.Offset < sizeof(int)) return default;
+        int call = reader.ReadILToken();
+        return ReadOpcode(handler, ref reader, out op) && op == ILOpcode.endfinally && !reader.HasNext
+            ? new(FinallyTailKind.CallThenEndFinally, constrained, constraint, call) : default;
+
+        static bool ReadOpcode(ReadOnlySpan<byte> bytes, ref ILReader r, out ILOpcode opcode)
+        {
+            if (!r.HasNext || (bytes[r.Offset] == (byte)ILOpcode.prefix1 && r.Size - r.Offset < 2))
+            {
+                opcode = default;
+                return false;
+            }
+            opcode = r.ReadILOpcode();
+            return true;
+        }
+    }
+
+    static VariableUse ReadVariableUse(ILOpcode op, int offset, ref ILReader reader)
     {
         ushort index;
         VariableUseKind kind;
@@ -115,9 +199,8 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
             case ILOpcode.ldloca_s or ILOpcode.ldloca:
                 index = op == ILOpcode.ldloca_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.AddressLocal; break;
             default:
-                use = default; return false;
+                throw new InvalidProgramException($"unexpected variable opcode at IL_{offset:x4}");
         }
-        use = new(offset, index, kind);
-        return true;
+        return new(offset, index, kind);
     }
 }

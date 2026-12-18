@@ -67,24 +67,20 @@ public sealed partial class Importer
     {
         var all = _source.ExceptionRegions;
         if (s_noEmptyFinally || all.IsEmpty) return all;
-        return [.. all.Where(r => !EmptyFinally(r))];
+        return [.. all.Where((_, i) => !EmptyFinally(_source.FinallyAt(i)))];
     }
 
-    bool EmptyFinally(ILExceptionRegion r)
+    bool EmptyFinally(FinallyTail tail)
     {
-        if (r.Kind != ILExceptionRegionKind.Finally) return false;
-        // (the handler is `endfinally`, or `ldloca; call instance void T::Dispose(); endfinally` of a method that is `ret`)
-        var rd = new ILReader(_code, r.HandlerOffset);
-        int end = r.HandlerOffset + r.HandlerLength;
-        var op = rd.ReadILOpcode();
-        if (op == ILOpcode.endfinally) return rd.Offset == end;
-        if (op == ILOpcode.ldloca_s) rd.ReadILByte(); else if (op == ILOpcode.ldloca) rd.ReadILUInt16(); else return false;
-        op = rd.ReadILOpcode();
+        if (tail.Kind == FinallyTailKind.EndFinally) return true;
+        if (tail.Kind != FinallyTailKind.CallThenEndFinally) return false;
         TypeDesc? constrained = null;
-        if (op == ILOpcode.constrained) { constrained = _il.GetObject(rd.ReadILToken()) as TypeDesc; op = rd.ReadILOpcode(); if (constrained == null || !constrained.IsValueType) return false; }
-        if (op != ILOpcode.call && !(op == ILOpcode.callvirt && constrained != null)) return false;
-        var target = _il.GetObject(rd.ReadILToken()) as MethodDesc;
-        if (rd.ReadILOpcode() != ILOpcode.endfinally || rd.Offset != end || target == null) return false;
+        if (tail.HasConstraint)
+        {
+            constrained = _il.GetObject(tail.ConstraintToken) as TypeDesc;
+            if (constrained is null || !constrained.IsValueType) return false;
+        }
+        if (_il.GetObject(tail.CallToken) is not MethodDesc target) return false;
         // (roslyn's `using`/foreach over a struct: constrained. T callvirt IDisposable.Dispose, T's own method)
         if (constrained != null)
         {
@@ -95,10 +91,8 @@ public sealed partial class Importer
         if (target.Signature.IsStatic || target.Signature.Length != 0) return false;
         if (target.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em || em.IsPInvoke || em.IsInternalCall || em.IsAbstract || em.IsSynchronized) return false;
         if (em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute") || em.HasCustomAttribute("System.Runtime.CompilerServices", "IntrinsicAttribute")) return false;
-        var body = EcmaMethodIL.Create(em);
-        if (body == null || body.GetExceptionRegions().Length != 0) return false;
-        var b = body.GetILBytes();
-        return s_emptyFinallyBreak || b.Length == 1 && b[0] == (byte)ILOpcode.ret;
+        var body = MethodSourceShape.ClassifySimpleBody(em);
+        return body == SimpleBodyKind.ReturnOnly || s_emptyFinallyBreak && body == SimpleBodyKind.Other;
     }
     readonly MethodDesc _method;
     readonly MethodIL _il;
@@ -336,12 +330,12 @@ public sealed partial class Importer
             if (transfer.Kind is TransferKind.WhenTrue or TransferKind.WhenFalse && transfer.Previous >= b.ILStart)
             {
                 bool whenTrue = transfer.Kind == TransferKind.WhenTrue;
-                if (ConstantCallAt(transfer.Previous) is long c)
+                if (transfer.InputKind == ConditionalInputKind.Call && ConstantCall(transfer.InputToken) is long c)
                 {
                     Edge(b, _blockAt[(c != 0) == whenTrue ? targets[0] : end]);
                     continue;
                 }
-                if (NonNullBoxAt(transfer.Previous))
+                if (transfer.InputKind == ConditionalInputKind.Box && NonNullBoxToken(transfer.InputToken))
                 {
                     Edge(b, _blockAt[whenTrue ? targets[0] : end]);
                     continue;
@@ -398,13 +392,8 @@ public sealed partial class Importer
     /// (KeyValuePair&lt;__UniversalCanon,int&gt;); set only when m holds __UniversalCanon. No implementation yet: never set.</summary>
     partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee);
 
-    /// <summary>The value of a call at this offset to a constant getter, or null.</summary>
-    long? ConstantCallAt(int at)
-    {
-        var rd = new ILReader(_code, at);
-        if (rd.ReadILOpcode() != ILOpcode.call) return null;
-        return _il.GetObject(rd.ReadILToken()) is MethodDesc m ? ConstantGetter(m) : null;
-    }
+    /// <summary>Bind the lexical call token and ask whether the target has a constant result.</summary>
+    long? ConstantCall(int token) => _il.GetObject(token) is MethodDesc m ? ConstantGetter(m) : null;
 
     /// <summary>A static method of no arguments whose body is a constant and ret (what a substitution makes of a feature
     /// switch, IsSupported, IsHardwareAccelerated), on a type whose initializer such a call cannot start: its value.</summary>
