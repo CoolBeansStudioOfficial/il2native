@@ -29,36 +29,30 @@ public sealed partial class IlCompiler
         internal set { _pluginState = value; Facts.Rewrite = value == null || value.HookCount == 0 ? null : value.Rewrite; }
     }
 
-    /// <summary>The plugin pass: the program reached and solved once (as the compile's first round does, with nothing
-    /// lowered), each plugin run on that solution, and what they registered kept for the compile. The program-wide
-    /// solve state (ProgramState) is put back afterwards, so the compile's own rounds start as they would have.</summary>
+    /// <summary>The legacy plugin analysis has its own solve state and does not seed the actual compile's round counters.</summary>
     /// <summary>A compiler of the plugin pass's analysis (no preinitialization: Emit.PreinitOff).</summary>
     bool _pluginAnalysis;
 
     void RunPlugins(MethodDesc entry)
     {
+        var solveState = new Il2Native.IL.Memory.ProgramState();
         IlCompiler Analysis()
         {
-            var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
+            var x = new IlCompiler(_ctx, _attempt)
+            {
+                StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects,
+                Lenient = Lenient, Checked = Checked, _pluginAnalysis = true, _pluginSolveState = solveState,
+            };
             x.UseNativeInputs(_nativeInputs with { Application = NativeAssets.Empty });
             return x;
         }
-        var ps = Il2Native.IL.Memory.ProgramState.Of(_ctx);
-        int solves = ps.Solves; bool dependents = ps.DependentsSeen;
-        IlCompiler a;
-        try
-        {
-            // (what the IR does not show, lowering adds: the static constructors that run when a type is first used, and
-            // the objects they make. A first pass lowers the program to learn them, and the analysis the plugins read is
-            // the second pass's reach and solve, started from what the first found: the same way each compile round
-            // starts from the one before's. Only a build with plugins pays for the first pass.)
-            var first = Analysis();
-            first.Reach(entry);
-            a = Analysis();
-            first.SeedNext(a);
-            a.ReachPhase(entry); a.SolvePhase();
-        }
-        finally { ps.Solves = solves; ps.DependentsSeen = dependents; }
+        // (Legacy: one lowering discovers static constructors and their new
+        // objects, and a new reach/solve from those seeds supplies the plugin.)
+        var first = Analysis();
+        first.Reach(entry);
+        var a = Analysis();
+        first.SeedNext(a);
+        a.ReachPhase(entry); a.SolvePhase();
         var state = new PluginState();
         var program = new List<EcmaModule>();
         if (entry.OwningType is MetadataType { Module: EcmaModule em }) program.Add(em);

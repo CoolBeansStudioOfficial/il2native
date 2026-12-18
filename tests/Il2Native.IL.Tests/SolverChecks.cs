@@ -448,6 +448,12 @@ static class SolverChecks
                 again.Reach();
                 c.True($"{name}: the next round counts the dependents' releases", again.Solve().DependentsReleased);
             }
+            var separate = new Solver(new IlCompiler(ctx, TestConfiguration.BuildTarget()));
+            separate.Root(entry);
+            separate.Reach();
+            var firstSeparate = separate.Solve();
+            c.True($"{name}: a new build sharing metadata uses a fresh first solve",
+                firstSeparate.DependentsReleased && !firstSeparate.TypeSetsSolved);
             c.True($"{name}: round 0 counts the dependents' releases", first!.DependentsReleased);
             c.Eq($"{name}: round 1 counts them {(hasDependents ? "(a dependent handle can be made)" : "not (none can)")}", second!.DependentsReleased, hasDependents);
         }

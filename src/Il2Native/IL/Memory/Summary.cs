@@ -62,6 +62,9 @@ public sealed class ImportedMethod
 /// finalizer).</summary>
 public interface IReachHost
 {
+    // A legacy multi-round build can carry its own observations. Sharing a
+    // NativeAOT metadata context is not evidence of a previous solve.
+    internal ProgramState? SolveState => null;
     /// <summary>The methods lowering imported late in an earlier round and this round roots as seeds, each with the methods that
     /// asked for it (Lower/Need.cs); null for a seed asked for by generated code (no method). The thread escape analysis treats a
     /// seed as called from each requester, and one with no requester as run by every thread.</summary>

@@ -2241,7 +2241,7 @@ public sealed partial class ProgramSolution
                 foreach (var kv in _all.Where(t => t.IsValueType && t is MetadataType).SelectMany(t => ((MetadataType)t).GetFields().Where(f => !f.IsStatic && Counted(f.FieldType)).Select(f => new KeyValuePair<FieldDesc, int>(f, 0))).Where(h => keyNames.Split(';').Any(k => StableKey.Of(h.Key).Contains(k, StringComparison.Ordinal))))
                     Console.Error.WriteLine($"groups: key {StableKey.Of(kv.Key)}: " + (S.HoldsIds(FKey(kv.Key)) is { } ks ? ks.Items.Length + " types: " + string.Join(", ", ks.Items.ToArray().Take(8).Select(i => StableKey.Of(_all[i]))) : "Top"));
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_NO_DEPENDENT") == "1") return; // (measurement only: unsound)
-            if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
+            if (!S.DependentHandlesSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEPENDENT_PAIRS") != "1" && AddDependentPairs()) return;
             IdSet? values = IdSet.Empty;
             // (the targets: the types DependentHandle's constructor is given as the target, Rt.LinkDependent's second argument there; the
