@@ -1,5 +1,7 @@
 using Il2Native.IL.Lower;
 using Il2Native.IL.Types;
+using Il2Native.IL.Reach.Dataflow;
+using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
@@ -101,6 +103,8 @@ static class NeedsChecks
         var dir = RuntimePrograms.Dir();
         if (dir == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
 
+        CheckGroupAlternatives(c, dir);
+
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
         var stub = Path.Combine(Build.Dir, "needs-stub-fw");
@@ -141,6 +145,31 @@ static class NeedsChecks
         var (del, _) = Compile(dir, "n765", DelegateReturn, cm => cm.DataflowCheck = "1");
         c.True("765 a method returning null or a delegate's return compiles with the check", del != null);
         if (del != null) c.Eq("765 the delegate's return is not folded to null", EndToEnd.Run(del, "n765", false), "made\n");
+    }
+
+    static void CheckGroupAlternatives(Checks c, string framework)
+    {
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(Directory.GetFiles(framework, "*.dll"));
+        ctx.SetCoreLib();
+        var compiler = new IlCompiler(ctx, TestConfiguration.BuildTarget());
+        var engine = new Engine([new LoweringNeedsSource(compiler)]);
+        engine.Root(new RootNode("family declaration fixture"), "root");
+        var scan = engine.Run();
+        var key = new KeyNode(IlCompiler.PlanGroups);
+        var methods = scan.Set(IlCompiler.FamilyDeclarations(key.Key)).Cast<MethodDesc>().ToArray();
+        if (Il2Native.IL.Memory.StoreKinds.Off)
+        {
+            c.True("disabled groups declare no runtime alternatives", methods.Length == 0);
+            return;
+        }
+        c.True("scan declares concrete group helper identities without making them live",
+            methods.Any(m => m.GetName() == "ArenaLink") && methods.All(m => !scan.IsMarked(new RuntimeHelperNode(m))));
+        engine.Root(key, "the selected group family");
+        var selected = engine.Run();
+        c.True("legacy activation uses precisely the declared identities and leaves the predecessor unchanged",
+            !scan.IsMarked(key) && selected.IsMarked(key) && methods.All(m => selected.IsMarked(new RuntimeHelperNode(m))) &&
+            selected.Set(IlCompiler.FamilyDeclarations(key.Key)).SequenceEqual(methods));
     }
 
     /// <summary>A program compiled against the framework with the dataflow engine (null: the compile failed, its error printed).</summary>

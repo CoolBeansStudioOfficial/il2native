@@ -150,7 +150,16 @@ public sealed partial class IlCompiler
                 // A planned build can use this family regardless of what ownership proves.
                 // Declare it in scan, not by returning from solve to add it as a root.
                 if (Il2Native.IL.Memory.Pipeline.Planned)
+                {
+                    DeclareFamily(sink, PlanKeepers, "Rt+ReturnKeepers", s_keeperHelpers);
                     sink.Static(new KeyNode(PlanKeepers), "ownership keeper alternatives");
+                }
+                if (!Il2Native.IL.Memory.StoreKinds.Off && HelperMethod("Il2Native.Runtime", "Rt", "ArenaLink") != null)
+                {
+                    // Bind the alternatives now without treating their declarations as live calls or constructions.
+                    DeclareFamily(sink, PlanGroups, "Rt", s_arenaHelpers);
+                    if (!s_noScanParts) DeclareFamily(sink, PlanParts, "Rt", s_partHelpers);
+                }
                 // (the runtime's entry points the generated code always calls: Finish, MainExport, the throw hook and catch, Filters.cs, DebugInfo.cs)
                 Helper(sink, "Il2Native.Runtime", "Rt", "FreeObject", "destroy's free (Finish)");
                 Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "NullReference", "rt.non_null (Finish)");
@@ -177,16 +186,18 @@ public sealed partial class IlCompiler
                 sink.Static(new MethodNode(h), "helper");
                 Unknown(h, sink);
                 break;
-            case KeyNode { Key: PlanGroups }:
-                // (the memory plan has cycle groups: the group fallback's runtime, Groups.cs RequestGroupRuntime and the arena stores)
-                foreach (var name in s_arenaHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's groups");
-                break;
-            case KeyNode { Key: PlanParts }:
-                foreach (var name in new[] { "PartRetainSlow", "PartReleaseSlow", "PartAttach", "PartDetach", "UpStore" }) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's parts");
-                break;
-            case KeyNode { Key: PlanKeepers }:
-                // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
-                foreach (var name in new[] { "Hold", "HoldFrom", "Take" }) Helper(sink, "Il2Native.Runtime", "Rt+ReturnKeepers", name, "the plan's keepers");
+            case KeyNode { Key: PlanGroups or PlanParts or PlanKeepers } family:
+                var reason = family.Key switch
+                {
+                    PlanGroups => "the plan's groups",
+                    PlanParts => "the plan's parts",
+                    _ => "the plan's keepers",
+                };
+                foreach (var candidate in facts.Set(FamilyDeclarations(family.Key)))
+                {
+                    if (candidate is not MethodDesc method) throw new InvalidOperationException($"Invalid scan declaration for {family.Key}");
+                    RuntimeHelper(sink, method, reason);
+                }
                 break;
             case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when !s_noScanDynTypes && ua.ElementType == ua.Context.UniversalCanonType:
                 // (the universal array is constructed: its run time, UniversalArrays.cs UnivArrayConstructed)
@@ -287,8 +298,20 @@ public sealed partial class IlCompiler
         "ArenaArrayCopy", "ArenaArrayClear", "ArenaLink", "ArenaUnlink", "ArenaLinkAt", "ArenaUnlinkAt", "ArenaPin", "ArenaPinElements", "ArenaLinkFresh",
         "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent", "ArenaRetainSlow", "ArenaReleaseSlow", "LinkSite"];
 
-    /// <summary>The plan's helper families the solve picked: roots of the engine after the solve.</summary>
-    IEnumerable<DepNode> PlanKeys()
+    static readonly string[] s_partHelpers = ["PartRetainSlow", "PartReleaseSlow", "PartAttach", "PartDetach", "UpStore"];
+    static readonly string[] s_keeperHelpers = ["Hold", "HoldFrom", "Take"];
+
+    internal static Cell FamilyDeclarations(string family) => new('P', family);
+
+    void DeclareFamily(IDepSink sink, string family, string runtimeType, IReadOnlyList<string> alternatives)
+    {
+        var cell = FamilyDeclarations(family);
+        foreach (var name in alternatives)
+            if (HelperMethod("Il2Native.Runtime", runtimeType, name) is { } method) sink.Add(cell, method);
+    }
+
+    /// <summary>The group families selected from scan declarations. Activation still resumes the legacy engine.</summary>
+    IEnumerable<KeyNode> PlanKeys()
     {
         if (Groups.Any) yield return new KeyNode(PlanGroups);
         // (the plan has part pairs: Parts.cs's runtime. IL2NATIVE_NO_SCAN_PARTS=1: lowering asks for it)
@@ -534,7 +557,13 @@ public sealed partial class IlCompiler
                 // (the helpers the solve's plan picks are roots of the same engine, which resumes; the solve runs again only when
                 // the marked set changed, 2.5)
                 var keys = new List<DepNode>();
-                foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
+                foreach (var k in c.PlanKeys())
+                {
+                    if (r.IsMarked(k)) continue;
+                    if (!DataflowNoNeeds && r.Set(FamilyDeclarations(k.Key)).Count == 0)
+                        throw new InvalidOperationException($"The memory solution selected {k.Key}, but scan declared no runtime alternatives for it.");
+                    keys.Add(k);
+                }
                 // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
                 // resume as the plan's keys, before anything is lowered)
                 var scanRoots = c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
