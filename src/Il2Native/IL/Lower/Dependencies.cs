@@ -158,7 +158,7 @@ public sealed partial class IlCompiler
                     if (!_flowEntry.Signature.ReturnType.IsWellKnownType(WellKnownType.Int32)) Helper(sink, "System", "Environment", "get_ExitCode", "main export");
                     if (_flowEntry.Signature.Length == 1) Helper(sink, "Il2Native.Runtime", "CommandLine", "MainArgs", "main export's args");
                 }
-                if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2native_live");
+                if (LiveCounterRoot is { } liveCounter) RuntimeHelper(sink, liveCounter, "il2native_live");
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Native.Runtime", "Rt", "MemStatsReport", "il2native_memstats");
                 if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
                 break;
@@ -440,7 +440,7 @@ public sealed partial class IlCompiler
     {
         var sw = Stopwatch.StartNew();
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
-        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounterRoot, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;

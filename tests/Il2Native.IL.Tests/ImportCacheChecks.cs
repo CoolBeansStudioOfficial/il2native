@@ -85,7 +85,10 @@ static class ImportCacheChecks
         var entry = ctx.Load(asm).EntryPoint ?? throw new Exception(name + " has no entry point");
         var comp = new Il2Native.IL.Lower.IlCompiler(ctx) { Checked = EndToEnd.s_checked };
         comp.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
-        return comp.Compile(entry);
+        byte[] module = comp.Compile(entry);
+        if (name == s_programs[0] && comp.DataflowRequests != 0)
+            throw new Exception("The instrumented arithmetic fixture asked for a new dependency after scan.");
+        return module;
     }
 
     /// <summary>Runs a compile with IL2NATIVE_CACHE (and IL2NATIVE_CACHE_DIR) set for it, then writes its entries to the store.</summary>
@@ -130,6 +133,7 @@ static class ImportCacheChecks
         var ctx = (Il2Native.IL.Types.IlContext)entries[0].Method.Context;
         var codec = new ImportCodec(new SymbolCodec(ctx), _ => true);
         int ok = 0, unsupported = 0, flows = 0;
+        var unsupportedDetails = new SortedSet<string>(StringComparer.Ordinal);
         string? firstBad = null;
         foreach (var (m, reads, facts, summary) in entries)
         {
@@ -141,7 +145,12 @@ static class ImportCacheChecks
                 codec.WriteResult(ref w, facts, summary);
                 bytes = w.ToArray();
             }
-            catch (CacheUnsupportedException) { unsupported++; continue; }
+            catch (CacheUnsupportedException error)
+            {
+                unsupported++;
+                unsupportedDetails.Add($"{m}: {error.Message}");
+                continue;
+            }
             var r = new CacheReader(bytes);
             var reads2 = codec.ReadReads(ref r);
             var (facts2, summary2) = codec.ReadResult(ref r);
@@ -155,9 +164,14 @@ static class ImportCacheChecks
             if (same && diff == null) ok++;
             else firstBad ??= $"{m}: {diff ?? "bytes differ"}";
         }
+        if (what == "03_objects")
+            c.True("511 virtual imports include ordered slot and implementation keys",
+                entries.Any(e => e.Reads.Any(read => read.Kind == 'j' && read.Key is ValueTuple<MethodDesc, MethodDesc>)));
         c.Info($"{what}: {entries.Count} kept imports, {flows} with type flow, {unsupported} with no stable form");
         c.True($"511 {what}: every kept import reads back equal and encodes the same" + (firstBad != null ? ": " + firstBad : ""), firstBad == null && ok > 0);
-        c.True($"511 {what}: (almost) every kept import has a stable form ({unsupported} of {entries.Count} not)", unsupported * 20 <= entries.Count);
+        bool mostlyStable = unsupported * 20 <= entries.Count;
+        c.True($"511 {what}: (almost) every kept import has a stable form ({unsupported} of {entries.Count} not)" +
+            (mostlyStable ? "" : ": " + string.Join("; ", unsupportedDetails)), mostlyStable);
     }
 
     /// <summary>The reads read back: the same kinds, keys and indices, and each answer the same text, or for a long one, the

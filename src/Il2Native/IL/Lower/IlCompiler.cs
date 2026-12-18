@@ -68,6 +68,7 @@ public sealed partial class IlCompiler
     /// <summary>A static method of no arguments returning an int, exported as il2native_live (the tests' leak check: the
     /// blocks the allocator holds).</summary>
     public MethodDesc? LiveCounter;
+    MethodDesc? LiveCounterRoot => CountObjects ? null : LiveCounter;
     /// <summary>Count the objects the runtime allocates and frees (Rt.AllocObject, FreeObject, FreeFixed), exported as
     /// il2native_live: the tests' leak check on the IL CoreLib (IL2NATIVE_IL_COUNT_OBJECTS=1).</summary>
     public bool CountObjects
@@ -1658,11 +1659,11 @@ public sealed partial class IlCompiler
             nf.Exports.Add("il2native_live_types_n");
             new LowBuilder(nf).I32(LiveTypeSlots);
         }
-        else if (LiveCounter != null)
+        else if (LiveCounterRoot is { } liveCounter)
         {
             var lf = Module.AddFunction("il2native_live", new LowSig([], [VK.I32]));
             lf.Exports.Add("il2native_live");
-            new LowBuilder(lf).Call(FunctionFor(LiveCounter));
+            new LowBuilder(lf).Call(FunctionFor(liveCounter));
         }
         // IL2NATIVE_MEMSTATS=1: the heap's report, which the host prints at the end (Runtime.cs, MemStatsReport)
         if (Ir.Constants.MemStats && TryCoreMethod("Il2Native.Runtime", "Rt", "MemStatsReport") is { } memstats)

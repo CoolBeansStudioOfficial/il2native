@@ -51,7 +51,7 @@ public sealed class ImportCache
     /// the store's key; null: not given.</summary>
     public string? PluginConfig { get; set; }
 
-    /// <summary>The cache of the compile that started last (ImportCacheChecks reads its entries).</summary>
+    /// <summary>The import cache of the compile that started last, never its private lowering overlay.</summary>
     internal static ImportCache? Last;
 
     /// <summary>Measurement: IL2NATIVE_IMPORT_DUMP=file writes, at exit, each kept import's
@@ -67,7 +67,6 @@ public sealed class ImportCache
         if (sameCompile)
         {
             lock (s_live) s_live.Add(this);
-            Last = this;
             return;
         }
         lock (s_live)

@@ -366,9 +366,9 @@ internal sealed class ImportCodec
         return new MemKey((KeyKind)kind, ReadObj(ref r), r.S32());
     }
 
-    const byte ONull = 0, OType = 1, OMethod = 2, OField = 3, OString = 4;
+    const byte ONull = 0, OType = 1, OMethod = 2, OField = 3, OString = 4, ODispatchPair = 5;
 
-    /// <summary>An object that is a type, a method, a field, a string or null (read keys, ImportFacts.Objects, Val.Obj,
+    /// <summary>A symbol, string, ordered dispatch pair or null (read keys, ImportFacts.Objects, Val.Obj,
     /// MemKey.Target, FlowLoc.Owner).</summary>
     void Obj(ref CacheWriter w, object? o)
     {
@@ -379,6 +379,8 @@ internal sealed class ImportCodec
             case MethodDesc m: w.Byte(OMethod); M(ref w, m); break;
             case FieldDesc f: w.Byte(OField); F(ref w, f); break;
             case string s: w.Byte(OString); w.String(s); break;
+            case ValueTuple<MethodDesc, MethodDesc> pair:
+                w.Byte(ODispatchPair); M(ref w, pair.Item1); M(ref w, pair.Item2); break;
             default: throw new CacheUnsupportedException($"object {o} ({o.GetType().Name}) has no stable form");
         }
     }
@@ -390,6 +392,7 @@ internal sealed class ImportCodec
         OMethod => _s.ReadMethod(ref r),
         OField => _s.ReadField(ref r),
         OString => r.StringNotNull(),
+        ODispatchPair => (_s.ReadMethod(ref r), _s.ReadMethod(ref r)),
         var b => throw new CacheFormatException($"object tag {b}"),
     };
 
