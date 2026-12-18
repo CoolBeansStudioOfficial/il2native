@@ -5,15 +5,32 @@ namespace Il2Native.Compiler.Resident;
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
     uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth,
     uint[] MethodDependencies, int DependencyWidth, uint[] Publication, uint[] Modules, int ModuleWords,
-    uint[] Signatures, uint[] Origins)
+    uint[] Signatures, uint[] Origins, ReadOnlyMemory<byte> Input)
 {
     internal ResidentDiagnostic? Diagnostic(int lane)
     {
         uint status = Publication[2 * lane];
         if (status == 0) return null;
         var diagnostic = ResidentDiagnostics.Catalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown);
-        uint token = Origins[2 * lane + 1];
-        return token == 0 ? diagnostic : diagnostic with { Origin = new(Origins[2 * lane], token) };
+        int at = DiagnosticNames.Width * lane;
+        uint token = Origins[at + 1];
+        if (token == 0) return diagnostic;
+        var image = PeBatch.Image(Input.Span, lane);
+        return diagnostic with
+        {
+            Origin = new(Origins[at], token, Name(image, Origins[at + 2], Origins[at + 3]),
+                Name(image, Origins[at + 4], Origins[at + 5]))
+        };
+    }
+
+    private static readonly System.Text.UTF8Encoding Names = new(false, true);
+
+    private static string? Name(ReadOnlySpan<byte> image, uint start, uint length)
+    {
+        if (length == 0) return null;
+        if ((ulong)start + length > (uint)image.Length) throw new InvalidOperationException("Invalid diagnostic name range");
+        try { return Names.GetString(image.Slice((int)start, (int)length)); }
+        catch (System.Text.DecoderFallbackException) { return null; }
     }
 
     internal byte[] Artifact(int lane)
@@ -76,7 +93,7 @@ internal sealed class PeBatch
         if (target is not null)
         {
             target.Validate();
-            origins = new(assemblyCount == 0 ? 20 : 21, 2, "diagnosticOrigins");
+            origins = new(assemblyCount == 0 ? 20 : 21, DiagnosticNames.Width, "diagnosticOrigins");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
@@ -145,9 +162,8 @@ internal sealed class PeBatch
         return Pack(programs.Select(Bundle).ToArray(), target: target, assemblyCount: programs[0].Length);
     }
 
-    private ReadOnlySpan<byte> Image(int lane)
+    internal static ReadOnlySpan<byte> Image(ReadOnlySpan<byte> arena, int lane)
     {
-        var arena = Bytes.Span;
         int offset = BinaryPrimitives.ReadInt32LittleEndian(arena[(lane * 8)..]);
         int size = BinaryPrimitives.ReadInt32LittleEndian(arena[(lane * 8 + 4)..]);
         return arena.Slice(offset, size);
@@ -243,6 +259,20 @@ internal sealed class PeBatch
             var origin = frame.Write(origins);
             origin[0] = words.IfEqual(token, zero, zero, part);
             origin[1] = words.IfEqual(token, zero, zero, local);
+            if (linked)
+            {
+                var identities = frame.Source(catalog);
+                ImageCatalog.Record<T> image = default;
+                ImageCatalog.Read(identities, words.Multiply(part, words.Literal(ImageCatalog.Width)), image);
+                var view = new ImageWindow<T, TOps, TSource>(words, frame.Image, image[0], image[1]);
+                DiagnosticNames.Define(words, view, image[0], origin[1],
+                    image[ImageCatalog.Methods..ImageCatalog.Info], image[ImageCatalog.Info..ImageCatalog.Nesting], origin[2..]);
+            }
+            else
+            {
+                DiagnosticNames.Define(words, frame.Image, zero, origin[1],
+                    frame.Read(Methods), frame.Read(Signatures)[..30], origin[2..]);
+            }
             frame.EndMap();
         }
         frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];
@@ -263,7 +293,7 @@ internal sealed class PeBatch
         foreach (var slot in slots)
             buffers[slot.Id] = new uint[slot == Marks ? Diagnostics.WordCount : checked(Count * slot.Width)];
         for (int lane = 0; lane < Count; lane++)
-            Define<uint, ScalarWords, ScalarSlice, ScalarFrame>(new ScalarFrame(buffers, lane, Image(lane)));
+            Define<uint, ScalarWords, ScalarSlice, ScalarFrame>(new ScalarFrame(buffers, lane, Image(Bytes.Span, lane)));
 
         var scratch = buffers[Marks.Id];
         Compaction.ExecuteScalar(Diagnostics, scratch);
@@ -271,6 +301,6 @@ internal sealed class PeBatch
             buffers[Dependencies.Id], buffers[ModuleBodies.Id], buffers[OwnerBodies.Id], buffers[Closure.Id],
             scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width, buffers[methodDependencies.Id], methodDependencies.Width,
             target is null ? [] : buffers[Publication.Id], target is null ? [] : buffers[modules.Id], modules.Width, buffers[Signatures.Id],
-            target is null ? [] : buffers[origins.Id]);
+            target is null ? [] : buffers[origins.Id], Bytes);
     }
 }

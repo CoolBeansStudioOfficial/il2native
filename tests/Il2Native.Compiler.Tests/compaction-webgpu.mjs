@@ -269,7 +269,7 @@ try {
             for (const field of ["id", "severity", "message"]) {
                 if (actual?.[field] !== expected?.[field]) throw Error(label + " diagnostic " + field);
             }
-            for (const field of ["assemblyIndex", "methodToken"]) {
+            for (const field of ["assemblyIndex", "methodToken", "assemblyName", "methodName"]) {
                 if (actual?.origin?.[field] !== expected?.origin?.[field]) throw Error(label + " diagnostic origin " + field);
             }
         }

@@ -195,6 +195,7 @@ internal static class MetadataRows
         Advance(counts[31], four);
         T identity = position;
         Advance(counts[32], op.Add(C(16), op.Add(blobs, names)));
+        T validIdentity = op.And(tablesOk, op.IfEqual(counts[32], one, one, zero));
         Advance(counts[33], four);
         Advance(counts[34], C(12));
         T assembliesAt = position, assemblyStride = op.Add(C(12), op.Add(names, op.Add(blobs, blobs)));
@@ -298,7 +299,7 @@ internal static class MetadataRows
         layout[18] = Emit(counts[12]);
         layout[19] = Emit(ownerWidth);
         layout[20] = Emit(ctorWidth);
-        layout[21] = Emit(op.IfEqual(counts[32], one, op.IfEqual(assemblies, zero, zero, identity), zero));
+        layout[21] = Emit(op.IfEqual(validIdentity, one, identity, zero));
     }
 
     private static void WriteGeneric<T, TOps>(TOps op, Span<T> row, T valid, T at, T count, T stride, T owner)

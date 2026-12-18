@@ -7,7 +7,8 @@ public sealed record ResidentDiagnostic(string Id, string Severity, string Messa
 }
 
 /// <summary>A method definition in the input assembly array (root at index zero).</summary>
-public sealed record ResidentDiagnosticOrigin(uint AssemblyIndex, uint MethodToken);
+public sealed record ResidentDiagnosticOrigin(uint AssemblyIndex, uint MethodToken,
+    string? AssemblyName = null, string? MethodName = null);
 
 /// <summary>The resident compiler rejected a compilation without publishing an artifact.</summary>
 public sealed class ResidentCompilationException : NotSupportedException
@@ -20,9 +21,10 @@ public sealed class ResidentCompilationException : NotSupportedException
     private static string Format(ResidentDiagnostic diagnostic)
     {
         string message = $"{diagnostic.Severity} {diagnostic.Id}: {diagnostic.Message}";
-        return diagnostic.Origin is { } origin
-            ? $"assembly[{origin.AssemblyIndex}] method 0x{origin.MethodToken:X8}: {message}"
-            : message;
+        if (diagnostic.Origin is not { } origin) return message;
+        string assembly = origin.AssemblyName ?? $"assembly[{origin.AssemblyIndex}]";
+        string method = origin.MethodName is { } name ? $"{name} (0x{origin.MethodToken:X8})" : $"method 0x{origin.MethodToken:X8}";
+        return $"{assembly}!{method}: {message}";
     }
 }
 

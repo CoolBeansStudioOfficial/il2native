@@ -521,10 +521,14 @@ internal static class ResidentWasmChecks
         var origins = Enumerable.Range(0, lanes.Count).Select(results.Diagnostic).ToArray();
         uint compute = (uint)typeof(Samples.Numeric).GetMethod(nameof(Samples.Numeric.Compute), [typeof(int), typeof(int)])!.MetadataToken;
         uint constrained = (uint)typeof(Samples.Numeric).GetMethod(nameof(Samples.Numeric.NeedsStruct))!.MetadataToken;
-        if (origins[0] is not null || origins[2] is not null || origins[1]?.Origin != new ResidentDiagnosticOrigin(1, compute) ||
-            origins[3]?.Origin != new ResidentDiagnosticOrigin(0, (uint)((Func<int>)ArrayPrograms.Linked).Method.MetadataToken) ||
-            origins[4]?.Origin != new ResidentDiagnosticOrigin(1, constrained) ||
-            origins[5]?.Origin != new ResidentDiagnosticOrigin(2, compute))
+        string bridgeName = typeof(Samples.Numeric).Assembly.GetName().Name!;
+        var rootMethod = ((Func<int>)ArrayPrograms.Linked).Method;
+        if (origins[0] is not null || origins[2] is not null ||
+            origins[1]?.Origin != new ResidentDiagnosticOrigin(1, compute, bridgeName, nameof(Samples.Numeric.Compute)) ||
+            origins[3]?.Origin != new ResidentDiagnosticOrigin(0, (uint)rootMethod.MetadataToken,
+                rootMethod.DeclaringType!.Assembly.GetName().Name, rootMethod.Name) ||
+            origins[4]?.Origin != new ResidentDiagnosticOrigin(1, constrained, bridgeName, nameof(Samples.Numeric.NeedsStruct)) ||
+            origins[5]?.Origin != new ResidentDiagnosticOrigin(2, compute, bridgeName, nameof(Samples.Numeric.Compute)))
             throw new Exception("Wrong diagnostic origin for root or linked method: " + JsonSerializer.Serialize(origins));
         return (lanes, module, origins);
     }
@@ -694,8 +698,30 @@ internal static class ResidentWasmChecks
         finally { File.Delete(file); }
     }
 
+    private static void VerifyDiagnosticNames()
+    {
+        byte[] image = EntryImages.Build(0, wideHeaps: true, instructions: [0xff], entryName: "Ma\u00f1ana");
+        static ResidentDiagnostic Read(byte[] bytes)
+        {
+            try { ResidentCompiler.CompileWasm(bytes); }
+            catch (ResidentCompilationException error) { return error.Diagnostic; }
+            throw new Exception("Invalid diagnostic fixture was accepted");
+        }
+
+        var named = Read(image);
+        if (named.Origin is not { AssemblyIndex: 0, MethodToken: 0x06000001, AssemblyName: "Entry", MethodName: "Ma\u00f1ana" })
+            throw new Exception("Diagnostic did not read a wide UTF-8 name: " + JsonSerializer.Serialize(named));
+        int offset = image.AsSpan().IndexOf("Ma\u00f1ana"u8);
+        if (offset < 0) throw new Exception("Missing diagnostic fixture name");
+        image[offset] = 0xff;
+        var invalid = Read(image);
+        if (invalid.Id != named.Id || invalid.Origin != named.Origin with { MethodName = null })
+            throw new Exception("Invalid UTF-8 hid a diagnostic or changed its origin");
+    }
+
     internal static void Run()
     {
+        VerifyDiagnosticNames();
         VerifyLifetimePlan();
         VerifyOperationGate();
         var linked = Link().Module;

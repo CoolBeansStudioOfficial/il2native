@@ -12,7 +12,7 @@ internal static class EntryImages
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
         int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false,
-        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false, bool genericIdentity = false, bool genericArithmetic = false, bool genericLocal = false)
+        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false, bool genericIdentity = false, bool genericArithmetic = false, bool genericLocal = false, string entryName = "Main")
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata || intArrayFixture ||
             (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
@@ -212,7 +212,7 @@ internal static class EntryImages
         if (exceptions is not null) bodies.WriteBytes(new byte[4]);
         if (moduleInitializer) AddCctor(moduleInit);
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,
-            MethodImplAttributes.IL, metadata.GetOrAddString("Main"), Signature(true),
+            MethodImplAttributes.IL, metadata.GetOrAddString(entryName), Signature(true),
             mainBody, MetadataTokens.ParameterHandle(1));
         int ordinal = 0;
         foreach (var callee in callees ?? [])

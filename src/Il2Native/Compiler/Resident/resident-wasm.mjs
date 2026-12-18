@@ -36,15 +36,28 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         await read.mapAsync(GPUMapMode.READ);
         const bytes = new Uint8Array(read.getMappedRange());
         const info = new DataView(bytes.buffer);
-        const stride = size / plan.count;
+        const stride = size / plan.count, originStride = originBytes / plan.count;
+        const inputDirectory = new DataView(images.buffer);
+        const utf8 = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
         return Array.from({length:plan.count}, (_, i) => {
             const status = info.getUint32(i * 8, true);
             const length = info.getUint32(i * 8 + 4, true);
             if (length > stride || (status === 0) !== (length > 0)) throw Error('Invalid module publication');
             const start = header + originBytes + i * stride;
             const code = status === 0 ? null : (diagnostics?.[status] ?? unknownDiagnostic ?? null);
-            const methodToken = originBytes ? info.getUint32(header + i * 8 + 4, true) : 0;
-            const origin = methodToken ? {assemblyIndex:info.getUint32(header + i * 8, true), methodToken} : null;
+            const row = header + i * originStride;
+            const methodToken = originBytes ? info.getUint32(row + 4, true) : 0;
+            function name(field) {
+                if (originStride < 24) return null;
+                const at = info.getUint32(row + field, true), length = info.getUint32(row + field + 4, true);
+                if (!length) return null;
+                const start = inputDirectory.getUint32(i * 8, true);
+                if (at + length > inputDirectory.getUint32(i * 8 + 4, true)) throw Error('Invalid diagnostic name range');
+                try { return utf8.decode(images.subarray(start + at, start + at + length)); }
+                catch (error) { if (error instanceof TypeError) return null; throw error; }
+            }
+            const origin = methodToken ? {assemblyIndex:info.getUint32(row, true), methodToken,
+                assemblyName:name(8), methodName:name(16)} : null;
             const diagnostic = code && {...code, origin};
             return {status, bytes:bytes.slice(start, start + length), diagnostic};
         });
