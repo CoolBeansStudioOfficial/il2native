@@ -64,6 +64,10 @@ public static class Il2NativeCompiler
         if (!File.Exists(Path.Combine(o.Framework, "System.Private.CoreLib.dll")))
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");
         var backEnd = new Il2Native.Wasm.WasmTarget();
+        if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
+            return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
+        var typeTarget = backEnd.TypeSystemTarget;
+        var target = DescribeTarget(backEnd, webBackend);
         var appDir = Path.GetDirectoryName(mainPath)!;
         var frameworkFiles = Directory.GetFiles(o.Framework, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
         var names = frameworkFiles.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -75,18 +79,17 @@ public static class Il2NativeCompiler
             && !string.Equals(Path.GetFullPath(f), mainPath, StringComparison.OrdinalIgnoreCase) && AssemblyImport.IsManagedAssembly(f)).Concat(extra).ToList();
         // (the project's feature switches: its runtimeconfig.json's configProperties)
         var features = Reach.Features.FromRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
-        var assemblies = AssemblyImport.Load(backEnd.TypeSystemTarget, mainPath, appFiles, frameworkFiles);
-        if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
-            return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
-        var c = new IlCompiler(assemblies.Context, DescribeTarget(backEnd, webBackend), features, assemblies.ArtifactSections) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var natives = Path.Combine(o.Framework, "il2native.natives.txt");
+        var assets = PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
+            appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!));
+        var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
+        var c = new IlCompiler(assemblies.Context, target, features, assemblies.ArtifactSections) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
         c.ProgramModule = assemblies.Main;
         c.ExportModules.AddRange(assemblies.RootModules);
         if (o.StateExports) c.StateExports = true;
         foreach (var p in o.Plugins) c.Plugins.AddRange(Plugins.PluginLoader.Load(p));
-        var natives = Path.Combine(o.Framework, "il2native.natives.txt");
-        c.UseNativeInputs(PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
-            appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!)));
+        c.UseNativeInputs(assets);
         if (assemblies.Entry == null && !c.HasExports(null))
             return Failed("IL2N0004", $"{mainPath} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
         var lowered = c.Lower(assemblies.Entry);

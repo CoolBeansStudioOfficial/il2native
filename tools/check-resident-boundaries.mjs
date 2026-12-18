@@ -30,7 +30,8 @@ const probes = active ? [
     ['ActiveFront', 'IBackEnd', 'CS0246', type('IBackEnd')],
     ['Active', 'WasmArtifactSections', 'CS0234', type('global::Il2Native.Wasm.WasmArtifactSections'), 'Wasm'],
     ['ActiveFront', 'WasmArtifactSections', 'CS0234', type('global::Il2Native.Wasm.WasmArtifactSections'), 'Wasm'],
-    ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types']
+    ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types'],
+    ['ActiveWasm', 'ILReader', 'CS0122', type('global::Internal.IL.ILReader')]
 ] : [
     ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
     ['Front', 'FeaturePolicy', 'CS0246', type('FeaturePolicy')],

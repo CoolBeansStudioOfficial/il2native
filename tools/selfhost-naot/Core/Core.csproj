@@ -17,6 +17,5 @@
     <EmbeddedResource Include="../../../src/Il2Native/Core/TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
     <InternalsVisibleTo Include="Il2Native.Front" />
     <InternalsVisibleTo Include="Il2Native.IL" />
-    <InternalsVisibleTo Include="Il2Native.Wasm" />
   </ItemGroup>
 </Project>
