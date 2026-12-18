@@ -200,14 +200,15 @@ internal static class ResidentWasmChecks
         }
     }
 
-    private static IEnumerable<(byte[] Image, int Expected)> NestedFinallyCases()
+    private static IEnumerable<(byte[] Image, int Expected)> TwoFinallyCases()
     {
         foreach (var (program, expected) in new (Func<int>, int)[]
         {
             (ExceptionPrograms.NestedFinallyOnLeave, 123),
             (ExceptionPrograms.NestedThenOuterLeave, 1243),
             (ExceptionPrograms.NestedFinallyWithTwoDestinations, 1366),
-            (ExceptionPrograms.NestedFinallyWithTwoDynamicHandlers, 2489)
+            (ExceptionPrograms.NestedFinallyWithTwoDynamicHandlers, 2489),
+            (ExceptionPrograms.SeparateFinallyHandlers, 250)
         })
         {
             if (program() != expected) throw new Exception($"Incorrect .NET nested finally oracle for {program.Method.Name}");
@@ -217,7 +218,7 @@ internal static class ResidentWasmChecks
 
     private static IEnumerable<(byte[] Image, int Expected)> FinallyCases()
     {
-        foreach (var test in FinallyDestinations().Concat(NestedFinallyCases())) yield return test;
+        foreach (var test in FinallyDestinations().Concat(TwoFinallyCases())) yield return test;
         yield return (Entry(ExceptionPrograms.FinallyWithOutsideArrays), ExceptionPrograms.FinallyWithOutsideArrays());
         yield return (Entry(ExceptionPrograms.FinallyWithMixedCalls), ExceptionPrograms.FinallyWithMixedCalls());
     }
@@ -306,6 +307,7 @@ internal static class ResidentWasmChecks
             (ExceptionPrograms.FinallyWithOutsideArrays, 39, 0),
             (ExceptionPrograms.FinallyWithProtectedArray, 35, IntegerSignatures.Unsupported),
             (ExceptionPrograms.FinallyCallsCalleeWithOutsideArrays, 40, IntegerSignatures.Unsupported),
+            (ExceptionPrograms.SeparateFinallyWithProtectedCall, 260, IntegerSignatures.Unsupported),
             (ExceptionPrograms.FinallyWithMixedCalls, 39, 0),
             (ExceptionPrograms.FinallyWithEffectfulCall, 45, IntegerSignatures.Unsupported)
         })
@@ -314,7 +316,7 @@ internal static class ResidentWasmChecks
             images.Add(Entry(program));
             results.Add((expected, status));
         }
-        foreach (var (image, expected) in FinallyDestinations().Concat(NestedFinallyCases()))
+        foreach (var (image, expected) in FinallyDestinations().Concat(TwoFinallyCases()))
         {
             images.Add(image);
             results.Add((expected, 0));

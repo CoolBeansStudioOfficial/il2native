@@ -123,6 +123,28 @@ public static class ExceptionPrograms
         return array[0];
     }
 
+    public static int SeparateFinallyHandlers()
+    {
+        int state = 1;
+        try { state++; }
+        finally { state *= 10; }
+        state += 2;
+        try { state += 3; }
+        finally { state *= 10; }
+        return state;
+    }
+
+    public static int SeparateFinallyWithProtectedCall()
+    {
+        int state = 1;
+        try { state++; }
+        finally { state *= 10; }
+        state += 2;
+        try { state += ArrayChain(1); }
+        finally { state *= 10; }
+        return state;
+    }
+
     public static int NestedFinallyWithTwoDestinations() => NestedSplit(0) + NestedSplit(1);
 
     public static int NestedFinallyWithTwoDynamicHandlers() =>
