@@ -508,7 +508,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             foreach (var c in mt.GetMethods())
                 if (c.IsConstructor && !c.Signature.IsStatic && InScope(false, IsPublic(c)) && (arity < 0 || c.Signature.Length == arity) && (r.Name == null || r.Name == ".ctor" || kind == QKind.Member && Named(".ctor")))
                 {
-                    if (!mt.IsAbstract && !mt.IsInterface) sink.Static(new ConstructedNode(mt), "reflected constructor");
+
                     Invocable(c, "reflected constructor", sink); matched++;
                 }
         // (the members of the type and of its bases: more than BindingFlags gives without FlattenHierarchy, never fewer)
@@ -573,16 +573,24 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
 
     /// <summary>A method reflection can call (MethodBase.Invoke, a property's GetValue): its body reached with unknown arguments; a
     /// virtual one dispatched; a static one starting its type's initializer.</summary>
-    void Invocable(MethodDesc m, string why, IDepSink sink)
+    void Invocable(MethodDesc m, string why, IDepSink sink, bool directActivation = false)
     {
         if (HasSignatureVariables(m.Instantiation) || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
         // (a reflected member's body is called only through its record's invoke thunk, which RuntimeMethodInfo.InternalInvoke (a
         // constructor's: RuntimeConstructorInfo.InternalInvoke) alone reads: MethodInfo.Invoke, CreateDelegate's binding and
         // PropertyInfo.GetValue all go through it, and lowering makes the thunk only once it is reached (MemberRecords.InvokerReached).
         // So the body and its slot are needed once the invoker is marked too; Activator keeps its own path. IL2NATIVE_NO_REFLECT_INVOKER_GATE=1: always)
-        var invoker = why == "Activator" ? null : InvokerOf(m.IsConstructor);
+        var invoker = directActivation ? null : InvokerOf(m.IsConstructor);
         void Need(DepNode target) { if (invoker != null) sink.Conditional(invoker, target, why); else sink.Static(target, why); }
         if (!m.IsAbstract) Need(new MethodNode(m));
+        if (!directActivation && m.IsConstructor && m.OwningType is MetadataType { IsAbstract: false, IsInterface: false } owner)
+        {
+            // A query guarantees a metadata record, not an instance. Keep the
+            // allocation alternative behind the same invocation gate as its body.
+            var construction = new ConstructedNode(owner);
+            if (invoker != null) sink.Conditional(invoker, construction, "reflected constructor invocation");
+            else sink.Static(construction, "reflected constructor (no invocation gate)");
+        }
         // (the record's invoke thunk, which lowering makes once the invoker is reached: marked with it, so lowering asks for nothing new)
         if (invoker != null && _host.ReflectionThunkOf(m) is { } thunk) sink.Conditional(invoker, new MethodNode(thunk), why + " (its invoke thunk)");
         // (MethodHandle.GetFunctionPointer gives the method's own function, for a calli: the body is needed once it is marked too, Lower/MethodPointers.cs)
@@ -688,7 +696,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             }
         // (the switch takes the Type's id: RuntimeType.get_TypeId on the Type it is given, whatever that Type is)
         if (MethodNamed(_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false), "get_TypeId") is { } typeId)
-            Invocable(typeId, "Activator", sink);
+            Invocable(typeId, "Activator", sink, directActivation: true);
         foreach (var cell in new[] { TypeObjects, AllConstructed })
             foreach (var x in f.Set(cell))
             {
@@ -699,7 +707,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 foreach (var m in dt.GetMethods()) if (m.IsConstructor && !m.Signature.IsStatic && m.Signature.Length == 0) { ctor = m; break; }
                 if (ctor == null && !dt.IsValueType) continue;
                 sink.Static(new ConstructedNode(dt), "Activator");
-                if (ctor != null) Invocable(ctor, "Activator", sink);
+                if (ctor != null) Invocable(ctor, "Activator", sink, directActivation: true);
             }
     }
 

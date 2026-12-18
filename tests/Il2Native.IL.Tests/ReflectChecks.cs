@@ -85,6 +85,37 @@ static class ReflectChecks
             mine.AddRange(Mine(x));
         }
 
+        // A constructor query is not a construction witness. The same query
+        // can supply a real constructor through reflection's invocation gate.
+        {
+            const string lib = """
+                using System;
+                public sealed class Candidate { public Candidate() { } }
+                """;
+            const string metadata = """
+                static class Program
+                {
+                    static int Main() => typeof(Candidate).GetConstructor(Type.EmptyTypes) != null ? 0 : 1;
+                }
+                """;
+            const string invoke = """
+                static class Program
+                {
+                    static int Main() => typeof(Candidate).GetConstructor(Type.EmptyTypes)!.Invoke(null) is Candidate ? 0 : 1;
+                }
+                """;
+            var queried = ReachText(fw, lib + "\n" + metadata, "reflectCtorMetadata");
+            var q = T(queried, "Candidate");
+            c.True("querying ConstructorInfo preserves the record and does not construct the type",
+                queried.R.IsMarked(new GeneratedNode(GenKind.ReflectionRecord, q)) &&
+                !queried.R.IsMarked(new ConstructedNode(q)) && !Marked(queried, M(q, ".ctor")));
+            var called = ReachText(fw, lib + "\n" + invoke, "reflectCtorInvoked");
+            var t = T(called, "Candidate");
+            c.True("invoking ConstructorInfo preserves the constructor body and witnesses construction",
+                called.R.IsMarked(new ConstructedNode(t)) && Marked(called, M(t, ".ctor")));
+            mine.AddRange(Mine(queried)); mine.AddRange(Mine(called));
+        }
+
         // 795: GetMethod with a constant and a flowing name
         {
             var x = Reach(fw, "f795_getmethod_names");
