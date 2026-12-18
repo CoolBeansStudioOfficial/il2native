@@ -1,0 +1,109 @@
+using System.Runtime.CompilerServices;
+
+namespace Il2Native.Compiler.Resident;
+
+// Reference-free integer programs have no ownership actions. Block arguments
+// at equal stack depth share a register, so every edge transfers its prefix
+// without copies. Calls receive a contiguous range and a frozen method index.
+internal static class RegisterPlan
+{
+    internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
+        Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
+    internal const int Method = 4; // first instruction, span, parameters, total registers
+    internal const uint NoEntry = 15, Unresolved = 16;
+    internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
+
+    [InlineArray(2)]
+    private struct State<T> { private T first; }
+
+    internal static void Define<T, TOps>(TOps dst, TOps src, int graphWidth, ReadOnlySpan<T> closure, Span<T> status)
+        where TOps : IIndexedWords<T>
+    {
+        T zero = dst.Literal(0), one = dst.Literal(1);
+        T end = dst.Literal((uint)(graphWidth - 1));
+        T count = src.Load(end);
+        State<T> state = default;
+        state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
+        state[1] = zero;
+        dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
+            new LowerMethod<T, TOps>(dst, src, end, count));
+        dst.Store(dst.Literal((uint)(dst.Capacity - 1)), dst.IfEqual(state[0], zero, count, zero), one);
+        status[0] = state[0];
+    }
+
+    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, T end, T count) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T entry = op.Subtract(end, op.Multiply(op.Add(index, C(1)), C(MethodQueue.Fields)));
+            T args = src.Load(op.Add(entry, C(1)));
+            T start = src.Load(op.Add(entry, C(2))), length = src.Load(op.Add(entry, C(3)));
+            T graph = op.Multiply(start, C(IntegerGraph.Stride));
+            T locals = op.And(src.Load(op.Add(graph, C(IntegerGraph.Frame))), C(65535));
+            T frame = op.Add(args, locals);
+            state[1] = C(0);
+            op.Fold(length, state, new Lower<T, TOps>(op, src, end, count, start, args, frame));
+            T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
+            op.Store(slot, start, C(1));
+            op.Store(op.Add(slot, C(1)), length, C(1));
+            op.Store(op.Add(slot, C(2)), args, C(1));
+            op.Store(op.Add(slot, C(3)), op.Add(frame, state[1]), C(1));
+        }
+    }
+
+    private readonly struct Lower<T, TOps>(TOps op, TOps src, T end, T count, T start, T args, T frame)
+        : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        private T Field(T row, uint field) => src.Load(op.Add(row, C(field)));
+        private T Register(T id) => op.Add(frame, op.Subtract(id, C(1)));
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T zero = C(0), one = C(1), pos = op.Add(start, pc);
+            T row = op.Multiply(pos, C(IntegerGraph.Stride));
+            T dst = op.Multiply(pos, C(Stride));
+            T depth = Field(row, IntegerGraph.In);
+            T kind = op.IfEqual(depth, zero, zero, Field(row, IntegerGraph.Kind));
+            T top = Field(row, IntegerGraph.Top);
+            T node = op.Multiply(op.Add(start, op.Subtract(top, one)), C(IntegerGraph.Stride));
+            T input = op.IfEqual(top, zero, zero, Field(node, IntegerGraph.ResultType));
+            T literal = Field(row, IntegerGraph.Literal);
+            T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
+            State<T> lookup = default;
+            lookup[0] = count;
+            lookup[1] = zero;
+            op.Fold(op.IfEqual(call, one, count, zero), lookup, new Resolve<T, TOps>(op, src, end, literal));
+            state[0] = op.IfEqual(op.IfEqual(lookup[0], count, call, zero), one, C(Unresolved), state[0]);
+            T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
+            literal = op.IfEqual(local, one, op.Add(literal, args), literal);
+            literal = op.IfEqual(call, one, lookup[0], literal);
+            T after = Field(row, IntegerGraph.Out);
+            T size = op.IfEqual(after, zero, zero, op.Subtract(after, one));
+            state[1] = op.IfLess(state[1], size, size, state[1]);
+            op.Store(dst, kind, one);
+            op.Store(op.Add(dst, C(Immediate)), literal, one);
+            op.Store(op.Add(dst, C(High)), Field(row, IntegerGraph.High), one);
+            op.Store(op.Add(dst, C(Storage)), Field(row, IntegerGraph.Storage), one);
+            op.Store(op.Add(dst, C(Left)), Register(Field(row, IntegerGraph.Left)), one);
+            op.Store(op.Add(dst, C(Right)), Register(Field(row, IntegerGraph.Right)), one);
+            op.Store(op.Add(dst, C(Destination)), Register(size), one);
+            op.Store(op.Add(dst, C(First)), op.Subtract(Field(row, IntegerGraph.First), one), one);
+            op.Store(op.Add(dst, C(Second)), op.Subtract(Field(row, IntegerGraph.Second), one), one);
+            op.Store(op.Add(dst, C(Result)), Field(row, IntegerGraph.ResultType), one);
+            op.Store(op.Add(dst, C(Input)), input, one);
+            op.Store(op.Add(dst, C(Arity)), Field(row, IntegerGraph.Arity), one);
+        }
+    }
+
+    private readonly struct Resolve<T, TOps>(TOps op, TOps src, T end, T token) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T slot = op.Subtract(end, op.Multiply(op.Add(index, op.Literal(1)), op.Literal(MethodQueue.Fields)));
+            state[0] = op.IfEqual(src.Load(slot), token, index, state[0]);
+        }
+    }
+}

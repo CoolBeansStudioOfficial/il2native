@@ -9,6 +9,13 @@ static byte[] Compile()
     return Compilation.CompileWasm(input);
 }
 
+if (args is ["--resident-wasm", var assemblyPath, var wasmPath])
+{
+    var module = Il2Native.Compiler.Resident.ResidentCompiler.CompileWasm(File.ReadAllBytes(assemblyPath));
+    File.WriteAllBytes(wasmPath, module);
+    Console.WriteLine($"Wrote {module.Length} bytes to {wasmPath}");
+    return;
+}
 if (args is ["--import-baseline", var report])
 {
     ImportBaseline.Run(report);
@@ -25,6 +32,7 @@ if (args is ["--pe-vectors", var peOutput])
     return;
 }
 PeHeaderChecks.Run(null);
+ResidentWasmChecks.Run();
 EntryExecutionChecks.Run();
 ClosureChecks.Run();
 CompactionChecks.Run(null);

@@ -13,7 +13,7 @@ const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/web
 const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
-    for (const file of ['row-program.mjs','row-map.mjs'])
+    for (const file of ['row-program.mjs','row-map.mjs','resident-wasm.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">
@@ -74,7 +74,7 @@ try {
         }
     }
     let closed = 0, pendingInitializers = 0;
-    let peRows = 0;
+    let peRows = 0, executed = 0;
     let constants = 0;
     let typed = 0;
     let kernels = 0, dispatches = 0, importWorkers = 0;
@@ -114,7 +114,7 @@ try {
         }
     } else if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
-        const {plan, maps, graphRows, methodDependencies, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
+        const {plan, maps, wasm, graphRows, methodDependencies, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
@@ -232,10 +232,24 @@ try {
         if (!acceptedConstants || acceptedConstants >= constants || typed === acceptedConstants)
             throw Error('Missing constant or control flow coverage');
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
+        const {compileResident} = await import('./resident-wasm.mjs');
+        const artifacts = await compileResident(device, wasm.upload);
+        for (const [lane, {status, bytes}] of artifacts.entries()) {
+            const test = wasm.cases[lane];
+            const reference = Uint8Array.from(atob(test.bytes), c => c.charCodeAt(0));
+            if (status !== test.status || bytes.length !== reference.length || bytes.some((v,i) => v !== reference[i]))
+                throw Error('WASM mismatch at lane ' + lane + ' status ' + status + ' length ' + bytes.length +
+                    ' expected ' + reference.length + ' first difference ' + bytes.findIndex((v,i) => v !== reference[i]));
+            if (status) continue;
+            const {instance} = await WebAssembly.instantiate(bytes, {env:{memory:new WebAssembly.Memory({initial:1})}});
+            instance.exports.start();
+            if (instance.exports.main() !== test.expected) throw Error('Wrong WASM result for lane ' + lane);
+            executed++;
+        }
     }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || (!cases.length && !timings.length)) throw Error(errors.join(' ') || 'No cases');
-    await fetch('./pass', {method:'POST', body:JSON.stringify({timings,cases:cases.length,peRows,kernels,dispatches,importWorkers,constants,typed,closed,pendingInitializers,
+    await fetch('./pass', {method:'POST', body:JSON.stringify({timings,executed,cases:cases.length,peRows,kernels,dispatches,importWorkers,constants,typed,closed,pendingInitializers,
         vendor:adapter.info.vendor, architecture:adapter.info.architecture})});
 } catch (e) {
     await fetch('./fail', {method:'POST', body:String(e) + ' ' + e.stack});

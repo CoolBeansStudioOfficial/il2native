@@ -377,7 +377,8 @@ internal static class PeHeaderChecks
                     int size = checked((int)(directory[2] + directory[3]) * IntegerGraph.Stride);
                     return new { lane = i, words = lane[..size].ToArray(), directory = directory.ToArray() };
                 }).ToArray();
-            var vector = new { plan, maps, graphRows, result.MethodDependencies, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+            var wasm = ResidentWasmChecks.Vectors();
+            var vector = new { plan, maps, wasm, graphRows, result.MethodDependencies, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));

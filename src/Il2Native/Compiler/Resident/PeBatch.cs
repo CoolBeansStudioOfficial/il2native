@@ -4,7 +4,19 @@ namespace Il2Native.Compiler.Resident;
 
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
     uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth,
-    uint[] MethodDependencies, int DependencyWidth);
+    uint[] MethodDependencies, int DependencyWidth, uint[] Publication, uint[] Modules, int ModuleWords)
+{
+    internal byte[] Artifact(int lane)
+    {
+        uint status = Publication[2 * lane];
+        if (status != 0) throw new NotSupportedException($"Resident compilation failed with status {status}");
+        int length = checked((int)Publication[2 * lane + 1]);
+        byte[] bytes = new byte[length];
+        for (int i = 0; i < length; i++)
+            bytes[i] = (byte)(Modules[lane * ModuleWords + i / 4] >> (8 * (i % 4)));
+        return bytes;
+    }
+}
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -27,24 +39,36 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies;
-
+    private readonly RowSlot graph, methodDependencies, registers, modules;
+    private static readonly RowSlot Lowered = new(15, 1, "lowered");
+    private static readonly RowSlot Publication = new(17, 2, "publication");
+    private readonly WasmTarget? target;
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
-        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies];
+        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
+        ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication])];
 
-    private PeBatch(int count, byte[] bytes, int capacity)
+    private PeBatch(int count, byte[] bytes, int capacity, WasmTarget? target, int? outputBytes)
     {
         if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
         graph = new(12, MethodQueue.Width(capacity), "graph");
         // Each additional reachable MethodDef requires a distinct five-byte call site.
         methodDependencies = new(13, checked((1 + capacity / 5) * DependencyMap.Width), "methodDependencies");
+        this.target = target;
+        if (target is not null)
+        {
+            target.Validate();
+            int budget = outputBytes ?? checked(capacity * 128 + 256);
+            if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
+            registers = new(14, RegisterPlan.Width(capacity), "registers");
+            modules = new(16, budget / 4, "modules");
+        }
         Count = count;
         Bytes = bytes;
         Diagnostics = Compaction.Create(count);
     }
 
-    internal static PeBatch Pack(byte[][] images, int? capacity = null)
+    internal static PeBatch Pack(byte[][] images, int? capacity = null, WasmTarget? target = null, int? outputBytes = null)
     {
         ArgumentNullException.ThrowIfNull(images);
         if (images.Length == 0) throw new ArgumentException("Missing root assembly", nameof(images));
@@ -60,7 +84,7 @@ internal sealed class PeBatch
             image.CopyTo(bytes, offset);
             offset = checked(offset + image.Length);
         }
-        return new(images.Length, bytes, capacity ?? Math.Max(1, images.Max(x => x.Length)));
+        return new(images.Length, bytes, capacity ?? Math.Max(1, images.Max(x => x.Length)), target, outputBytes);
     }
 
     private ReadOnlySpan<byte> Image(int lane)
@@ -112,7 +136,16 @@ internal sealed class PeBatch
         EntryClosure.Define(frame.Words, frame.Read(Signatures)[..4], frame.Read(Bodies), frame.Read(Ssa),
             frame.Read(Dependencies), frame.Read(ModuleBodies), frame.Read(OwnerBodies), frame.Write(Closure));
         frame.EndMap();
-        frame.Write(Marks)[0] = frame.Read(Closure)[0];
+        if (target is not null)
+        {
+            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), graph.Width,
+                frame.Read(Closure), frame.Write(Lowered));
+            frame.EndMap();
+            ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), registers.Width,
+                frame.Read(Lowered)[0], target, frame.Write(Publication));
+            frame.EndMap();
+        }
+        frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];
         frame.EndMap();
     }
 
@@ -136,6 +169,7 @@ internal sealed class PeBatch
         Compaction.ExecuteScalar(Diagnostics, scratch);
         return new(buffers[Headers.Id], buffers[Methods.Id], buffers[Bodies.Id], buffers[Ssa.Id],
             buffers[Dependencies.Id], buffers[ModuleBodies.Id], buffers[OwnerBodies.Id], buffers[Closure.Id],
-            scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width, buffers[methodDependencies.Id], methodDependencies.Width);
+            scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width, buffers[methodDependencies.Id], methodDependencies.Width,
+            target is null ? [] : buffers[Publication.Id], target is null ? [] : buffers[modules.Id], modules.Width);
     }
 }

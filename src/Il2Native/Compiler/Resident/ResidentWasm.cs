@@ -1,0 +1,158 @@
+using System.Runtime.CompilerServices;
+using static Il2Native.Compiler.Resident.RegisterPlan;
+
+namespace Il2Native.Compiler.Resident;
+
+// Integer-only core module. The internal ABI uses one i64 per register, with
+// canonical sign extension of i32 values. Main has the public () -> i32 ABI.
+internal static class ResidentWasm
+{
+    internal const uint OutputFull = 17;
+    [InlineArray(1)]
+    internal struct Cursor<T> { private T first; }
+
+    internal static void Define<T, TOps>(TOps dst, TOps src, int planWidth, T prior,
+        WasmTarget target, Span<T> publication) where TOps : IQueueWords<T>
+    {
+        T C(uint n) => dst.Literal(n);
+        T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
+        T count = src.Load(end);
+        T total = dst.Add(count, C(2));
+        var w = new WasmWriter<T, TOps>(dst, zero);
+        foreach (byte b in "\0asm\u0001\0\0\0"u8) w.B(b);
+
+        w.B(1);
+        T types = w.Begin();
+        w.U(total);
+        Cursor<T> cursor = default;
+        cursor[0] = w.Position;
+        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, Section.Type));
+        w.Position = cursor[0];
+        w.B(0x60); w.B(0); w.B(1); w.B(0x7f);
+        w.B(0x60); w.B(0); w.B(0);
+        w.End(types);
+
+        w.B(2);
+        T imports = w.Begin();
+        w.B(1);
+        foreach (byte b in "\u0003env\u0006memory"u8) w.B(b);
+        w.B(2);
+        w.B((target.Width == AddressWidth.Bits64 ? 4u : 0u) | (target.MaximumPages.HasValue ? 1u : 0u));
+        WriteLimit(ref w, target.InitialPages);
+        if (target.MaximumPages is long max) WriteLimit(ref w, max);
+        w.End(imports);
+
+        w.B(3);
+        T functions = w.Begin();
+        w.U(total);
+        cursor[0] = w.Position;
+        dst.Fold(total, cursor, new Function<T, TOps>(dst, src, end, Section.Index));
+        w.Position = cursor[0];
+        w.End(functions);
+
+        w.B(7);
+        T exports = w.Begin();
+        w.B(2);
+        foreach (byte b in "\u0004main\0"u8) w.B(b);
+        w.U(count);
+        foreach (byte b in "\u0005start\0"u8) w.B(b);
+        w.U(dst.Add(count, one));
+        w.End(exports);
+
+        w.B(10);
+        T code = w.Begin();
+        w.U(total);
+        cursor[0] = w.Position;
+        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, Section.Body));
+        w.Position = cursor[0];
+        // main wraps the first directory method. No static initialization
+        // effects are admitted yet, so start has no work.
+        w.B(5); w.B(0); w.B(0x10); w.B(0); w.B(0xa7); w.B(0x0b);
+        w.B(2); w.B(0); w.B(0x0b);
+        w.End(code);
+
+        w.B(0);
+        T version = w.Begin();
+        foreach (byte b in "\u0009il2native"u8) w.B(b);
+        w.B(1); w.B(1); w.B((uint)target.Width);
+        w.End(version);
+        T overflow = dst.IfLess(C(checked((uint)dst.Capacity * 4)), w.Position, C(OutputFull), zero);
+        T status = dst.IfEqual(prior, zero, overflow, prior);
+        publication[0] = status;
+        publication[1] = dst.IfEqual(status, zero, w.Position, zero);
+    }
+
+    private static void WriteLimit<T, TOps>(ref WasmWriter<T, TOps> w, long pages) where TOps : IQueueWords<T>
+    {
+        do
+        {
+            uint bits = (uint)(pages & 127);
+            pages >>= 7;
+            w.B(pages == 0 ? bits : bits | 128);
+        } while (pages != 0);
+    }
+
+    private enum Section { Type, Index, Body }
+
+    private readonly struct Function<T, TOps>(TOps op, TOps src, T end, Section section) : IRowStep<T>
+        where TOps : IQueueWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T index, scoped Span<T> state)
+        {
+            var w = new WasmWriter<T, TOps>(op, state[0]);
+            if (section == Section.Index)
+            {
+                w.U(index);
+                state[0] = w.Position;
+                return;
+            }
+            T entry = op.Subtract(end, op.Multiply(op.Add(index, C(1)), C(Method)));
+            T args = src.Load(op.Add(entry, C(2)));
+            if (section == Section.Type)
+            {
+                w.B(0x60); w.U(args);
+                state[0] = w.Position;
+                op.Fold(args, state, new Repeat<T, TOps>(op, C(0x7e)));
+                w.Position = state[0];
+                w.B(1); w.B(0x7e);
+            }
+            else
+            {
+                T mark = w.Begin();
+                T registers = src.Load(op.Add(entry, C(3)));
+                w.B(2);
+                w.U(op.Subtract(registers, args)); w.B(0x7e);
+                w.B(1); w.B(0x7f);
+                w.B(0x03); w.B(0x40);
+                state[0] = w.Position;
+                op.Fold(src.Load(op.Add(entry, C(1))), state,
+                    new Block<T, TOps>(op, src, src.Load(entry), registers));
+                w.Position = state[0];
+                w.B(0); w.B(0x0b); w.B(0); w.B(0x0b);
+                w.End(mark);
+            }
+            state[0] = w.Position;
+        }
+    }
+
+    private readonly struct Repeat<T, TOps>(TOps op, T value) : IRowStep<T> where TOps : IQueueWords<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            op.StoreByte(state[0], value, op.Literal(1));
+            state[0] = op.Add(state[0], op.Literal(1));
+        }
+    }
+
+    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip) : IRowStep<T>
+        where TOps : IQueueWords<T>
+    {
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T row = op.Multiply(op.Add(start, pc), op.Literal(Stride));
+            T enabled = op.IfEqual(src.Load(row), op.Literal(0), op.Literal(0), op.Literal(1));
+            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc));
+        }
+    }
+}

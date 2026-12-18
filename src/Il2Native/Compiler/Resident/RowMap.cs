@@ -48,6 +48,7 @@ internal interface IWorker<T>
 
 internal interface IQueueWords<T> : IIndexedWords<T>
 {
+    void StoreByte(T offset, T value, T enabled);
     void Drain<TPlan, TWork, TJoin>(int width, scoped Span<T> state, int head, int tail,
         TPlan plan, TWork work, TJoin join)
         where TPlan : IRowStep<T>, allows ref struct
@@ -77,6 +78,13 @@ internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : 
     public void Store(uint index, uint value, uint enabled)
     {
         if (enabled != 0 && index < capacity) storage[start + (int)index] = value;
+    }
+    public void StoreByte(uint offset, uint value, uint enabled)
+    {
+        if (enabled == 0 || (offset >> 2) >= capacity) return;
+        int shift = (int)(offset & 3) * 8;
+        ref uint word = ref storage[start + (int)(offset >> 2)];
+        word = (word & ~(255u << shift)) | ((value & 255u) << shift);
     }
     public uint Literal(uint value) => value;
     public uint And(uint a, uint b) => a & b;
@@ -170,7 +178,7 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
     internal int Parts { get; set; } = 1;
     internal void BindSource(int width)
     {
-        if (source >= 0 || Capacity != 0) throw new InvalidOperationException("Duplicate indexed binding");
+        if (source >= 0) throw new InvalidOperationException("Duplicate indexed binding");
         source = widths.Count;
         widths.Add(width);
     }
@@ -197,6 +205,14 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
         if (Capacity == 0) throw new InvalidOperationException("Missing indexed output");
         body.Append($"    if ({enabled} != 0u && {index} < {Capacity}u) {{ dst0[lane * {Capacity}u + {index}] = {value}; }}\n");
     }
+    private bool byteWrites;
+    public void StoreByte(string offset, string value, string enabled)
+    {
+        if (Capacity == 0) throw new InvalidOperationException("Missing byte output");
+        byteWrites = true;
+        body.Append($"    put_byte(lane, {offset}, {value}, {enabled});\n");
+    }
+
     private readonly StringBuilder body = new();
     private readonly List<int> widths = [];
     private int next;
@@ -323,6 +339,20 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
         {
             code.Append($"@group(0) @binding({widths.Count + outputs.Length}) var<storage, read> arena: array<u32>;\n");
             code.Append(Gather);
+        }
+        if (byteWrites)
+        {
+            code.Append($"const outputWords = {Capacity}u;\n");
+            code.Append("""
+                fn put_byte(lane: u32, offset: u32, value: u32, enabled: u32) {
+                    if (enabled != 0u && (offset >> 2u) < outputWords) {
+                        let pos = lane * outputWords + (offset >> 2u);
+                        let shift = (offset & 3u) * 8u;
+                        dst0[pos] = (dst0[pos] & ~(255u << shift)) | ((value & 255u) << shift);
+                    }
+                }
+
+                """);
         }
         if (team > 1)
             code.Append("var<workgroup> batchCount: u32;\nfn apply_row(item: u32, worker: u32) {\n");

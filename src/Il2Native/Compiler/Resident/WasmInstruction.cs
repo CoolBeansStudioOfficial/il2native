@@ -1,0 +1,136 @@
+using static Il2Native.Compiler.Resident.IntegerGraph;
+
+namespace Il2Native.Compiler.Resident;
+
+// Execute straight-line successors by falling through. Nonlinear edges update
+// the program counter and branch back to the enclosing dispatch loop.
+internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc) : IRowStep<T>
+    where TOps : IQueueWords<T>
+{
+    private T C(uint n) => op.Literal(n);
+    private T Field(uint n) => src.Load(op.Add(row, C(n)));
+    private T Eq(T a, uint n) => op.IfEqual(a, C(n), C(1), C(0));
+    private T Range(T a, uint start, uint length) => op.IfLess(op.Subtract(a, C(start)), C(length), C(1), C(0));
+
+    public void Apply(T index, scoped Span<T> state)
+    {
+        var w = new WasmWriter<T, TOps>(op, state[0]);
+        T zero = C(0), one = C(1), kind = Field(RegisterPlan.Kind);
+        T left = Field(RegisterPlan.Left), right = Field(RegisterPlan.Right);
+        T literal = Field(RegisterPlan.Immediate), storage = Field(RegisterPlan.Storage);
+        T result = Field(RegisterPlan.Result);
+        T call = Eq(kind, Call), ret = Eq(kind, Return);
+        T load = op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal));
+        T store = op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal));
+        T branch = Range(kind, BranchEqual, 10), comparison = Range(kind, Equal, 5);
+        T cond = Range(kind, IfFalse, 2), table = Eq(kind, Switch);
+        T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
+        T shift = Range(kind, ShiftLeft, 3), convert = Eq(kind, ConvertInteger);
+        T shortShift = op.And(shift, Eq(result, 1));
+        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, shift));
+        T nothing = Eq(storage, IntegerSignatures.Void);
+        T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
+        hasLeft = op.Or(hasLeft, op.And(ret, Eq(nothing, 0)));
+
+        w.Index(one, 0x20, ip); w.Pc(one, pc); w.B(0x46);
+        w.B(0x04); w.B(0x40);
+        T first = Field(RegisterPlan.First);
+        w.Pc(Eq(ret, 0), first);
+        w.Index(Eq(ret, 0), 0x21, ip);
+
+        T small = Eq(kind, Constant);
+        T hi = op.IfEqual(small, one, op.Subtract(zero, op.ShiftRight(literal, 31)), Field(RegisterPlan.High));
+        w.Integer(op.Or(small, Eq(kind, Constant64)), literal, hi);
+        // Negation is 0-x, complement is -1 xor x.
+        w.When(unary, 0x42);
+        w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), unary);
+        w.Index(load, 0x20, literal);
+        w.Index(hasLeft, 0x20, left);
+        w.When(shortShift, 0xa7);
+        w.Index(binary, 0x20, right);
+        w.When(shortShift, 0xa7);
+
+        T math = op.Add(C(0x7c), op.Subtract(kind, C(Add)));
+        math = op.IfEqual(Range(kind, And, 3), one, op.Add(C(0x83), op.Subtract(kind, C(And))), math);
+        w.Byte(math, arithmetic);
+        w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), unary);
+        w.Byte(op.Add(op.IfEqual(shortShift, one, C(0x74), C(0x86)), op.Subtract(kind, C(ShiftLeft))), shift);
+        w.When(shortShift, 0xac);
+
+        T compare = C(0x51);
+        foreach (var (id, opcode) in Comparisons)
+            compare = op.IfEqual(kind, C(id), C(opcode), compare);
+        w.Byte(compare, op.Or(branch, comparison));
+        w.When(comparison, 0xad);
+        w.When(cond, 0x50);
+        w.When(Eq(kind, IfTrue), 0x45);
+        T conditional = op.Or(branch, cond);
+        w.When(conditional, 0x04); w.When(conditional, 0x40);
+        w.Pc(conditional, Field(RegisterPlan.Second));
+        w.Index(conditional, 0x21, ip);
+        w.When(conditional, 0x0b);
+
+        state[0] = w.Position;
+        op.Fold(op.IfEqual(table, one, literal, zero), state, new Case(op, src, row, ip, left));
+        op.Fold(op.IfEqual(call, one, Field(RegisterPlan.Arity), zero), state, new Argument(op, left));
+        w.Position = state[0];
+        w.Index(call, 0x10, literal);
+        w.When(op.And(call, nothing), 0x1a);
+
+        // CLI small integers truncate at a storage boundary, then extend on
+        // load. A u64 conversion from i32 zero-extends the low 32 bits.
+        T unsigned = op.And(convert, op.And(Eq(storage, IntegerSignatures.U8), Eq(Field(RegisterPlan.Input), 1)));
+        w.When(unsigned, 0xa7); w.When(unsigned, 0xad);
+        T narrow = Range(storage, IntegerSignatures.Boolean, 6);
+        T bits8 = op.Or(Eq(storage, IntegerSignatures.Boolean), Range(storage, IntegerSignatures.I1, 2));
+        T distance = op.IfEqual(bits8, one, C(56), C(48));
+        T signed = op.Or(Eq(storage, IntegerSignatures.I1), Eq(storage, IntegerSignatures.I2));
+        w.When(narrow, 0x42); w.Byte(distance, narrow); w.When(narrow, 0x86);
+        w.When(narrow, 0x42); w.Byte(distance, narrow);
+        w.Byte(op.IfEqual(signed, one, C(0x87), C(0x88)), narrow);
+        T wrap = Eq(result, 1);
+        w.When(wrap, 0xa7); w.When(wrap, 0xac);
+        w.Index(store, 0x21, literal);
+        w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
+        T empty = op.And(ret, nothing);
+        w.When(empty, 0x42); w.When(empty, 0);
+        w.When(ret, 0x0f);
+        T restart = op.Or(Eq(kind, Jump), op.Or(conditional, table));
+        w.When(restart, 0x0c); w.When(restart, 1);
+        w.B(0x0b);
+        state[0] = w.Position;
+    }
+
+    private static readonly (uint, uint)[] Comparisons =
+    [
+        (BranchNe, 0x52), (BranchGe, 0x59), (BranchGt, 0x55), (BranchLe, 0x57), (BranchLt, 0x53),
+        (BranchGeUn, 0x5a), (BranchGtUn, 0x56), (BranchLeUn, 0x58), (BranchLtUn, 0x54),
+        (Greater, 0x55), (GreaterUn, 0x56), (Less, 0x53), (LessUn, 0x54)
+    ];
+
+    private readonly struct Argument(TOps op, T left) : IRowStep<T>
+    {
+        public void Apply(T i, scoped Span<T> state)
+        {
+            var w = new WasmWriter<T, TOps>(op, state[0]);
+            w.Index(op.Literal(1), 0x20, op.Add(left, i));
+            state[0] = w.Position;
+        }
+    }
+
+    private readonly struct Case(TOps op, TOps src, T row, T ip, T selector) : IRowStep<T>
+    {
+        public void Apply(T i, scoped Span<T> state)
+        {
+            T one = op.Literal(1);
+            T item = op.Add(row, op.Multiply(op.Add(i, one), op.Literal(RegisterPlan.Stride)));
+            T edge = src.Load(op.Add(item, op.Literal(RegisterPlan.Immediate)));
+            var w = new WasmWriter<T, TOps>(op, state[0]);
+            w.Index(one, 0x20, selector); w.B(0xa7); w.Pc(one, i); w.B(0x46);
+            w.B(0x04); w.B(0x40);
+            w.Pc(one, op.Subtract(edge, one)); w.Index(one, 0x21, ip);
+            w.B(0x0b);
+            state[0] = w.Position;
+        }
+    }
+}
