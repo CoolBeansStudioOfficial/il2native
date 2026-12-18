@@ -384,6 +384,64 @@ try {
         const failed = compileResident(doomed, stable.upload);
         doomed.destroy();
         await rejectAttempt(failed, 'device-lost');
+
+        // The instrumented encoder submits the unchanged prefix including
+        // the selected production dispatch, then destroys only that test
+        // device before any successor dispatch or readback can be submitted.
+        function loseAfterDispatch(testDevice, ordinal, signal) {
+            return new Proxy(testDevice, {
+                get(target, key) {
+                    if (key !== 'createCommandEncoder') {
+                        const value = Reflect.get(target, key, target);
+                        return typeof value === 'function' ? value.bind(target) : value;
+                    }
+                    return (...args) => {
+                        let encoder = target.createCommandEncoder(...args);
+                        let step = 0;
+                        return new Proxy(encoder, {
+                            get(_, method) {
+                                if (method !== 'beginComputePass') {
+                                    const value = Reflect.get(encoder, method, encoder);
+                                    return typeof value === 'function' ? value.bind(encoder) : value;
+                                }
+                                return (...descriptor) => {
+                                    const pass = encoder.beginComputePass(...descriptor);
+                                    if (step++ !== ordinal) return pass;
+                                    return new Proxy(pass, {
+                                        get(targetPass, name) {
+                                            if (name === 'end') return () => {
+                                                targetPass.end();
+                                                target.queue.submit([encoder.finish()]);
+                                                signal();
+                                                target.destroy();
+                                                encoder = target.createCommandEncoder(...args);
+                                            };
+                                            const value = Reflect.get(targetPass, name, targetPass);
+                                            return typeof value === 'function' ? value.bind(targetPass) : value;
+                                        }
+                                    });
+                                };
+                            }
+                        });
+                    };
+                }
+            });
+        }
+        for (const symbol of ['graph', 'solution', 'encoded']) {
+            const id = stablePlan.program.slots.find(slot => slot.name === symbol).id;
+            const ordinal = stablePlan.program.dispatches.findIndex(step =>
+                step.buffers.slice(stablePlan.program.kernels[step.kernel].inputWidths.length).includes(id));
+            if (ordinal < 0) throw Error('Missing production dispatch for ' + symbol);
+            const disposableAdapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+            if (!disposableAdapter || disposableAdapter.info.isFallbackAdapter) throw Error('No spare hardware adapter');
+            const testDevice = await disposableAdapter.requestDevice();
+            let submitted = false;
+            try {
+                const subject = loseAfterDispatch(testDevice, ordinal, () => { submitted = true; });
+                await rejectAttempt(compileResident(subject, stable.upload), 'device-lost');
+                if (!submitted) throw Error('Did not submit ' + symbol + ' before device loss');
+            } finally { testDevice.destroy(); }
+        }
         function deviceWithLimits(overrides) {
             const limits = new Proxy(device.limits, {
                 get(target, key) {
