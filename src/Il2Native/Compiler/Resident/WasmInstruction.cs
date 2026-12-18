@@ -31,7 +31,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
         T shortShift = op.And(shift, narrowResult);
         T division = Division(op, kind), checkedSum = CheckedSum(op, kind);
-        T integerFault = op.Or(division, checkedSum);
+        T checkedProduct = CheckedProduct(op, kind);
+        T integerFault = op.Or(division, op.Or(checkedSum, checkedProduct));
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, integerFault)));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
@@ -64,6 +65,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T add = Range(kind, AddOvf, 2);
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
         EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, release, markLocal);
+        EmitProductGuard(ref w, kind, checkedProduct, narrowResult, left, right, release, markLocal);
 
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
@@ -83,6 +85,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         math = op.IfEqual(Range(kind, And, 3), one, op.Add(C(0x83), op.Subtract(kind, C(And))), math);
         w.Byte(math, arithmetic);
         w.Byte(sumOpcode, checkedSum);
+        w.When(checkedProduct, 0x7e);
         w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), unary);
         w.Byte(op.Add(op.IfEqual(shortShift, one, C(0x74), C(0x86)), op.Subtract(kind, C(ShiftLeft))), shift);
         w.Byte(op.Add(op.IfEqual(narrowResult, one, C(0x6d), C(0x7f)), op.Subtract(kind, C(Divide))), division);
@@ -274,6 +277,39 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(unsignedSub, 0x20, left); w.Index(unsignedSub, 0x20, right);
         w.When(unsigned, 0x54);
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
+    }
+
+    private void EmitProductGuard(ref WasmWriter<T, TOps> w, T kind, T enabled, T narrow,
+        T left, T right, T release, T mark)
+    {
+        T one = C(1);
+        T narrowProduct = op.And(enabled, narrow);
+        T signed = op.And(enabled, Eq(kind, MultiplyOvf));
+
+        // A zero multiplicand cannot overflow. For nonzero a, the wrapped
+        // product divided by a must equal b if and only if it did not wrap.
+        w.Index(enabled, 0x20, left);
+        w.Optional(enabled, 0x50, 0x45, 0x04, 0x40);
+
+        // The inverse check itself must not trap on signed min / -1.
+        w.Index(signed, 0x20, left);
+        w.Optional(signed, 0x42, 0x7f, 0x51);
+        w.Index(signed, 0x20, right);
+        w.Integer(signed, op.IfEqual(narrow, one, C(0x80000000), C(0)),
+            op.IfEqual(narrow, one, C(uint.MaxValue), C(0x80000000)));
+        w.Optional(signed, 0x51, 0x71);
+        FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
+
+        w.Index(enabled, 0x20, left); w.When(narrowProduct, 0xa7);
+        w.Index(enabled, 0x20, right); w.When(narrowProduct, 0xa7);
+        w.Byte(op.IfEqual(narrow, one, C(0x6c), C(0x7e)), enabled);
+        w.Index(enabled, 0x20, left); w.When(narrowProduct, 0xa7);
+        T division = op.IfEqual(narrow, one, C(0x6d), C(0x7f));
+        w.Byte(op.Add(division, Eq(kind, MultiplyOvfUn)), enabled);
+        w.Index(enabled, 0x20, right); w.When(narrowProduct, 0xa7);
+        w.Byte(op.IfEqual(narrow, one, C(0x47), C(0x52)), enabled);
+        FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
+        w.When(enabled, 0x0b);
     }
 
     private void FaultIf(ref WasmWriter<T, TOps> w, T enabled, byte code, T release, T mark)

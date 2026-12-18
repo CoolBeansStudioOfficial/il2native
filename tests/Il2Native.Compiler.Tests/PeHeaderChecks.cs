@@ -363,7 +363,7 @@ internal static class PeHeaderChecks
         {
             byte[] calls = [0x28, first,0,0,6, 0x28, (byte)(5 - first),0,0,6, 0x58, 0x2a];
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: calls,
-                callees: [new(0, [0x2a]), new(0, [0x17, 0x17, 0xd8, 0x2a])])),
+                callees: [new(0, [0x2a]), new(0, [0x17, 0xb7, 0x2a])])),
                 first == 2 ? IntegerGraph.Invalid : IntegerGraph.Unsupported));
         }
         foreach (var (callee, status) in new (IntegerGraphChecks.Callee, uint)[] {
@@ -373,7 +373,7 @@ internal static class PeHeaderChecks
             (new(0, [0x17, 0x6a, 0x0a, 0x06, 0x2a], 1), 12),
             (new(0, [0x17, 0x2a], Types: [12]), 13), // floating point remains unsupported
             (new(1, [0x02, 0x2a]), 12), (new(0, [0x2a]), 12),
-            (new(0, [0x17, 0x17, 0xd8, 0x2a]), 13),
+            (new(0, [0x17, 0xb7, 0x2a]), 13),
             (new(0, [..new byte[GraphBudget - 7], 0x17, 0x2a]), 14) })
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x28, 2,0,0,6, 0x2a],
                 callees: [callee])), status));

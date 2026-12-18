@@ -576,7 +576,17 @@ internal static class ResidentWasmChecks
             (OpCodes.Sub_Ovf_Un, 0xdb, 0, 1),
             (OpCodes.Sub_Ovf_Un, 0xdb, -1, 1),
             (OpCodes.Sub_Ovf_Un, 0xdb, 0, -1),
-            (OpCodes.Add_Ovf_Un, 0xd7, 1, -1)
+            (OpCodes.Add_Ovf_Un, 0xd7, 1, -1),
+            (OpCodes.Mul_Ovf, 0xd8, 0, wide ? long.MinValue : int.MinValue),
+            (OpCodes.Mul_Ovf, 0xd8, -1, wide ? long.MinValue : int.MinValue),
+            (OpCodes.Mul_Ovf, 0xd8, wide ? long.MinValue : int.MinValue, -1),
+            (OpCodes.Mul_Ovf, 0xd8, wide ? long.MaxValue : int.MaxValue, 2),
+            (OpCodes.Mul_Ovf, 0xd8, -9, -7),
+            (OpCodes.Mul_Ovf, 0xd8, wide ? long.MinValue : int.MinValue, 1),
+            (OpCodes.Mul_Ovf_Un, 0xd9, -1, 1),
+            (OpCodes.Mul_Ovf_Un, 0xd9, -1, 2),
+            (OpCodes.Mul_Ovf_Un, 0xd9, -1, 0),
+            (OpCodes.Mul_Ovf_Un, 0xd9, wide ? long.MaxValue : int.MaxValue, 2)
         })
         {
             var oracle = new DynamicMethod("FaultableInteger", typeof(int), Type.EmptyTypes);

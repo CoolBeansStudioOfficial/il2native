@@ -27,7 +27,8 @@ internal static class IntegerGraph
         Constant64 = 38, ShiftLeft = 39, ShiftRight = 40, ShiftRightUn = 41, ConvertInteger = 42,
         NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51,
         Divide = 52, DivideUn = 53, Remainder = 54, RemainderUn = 55,
-        AddOvf = 56, AddOvfUn = 57, SubtractOvf = 58, SubtractOvfUn = 59;
+        AddOvf = 56, AddOvfUn = 57, SubtractOvf = 58, SubtractOvfUn = 59,
+        MultiplyOvf = 60, MultiplyOvfUn = 61;
     // A Leave has no call arity and never defines an SSA stack value. A
     // second resume edge may use those otherwise empty words.
     internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
@@ -40,8 +41,11 @@ internal static class IntegerGraph
     internal static T CheckedSum<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.IfLess(op.Subtract(kind, op.Literal(AddOvf)), op.Literal(4), op.Literal(1), op.Literal(0));
 
+    internal static T CheckedProduct<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(kind, op.Literal(MultiplyOvf)), op.Literal(2), op.Literal(1), op.Literal(0));
+
     internal static T FaultableInteger<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
-        op.Or(Division(op, kind), CheckedSum(op, kind));
+        op.Or(Division(op, kind), op.Or(CheckedSum(op, kind), CheckedProduct(op, kind)));
 
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -166,7 +170,8 @@ internal static class IntegerGraph
             // These known one-byte operations need exception effects that the
             // resident subset cannot lower yet. Keep their instruction
             // boundaries even in dead blocks; only a reached use blocks SSA.
-            T deferredNumeric = Range(code, 0xd8, 2); // checked multiply
+            T deferredNumeric = op.Or(Range(code, 0x82, 10), op.Or(Range(code, 0xb3, 8), Range(code, 0xd4, 2)));
+            kind = op.IfEqual(Range(code, 0xd8, 2), one, op.Add(C(MultiplyOvf), op.Subtract(code, C(0xd8))), kind);
             kind = op.IfEqual(Range(code, 0xd6, 2), one, op.Add(C(AddOvf), op.Subtract(code, C(0xd6))), kind);
             kind = op.IfEqual(Range(code, 0xda, 2), one, op.Add(C(SubtractOvf), op.Subtract(code, C(0xda))), kind);
             kind = op.IfEqual(Range(code, 0x5b, 4), one, op.Add(C(Divide), op.Subtract(code, C(0x5b))), kind);
