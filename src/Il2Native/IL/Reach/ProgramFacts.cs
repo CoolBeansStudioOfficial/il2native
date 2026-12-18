@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
+using Il2Native.IL.Types;
 using Internal.IL;
 using Internal.TypeSystem;
 
@@ -58,9 +59,9 @@ public sealed class ProgramFacts : ISccpOracle
     /// null without plugins.</summary>
     public Func<MethodDesc, Body, Body>? Rewrite;
 
-    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null)
+    Body Imported(MethodDesc m, MethodIL il, ref MethodSourceShape? source, ImportFacts? facts = null)
     {
-        var body = Importer.Import(m, il, facts, Resources);
+        var body = Importer.Import(m, il, source ??= MethodSourceShape.Read(il), facts, Resources);
         return Rewrite is { } rewrite ? rewrite(m, body) : body;
     }
 
@@ -68,12 +69,13 @@ public sealed class ProgramFacts : ISccpOracle
     {
         summary = null;
         facts = null;
+        MethodSourceShape? source = null;
         // (the round before imported it with facts that answer every read it made as these do: the same import)
         if (!Off && Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
             // (the same answers as when it was kept: the same idiom decisions)
-            var kept = facts == null ? Imported(m, il) : Imported(m, il, facts);
+            var kept = Imported(m, il, ref source, facts);
             if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
             return kept;
         }
@@ -83,7 +85,7 @@ public sealed class ProgramFacts : ISccpOracle
         // always did. The cache job's verify: G.Pick<__Canon>'s branches. IL2NATIVE_NO_MODE_READ=1: not recorded)
         var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         if (log != null && !s_noModeRead) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
-        var body = Imported(m, il);
+        var body = Imported(m, il, ref source);
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
         if (log != null) Previous!.SetLog(log);
@@ -102,7 +104,7 @@ public sealed class ProgramFacts : ISccpOracle
         // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
         if (facts is { IsEmpty: false })
         {
-            final = Imported(m, il, facts);
+            final = Imported(m, il, ref source, facts);
             if (log != null) Previous!.SetLog(log);
             try { if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
             finally { if (log != null) Previous!.SetLog(null); }

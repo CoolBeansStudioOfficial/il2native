@@ -8,5 +8,6 @@
     <Compile Include="../../../src/Il2Native/Front/*.cs" />
     <ProjectReference Include="../Core/Core.csproj" />
     <InternalsVisibleTo Include="Il2Native.Driver" />
+    <InternalsVisibleTo Include="Il2Native.IL" />
   </ItemGroup>
 </Project>

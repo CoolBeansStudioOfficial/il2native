@@ -36,8 +36,32 @@ static class ImporterChecks
         public class Program { public static void Main() { } }
         """;
 
+    static void CheckLexicalTransfers(Checks c)
+    {
+        c.Section("front end: lexical control transfers before SSA or reachability");
+        byte[] multi = [0x16, 0x45, 3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0x2a, 0x2a, 0x2a];
+        var shape = MethodSourceShape.Read(multi);
+        var sw = shape.Transfers[0];
+        c.True("switch records the next instruction and the previous offset",
+            sw.Kind == TransferKind.Switch && sw.End == 18 && sw.Previous == 0);
+        c.True("switch preserves case order and duplicate target edges",
+            shape.Targets(sw).SequenceEqual([20, 19, 20]) &&
+            shape.Transfers.Skip(1).Select(row => row.End).SequenceEqual([19, 20, 21]));
+
+        var branch = MethodSourceShape.Read(new byte[] { 0x16, 0x2d, 1, 0x2a, 0x2a });
+        c.True("a short conditional branch records its own fallthrough and target",
+            branch.Transfers[0].Kind == TransferKind.WhenTrue && branch.Transfers[0].End == 3 &&
+            branch.Targets(branch.Transfers[0]).SequenceEqual([4]));
+
+        bool truncated = false;
+        try { _ = MethodSourceShape.Read(new byte[] { 0x45, 2, 0, 0, 0, 1, 0, 0, 0 }); }
+        catch (InvalidProgramException) { truncated = true; }
+        c.True("a truncated switch cannot publish a control directory", truncated);
+    }
+
     public static void Run(Checks c)
     {
+        CheckLexicalTransfers(c);
         var lib = Build.CoreLib();
         var prog = Build.Program("shapes", Source);
         var ctx = new IlContext(TestConfiguration.Browser32);

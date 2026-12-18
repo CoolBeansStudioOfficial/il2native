@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using Internal.IL;
 using Il2Native.IL.Reach;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
@@ -100,7 +101,8 @@ public sealed partial class Importer
     }
     readonly MethodDesc _method;
     readonly MethodIL _il;
-    readonly byte[] _code;
+    readonly MethodSourceShape _source;
+    ReadOnlySpan<byte> _code => _source.Bytes.Span;
     readonly Body _body = new();
     readonly TypeSystemContext _ctx;
     readonly int _nArgs, _nLocals;
@@ -125,11 +127,14 @@ public sealed partial class Importer
     ResourceStrings? _resources;
 
     public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null, ResourceStrings? resources = null) =>
-        new Importer(method, il, facts, resources).Run();
+        Import(method, il, MethodSourceShape.Read(il), facts, resources);
 
-    Importer(MethodDesc method, MethodIL il, ImportFacts? facts, ResourceStrings? resources)
+    internal static Body Import(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources) =>
+        new Importer(method, il, source, facts, resources).Run();
+
+    Importer(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources)
     {
-        _method = method; _il = il; _code = il.GetILBytes(); _ctx = method.Context; _facts = facts; _resources = resources;
+        _method = method; _il = il; _source = source; _ctx = method.Context; _facts = facts; _resources = resources;
         _body.Method = method;
         var sig = method.Signature;
         bool hasThis = !sig.IsStatic;
@@ -164,10 +169,6 @@ public sealed partial class Importer
 
     // ---------------------------------------------------------------- blocks
 
-    static bool IsBranch(ILOpcode op) => op is >= ILOpcode.br_s and <= ILOpcode.blt_un or ILOpcode.leave or ILOpcode.leave_s;
-    static bool EndsBlock(ILOpcode op) => IsBranch(op) || op is ILOpcode.switch_ or ILOpcode.ret or ILOpcode.throw_ or ILOpcode.rethrow
-        or ILOpcode.endfinally or ILOpcode.endfilter or ILOpcode.jmp;
-
     Block BlockAt(int off)
     {
         if (!_blockAt.TryGetValue(off, out var b)) { b = new Block { ILStart = off }; _blockAt[off] = b; }
@@ -182,19 +183,10 @@ public sealed partial class Importer
             BlockAt(r.TryOffset); BlockAt(r.TryOffset + r.TryLength); BlockAt(r.HandlerOffset); BlockAt(r.HandlerOffset + r.HandlerLength);
             if (r.Kind == ILExceptionRegionKind.Filter) BlockAt(r.FilterOffset);
         }
-        var rd = new ILReader(_code);
-        while (rd.HasNext)
+        foreach (var transfer in _source.Transfers)
         {
-            var op = rd.ReadILOpcode();
-            if (IsBranch(op)) BlockAt(rd.ReadBranchDestination(op));
-            else if (op == ILOpcode.switch_)
-            {
-                uint n = rd.ReadILUInt32();
-                int baseOff = rd.Offset + (int)n * 4;
-                for (uint i = 0; i < n; i++) BlockAt(baseOff + (int)rd.ReadILUInt32());
-            }
-            else rd.Skip(op);
-            if (EndsBlock(op) && rd.HasNext) BlockAt(rd.Offset);
+            foreach (var target in _source.Targets(transfer)) BlockAt(target);
+            if (transfer.End < _code.Length) BlockAt(transfer.End);
         }
         _blockAt.Remove(_code.Length);
         var starts = _blockAt.Keys.ToList();
@@ -331,51 +323,47 @@ public sealed partial class Importer
     {
         void Edge(Block a, Block b) { a.Succs.Add(b); b.Preds.Add(a); }
         Edge(_entry, _blockAt[0]);
+        var transfers = _source.Transfers.AsSpan();
+        int i = 0;
         foreach (var b in _blockAt.Values)
         {
-            var rd = new ILReader(_code, b.ILStart);
             int end = _blockEnd[b];
-            ILOpcode last = ILOpcode.nop;
-            int lastAt = b.ILStart;
-            int prevAt = -1;
-            while (rd.Offset < end) { prevAt = lastAt; lastAt = rd.Offset; last = rd.ReadILOpcode(); rd.Skip(last); }
-            rd.Seek(lastAt);
-            rd.ReadILOpcode();
-            // (a conditional branch or switch the facts decided: only the way taken)
-            if ((IsBranch(last) && last is not (ILOpcode.br or ILOpcode.br_s or ILOpcode.leave or ILOpcode.leave_s) || last == ILOpcode.switch_)
-                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && (to == ImportFacts.NoWay || _blockAt.ContainsKey(to)))
-            {
-                // (ImportFacts.NoWay: neither way yet, the block ends in a trap)
-                if (to != ImportFacts.NoWay) Edge(b, _blockAt[to]);
-            }
-            else if (IsBranch(last))
-            {
-                var t = _blockAt[rd.ReadBranchDestination(last)];
-                if (last is ILOpcode.br or ILOpcode.br_s or ILOpcode.leave or ILOpcode.leave_s) Edge(b, t);
-                else if (last is ILOpcode.brtrue or ILOpcode.brtrue_s or ILOpcode.brfalse or ILOpcode.brfalse_s && prevAt >= b.ILStart && ConstantCallAt(prevAt) is long c)
-                {
-                    // a branch on a constant getter (IsSupported, IsHardwareAccelerated: CoreLib's substitutions): the
-                    // other way is never compiled
-                    bool taken = (c != 0) == (last is ILOpcode.brtrue or ILOpcode.brtrue_s);
-                    Edge(b, taken ? t : _blockAt[end]);
-                }
-                else if (last is ILOpcode.brtrue or ILOpcode.brtrue_s or ILOpcode.brfalse or ILOpcode.brfalse_s && prevAt >= b.ILStart && NonNullBoxAt(prevAt))
-                    // a branch on the box of a value type that is not a Nullable: never null (BoxFolds.cs)
-                    Edge(b, last is ILOpcode.brtrue or ILOpcode.brtrue_s ? t : _blockAt[end]);
-                else { Edge(b, t); Edge(b, _blockAt[end]); }
-            }
-            else if (last == ILOpcode.switch_)
-            {
-                uint n = rd.ReadILUInt32();
-                int baseOff = rd.Offset + (int)n * 4;
-                for (uint i = 0; i < n; i++) Edge(b, _blockAt[baseOff + (int)rd.ReadILUInt32()]);
-                Edge(b, _blockAt[end]);
-            }
-            else if (!EndsBlock(last))
+            while (i < transfers.Length && transfers[i].End < end) i++;
+            if (i == transfers.Length || transfers[i].End != end)
             {
                 if (end >= _code.Length) throw new InvalidProgramException($"{_method}: control falls off the end of the method");
                 Edge(b, _blockAt[end]);
+                continue;
             }
+
+            var transfer = transfers[i++];
+            if (transfer.Kind == TransferKind.Exit) continue;
+            if (transfer.Kind != TransferKind.Jump
+                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && (to == ImportFacts.NoWay || _blockAt.ContainsKey(to)))
+            {
+                // The active legacy analysis may select a leg from the lexical candidates, but cannot change the directory.
+                if (to != ImportFacts.NoWay) Edge(b, _blockAt[to]);
+                continue;
+            }
+
+            var targets = _source.Targets(transfer);
+            if (transfer.Kind == TransferKind.Jump) { Edge(b, _blockAt[targets[0]]); continue; }
+            if (transfer.Kind is TransferKind.WhenTrue or TransferKind.WhenFalse && transfer.Previous >= b.ILStart)
+            {
+                bool whenTrue = transfer.Kind == TransferKind.WhenTrue;
+                if (ConstantCallAt(transfer.Previous) is long c)
+                {
+                    Edge(b, _blockAt[(c != 0) == whenTrue ? targets[0] : end]);
+                    continue;
+                }
+                if (NonNullBoxAt(transfer.Previous))
+                {
+                    Edge(b, _blockAt[whenTrue ? targets[0] : end]);
+                    continue;
+                }
+            }
+            foreach (var target in targets) Edge(b, _blockAt[target]);
+            Edge(b, _blockAt[end]);
         }
     }
 
