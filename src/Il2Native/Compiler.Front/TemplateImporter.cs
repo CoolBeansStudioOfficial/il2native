@@ -118,13 +118,13 @@ internal static class TemplateImporter
             CallCount<T> calls = default;
             calls[0] = calls[1] = zero;
             T scan = op.IfEqual(template, zero, op.IfEqual(error, zero, available, zero), zero);
-            op.Fold(scan, calls, new Collect<T, TOps>(op, offset));
+            op.Fold(scan, calls, new Collect<T, TOps>(window));
             if (linked)
             {
                 CallCount<T> binding = default;
                 binding[0] = error;
                 binding[1] = zero;
-                op.Fold(calls[0], binding, new MemberBinding.Bind<T, TOps, TSource>(op, catalog, bytes, record, offset));
+                op.Fold(calls[0], binding, new MemberBinding.Bind<T, TOps, TSource>(catalog, bytes, record, window, available));
                 error = binding[0];
             }
             op.Store(op.Add(job, C(7)), calls[0], one);
@@ -155,12 +155,12 @@ internal static class TemplateImporter
     [InlineArray(2)]
     private struct CallCount<T> { private T first; }
 
-    private readonly struct Collect<T, TOps>(TOps op, T offset) : IRowStep<T> where TOps : IIndexedWords<T>
+    private readonly struct Collect<T, TOps>(WordWindow<T, TOps> op) : IRowStep<T> where TOps : IIndexedWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), one = op.Literal(1), stride = op.Literal(Stride);
-            T row = op.Add(offset, op.Multiply(pc, stride));
+            T row = op.Multiply(pc, stride);
             T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
             T isCall = op.IfEqual(op.Load(row), op.Literal(Call), one, zero);
             // Signature offsets are import scratch, including in dead blocks.
@@ -169,7 +169,7 @@ internal static class TemplateImporter
             T flags = op.Load(op.Add(row, op.Literal(Arity)));
             T guarded = op.IfEqual(op.And(flags, op.Literal(ProtectedCall)), zero, zero, call);
             state[1] = op.Or(state[1], guarded);
-            T slot = op.Add(offset, op.Multiply(state[0], stride));
+            T slot = op.Multiply(state[0], stride);
             op.Store(op.Add(slot, op.Literal(Queue)), pc, call);
             state[0] = op.Add(state[0], call);
         }

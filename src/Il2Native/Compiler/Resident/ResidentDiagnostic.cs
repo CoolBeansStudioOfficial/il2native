@@ -75,6 +75,7 @@ internal static class ResidentDiagnostics
             [ResidentFreeze.DuplicateIdentity] = Error("ILN1025", "Two reached methods have the same canonical identity."),
             [ResidentJobs.Unrooted] = Error("ILN1026", "A planned job has no verified demand from a root."),
             [ResidentWasm.InvalidFragments] = Error("ILN1027", "The encoded WASM section ranges do not form a linkable module."),
+            [MemberBinding.InvalidCallSite] = Error("ILN1028", "A template worker reported a call outside its checked live body."),
             [uint.MaxValue] = Error("ILN1099", "The resident compiler could not validate its entry closure.")
         };
 

@@ -1363,6 +1363,38 @@ internal static class ResidentWasmChecks
         }
     }
 
+    private static void VerifyWorkerScratchIsolation()
+    {
+        const int stride = SsaRows.Stride, offset = stride;
+        var slots = new uint[3 * stride];
+        slots[offset + SsaRows.Literal] = 0x06000001;
+        slots[offset + stride + SsaRows.Literal] = 0x06000002;
+        slots[offset + SsaRows.In] = 1;
+        slots[offset] = ResidentOps.Call;
+        var op = new ScalarWords(slots, 0, slots.Length);
+        var body = new WordWindow<uint, ScalarWords>(op, offset, stride);
+        var identities = ScalarWords.Source(new uint[ImageCatalog.Width], 0, ImageCatalog.Width);
+        var origin = new uint[ImageCatalog.Width];
+        origin[2] = 100;
+        var bind = new MemberBinding.Bind<uint, ScalarWords, ScalarSlice>(identities, new([0]), origin, body, 1);
+        Span<uint> status = stackalloc uint[1];
+        foreach (uint pc in new uint[] { 1, 0x40000000, uint.MaxValue })
+        {
+            slots[offset + SsaRows.Queue] = pc;
+            var snapshot = (uint[])slots.Clone();
+            status[0] = 0;
+            bind.Apply(0, status);
+            if (status[0] != MemberBinding.InvalidCallSite || !slots.SequenceEqual(snapshot))
+                throw new Exception("A template call escaped its own graph window");
+        }
+        slots[offset + SsaRows.Queue] = 0;
+        status[0] = 0;
+        bind.Apply(0, status);
+        if (status[0] != 0 || slots[offset + SsaRows.Literal] != 0x06000065 ||
+            slots[offset + stride + SsaRows.Literal] != 0x06000002)
+            throw new Exception("A checked local call was not resolved inside its own graph window");
+    }
+
     private static void VerifyDiagnosticProjection()
     {
         uint[] names = [0, 0x06000001, 40, 4, 48, 8, 0, 0, 0, 0, 0];
@@ -1668,6 +1700,7 @@ internal static class ResidentWasmChecks
         VerifyUnlinkedMethodIds();
         VerifyFreezeGate();
         VerifyDiagnosticProjection();
+        VerifyWorkerScratchIsolation();
         VerifyLifetimePlan();
         VerifyOperationGate();
         var linked = Link().Module;

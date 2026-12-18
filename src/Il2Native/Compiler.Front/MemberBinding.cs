@@ -8,7 +8,7 @@ namespace Il2Native.Compiler.Resident;
 // supported subset contain only primitive codes, so byte equality is exact.
 internal static class MemberBinding
 {
-    internal const uint Unresolved = 22;
+    internal const uint Unresolved = 22, InvalidCallSite = 28;
 
     [InlineArray(3)]
     private struct Match<T> { private T first; }
@@ -79,8 +79,8 @@ internal static class MemberBinding
             state[0] = op.IfEqual(bytes.Read8(op.Add(a, i)), bytes.Read8(op.Add(b, i)), state[0], op.Literal(0));
     }
 
-    internal readonly ref struct Bind<T, TOps, TSource>(TOps op, TOps catalog, TSource source,
-        ReadOnlySpan<T> record, T offset) : IRowStep<T>
+    internal readonly ref struct Bind<T, TOps, TSource>(TOps op, TSource source,
+        ReadOnlySpan<T> record, WordWindow<T, TOps> body, T length) : IRowStep<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource bytes = source;
@@ -89,17 +89,25 @@ internal static class MemberBinding
         public void Apply(T index, scoped Span<T> state)
         {
             T zero = C(0), one = C(1), stride = C(SsaRows.Stride);
-            T pc = op.Load(op.Add(op.Add(offset, op.Multiply(index, stride)), C(SsaRows.Queue)));
-            T field = op.Add(op.Add(offset, op.Multiply(pc, stride)), C(SsaRows.Literal));
-            T token = op.Load(field);
+            T inQueue = op.IfLess(index, length, one, zero);
+            T queue = op.Multiply(op.IfEqual(inQueue, one, index, zero), stride);
+            T pc = body.Load(op.Add(queue, C(SsaRows.Queue)));
+            T inBody = op.IfLess(pc, length, inQueue, zero);
+            T row = op.Multiply(op.IfEqual(inBody, one, pc, zero), stride);
+            T call = op.IfEqual(body.Load(row), C(ResidentOps.Call), inBody, zero);
+            T valid = op.IfEqual(body.Load(op.Add(row, C(SsaRows.In))), zero, zero, call);
+            T field = op.Add(row, C(SsaRows.Literal));
+            T token = body.Load(field);
             T local = op.Add(data[2], token);
             Match<T> match = default;
             match[0] = match[1] = match[2] = zero;
-            T external = op.IfEqual(op.ShiftRight(token, 24), C(10), one, zero);
-            op.Fold(external, match, new Resolve<T, TOps, TSource>(op, catalog, bytes, data, token));
+            T external = op.IfEqual(op.ShiftRight(token, 24), C(10), valid, zero);
+            op.Fold(external, match, new Resolve<T, TOps, TSource>(op, op, bytes, data, token));
             T ok = op.And(op.IfEqual(match[0], one, one, zero), op.IfEqual(match[1], one, one, zero));
-            state[0] = op.IfEqual(external, one, op.IfEqual(ok, one, state[0], C(Unresolved)), state[0]);
-            op.Store(field, op.IfEqual(external, one, match[2], local), one);
+            T unresolved = op.IfEqual(external, one, op.IfEqual(ok, one, zero, C(Unresolved)), zero);
+            T failure = op.IfEqual(valid, one, unresolved, C(InvalidCallSite));
+            state[0] = op.IfEqual(state[0], zero, failure, state[0]);
+            body.Store(field, op.IfEqual(external, one, match[2], local), valid);
         }
     }
 
