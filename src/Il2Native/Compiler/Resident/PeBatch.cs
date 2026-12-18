@@ -43,15 +43,17 @@ internal sealed class PeBatch
     private static readonly RowSlot Lowered = new(15, 1, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
     private readonly WasmTarget? target;
+    private readonly int graphCapacity;
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
         ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication])];
 
-    private PeBatch(int count, byte[] bytes, int capacity, WasmTarget? target, int? outputBytes)
+    private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes)
     {
         if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
-        graph = new(12, MethodQueue.Width(capacity), "graph");
+        graphCapacity = capacity;
+        graph = new(12, MethodQueue.Width(capacity, maxImage), "graph");
         // Each additional reachable MethodDef requires a distinct five-byte call site.
         methodDependencies = new(13, checked((1 + capacity / 5) * DependencyMap.Width), "methodDependencies");
         this.target = target;
@@ -84,7 +86,8 @@ internal sealed class PeBatch
             image.CopyTo(bytes, offset);
             offset = checked(offset + image.Length);
         }
-        return new(images.Length, bytes, capacity ?? Math.Max(1, images.Max(x => x.Length)), target, outputBytes);
+        int maxImage = images.Max(x => x.Length);
+        return new(images.Length, bytes, capacity ?? Math.Max(1, maxImage), maxImage, target, outputBytes);
     }
 
     private ReadOnlySpan<byte> Image(int lane)
@@ -108,7 +111,7 @@ internal sealed class PeBatch
         frame.EndMap();
         EntryBody.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Read(Methods), frame.Write(Raw));
         frame.EndMap();
-        EntrySsa.Define(frame.Workspace(graph), frame.Image, frame.Read(Methods), frame.Read(Signatures),
+        EntrySsa.Define(frame.Workspace(graph), graphCapacity, frame.Image, frame.Read(Methods), frame.Read(Signatures),
             frame.Read(Headers), frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa));
         frame.EndMap();
         int parts = methodDependencies.Width / DependencyMap.Width;

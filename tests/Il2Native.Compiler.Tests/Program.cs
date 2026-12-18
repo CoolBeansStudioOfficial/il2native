@@ -16,9 +16,9 @@ if (args is ["--resident-wasm", var assemblyPath, var wasmPath])
     Console.WriteLine($"Wrote {module.Length} bytes to {wasmPath}");
     return;
 }
-if (args is ["--import-baseline", var report])
+if (args is ["--import-baseline" or "--wasm-baseline", var report])
 {
-    ImportBaseline.Run(report);
+    ImportBaseline.Run(report, args[0] == "--wasm-baseline");
     return;
 }
 if (args is ["--compaction-vectors", var outputPath])

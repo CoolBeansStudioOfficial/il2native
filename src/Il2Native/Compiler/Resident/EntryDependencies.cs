@@ -51,6 +51,12 @@ internal static class EntryDependencies
         T moduleCount = op.IfEqual(tablesOk, one, op.Subtract(types[ModuleEnd], one), zero);
         T ownerCount = op.IfEqual(tablesOk, one,
             op.IfEqual(owner, one, zero, op.Subtract(types[OwnerEnd], types[OwnerStart])), zero);
+        // The root already accounts for the module and its own declaring
+        // type. Other methods only contribute additional obligations.
+        T root = layout[7];
+        T sameOwner = op.IfLess(root, types[OwnerStart], zero, op.IfLess(root, types[OwnerEnd], one, zero));
+        moduleCount = op.IfEqual(entry, root, moduleCount, zero);
+        ownerCount = op.IfEqual(entry, root, ownerCount, op.IfEqual(sameOwner, one, zero, ownerCount));
         T names = op.Add(metadata[1], op.Literal(8));
         MethodState<T> module = default, declaring = default;
         module[Initializer] = declaring[Initializer] = zero;

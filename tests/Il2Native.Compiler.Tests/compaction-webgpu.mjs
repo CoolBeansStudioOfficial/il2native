@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve as absolute } from 'node:path';
 
-const benchmark = process.argv[2] === '--import-baseline';
+const benchmark = ['--import-baseline','--wasm-baseline'].includes(process.argv[2]);
 const vectors = benchmark ? '[]' : await readFile(process.argv[2]);
 const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/webgpu.mjs', import.meta.url));
 const peSources = new Map();
@@ -81,7 +81,7 @@ try {
     const timings = [];
     if (${benchmark}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
-        for (const {plan, arena, methods} of await (await fetch('./pe.json')).json()) {
+        for (const {plan, arena, methods, resident, legacy, expected} of await (await fetch('./pe.json')).json()) {
             const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
             const start = performance.now();
             const batch = prepareRowProgram(device, plan);
@@ -89,7 +89,10 @@ try {
             const buffers = batch.sizes.map(alloc);
             const input = alloc(images.length), params = alloc(batch.parameters.byteLength);
             const graph = plan.program.slots.find(s => s.name === 'graph');
-            const read = device.createBuffer({size:(plan.count+1)*4, usage:U.COPY_DST | U.MAP_READ});
+            const modules = plan.program.slots.find(s => s.name === 'modules');
+            const publication = plan.program.slots.find(s => s.name === 'publication');
+            const bytes = modules ? (modules.width+2)*plan.count*4 : (plan.count+1)*4;
+            const read = device.createBuffer({size:bytes, usage:U.COPY_DST | U.MAP_READ});
             const samples = [];
             let first;
             for (let iteration = 0; iteration < 26; iteration++) {
@@ -98,18 +101,42 @@ try {
                 device.queue.writeBuffer(params, 0, batch.parameters);
                 const enc = device.createCommandEncoder();
                 batch.record(enc, input, buffers, params);
-                enc.copyBufferToBuffer(buffers[plan.program.marks], plan.result*4, read, 0, 4);
-                for (let i = 1; i <= plan.count; i++)
-                    enc.copyBufferToBuffer(buffers[graph.id], (graph.width*i-1)*4, read, i*4, 4);
+                if (modules) {
+                    enc.copyBufferToBuffer(buffers[publication.id], 0, read, 0, plan.count*8);
+                    enc.copyBufferToBuffer(buffers[modules.id], 0, read, plan.count*8, modules.width*4*plan.count);
+                } else {
+                    enc.copyBufferToBuffer(buffers[plan.program.marks], plan.result*4, read, 0, 4);
+                    for (let i = 1; i <= plan.count; i++)
+                        enc.copyBufferToBuffer(buffers[graph.id], (graph.width*i-1)*4, read, i*4, 4);
+                }
                 device.queue.submit([enc.finish()]);
                 await read.mapAsync(GPUMapMode.READ);
                 const values = new Uint32Array(read.getMappedRange());
-                if (values[0] || values.subarray(1).some(n => n !== methods)) throw Error('Import mismatch');
+                let artifacts;
+                if (modules) {
+                    artifacts = Array.from({length:plan.count}, (_, i) => {
+                        if (values[i*2] || !values[i*2+1]) throw Error('Compilation failure ' + values[i*2]);
+                        return new Uint8Array(values.buffer, plan.count*8 + modules.width*4*i, values[i*2+1]).slice();
+                    });
+                } else if (values[0] || values.subarray(1).some(n => n !== methods)) throw Error('Import mismatch');
                 read.unmap();
                 if (iteration === 0) first = performance.now() - start;
                 if (iteration >= 7) samples.push(performance.now() - before);
+                if (modules && iteration === 0) {
+                    const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+                    const reference = decode(resident);
+                    for (const artifact of artifacts)
+                        if (artifact.length !== reference.length || artifact.some((x,i) => x !== reference[i]))
+                            throw Error('Module mismatch');
+                    for (const module of [decode(legacy), artifacts[0]]) {
+                        const memory = new WebAssembly.Memory({initial:1});
+                        const instance = new WebAssembly.Instance(new WebAssembly.Module(module),
+                            {env:{memory}, il2native:{memory}});
+                        if (instance.exports.main() !== expected) throw Error('Bad benchmark result');
+                    }
+                }
             }
-            timings.push({count:plan.count,first,median:samples.sort((a,b) => a-b)[9]});
+            timings.push({methods,count:plan.count,first,median:samples.sort((a,b) => a-b)[9]});
             for (const b of [...buffers, input, params, read]) b.destroy();
         }
     } else if (${peSources.size > 0}) {
@@ -281,7 +308,7 @@ const browser = spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome
     { windowsHide:true, stdio:'ignore' });
 browser.once('error', reject);
 browser.once('exit', code => reject(Error('Browser stopped ' + code)));
-const timer = setTimeout(() => reject(Error('WebGPU test timed out')), 45000);
+const timer = setTimeout(() => reject(Error('WebGPU test timed out')), benchmark ? 120000 : 45000);
 try {
     console.log('PASS WebGPU compaction', await promise);
 } finally {

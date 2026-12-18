@@ -12,20 +12,23 @@ internal static class MethodQueue
     // Each worker receives one body row, arity, start and reserved length.
     // Its summary replaces the body row before the ordered join.
     private const int Workers = 8, Job = 11, Scratch = Workers * Job;
-    internal static int Width(int bytes) => checked(bytes * (Stride + Fields) + Scratch + 1);
-    private const int Tail = 0, Used = 1, Error = 2, Fresh = 3, Head = 10;
+    // A MethodDef occupies at least 14 bytes. Reserve a reverse index by RID
+    // without inspecting metadata before executor selection.
+    internal static int Width(int bytes, int maxImage) =>
+        checked(bytes * (Stride + Fields) + Scratch + maxImage / 14 + 1);
+    private const int Tail = 0, Used = 1, Error = 2, Head = 10;
     [InlineArray(11)]
     private struct State<T> { private T first; }
     [InlineArray(8)]
     private struct Row<T> { private T first; }
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
-        Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
+        Import<T, TOps, TSource>(TOps op, int budget, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
             ReadOnlySpan<T> headers, ReadOnlySpan<T> raw)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
-        T capacity = op.Literal((uint)((op.Capacity - 1 - Scratch) / (Stride + Fields)));
+        T capacity = op.Literal((uint)budget);
         T end = op.Literal((uint)(op.Capacity - 1));
         T first = op.Subtract(end, op.Literal(Fields));
         T jobs = op.Multiply(capacity, op.Literal(Stride));
@@ -55,6 +58,7 @@ internal static class MethodQueue
             T token = op.IfEqual(head, zero, root, op.Load(slot));
             T args = op.IfEqual(head, zero, zero, op.Load(op.Add(slot, one)));
             op.Store(slot, token, one);
+            op.Store(Key(op, jobs, token), head, one);
             op.Store(op.Add(slot, one), args, one);
             Row<T> selected = default, body = default;
             DependencyMethod.Define(op, image, methods, op.IfEqual(head, zero, zero, token), selected);
@@ -161,12 +165,15 @@ internal static class MethodQueue
             state[Head] = op.Add(state[Head], C(1));
             T offset = op.Multiply(op.Load(op.Add(job, C(9))), C(Stride));
             T count = op.IfEqual(state[Error], zero, op.Load(op.Add(job, C(7))), zero);
-            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first));
+            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs));
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
         }
     }
 
-    private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first) : IRowStep<T>
+    private static T Key<T, TOps>(TOps op, T jobs, T token) where TOps : IIndexedWords<T> =>
+        op.Add(op.Add(jobs, op.Literal(Scratch - 1)), op.And(token, op.Literal(0xffffff)));
+
+    private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first, T jobs) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         public void Apply(T index, scoped Span<T> state)
@@ -176,24 +183,21 @@ internal static class MethodQueue
             T pc = op.Load(op.Add(candidate, op.Literal(Queue)));
             T row = op.Add(offset, op.Multiply(pc, stride));
             T token = op.Load(op.Add(row, op.Literal(Literal)));
-            state[Fresh] = one;
-            op.Fold(state[Tail], state, new Find<T, TOps>(op, first, token));
-            T room = op.IfLess(state[Tail], capacity, one, zero);
-            T append = op.And(room, state[Fresh]);
+            // Storage can contain arbitrary previous-build data. A hint only
+            // counts if it names the same token inside the initialized prefix.
+            T key = Key(op, jobs, token), hint = op.Load(key);
+            T safe = op.IfLess(hint, state[Tail], hint, zero);
+            T known = op.Subtract(first, op.Multiply(safe, op.Literal(Fields)));
+            T fresh = op.IfEqual(op.Load(known), token, zero, one);
+            T append = op.IfLess(state[Tail], capacity, fresh, zero);
+            op.Store(key, state[Tail], append);
+            T id = op.IfEqual(fresh, one, state[Tail], safe);
+            op.Store(op.Add(row, op.Literal(High)), op.Add(id, one), one);
             T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));
             op.Store(slot, token, append);
             op.Store(op.Add(slot, one), op.Load(op.Add(row, op.Literal(Arity))), append);
             state[Tail] = op.Add(state[Tail], append);
-            state[Error] = op.IfEqual(append, state[Fresh], state[Error], op.Literal(CapacityExceeded));
-        }
-    }
-
-    private readonly struct Find<T, TOps>(TOps op, T first, T token) : IRowStep<T> where TOps : IIndexedWords<T>
-    {
-        public void Apply(T i, scoped Span<T> state)
-        {
-            T slot = op.Subtract(first, op.Multiply(i, op.Literal(Fields)));
-            state[Fresh] = op.IfEqual(op.Load(slot), token, op.Literal(0), state[Fresh]);
+            state[Error] = op.IfEqual(append, fresh, state[Error], op.Literal(CapacityExceeded));
         }
     }
 }

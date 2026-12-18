@@ -44,7 +44,7 @@ internal static class RegisterPlan
             T locals = op.And(src.Load(op.Add(graph, C(IntegerGraph.Frame))), C(65535));
             T frame = op.Add(args, locals);
             state[1] = C(0);
-            op.Fold(length, state, new Lower<T, TOps>(op, src, end, count, start, args, frame));
+            op.Fold(length, state, new Lower<T, TOps>(op, src, count, start, args, frame));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
@@ -53,7 +53,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct Lower<T, TOps>(TOps op, TOps src, T end, T count, T start, T args, T frame)
+    private readonly struct Lower<T, TOps>(TOps op, TOps src, T count, T start, T args, T frame)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -71,14 +71,12 @@ internal static class RegisterPlan
             T input = op.IfEqual(top, zero, zero, Field(node, IntegerGraph.ResultType));
             T literal = Field(row, IntegerGraph.Literal);
             T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
-            State<T> lookup = default;
-            lookup[0] = count;
-            lookup[1] = zero;
-            op.Fold(op.IfEqual(call, one, count, zero), lookup, new Resolve<T, TOps>(op, src, end, literal));
-            state[0] = op.IfEqual(op.IfEqual(lookup[0], count, call, zero), one, C(Unresolved), state[0]);
+            T id = op.Subtract(Field(row, IntegerGraph.High), one);
+            T missing = op.IfLess(id, count, zero, call);
+            state[0] = op.IfEqual(missing, one, C(Unresolved), state[0]);
             T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
             literal = op.IfEqual(local, one, op.Add(literal, args), literal);
-            literal = op.IfEqual(call, one, lookup[0], literal);
+            literal = op.IfEqual(call, one, id, literal);
             T after = Field(row, IntegerGraph.Out);
             T size = op.IfEqual(after, zero, zero, op.Subtract(after, one));
             state[1] = op.IfLess(state[1], size, size, state[1]);
@@ -94,16 +92,6 @@ internal static class RegisterPlan
             op.Store(op.Add(dst, C(Result)), Field(row, IntegerGraph.ResultType), one);
             op.Store(op.Add(dst, C(Input)), input, one);
             op.Store(op.Add(dst, C(Arity)), Field(row, IntegerGraph.Arity), one);
-        }
-    }
-
-    private readonly struct Resolve<T, TOps>(TOps op, TOps src, T end, T token) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        public void Apply(T index, scoped Span<T> state)
-        {
-            T slot = op.Subtract(end, op.Multiply(op.Add(index, op.Literal(1)), op.Literal(MethodQueue.Fields)));
-            state[0] = op.IfEqual(src.Load(slot), token, index, state[0]);
         }
     }
 }

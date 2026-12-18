@@ -3,14 +3,14 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Import a parameterless i32 entry and summarize its SSA graph.</summary>
 internal static class EntrySsa
 {
-    internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
+    internal static void Define<T, TOps, TSource>(TOps op, int capacity, TSource image, ReadOnlySpan<T> metadata,
         ReadOnlySpan<T> signature, ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, Span<T> body, Span<T> row)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         if (metadata.Length != 8 || signature.Length != 16 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
             throw new ArgumentException("Invalid SSA row width");
 
-        var graph = MethodQueue.Import(op, image, metadata, signature, headers, raw);
+        var graph = MethodQueue.Import(op, capacity, image, metadata, signature, headers, raw);
         raw[..6].CopyTo(body);
         body[6] = graph.ConstantShape;
         body[7] = graph.Value;

@@ -12,6 +12,8 @@ namespace Il2Native.Compiler.Resident;
 // edge. A store substitutes its operand at the specified index for that edge.
 internal static class IntegerGraph
 {
+    // High holds the upper word of an i64 constant or the resolved one-based
+    // directory index of a live call after discovery.
     internal const int Kind = 0, Literal = 1, First = 2, Second = 3, In = 4,
         Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Frame = 10, Arity = 11,
         Storage = 12, High = 13, Top = 14, Parent = 15, Stride = 16;
