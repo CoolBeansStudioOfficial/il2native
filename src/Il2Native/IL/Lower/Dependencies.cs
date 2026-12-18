@@ -451,7 +451,9 @@ public sealed partial class IlCompiler
         var roots = new List<MethodDesc>();
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
-        if (ImportCache.On && x.Facts.Cache == null) { x.Facts.Cache = Facts.Cache ?? new ImportCache(); if (Facts.Cache == null) x.ConfigureImportCache(x.Facts.Cache); }
+        using var ownedScanCache = ImportCache.On && x.Facts.Cache == null && Facts.Cache == null ? new ImportCache() : null;
+        if (ImportCache.On && x.Facts.Cache == null) x.Facts.Cache = Facts.Cache ?? ownedScanCache;
+        if (ownedScanCache != null) x.ConfigureImportCache(ownedScanCache);
         var src = new MethodSource(h, roots);
         var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
@@ -479,7 +481,7 @@ public sealed partial class IlCompiler
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
         // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
-        var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(sameCompile: true) { ReadFrom = engineCache, HasPlugins = engineCache.HasPlugins, PluginConfig = engineCache.PluginConfig } : null;
+        using var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(engineCache) { HasPlugins = engineCache.HasPlugins, PluginConfig = engineCache.PluginConfig } : null;
         _earlierPrimaryMisses = 0;
         IlCompiler? earlier = null;
         // (discovery rounds: after a lowering that constructed types the fixed point did not mark, the next lowerings only find what

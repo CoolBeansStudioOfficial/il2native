@@ -61,6 +61,29 @@ static class ImportCacheChecks
 
         c.Section("import cache: SymbolCodec.LoadsModules (516)");
         LoadsModules(c, s_programs[1], s_programs[2]);
+
+        c.Section("import cache: one owner cannot close another's store");
+        IndependentStores(c, root);
+    }
+
+    static void IndependentStores(Checks c, string root)
+    {
+        var (_, scan) = Compile("off", Path.Combine(root, "cache-ownership-fixture"), s_programs[0]);
+        var entry = scan.Entries().First(e => e.Method.GetName() == "get_LiveBlocks");
+        var otherEntry = scan.Entries().First(e => e.Method.GetName() == "Main");
+
+        WithCache("on", Path.Combine(root, "cache-ownership-stores"), () =>
+        {
+            using var first = new ImportCache();
+            using var second = new ImportCache();
+            first.Put(entry.Method, [.. entry.Reads], entry.Facts, entry.Summary);
+            second.Put(otherEntry.Method, [.. otherEntry.Reads], otherEntry.Facts, otherEntry.Summary);
+            first.Flush();
+            second.Flush();
+            c.True("opening another cache does not close the first", first.StorePuts == 1);
+            c.True("the second cache also owns its writes", second.StorePuts == 1);
+            return 0;
+        });
     }
 
     static string Source(string name) => File.ReadAllText(Build.Here("Programs/" + name + ".cs"));

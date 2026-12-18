@@ -30,7 +30,7 @@ namespace Il2Native.IL.Reach;
 /// IL2NATIVE_CACHE=verify: such a hit is not taken; the method is imported afresh, and when the import is kept its encoded
 /// reads and result must equal the stored entry's, else the compile fails naming the method and the first differing
 /// field.</para></summary>
-public sealed class ImportCache
+public sealed class ImportCache : IDisposable
 {
     public static readonly bool On = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMPORT_CACHE") != "1";
 
@@ -60,24 +60,13 @@ public sealed class ImportCache
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_IMPORT_DUMP") is { Length: > 0 } d ? d : null;
     static readonly List<ImportCache> s_all = [];
 
-    /// <summary>sameCompile: a second cache of the compile that is running (CompileDataflow's lowering cache over the engine's), which
-    /// must not close the compile's other caches, whose engine resumes after it.</summary>
-    public ImportCache(bool sameCompile = false)
+    /// <summary>Each import cache is closed by the compile phase that created it.
+    /// An optional predecessor supplies read-only, premise-checked import results.</summary>
+    public ImportCache(ImportCache? readFrom = null)
     {
-        if (sameCompile)
-        {
-            lock (s_live) s_live.Add(this);
-            return;
-        }
-        lock (s_live)
-        {
-            // (a new compile: the compiles before it in this process are done, their stores are written now; the last one's at exit)
-            foreach (var c in s_live) c.Close();
-            s_live.Clear();
-            if (!s_exitHooked) { s_exitHooked = true; AppDomain.CurrentDomain.ProcessExit += (_, _) => { lock (s_live) foreach (var c in s_live) c.Close(); }; }
-            s_live.Add(this);
-        }
-        Last = this;
+        ReadFrom = readFrom;
+        if (readFrom != null) return;
+        Last = this; // Test observation, not used to obtain or close a cache.
         if (s_dump == null) return;
         lock (s_all)
         {
@@ -85,9 +74,6 @@ public sealed class ImportCache
             s_all.Add(this);
         }
     }
-
-    static readonly List<ImportCache> s_live = [];
-    static bool s_exitHooked;
 
     static void Dump()
     {
@@ -106,7 +92,7 @@ public sealed class ImportCache
 
     /// <summary>A cache this one reads but never writes (CompileDataflow: lowering's own cache over the engine's, so that an import
     /// lowering made, under its view of the final facts, is never an answer the engine takes when it resumes).</summary>
-    public ImportCache? ReadFrom;
+    public ImportCache? ReadFrom { get; }
 
     static readonly bool s_noReadDedup = Environment.GetEnvironmentVariable("IL2NATIVE_NO_READ_DEDUP") == "1";
     static void DedupReads(List<(char, object, int, string)> reads)
@@ -251,13 +237,15 @@ public sealed class ImportCache
         PersistedImports? p;
         lock (_lock) { p = _persisted; _persisted = null; _persistedTried = true; }
         if (p == null) return;
+        p.Dispose();
         if (p.Stats) Console.Error.WriteLine($"import cache: {Hits} hits ({StoreHits} from the store, {StoreVerified} verified), {Misses} misses, {StoreStale} stored entries stale, {StorePuts} written, {StoreUnsupported} not cacheable");
         if (p.Stats) Console.Error.WriteLine(RoundStats());
-        p.Dispose();
     }
 
-    /// <summary>Writes this compile's entries to the store now (otherwise at the next compile's start or at exit).</summary>
-    internal void Flush() => Close();
+    /// <summary>Writes this phase's complete entries and releases only its own store.</summary>
+    public void Dispose() => Close();
+
+    internal void Flush() => Dispose();
 
     /// <summary>The kept imports, for ImportCacheChecks: each method with its reads and result.</summary>
     internal IEnumerable<(MethodDesc Method, List<(char Kind, object Key, int Index, string Answer)> Reads, ImportFacts? Facts, Il2Native.IL.Memory.MethodSummary Summary)> Entries()
