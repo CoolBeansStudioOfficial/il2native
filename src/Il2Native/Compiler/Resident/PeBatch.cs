@@ -303,11 +303,16 @@ internal sealed class PeBatch
             var jobRows = frame.Words;
             var selectedRoots = new ExportDirectory<T, TOps>(frame.Source(exports));
             ResidentJobs.Define(jobRows, new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)),
-                ResidentSolution.ReadHeader<T, TOps>(frame.Source(solution)),
+                new ResidentSolution.View<T, TOps>(frame.Source(solution), frame.Source(semanticIds)),
                 jobRows.Add(selectedRoots.HasMain, selectedRoots.Count), frame.Write(jobs));
             frame.EndMap();
-            RegisterPlan.Define(frame.Workspace(registers),
+            MemoryPlacement.Define(frame.Workspace(registers),
                 new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live),
+                new ResidentSolution.View<T, TOps>(frame.Source(solution), frame.Source(semanticIds)),
+                new ResidentJobs.View<T, TOps>(frame.Read(jobs)));
+            frame.EndMap();
+            RegisterPlan.Define(frame.Update(registers),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)),
                 new ResidentSolution.View<T, TOps>(frame.Source(solution), frame.Source(semanticIds)),
                 new ResidentJobs.View<T, TOps>(frame.Read(jobs)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
             frame.EndMap();

@@ -32,7 +32,7 @@ internal static class ResidentWasmChecks
         var semantic = middle.GetMetadataReader();
         if (semantic.AssemblyReferences.Select(h => semantic.GetString(semantic.GetAssemblyReference(h).Name))
                 .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
-            !new[] { "EntryClosure", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "RegisterPlan" }.All(type =>
+            !new[] { "EntryClosure", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "MemoryPlacement", "RegisterPlan" }.All(type =>
                 semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
             throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
         using var front = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
@@ -141,7 +141,7 @@ internal static class ResidentWasmChecks
             liveness <= freezeIndex || !Uses(liveness, frozen) || Uses(liveness, closure))
             throw new Exception("Liveness must consume the device-side freeze, not the unfinished scan");
         int solved = Slot("solution");
-        int lowered = program.Slots.Single(slot => slot.Name == "registers").Id;
+        int lowered = Slot("lowered");
         int jobs = Slot("jobs"), planIndex = Producer(jobs);
         int solverIndex = Array.FindIndex(program.Dispatches,
             d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(solved));
@@ -1249,8 +1249,16 @@ internal static class ResidentWasmChecks
         ResidentSolution.View<uint, ScalarWords> solution)
     {
         Span<uint> rows = stackalloc uint[ResidentJobs.Width];
-        ResidentJobs.Define(default(ScalarWords), program, (solution.Prior, solution.Count), 1u, rows);
+        ResidentJobs.Define(default(ScalarWords), program, solution, 1u, rows);
         return new(rows);
+    }
+
+    private static void Lower(ScalarWords dst, ResidentFreeze.View<uint, ScalarWords> program, ScalarWords live,
+        ResidentSolution.View<uint, ScalarWords> solution, Span<uint> status)
+    {
+        var jobs = Plan(program, solution);
+        MemoryPlacement.Define(dst, program, live, solution, jobs);
+        RegisterPlan.Define(dst, program, solution, jobs, status);
     }
 
     private static (uint M0, uint M1, uint M2, uint M3, uint Rid, uint Shape)[] VerifyLinkedMethodIds(
@@ -1355,7 +1363,7 @@ internal static class ResidentWasmChecks
             var solution = Solve(program, live, ids, capacity);
             var lowered = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
-            RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, Plan(program, solution), status);
+            Lower(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, status);
             if (solution.Prior != expected || status[0] != expected || (lowered[^1] == 0) != (expected != 0))
                 throw new Exception("An invalid freeze reached the solver or lowered publication");
         }
@@ -1424,10 +1432,24 @@ internal static class ResidentWasmChecks
             var solution = Solve(program, live, ids, capacity);
             if (solution.Ownership(0).Error != expected)
                 throw new Exception("The semantic solution did not validate lifetime support");
-            RegisterPlan.Define(new ScalarWords(words, 0, words.Length), program, live, solution, Plan(program, solution), status);
+            int allocation = Enumerable.Range(0, capacity).First(i =>
+                data.Graph[i * SsaRows.Stride] == ResidentOps.NewArray &&
+                data.Graph[i * SsaRows.Stride + SsaRows.In] != 0);
+            int actionAt = allocation * LowPlan.Stride + LowPlan.RegionActions;
+            int rootsAt = allocation * LowPlan.Stride + LowPlan.High;
+            var dst = new ScalarWords(words, 0, words.Length);
+            var jobs = Plan(program, solution);
+            MemoryPlacement.Define(dst, program, live, solution, jobs);
+            uint placed = words[actionAt], retained = words[rootsAt];
+            const uint mustPlace = LowPlan.RewindBefore | LowPlan.RestoreOnFault;
+            if (expected == 0 ? (placed & mustPlace) != mustPlace : placed != 0 || jobs.Count != 0)
+                throw new Exception("Ownership must be verified and placed before lowering");
+            RegisterPlan.Define(dst, program, solution, jobs, status);
             if (status[0] != expected || (words[^1] == 0) != (expected != 0))
                 throw new Exception("Lifetime verification did not gate publication");
             if (expected != 0) return;
+            if (words[actionAt] != placed || words[rootsAt] != retained)
+                throw new Exception("Lowering overwrote the published ownership placement");
             bool allocated = false, returned = false;
             for (int row = 0; row < capacity * LowPlan.Stride; row += LowPlan.Stride)
             {
@@ -1467,8 +1489,7 @@ internal static class ResidentWasmChecks
             change(imported.Graph, row);
             var (program, ids) = Freeze(graph, capacity, imported.Closure);
             var solution = Solve(program, live, ids, capacity);
-            RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live,
-                solution, Plan(program, solution), status);
+            Lower(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, status);
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }

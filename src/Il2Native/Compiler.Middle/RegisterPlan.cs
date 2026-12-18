@@ -14,7 +14,7 @@ internal static class RegisterPlan
     [InlineArray(5)]
     private struct State<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program, TOps live,
+    internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program,
         ResidentSolution.View<T, TOps> solution, ResidentJobs.View<T, TOps> jobs, Span<T> status, bool native64 = false)
         where TOps : IIndexedWords<T>
     {
@@ -23,65 +23,19 @@ internal static class RegisterPlan
         T count = jobs.Count;
         State<T> state = default;
         state[0] = jobs.Status;
-        state[1] = state[2] = state[3] = state[4] = zero;
-        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, program.Graph, live, solution, jobs, end, native64));
+        state[1] = state[3] = zero;
+        state[2] = dst.Multiply(solution.Managed, dst.Literal(HasArrays));
+        state[4] = dst.Multiply(solution.Managed, dst.Literal(HasFaults));
+        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, program.Graph, solution, jobs, end, native64));
         T published = dst.IfEqual(state[0], zero, count, zero);
         T planEnd = dst.Literal((uint)(dst.Capacity - 1));
-        dst.Fold(dst.IfEqual(state[2], one, published, zero), state,
-            new FinishMethod<T, TOps>(dst, planEnd));
+
         dst.Store(planEnd, published, one);
         status[0] = state[0];
         status[1] = dst.Or(state[2], state[4]);
     }
 
-    private readonly struct FinishMethod<T, TOps>(TOps op, T end) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        private T C(uint n) => op.Literal(n);
-        public void Apply(T index, scoped Span<T> state)
-        {
-            T slot = op.Subtract(end, op.Multiply(op.Add(index, C(1)), C(Method)));
-            T mode = op.And(op.Load(op.Add(slot, C(4))), C(OwnershipMask));
-            op.Fold(op.Load(op.Add(slot, C(1))), state,
-                new FinishBoundary<T, TOps>(op, end, op.Load(slot), mode));
-        }
-    }
-
-    private readonly struct FinishBoundary<T, TOps>(TOps op, T end, T start, T mode) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        private T C(uint n) => op.Literal(n);
-        public void Apply(T pc, scoped Span<T> state)
-        {
-            T zero = C(0), one = C(1), row = op.Multiply(op.Add(start, pc), C(Stride));
-            T kind = op.Load(row);
-            T call = op.IfEqual(kind, C(ResidentOps.Call), one, zero);
-            T boundary = op.Or(call, op.IfEqual(kind, C(ResidentOps.NewArray), one, zero));
-            T rewind = op.IfEqual(mode, one, boundary, zero);
-            // Call ordinals were checked while building the plan. Do not
-            // interpret an unrelated immediate as a method reference.
-            T id = op.IfEqual(call, one, op.Load(op.Add(row, C(Immediate))), zero);
-            T callee = op.Subtract(end, op.Multiply(op.Add(id, one), C(Method)));
-            T calleeMode = op.And(op.Load(op.Add(callee, C(4))), C(OwnershipMask));
-            T transfer = op.IfEqual(calleeMode, C(FrameOwnership.Preserve), zero, call);
-            T action = op.Add(row, C(RegionActions)), mask = op.Add(row, C(High));
-            T retained = op.IfEqual(transfer, one, op.Load(action), op.Load(mask));
-            op.Store(mask, op.IfEqual(rewind, one, retained, zero), boundary);
-            T array = op.IfLess(op.Subtract(kind, C(ResidentOps.NewArray)), C(4), one, zero);
-            T result = op.Load(op.Add(row, C(Result)));
-            T faultable = op.Or(op.Or(call, array), SsaRows.FaultableInteger(op, kind, result));
-            T ret = op.IfEqual(kind, C(ResidentOps.Return), one, zero);
-            T owns = op.IfEqual(mode, zero, zero, one);
-            T fault = op.IfEqual(op.And(owns, faultable), one, C(RestoreOnFault), zero);
-            T exit = op.IfEqual(op.And(owns, ret), one, C(RestoreOnReturn), zero);
-            T returnedArray = op.IfEqual(op.Load(op.Add(row, C(StorageMode))),
-                C(LowStorage.Reference), one, zero);
-            T carry = op.IfEqual(op.And(op.And(owns, ret), returnedArray), one, C(CarryReturn), zero);
-            op.Store(action, op.Or(op.Or(rewind, fault), op.Or(exit, carry)), op.Or(faultable, ret));
-        }
-    }
-
-    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, ResidentSolution.View<T, TOps> solution, ResidentJobs.View<T, TOps> jobs, T end, bool native64) : IRowStep<T>
+    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, ResidentSolution.View<T, TOps> solution, ResidentJobs.View<T, TOps> jobs, T end, bool native64) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -95,11 +49,9 @@ internal static class RegisterPlan
             T locals = op.And(src.Load(op.Add(graph, C(SsaRows.Frame))), C(65535));
             T frame = op.Add(args, locals);
             var proof = solution.Ownership(method);
-            state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
-            state[2] = op.Or(state[2], op.Multiply(proof.Managed, C(HasArrays)));
-            state[4] = op.Or(state[4], op.Multiply(proof.Managed, C(HasFaults)));
+
             state[1] = state[3] = C(0);
-            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, start, length, args, frame, native64));
+            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, start, length, args, frame, native64));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
@@ -109,7 +61,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct Lower<T, TOps>(TOps op, TOps src, TOps live, T start, T length, T args, T frame, bool native64)
+    private readonly struct Lower<T, TOps>(TOps op, TOps src, T start, T length, T args, T frame, bool native64)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -162,31 +114,26 @@ internal static class RegisterPlan
             state[1] = op.IfLess(state[1], size, size, state[1]);
             op.Store(dst, kind, one);
             op.Store(op.Add(dst, C(Immediate)), literal, one);
-            // Calls and allocations have no high immediate after resolution.
+            // Memory placement owns the high word at allocation and call
+            // boundaries and the action word at exits or faultable operations.
             T boundary = op.IfEqual(kind, C(ResidentOps.NewArray), one, call);
-            T roots = FrameOwnership.Roots(src, op.Multiply(start, C(SsaRows.Stride)),
-                op.IfEqual(boundary, one, op.Subtract(depth, one), zero), top, frame, live.Load(pos));
+            T action = op.Or(FaultBoundary(op, kind, result), op.IfEqual(kind, C(ResidentOps.Return), one, zero));
             T high = op.IfEqual(leave, one, innerTarget, Field(row, SsaRows.High));
             T checkedBinary = op.Or(ResidentOps.CheckedSum(op, kind), ResidentOps.CheckedProduct(op, kind));
             T leftNodeId = Field(node, SsaRows.Parent);
             T leftNode = op.Multiply(op.Add(start, op.Subtract(leftNodeId, one)), C(SsaRows.Stride));
 
-            op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, high), one);
+            op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, zero, high),
+                op.IfEqual(op.And(state[2], boundary), one, zero, one));
             T storage = Field(row, SsaRows.Storage);
             op.Store(op.Add(dst, C(StorageMode)), NormalizeStorage(op, storage, native64), one);
             op.Store(op.Add(dst, C(Left)), Register(Field(row, SsaRows.Left)), one);
             op.Store(op.Add(dst, C(Right)), Register(Field(row, SsaRows.Right)), one);
             op.Store(op.Add(dst, C(Destination)), Register(size), one);
             op.Store(op.Add(dst, C(First)), op.Subtract(Field(row, SsaRows.First), one), one);
-            // Stack arguments above the unchanged prefix become the callee's
-            // responsibility. A surviving frame alias or stack duplicate
-            // independently keeps the original allocation protected.
-            T firstArg = Register(Field(row, SsaRows.Left));
-            T prefix = op.Subtract(ReferenceLiveness.Bit(op, firstArg), one);
             T arity = op.And(Field(row, SsaRows.Arity), C(SsaRows.CallArityMask));
-            T retained = op.IfEqual(arity, zero, roots, op.And(roots, prefix));
-            op.Store(op.Add(dst, C(Second)), op.IfEqual(call, one, retained,
-                op.Subtract(Field(row, SsaRows.Second), one)), one);
+            op.Store(op.Add(dst, C(Second)), op.Subtract(Field(row, SsaRows.Second), one),
+                op.IfEqual(op.And(state[2], action), one, zero, one));
             op.Store(op.Add(dst, C(Result)), result, one);
             op.Store(op.Add(dst, C(Input)), input, one);
             op.Store(op.Add(dst, C(Arity)), arity, one);

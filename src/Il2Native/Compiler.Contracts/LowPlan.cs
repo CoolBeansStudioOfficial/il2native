@@ -19,6 +19,15 @@ internal static class LowPlan
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint HasArrays = 1, HasFaults = 2;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
+
+    // These operations carry an ownership action instead of a second edge.
+    internal static T FaultBoundary<T, TOps>(TOps op, T kind, T result) where TOps : IWordOps<T>
+    {
+        T zero = op.Literal(0), one = op.Literal(1);
+        T call = op.IfEqual(kind, op.Literal(ResidentOps.Call), one, zero);
+        T array = op.IfLess(op.Subtract(kind, op.Literal(ResidentOps.NewArray)), op.Literal(4), one, zero);
+        return op.Or(op.Or(call, array), SsaRows.FaultableInteger(op, kind, result));
+    }
 }
 
 // The emission input: verified function rows, the verification result,

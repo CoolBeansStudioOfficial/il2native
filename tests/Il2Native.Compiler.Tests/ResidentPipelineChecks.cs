@@ -31,8 +31,9 @@ internal static class ResidentPipelineChecks
                 "input+graph,frozen,methods,signatures -> diagnosticOrigins",
             "graph,frozen -> live",
             "graph,frozen,live,semanticIds -> solution",
-            "exports,graph,frozen,solution -> jobs",
-            "graph,frozen,live,solution,semanticIds,jobs -> registers,lowered",
+            "exports,graph,frozen,solution,semanticIds -> jobs",
+            "graph,frozen,live,solution,semanticIds,jobs -> registers",
+            "graph,frozen,solution,semanticIds,jobs+update:registers -> registers,lowered",
             "registers,exports,lowered -> modules,encoded",
             "encoded+update:modules -> modules,publication",
             "publication -> marks"

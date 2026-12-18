@@ -17,15 +17,15 @@ internal static class ResidentJobs
     private struct State<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program,
-        (T Status, T Count) solution, T rootCount, Span<T> directory) where TOps : IIndexedWords<T>
+        ResidentSolution.View<T, TOps> solution, T rootCount, Span<T> directory) where TOps : IIndexedWords<T>
     {
         T zero = dst.Literal(0), one = dst.Literal(1);
         T count = solution.Count;
         T valid = dst.IfLess(dst.Subtract(rootCount, one), count, zero, dst.Literal(Unrooted));
         State<T> state = default;
-        state[0] = dst.IfEqual(solution.Status, zero, valid, solution.Status);
+        state[0] = dst.IfEqual(solution.Prior, zero, valid, solution.Prior);
         dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
-            new Demand<T, TOps>(dst, program.Graph, program.End, rootCount));
+            new Demand<T, TOps>(dst, program.Graph, solution, program.End, rootCount));
         // All selected bodies form a verified dense prefix of the existing
         // frozen directory. Retain that encoding rather than copying its
         // ordinals and demand witnesses into another per-method allocation.
@@ -40,7 +40,7 @@ internal static class ResidentJobs
         internal T Body(T position) => position;
     }
 
-    private readonly struct Demand<T, TOps>(TOps dst, TOps graph, T end, T roots)
+    private readonly struct Demand<T, TOps>(TOps dst, TOps graph, ResidentSolution.View<T, TOps> solution, T end, T roots)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         private T C(uint n) => dst.Literal(n);
@@ -59,7 +59,7 @@ internal static class ResidentJobs
             T call = dst.IfEqual(graph.Load(source), C(Call),
                 dst.IfEqual(live, zero, zero, dst.IfEqual(resolved, current, earlier, zero)), zero);
             T valid = dst.IfLess(ordinal, roots, dst.IfEqual(reason, zero, one, zero), call);
-            T error = dst.IfEqual(valid, one, zero, C(Unrooted));
+            T error = dst.IfEqual(valid, one, solution.Ownership(ordinal).Error, C(Unrooted));
             state[0] = dst.IfEqual(state[0], zero, error, state[0]);
 
         }
