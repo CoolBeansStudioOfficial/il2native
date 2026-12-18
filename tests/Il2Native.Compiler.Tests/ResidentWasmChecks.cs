@@ -1,16 +1,51 @@
 using System.Diagnostics;
+using System.Buffers.Binary;
+using System.Reflection.PortableExecutable;
 using System.Text.Json;
 using Il2Native.Compiler;
 using Il2Native.Compiler.Resident;
 
 internal static class ResidentWasmChecks
 {
-    private sealed record Case(int Expected, uint Status, byte[] Bytes);
+    private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault);
+
+    private static byte[] Entry(Func<int> program)
+    {
+        byte[] image = File.ReadAllBytes(typeof(ArrayPrograms).Assembly.Location);
+        using var pe = new PEReader(new MemoryStream(image));
+        BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(pe.PEHeaders.CorHeaderStartOffset + 20),
+            program.Method.MetadataToken);
+        return image;
+    }
 
     private static (PeBatch Batch, Case[] Cases) Compile()
     {
         var images = new List<byte[]> { File.ReadAllBytes(typeof(Fixture).Assembly.Location) };
         var results = new List<(int Value, uint Status)> { (Fixture.Main(), 0) };
+        images.Add(File.ReadAllBytes(typeof(Radix).Assembly.Location));
+        results.Add((Radix.Main(), 0));
+        var faults = new Dictionary<int, int>();
+        foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive,
+            ArrayPrograms.Empty, ArrayPrograms.Singleton, ArrayPrograms.Large, ArrayPrograms.Below,
+            ArrayPrograms.Above, ArrayPrograms.Missing, ArrayPrograms.EmptyWrite, ArrayPrograms.Negative })
+        {
+            int value = 0;
+            try { value = program(); }
+            catch (IndexOutOfRangeException) { faults[images.Count] = WasmArrays.Bounds; }
+            catch (NullReferenceException) { faults[images.Count] = WasmArrays.Null; }
+            catch (OverflowException) { faults[images.Count] = WasmArrays.Overflow; }
+            images.Add(Entry(program));
+            results.Add((value, 0));
+        }
+        faults[images.Count] = WasmArrays.Exhausted;
+        images.Add(Entry(ArrayPrograms.Exhaust));
+        results.Add((0, 0));
+        images.Add(Entry(ArrayPrograms.LoopAllocation));
+        results.Add((0, FrameOwnership.RepeatedAllocation));
+        images.Add(Entry(ArrayPrograms.OtherType));
+        results.Add((0, IntegerGraph.Unsupported));
+        images.Add(Entry(ArrayPrograms.Escape));
+        results.Add((0, IntegerGraph.Unsupported));
         foreach (var sample in IntegerGraphChecks.Valid())
         {
             images.Add(EntryImages.Build(0, false, maxStack: 8, instructions: sample.Il,
@@ -30,8 +65,8 @@ internal static class ResidentWasmChecks
         {
             if (output.Publication[2 * lane] != test.Status ||
                 (output.Publication[2 * lane + 1] == 0) != (test.Status != 0))
-                throw new Exception($"Unexpected module publication for lane {lane}");
-            return new Case(test.Value, test.Status, test.Status == 0 ? output.Artifact(lane) : []);
+                throw new Exception($"Unexpected module publication for lane {lane}: {output.Publication[2 * lane]}");
+            return new Case(test.Value, test.Status, test.Status == 0 ? output.Artifact(lane) : [], faults.GetValueOrDefault(lane));
         }).ToArray();
         if (output.Diagnostics[0] != cases.Count(c => c.Status != 0))
             throw new Exception("Compilation failures missing from diagnostics");
@@ -58,25 +93,40 @@ internal static class ResidentWasmChecks
             throw new Exception("Partial module published");
         byte[] wide = ResidentCompiler.CompileWasm(image, new WasmTarget(Width: AddressWidth.Bits64,
             InitialPages: 2, MaximumPages: 3, Exceptions: FeaturePolicy.Forbidden, BulkMemory: FeaturePolicy.Forbidden));
+        // The peak is two 136-element arrays and one 256-element histogram.
+        const int peak = 4 * (137 + 137 + 257);
+        byte[] sorter = File.ReadAllBytes(typeof(Radix).Assembly.Location);
+        byte[] exact = ResidentCompiler.CompileWasm(sorter, new WasmTarget(StackBytes: peak));
+        byte[] shortRegion = ResidentCompiler.CompileWasm(sorter, new WasmTarget(StackBytes: peak - 1));
+        byte[] wideSort = ResidentCompiler.CompileWasm(sorter, new WasmTarget(Width: AddressWidth.Bits64,
+            StackBytes: peak, BulkMemory: FeaturePolicy.Forbidden));
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {cases,wide} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-            function run(bytes, expected, memory) {
+            const {cases,wide,exact,shortRegion,wideSort} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            function run(bytes, expected, memory, fault = 0, repeat = 2) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
                 assert.equal(WebAssembly.Module.customSections(mod,'il2native').length, 1);
-                instance.exports.start();
-                assert.equal(instance.exports.main(), expected);
-                assert.equal(instance.exports.main(), expected);
+                const e = instance.exports;
+                e.start();
+                for (let i = 0; i < repeat; i++) {
+                    new Uint8Array(memory.buffer).fill(0xa5);
+                    assert.equal(e.main(), expected);
+                    assert.equal(e.fault?.value ?? 0, fault);
+                    assert.equal(new Uint8Array(memory.buffer)[32767], 0xa5);
+                }
             }
             for (const test of cases)
-                if (!test.Status) run(test.Bytes, test.Expected, new WebAssembly.Memory({initial:1}));
+                if (!test.Status) run(test.Bytes, test.Expected, new WebAssembly.Memory({initial:1}), test.Fault, test.Fault ? 150 : 2);
+            run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12);
+            run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12);
+            run(wideSort, cases[1].Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { cases, wide });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { cases, wide, exact, shortRegion, wideSort });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {

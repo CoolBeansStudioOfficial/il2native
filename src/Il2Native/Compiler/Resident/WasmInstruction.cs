@@ -4,7 +4,8 @@ namespace Il2Native.Compiler.Resident;
 
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
-internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc) : IRowStep<T>
+internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
+    T method, T count, T managed, T owns) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -38,6 +39,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Pc(Eq(ret, 0), first);
         w.Index(Eq(ret, 0), 0x21, ip);
 
+        w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
         T hi = op.IfEqual(small, one, op.Subtract(zero, op.ShiftRight(literal, 31)), Field(RegisterPlan.High));
         w.Integer(op.Or(small, Eq(kind, Constant64)), literal, hi);
@@ -77,6 +79,25 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(call, 0x10, literal);
         w.When(op.And(call, nothing), 0x1a);
 
+        T array = Range(kind, NewArray, 4);
+        T element = Range(kind, LoadElement, 2);
+        w.Index(array, 0x20, left);
+        w.Index(element, 0x20, op.Add(left, one));
+        w.Index(Eq(kind, StoreElement), 0x20, right);
+        T helper = op.Add(op.Add(count, C(2)), op.Subtract(kind, C(NewArray)));
+        w.Index(array, 0x10, helper);
+
+        // The originating operation records its location. Callers preserve
+        // that site and release their own region before propagating the fault.
+        T check = op.Or(array, op.And(call, managed));
+        w.Optional(check, 0x23, WasmArrays.Fault, 0x04, 0x40);
+        w.Pc(array, method);
+        w.Optional(array, 0x24, WasmArrays.Method);
+        w.Pc(array, pc);
+        w.Optional(array, 0x24, WasmArrays.Offset);
+        Restore(ref w, op.And(check, owns));
+        w.Optional(check, 0x42, 0, 0x0f, 0x0b);
+
         // CLI small integers truncate at a storage boundary, then extend on
         // load. A u64 conversion from i32 zero-extends the low 32 bits.
         T unsigned = op.And(convert, op.And(Eq(storage, IntegerSignatures.U8), Eq(Field(RegisterPlan.Input), 1)));
@@ -94,11 +115,18 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
         T empty = op.And(ret, nothing);
         w.When(empty, 0x42); w.When(empty, 0);
+        Restore(ref w, op.And(ret, owns));
         w.When(ret, 0x0f);
         T restart = op.Or(Eq(kind, Jump), op.Or(conditional, table));
         w.When(restart, 0x0c); w.When(restart, 1);
         w.B(0x0b);
         state[0] = w.Position;
+    }
+
+    private void Restore(ref WasmWriter<T, TOps> w, T enabled)
+    {
+        w.Index(enabled, 0x20, op.Add(ip, C(1)));
+        w.Optional(enabled, 0x24, WasmArrays.Top);
     }
 
     private static readonly (uint, uint)[] Comparisons =

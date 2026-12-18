@@ -271,6 +271,7 @@ try {
             const {instance} = await WebAssembly.instantiate(bytes, {env:{memory:new WebAssembly.Memory({initial:1})}});
             instance.exports.start();
             if (instance.exports.main() !== test.expected) throw Error('Wrong WASM result for lane ' + lane);
+            if ((instance.exports.fault?.value ?? 0) !== test.fault) throw Error('Wrong fault for lane ' + lane);
             executed++;
         }
     }

@@ -7,6 +7,14 @@ internal struct WasmWriter<T, TOps>(TOps op, T start) where TOps : IQueueWords<T
     internal T Position = start;
     private T C(uint value) => op.Literal(value);
     internal void B(uint value) => Byte(C(value), C(1));
+    internal void Bytes(params ReadOnlySpan<byte> bytes)
+    {
+        foreach (byte b in bytes) B(b);
+    }
+    internal void Optional(T enabled, params ReadOnlySpan<byte> bytes)
+    {
+        foreach (byte b in bytes) When(enabled, b);
+    }
     internal void When(T enabled, uint value) => Byte(C(value), enabled);
     internal void Byte(T value, T enabled)
     {

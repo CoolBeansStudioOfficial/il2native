@@ -3,7 +3,7 @@ using static Il2Native.Compiler.Resident.RegisterPlan;
 
 namespace Il2Native.Compiler.Resident;
 
-// Integer-only core module. The internal ABI uses one i64 per register, with
+// Integer and frame-owned array module. The internal ABI uses one i64 per register, with
 // canonical sign extension of i32 values. Main has the public () -> i32 ABI.
 internal static class ResidentWasm
 {
@@ -17,8 +17,10 @@ internal static class ResidentWasm
         T C(uint n) => dst.Literal(n);
         T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
         T count = src.Load(end);
-        T prior = dst.IfEqual(lowered[1], zero, lowered[0], dst.IfEqual(lowered[0], zero, C(20), lowered[0]));
-        T total = dst.Add(count, C(2));
+        T managed = lowered[1], prior = lowered[0];
+        if (!WasmArrays.Fits(target))
+            prior = dst.IfEqual(prior, zero, dst.IfEqual(managed, zero, zero, C(20)), prior);
+        T total = dst.Add(dst.Add(count, C(2)), dst.Multiply(managed, C(WasmArrays.Helpers)));
         var w = new WasmWriter<T, TOps>(dst, zero);
         foreach (byte b in "\0asm\u0001\0\0\0"u8) w.B(b);
 
@@ -27,10 +29,11 @@ internal static class ResidentWasm
         w.U(total);
         Cursor<T> cursor = default;
         cursor[0] = w.Position;
-        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, Section.Type));
+        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, managed, Section.Type));
         w.Position = cursor[0];
         w.B(0x60); w.B(0); w.B(1); w.B(0x7f);
         w.B(0x60); w.B(0); w.B(0);
+        WasmArrays.Types(ref w, managed);
         w.End(types);
 
         w.B(2);
@@ -47,29 +50,38 @@ internal static class ResidentWasm
         T functions = w.Begin();
         w.U(total);
         cursor[0] = w.Position;
-        dst.Fold(total, cursor, new Function<T, TOps>(dst, src, end, Section.Index));
+        dst.Fold(total, cursor, new Function<T, TOps>(dst, src, end, managed, Section.Index));
         w.Position = cursor[0];
         w.End(functions);
 
+        WasmArrays.Globals(ref w, managed, dst, target);
         w.B(7);
         T exports = w.Begin();
-        w.B(2);
+        w.Byte(dst.IfEqual(managed, one, C(5), C(2)), one);
         foreach (byte b in "\u0004main\0"u8) w.B(b);
         w.U(count);
         foreach (byte b in "\u0005start\0"u8) w.B(b);
         w.U(dst.Add(count, one));
+        WasmArrays.Exports(ref w, managed);
         w.End(exports);
 
         w.B(10);
         T code = w.Begin();
         w.U(total);
         cursor[0] = w.Position;
-        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, Section.Body));
+        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, managed, Section.Body));
         w.Position = cursor[0];
         // main wraps the first directory method. No static initialization
         // effects are admitted yet, so start has no work.
-        w.B(5); w.B(0); w.B(0x10); w.B(0); w.B(0xa7); w.B(0x0b);
-        w.B(2); w.B(0); w.B(0x0b);
+        w.Byte(dst.IfEqual(managed, one, C(17), C(5)), one);
+        w.B(0);
+        for (byte g = WasmArrays.Fault; g <= WasmArrays.Offset; g++)
+            w.Optional(managed, 0x41, 0, 0x24, g);
+        w.Bytes(0x10, 0, 0xa7, 0x0b);
+        w.Bytes(2, 0, 0x0b);
+        cursor[0] = w.Position;
+        dst.Fold(managed, cursor, new WasmArrays.Bodies<T, TOps>(dst, target));
+        w.Position = cursor[0];
         w.End(code);
 
         w.B(0);
@@ -95,7 +107,7 @@ internal static class ResidentWasm
 
     private enum Section { Type, Index, Body }
 
-    private readonly struct Function<T, TOps>(TOps op, TOps src, T end, Section section) : IRowStep<T>
+    private readonly struct Function<T, TOps>(TOps op, TOps src, T end, T managed, Section section) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -122,13 +134,16 @@ internal static class ResidentWasm
             {
                 T mark = w.Begin();
                 T registers = src.Load(op.Add(entry, C(3)));
-                w.B(2);
+                T owns = src.Load(op.Add(entry, C(4)));
+                w.Byte(op.Add(C(2), owns), C(1));
                 w.U(op.Subtract(registers, args)); w.B(0x7e);
                 w.B(1); w.B(0x7f);
+                w.Optional(owns, 1, 0x7e, 0x23, WasmArrays.Top);
+                w.Index(owns, 0x21, op.Add(registers, C(1)));
                 w.B(0x03); w.B(0x40);
                 state[0] = w.Position;
                 op.Fold(src.Load(op.Add(entry, C(1))), state,
-                    new Block<T, TOps>(op, src, src.Load(entry), registers));
+                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, src.Load(end), managed, owns));
                 w.Position = state[0];
                 w.B(0); w.B(0x0b); w.B(0); w.B(0x0b);
                 w.End(mark);
@@ -146,14 +161,14 @@ internal static class ResidentWasm
         }
     }
 
-    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip) : IRowStep<T>
+    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T count, T managed, T owns) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T row = op.Multiply(op.Add(start, pc), op.Literal(Stride));
             T enabled = op.IfEqual(src.Load(row), op.Literal(0), op.Literal(0), op.Literal(1));
-            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc));
+            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, count, managed, owns));
         }
     }
 }
