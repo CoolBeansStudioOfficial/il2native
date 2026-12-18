@@ -173,8 +173,8 @@ static class EndToEnd
     /// <summary>A program against the framework (the real CoreLib): its module's bytes.</summary>
     public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false) => CompileOnFramework(dir, name, source, countObjects, out _);
 
-    /// <summary>The same, with the module's types by header id and the program's own module (for the leak check).</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Native.IL.Memory.ThreadEscape? Escape) info)
+    /// <summary>The same, with the type map, memory facts and scan cache of this compile for focused checks.</summary>
+    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Native.IL.Memory.ThreadEscape? Escape, Il2Native.IL.Reach.ImportCache? Imports) info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
@@ -208,7 +208,7 @@ static class EndToEnd
         if (name == "f110_preinit_data" && comp.DataflowRequests != 0)
             throw new InvalidOperationException("f110 requested a dependency after scan.");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
-        info = (comp.FinalTypes, module, comp.FinalEscape);
+        info = (comp.FinalTypes, module, comp.FinalEscape, comp.ScanImports);
         comp.CopyNativeLibraries(Build.Dir); // (a framework library's native side module, beside the module the host runs: libSystem.IO.Compression.Native's Brotli)
         return bytes;
     }

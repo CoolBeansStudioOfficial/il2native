@@ -41,6 +41,7 @@ public sealed partial class IlCompiler
 
     public byte[] Compile(MethodDesc entry)
     {
+        _attempt.CompletedImports = null;
         // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs. A program assembly that
         // refers to it starts the build with it on; any other way it comes to be reached (a library, a delegate, reflection) is seen by
         // the solve and the program is compiled again with it on)

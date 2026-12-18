@@ -119,9 +119,11 @@ public sealed partial class IlCompiler
     {
         internal IBackEnd BackEnd { get; } = backEnd ?? throw new ArgumentNullException(nameof(backEnd));
         internal PreinitManager? Preinit;
+        internal Il2Native.IL.Reach.ImportCache? CompletedImports;
     }
 
     readonly BuildAttempt _attempt;
+    internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
     public IlCompiler(IlContext ctx, IBackEnd backEnd) : this(ctx, new BuildAttempt(backEnd)) { }
 
@@ -210,13 +212,18 @@ public sealed partial class IlCompiler
         using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache() : null;
         if (ownedImports != null) { Facts.Cache = ownedImports; ConfigureImportCache(ownedImports); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
-        if (_round == 0 && !Il2Native.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
-        // (without the engine (IL2NATIVE_NO_SCCP: no facts at all) the program is reached and lowered once, with no facts)
-        var only = Reach(entry);
-        _solver?.CheckEncodable();
-        var one = Emit(only);
-        FinalTypes = FinalTypeMap(); FinalEscape = _escape;
-        return one;
+        byte[] result;
+        if (_round == 0 && !Il2Native.IL.Reach.ProgramFacts.Off) result = CompileDataflow(entry);
+        else
+        {
+            // Without the dataflow engine, the program is reached and lowered once.
+            var only = Reach(entry);
+            _solver?.CheckEncodable();
+            result = Emit(only);
+            FinalTypes = FinalTypeMap(); FinalEscape = _escape;
+        }
+        if (_round == 0) _attempt.CompletedImports = ownedImports;
+        return result;
     }
 
     /// <summary>The instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls

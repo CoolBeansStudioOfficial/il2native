@@ -51,8 +51,8 @@ public sealed class ImportCache : IDisposable
     /// the store's key; null: not given.</summary>
     public string? PluginConfig { get; set; }
 
-    /// <summary>The import cache of the compile that started last, never its private lowering overlay.</summary>
-    internal static ImportCache? Last;
+    /// <summary>The configuration of the store opened by this cache, retained for evidence after disposal.</summary>
+    internal ConfigKey? OpenedConfig { get; private set; }
 
     /// <summary>Measurement: IL2NATIVE_IMPORT_DUMP=file writes, at exit, each kept import's
     /// method and its reads with their answers as stable text, one line per method, sorted; two programs' files compared say
@@ -66,7 +66,6 @@ public sealed class ImportCache : IDisposable
     {
         ReadFrom = readFrom;
         if (readFrom != null) return;
-        Last = this; // Test observation, not used to obtain or close a cache.
         if (s_dump == null) return;
         lock (s_all)
         {
@@ -226,7 +225,11 @@ public sealed class ImportCache : IDisposable
             {
                 if (settings.Stats) Console.Error.WriteLine("import cache: the store is off for this compile: it has plugins (their rewrites are not in the store's key)");
             }
-            else if (settings.Mode != CacheMode.Off && m.Context is Il2Native.IL.Types.IlContext ctx) _persisted = PersistedImports.Open(settings, ctx, HasPlugins ? PluginConfig : null);
+            else if (settings.Mode != CacheMode.Off && m.Context is Il2Native.IL.Types.IlContext ctx)
+            {
+                _persisted = PersistedImports.Open(settings, ctx, HasPlugins ? PluginConfig : null);
+                OpenedConfig = _persisted?.StoreConfiguration;
+            }
             Volatile.Write(ref _persistedTried, true);
             return _persisted;
         }
@@ -285,16 +288,15 @@ public sealed class ImportCache : IDisposable
             public bool Bad;
         }
 
-        PersistedImports(CacheStore store, Il2Native.IL.Types.IlContext ctx, Func<ModuleDesc, bool> isFramework, HashSet<string> programTags, CacheSettings settings)
+        PersistedImports(CacheStore store, ConfigKey config, Il2Native.IL.Types.IlContext ctx, Func<ModuleDesc, bool> isFramework, HashSet<string> programTags, CacheSettings settings)
         {
-            _store = store; _ctx = ctx; _programTags = programTags;
+            _store = store; StoreConfiguration = config; _ctx = ctx; _programTags = programTags;
             _symbols = new SymbolCodec(ctx) { IsFrameworkModule = m => isFramework(m), LoadsModules = false };
             _codec = new ImportCodec(_symbols, isFramework);
             Verify = settings.Mode == CacheMode.Verify; Stats = settings.Stats;
         }
 
-        /// <summary>The configuration key of the store opened last (ImportCacheChecks).</summary>
-        internal static ConfigKey? LastConfig;
+        internal ConfigKey StoreConfiguration { get; }
 
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
         public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string? pluginConfig = null)
@@ -303,8 +305,7 @@ public sealed class ImportCache : IDisposable
             {
                 var (key, isFramework, programTags, fwDir) = Config(ctx, pluginConfig);
                 var store = CacheStore.OpenDefault(fwDir, key, settings);
-                LastConfig = key;
-                return store == null ? null : new PersistedImports(store, ctx, isFramework, programTags, settings);
+                return store == null ? null : new PersistedImports(store, key, ctx, isFramework, programTags, settings);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

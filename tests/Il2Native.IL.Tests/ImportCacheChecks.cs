@@ -35,15 +35,20 @@ static class ImportCacheChecks
         c.Section("import cache: round trip of every kept import (511)");
         foreach (var p in s_programs.Take(2))
         {
-            WithCache("off", null, () => StubCompile(p));
-            RoundTrip(c, p);
+            var (_, scan) = WithCache("off", null, () => StubCompile(p));
+            RoundTrip(c, p, scan);
         }
         var fw = EndToEnd.FrameworkDir();
         if (fw == null) c.Info("no framework (node tools/build-corelib.mjs, or IL2NATIVE_FRAMEWORK): hello's round trip skipped");
         else
         {
-            WithCache("off", null, () => EndToEnd.CompileOnFramework(fw, "hello", "public static class P { public static void Main() { System.Console.WriteLine(\"Hello, World!\"); } }"));
-            RoundTrip(c, "hello (framework)");
+            var scan = WithCache("off", null, () =>
+            {
+                EndToEnd.CompileOnFramework(fw, "hello", "public static class P { public static void Main() { System.Console.WriteLine(\"Hello, World!\"); } }",
+                    countObjects: false, out var info);
+                return info.Imports;
+            });
+            RoundTrip(c, "hello (framework)", scan);
         }
 
         var root = Path.Combine(Build.Dir, "import-cache");
@@ -92,7 +97,7 @@ static class ImportCacheChecks
 
     /// <summary>A program against the stub CoreLib, as EndToEnd.Compile, with its assembly built once (a compile keeps its
     /// file open, so it cannot be built again in this process while that compile's context lives).</summary>
-    static byte[] StubCompile(string name)
+    static (byte[] Module, ImportCache Cache) StubCompile(string name)
     {
         // (the CoreLib in a directory of its own, as a framework is: the program is then the program tier, and the CoreLib's
         // entries are shared between programs)
@@ -111,7 +116,7 @@ static class ImportCacheChecks
         byte[] module = comp.Compile(entry);
         if (name == s_programs[0] && comp.DataflowRequests != 0)
             throw new Exception("The instrumented arithmetic fixture asked for a new dependency after scan.");
-        return module;
+        return (module, comp.ScanImports ?? throw new Exception("The fixture did not use an import cache."));
     }
 
     /// <summary>Runs a compile with IL2NATIVE_CACHE (and IL2NATIVE_CACHE_DIR) set for it, then writes its entries to the store.</summary>
@@ -124,7 +129,6 @@ static class ImportCacheChecks
         try { return compile(); }
         finally
         {
-            ImportCache.Last?.Flush();
             Environment.SetEnvironmentVariable("IL2NATIVE_CACHE", oldMode);
             Environment.SetEnvironmentVariable("IL2NATIVE_CACHE_DIR", oldDir);
         }
@@ -147,9 +151,8 @@ static class ImportCacheChecks
 
     // ------------------------------------------------------------------ 511
 
-    static void RoundTrip(Checks c, string what)
+    static void RoundTrip(Checks c, string what, ImportCache? cache)
     {
-        var cache = ImportCache.Last;
         if (cache == null) { c.True($"511 {what}: a compile made an import cache", false); return; }
         var entries = cache.Entries().ToList();
         if (entries.Count == 0) { c.True($"511 {what}: the compile kept imports", false); return; }
@@ -213,11 +216,8 @@ static class ImportCacheChecks
 
     // ------------------------------------------------------------------ 512, 513, 514
 
-    static (byte[] Module, ImportCache Cache) Compile(string mode, string dir, string program)
-    {
-        var bytes = WithCache(mode, dir, () => StubCompile(program));
-        return (bytes, ImportCache.Last!);
-    }
+    static (byte[] Module, ImportCache Cache) Compile(string mode, string dir, string program) =>
+        WithCache(mode, dir, () => StubCompile(program));
 
     static void ColdWarmVerify(Checks c, string p, string dir)
     {
@@ -272,7 +272,7 @@ static class ImportCacheChecks
 
     static string[] Loaded(Il2Native.IL.Types.IlContext ctx) => ctx.Modules.Select(m => m.Assembly.GetName().Name!).ToArray();
 
-    static (byte[] Module, string[] Loaded) SideBySideCompile(string mode, string dir, string name)
+    static (byte[] Module, string[] Loaded, ImportCache Cache) SideBySideCompile(string mode, string dir, string name)
     {
         return WithCache(mode, dir, () =>
         {
@@ -281,26 +281,25 @@ static class ImportCacheChecks
             var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
             comp.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
             var bytes = comp.Compile(entry);
-            return (bytes, Loaded(ctx));
+            return (bytes, Loaded(ctx), comp.ScanImports ?? throw new Exception("No scan cache."));
         });
     }
 
     static void SideBySide(Checks c, string a, string b, string dir)
     {
-        var (bOff, offLoaded) = SideBySideCompile("off", dir, b);
+        var (bOff, offLoaded, _) = SideBySideCompile("off", dir, b);
         SideBySideCompile("on", dir, a);
-        var (bWarm, warmLoaded) = SideBySideCompile("on", dir, b);
-        var bc = ImportCache.Last!;
+        var (bWarm, warmLoaded, bc) = SideBySideCompile("on", dir, b);
         c.True($"515 {b} beside {a}: {a}'s entries load nothing into {b}'s compile (loaded: {string.Join(", ", warmLoaded.Except(offLoaded))})", !warmLoaded.Except(offLoaded).Any());
         c.True($"515 {b} beside {a}: the module is the off one ({bc.StoreHits} store hits)", bWarm.AsSpan().SequenceEqual(bOff));
-        var (bVerify, _) = SideBySideCompile("verify", dir, b);
+        var (bVerify, _, _) = SideBySideCompile("verify", dir, b);
         c.True($"515 {b} beside {a}: verify mode's module is the off one", bVerify.AsSpan().SequenceEqual(bOff));
 
         // (planted: under every key b's compile looks up, an entry whose first read names a type of a's program)
         var pdir = dir + "-planted";
-        SideBySideCompile("on", pdir, b);   // (its store's configuration key, and the methods it imports)
-        var methods = ImportCache.Last!.Entries().Select(e => e.Method).ToList();
-        var config = ImportCache.PersistedImports.LastConfig;
+        var (_, _, plantedCache) = SideBySideCompile("on", pdir, b);
+        var methods = plantedCache.Entries().Select(e => e.Method).ToList();
+        var config = plantedCache.OpenedConfig;
         if (config == null || methods.Count == 0) { c.True($"515 {b}: a store was opened and imports kept", false); return; }
         var ctxA = SideContext(a, out var progA);
         var typeA = progA.GetAllTypes().First(t => t.GetName() != "<Module>");
@@ -315,7 +314,7 @@ static class ImportCacheChecks
                 foreach (var tier in new[] { Tier.Framework, Tier.Program })
                     store.Put(QueryKind.Import, tier, ImportCache.PersistedImports.KeyFor(symbolsB, m, 0), planted);
         foreach (var _ in methods) written += 2;
-        var (bPlanted, plantedLoaded) = SideBySideCompile("on", pdir + "-2", b);   // (a store of the planted entries only: the first value for a key wins)
+        var (bPlanted, plantedLoaded, _) = SideBySideCompile("on", pdir + "-2", b);   // (a store of the planted entries only: the first value for a key wins)
         c.True($"515 {b}: {written} planted entries naming {a}'s {typeA} load nothing (loaded: {string.Join(", ", plantedLoaded.Except(offLoaded))}) and give the off module",
             written > 0 && !plantedLoaded.Except(offLoaded).Any() && bPlanted.AsSpan().SequenceEqual(bOff));
     }
@@ -344,8 +343,8 @@ static class ImportCacheChecks
     {
         var (off, oc) = Compile("off", dir, p);
         var methods = oc.Entries().Select(e => e.Method).ToList();
-        Compile("on", dir + "-probe", p);   // (opens a store: its configuration key is this compile's)
-        var config = ImportCache.PersistedImports.LastConfig;
+        var (_, probeCache) = Compile("on", dir + "-probe", p);
+        var config = probeCache.OpenedConfig;
         if (config == null || methods.Count == 0) { c.True($"514 {p}: a store was opened and imports kept", false); return; }
         var symbols = new SymbolCodec((Il2Native.IL.Types.IlContext)methods[0].Context);
         byte[][] bad = [[0xEE, 1, 2, 3], [ImportCodec.Version], [ImportCodec.Version, 5, 9, 0xFF, 0xFF]];
