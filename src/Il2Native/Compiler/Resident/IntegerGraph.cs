@@ -555,8 +555,7 @@ internal static class IntegerGraph
             T symbolicFlow = op.Or(op.Or(Eq(kind, Dup), Eq(kind, Pop)),
                 op.Or(store, op.Or(Eq(kind, Return), Eq(kind, Call))));
             T unsupportedSymbolic = op.And(symbolicUse, Eq(symbolicFlow, 0));
-            T mixedFaultableInteger = op.And(faultableBinary, mixedNative);
-            T deferred = op.And(active, op.Or(op.Or(unsupportedSymbolic, mixedFaultableInteger), op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
+            T deferred = op.And(active, op.Or(unsupportedSymbolic, op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
             state[Error] = op.IfEqual(deferred, one, C(Unsupported), state[Error]);
             T live = op.And(active, op.And(Eq(bad, 0), Eq(deferred, 0)));

@@ -177,6 +177,12 @@ internal static class RegisterPlan
             T roots = FrameOwnership.Roots(src, op.Multiply(start, C(IntegerGraph.Stride)),
                 op.IfEqual(boundary, one, op.Subtract(depth, one), zero), top, frame, live.Load(pos));
             T high = op.IfEqual(leave, one, innerTarget, Field(row, IntegerGraph.High));
+            T checkedBinary = op.Or(IntegerGraph.CheckedSum(op, kind), IntegerGraph.CheckedProduct(op, kind));
+            T leftNodeId = Field(node, IntegerGraph.Parent);
+            T leftNode = op.Multiply(op.Add(start, op.Subtract(leftNodeId, one)), C(IntegerGraph.Stride));
+            // Checked binary operations have no high immediate. Preserve
+            // the left stack type here; Input already carries the right one.
+            high = op.IfEqual(checkedBinary, one, Field(leftNode, IntegerGraph.ResultType), high);
             op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, high), one);
             op.Store(op.Add(dst, C(Storage)), Field(row, IntegerGraph.Storage), one);
             op.Store(op.Add(dst, C(Left)), Register(Field(row, IntegerGraph.Left)), one);

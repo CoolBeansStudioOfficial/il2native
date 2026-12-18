@@ -38,6 +38,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T checkedProduct = CheckedProduct(op, kind);
         T faultableBinary = op.Or(division, op.Or(checkedSum, checkedProduct));
         T integerFault = op.Or(faultableBinary, checkedConversion);
+        // CLR checked unsigned arithmetic widens only the mixed i32
+        // operand as unsigned. div.un/rem.un use sign-extended CLI slots.
+        T widen = wide ? op.And(Eq(result, 4), op.Or(Eq(kind, AddOvfUn),
+            op.Or(Eq(kind, SubtractOvfUn), Eq(kind, MultiplyOvfUn)))) : zero;
+        T widenLeft = op.And(widen, Eq(Field(RegisterPlan.High), 1));
+        T widenRight = op.And(widen, Eq(input, 1));
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, faultableBinary)));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
@@ -69,8 +75,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         EmitDivisionGuards(ref w, kind, division, narrowResult, left, right, release, markLocal);
         T add = Range(kind, AddOvf, 2);
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
-        EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, release, markLocal);
-        EmitProductGuard(ref w, kind, checkedProduct, narrowResult, left, right, release, markLocal);
+        EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
+        EmitProductGuard(ref w, kind, checkedProduct, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
         EmitConversionGuard(ref w, checkedConversion, unsignedSource, input32, storage, left, release, markLocal);
 
         w.Optional(Eq(kind, Null), 0x42, 0);
@@ -81,10 +87,10 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(unary, 0x42);
         w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), unary);
         w.Index(load, 0x20, literal);
-        w.Index(hasLeft, 0x20, left);
+        LoadInteger(ref w, hasLeft, left, widenLeft);
         T narrowBinary = op.Or(shortShift, op.And(division, narrowResult));
         w.When(narrowBinary, 0xa7);
-        w.Index(binary, 0x20, right);
+        LoadInteger(ref w, binary, right, widenRight);
         w.When(narrowBinary, 0xa7);
 
         T math = op.Add(C(0x7c), op.Subtract(kind, C(Add)));
@@ -254,8 +260,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
     }
 
+    private void LoadInteger(ref WasmWriter<T, TOps> w, T enabled, T slot, T widen)
+    {
+        w.Index(enabled, 0x20, slot);
+        w.Optional(op.And(enabled, widen), 0xa7, 0xad);
+    }
+
     private void EmitSumGuard(ref WasmWriter<T, TOps> w, T kind, T enabled, T add, T opcode,
-        T narrow, T left, T right, T release, T mark)
+        T narrow, T left, T right, T widenLeft, T widenRight, T release, T mark)
     {
         T unsigned = op.And(enabled, Eq(op.And(op.Subtract(kind, C(AddOvf)), C(1)), 1));
         T signed = op.And(enabled, Eq(unsigned, 0));
@@ -266,7 +278,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // Signed: the result differs in sign from a, and the operands had
         // equal signs for addition (different signs for subtraction).
         w.Index(signed, 0x20, left);
-        w.Index(computed, 0x20, left); w.Index(computed, 0x20, right);
+        LoadInteger(ref w, computed, left, widenLeft); LoadInteger(ref w, computed, right, widenRight);
         w.Byte(opcode, computed);
         w.Optional(narrowResult, 0xa7, 0xac);
         w.When(signed, 0x85); // a xor r
@@ -277,14 +289,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
 
         // Unsigned: addition wrapped if r < a; subtraction underflows if
         // a < b. Sign-extended i32 values preserve their unsigned order.
-        w.Index(unsignedAdd, 0x20, left);
-        w.Index(unsignedSub, 0x20, left); w.Index(unsignedSub, 0x20, right);
+        LoadInteger(ref w, unsignedAdd, left, widenLeft);
+        LoadInteger(ref w, unsignedSub, left, widenLeft); LoadInteger(ref w, unsignedSub, right, widenRight);
         w.When(unsigned, 0x54);
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
     }
 
     private void EmitProductGuard(ref WasmWriter<T, TOps> w, T kind, T enabled, T narrow,
-        T left, T right, T release, T mark)
+        T left, T right, T widenLeft, T widenRight, T release, T mark)
     {
         T one = C(1);
         T narrowProduct = op.And(enabled, narrow);
@@ -304,13 +316,13 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Optional(signed, 0x51, 0x71);
         FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
 
-        w.Index(enabled, 0x20, left); w.When(narrowProduct, 0xa7);
-        w.Index(enabled, 0x20, right); w.When(narrowProduct, 0xa7);
+        LoadInteger(ref w, enabled, left, widenLeft); w.When(narrowProduct, 0xa7);
+        LoadInteger(ref w, enabled, right, widenRight); w.When(narrowProduct, 0xa7);
         w.Byte(op.IfEqual(narrow, one, C(0x6c), C(0x7e)), enabled);
-        w.Index(enabled, 0x20, left); w.When(narrowProduct, 0xa7);
+        LoadInteger(ref w, enabled, left, widenLeft); w.When(narrowProduct, 0xa7);
         T division = op.IfEqual(narrow, one, C(0x6d), C(0x7f));
         w.Byte(op.Add(division, Eq(kind, MultiplyOvfUn)), enabled);
-        w.Index(enabled, 0x20, right); w.When(narrowProduct, 0xa7);
+        LoadInteger(ref w, enabled, right, widenRight); w.When(narrowProduct, 0xa7);
         w.Byte(op.IfEqual(narrow, one, C(0x47), C(0x52)), enabled);
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
         w.When(enabled, 0x0b);
