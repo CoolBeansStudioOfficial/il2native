@@ -9,13 +9,6 @@ static byte[] Compile()
     return Compilation.CompileWasm(input);
 }
 
-if (args is ["--resident-wasm", var assemblyPath, var wasmPath])
-{
-    var module = Il2Native.Compiler.Resident.ResidentCompiler.CompileWasm(File.ReadAllBytes(assemblyPath));
-    File.WriteAllBytes(wasmPath, module);
-    Console.WriteLine($"Wrote {module.Length} bytes to {wasmPath}");
-    return;
-}
 if (args is ["--import-baseline" or "--wasm-baseline", var report])
 {
     ImportBaseline.Run(report, args[0] == "--wasm-baseline");
