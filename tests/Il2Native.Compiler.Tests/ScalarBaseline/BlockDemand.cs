@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Il2Native.Compiler;
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 // A forwarded parameter is used only if some eventual consumer reads it.
 // Seed from actual reads, then follow incoming edges back to a fixed point.

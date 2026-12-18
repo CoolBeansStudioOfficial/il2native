@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Il2Native.Compiler;
+using Il2Native.Compiler.Tests.ScalarBaseline;
 using Il2Native.Compiler.Resident;
 
 // Run only on the homelab. No exports, external references or unreachable bodies.
@@ -29,7 +30,7 @@ internal static class ImportBaseline
                     using var stream = new MemoryStream(bytes, false);
                     if (emit)
                     {
-                        legacy = Compilation.CompileWasm(stream);
+                        legacy = BaselineCompilation.CompileWasm(stream);
                         continue;
                     }
                     using var modules = new AssemblySet(stream, []);

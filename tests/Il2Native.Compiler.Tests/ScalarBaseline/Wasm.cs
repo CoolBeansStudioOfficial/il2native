@@ -1,4 +1,6 @@
-namespace Il2Native.Compiler;
+using Il2Native.Compiler;
+
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 internal static class Wasm
 {
@@ -876,8 +878,8 @@ internal static class Wasm
     }
 }
 
-/// <summary>Compile a root assembly with its explicitly supplied IL dependencies. Streams remain open.</summary>
-public static class Compilation
+/// <summary>Independent scalar baseline for tests only. Streams remain open.</summary>
+internal static class BaselineCompilation
 {
     public static byte[] CompileWasm(Stream assembly, params Stream[] references) =>
         CompileWasm(new WasmTarget(), assembly, references);

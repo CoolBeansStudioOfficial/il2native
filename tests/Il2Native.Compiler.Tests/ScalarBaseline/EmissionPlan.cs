@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Il2Native.Compiler;
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 internal readonly record struct DemandReason(string? Export, Definition Caller, int CallOffset);
 internal readonly record struct StaticSlot(StaticField Field, long InitialValue);

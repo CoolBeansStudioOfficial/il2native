@@ -2,11 +2,12 @@ using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Reflection;
 using Il2Native.Compiler;
+using Il2Native.Compiler.Tests.ScalarBaseline;
 
 static byte[] Compile()
 {
     using var input = File.OpenRead(typeof(Fixture).Assembly.Location);
-    return Compilation.CompileWasm(input);
+    return BaselineCompilation.CompileWasm(input);
 }
 
 if (args is ["--import-baseline" or "--wasm-baseline", var report])
@@ -31,6 +32,8 @@ if (args is ["--resident-determinism", var manifestPath])
 }
 
 RunResidentChecks();
+// The independent scalar reference stays covered without counting it as resident.
+FreezeChecks.Run();
 if (args is ["--resident-only"]) return;
 
 static void RunResidentChecks()
@@ -41,13 +44,12 @@ static void RunResidentChecks()
     EntryExecutionChecks.Run();
     ClosureChecks.Run();
     CompactionChecks.Run(null);
-    FreezeChecks.Run();
 }
 
-Console.WriteLine("Legacy Compilation.CompileWasm comparisons (excluded from resident coverage)");
+Console.WriteLine("Legacy BaselineCompilation.CompileWasm comparisons (excluded from resident coverage)");
 var bytes = Compile();
 using var contractInput = File.OpenRead(typeof(Fixture).Assembly.Location);
-var requiredBytes = Compilation.CompileWasm(new WasmTarget(Exceptions: FeaturePolicy.Required), contractInput);
+var requiredBytes = BaselineCompilation.CompileWasm(new WasmTarget(Exceptions: FeaturePolicy.Required), contractInput);
 // Verify the optimized fixture still contains a real switch and reject malformed tables.
 var dispatch = typeof(Fixture).GetMethod("Dispatch", BindingFlags.Static | BindingFlags.NonPublic)!;
 var il = dispatch.GetMethodBody()!.GetILAsByteArray()!;
@@ -69,7 +71,7 @@ foreach (var (offset, replacement, diagnostic) in new[]
     BinaryPrimitives.WriteInt32LittleEndian(invalid.AsSpan(bodyOffset + selector + offset), replacement);
     try
     {
-        Compilation.CompileWasm(new MemoryStream(invalid));
+        BaselineCompilation.CompileWasm(new MemoryStream(invalid));
         throw new Exception("Malformed switch accepted");
     }
     catch (BadImageFormatException e) when (e.Message == diagnostic) { }
@@ -85,7 +87,7 @@ var mismatched = (byte[])image.Clone();
 mismatched[pickOffset + convert + 1] = 0;
 try
 {
-    Compilation.CompileWasm(new MemoryStream(mismatched));
+    BaselineCompilation.CompileWasm(new MemoryStream(mismatched));
     throw new Exception("Inconsistent stack types accepted");
 }
 catch (BadImageFormatException e) when (e.Message == "Inconsistent stack types at join") { }
@@ -95,7 +97,7 @@ using (var runner = File.OpenRead(typeof(Program).Assembly.Location))
 {
     try
     {
-        Compilation.CompileWasm(runner);
+        BaselineCompilation.CompileWasm(runner);
         throw new Exception("Unsupported entry signature was accepted");
     }
     catch (NotSupportedException e) when (e.Message == "Unsupported signature element 0x1D")
@@ -109,9 +111,9 @@ Parallel.For(0, 8, _ =>
 });
 
 using var library = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
-var libraryBytes = Compilation.CompileWasm(library);
+var libraryBytes = BaselineCompilation.CompileWasm(library);
 library.Position = 0;
-if (!Compilation.CompileWasm(library).SequenceEqual(libraryBytes))
+if (!BaselineCompilation.CompileWasm(library).SequenceEqual(libraryBytes))
     throw new Exception("Non-deterministic library");
 
 // Both names occupy seven UTF-8 bytes, so the custom attribute blob length stays valid.
@@ -122,7 +124,7 @@ if (nameOffset < 0 || duplicate.AsSpan().LastIndexOf("wide_64"u8) != nameOffset)
 "bits_λ"u8.CopyTo(duplicate.AsSpan(nameOffset));
 try
 {
-    Compilation.CompileWasm(new MemoryStream(duplicate));
+    BaselineCompilation.CompileWasm(new MemoryStream(duplicate));
     throw new Exception("Duplicate export accepted");
 }
 catch (BadImageFormatException e) when (e.Message == "Duplicate export 'bits_λ'") { }
@@ -132,7 +134,7 @@ static byte[] CompileMulti(bool reverse, WasmTarget? target = null)
     using var root = File.OpenRead(typeof(Multi).Assembly.Location);
     using var bridge = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location);
     using var leaf = File.OpenRead(typeof(Fixture).Assembly.Location);
-    var module = Compilation.CompileWasm(target ?? new(), root, reverse ? leaf : bridge, reverse ? bridge : leaf);
+    var module = BaselineCompilation.CompileWasm(target ?? new(), root, reverse ? leaf : bridge, reverse ? bridge : leaf);
     if (!root.CanRead || !bridge.CanRead || !leaf.CanRead) throw new Exception("Compilation closed a stream");
     return module;
 }
@@ -178,7 +180,7 @@ using (var bridge = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location))
 {
     try
     {
-        Compilation.CompileWasm(root, bridge);
+        BaselineCompilation.CompileWasm(root, bridge);
         throw new Exception("Missing transitive assembly silently resolved");
     }
     catch (FileNotFoundException e) when (e.FileName == typeof(Fixture).Assembly.FullName) { }
@@ -186,7 +188,7 @@ using (var bridge = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location))
     using var copy = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location);
     try
     {
-        Compilation.CompileWasm(root, bridge, copy);
+        BaselineCompilation.CompileWasm(root, bridge, copy);
         throw new Exception("Duplicate assembly accepted");
     }
     catch (BadImageFormatException e) when (e.Message.StartsWith("Duplicate assembly identity:", StringComparison.Ordinal)) { }

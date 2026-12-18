@@ -14,6 +14,8 @@ internal static class ResidentWasmChecks
 
     internal static void CheckEncoderInputs()
     {
+        if (typeof(Il2Native.Compiler.Tests.ScalarBaseline.BaselineCompilation).Assembly == typeof(ResidentCompiler).Assembly)
+            throw new Exception("The independent scalar baseline must not ship in the resident compiler assembly");
         using var independent = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
             "architecture", "Il2Native.Compiler.Wasm.dll")));
         var metadata = independent.GetMetadataReader();

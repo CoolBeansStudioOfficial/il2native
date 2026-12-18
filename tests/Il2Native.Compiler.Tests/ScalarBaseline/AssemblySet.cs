@@ -2,7 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
-namespace Il2Native.Compiler;
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 // No probing or loading assemblies into the host runtime. Each compilation binds its own inputs.
 internal sealed class AssemblySet : IDisposable

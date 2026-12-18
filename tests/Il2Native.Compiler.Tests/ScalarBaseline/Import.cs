@@ -3,7 +3,9 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
-namespace Il2Native.Compiler;
+using Il2Native.Compiler;
+
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 internal static class Import
 {

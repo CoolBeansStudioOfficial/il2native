@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Il2Native.Compiler;
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 // Iterative Kosaraju traversal with reverse edges first, so every external callee
 // has a published summary by the time its caller's component is visited.

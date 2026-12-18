@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Il2Native.Compiler;
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 // A proof of normal completion with no observable effects permits dropping a call whose
 // result is unused. Absence of a proof is conservative, including for recursion and loops.

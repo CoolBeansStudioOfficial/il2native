@@ -1,4 +1,4 @@
-using Il2Native.Compiler;
+using Il2Native.Compiler.Tests.ScalarBaseline;
 
 internal static class FreezeChecks
 {

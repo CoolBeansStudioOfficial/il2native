@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Il2Native.Compiler;
+namespace Il2Native.Compiler.Tests.ScalarBaseline;
 
 // Module indices follow canonical assembly identity order. Rows are scoped to a module.
 internal readonly record struct Definition(int Module, int Row);
