@@ -11,10 +11,38 @@ internal readonly record struct ConditionalFaults<T>(T ZeroFault, T PairFault,
 // predicates check the truncated input against [lower, upper) and reject NaN.
 internal readonly record struct ConversionCheck<T>(T Valid, T Flags, T MinLow, T MinHigh, T LimitLow, T LimitHigh);
 
+internal readonly record struct BinaryOverflowCheck<T>(T Valid, T Predicate, T Coercions, T MinLow, T MinHigh);
+
 internal static class ArithmeticChecks
 {
     internal const uint DivideByZero = 1, Overflow = 2;
     internal const uint Floating = 1, SignedLower = 2, UnsignedUpper = 4, ZeroExtend32 = 8, UnsignedResult = 16;
+
+    internal const uint SignedAdd = 1, UnsignedAdd = 2, SignedSubtract = 3, UnsignedSubtract = 4,
+        SignedMultiply = 5, UnsignedMultiply = 6;
+    internal const uint Narrow = 1, WidenLeft = 2, WidenRight = 4;
+
+    internal static BinaryOverflowCheck<T> OverflowCheck<T, TOps>(TOps op, T kind, T width, T lhs, T rhs, bool native64)
+        where TOps : IWordOps<T>
+    {
+        T C(uint n) => op.Literal(n);
+        T zero = C(0), one = C(1);
+        T Eq(T x, uint y) => op.IfEqual(x, C(y), one, zero);
+        T Integral(T x) => op.Or(op.Or(Eq(x, 1), Eq(x, 2)), Eq(x, 4));
+        T predicate = op.Add(op.Subtract(kind, C(IntegerGraph.AddOvf)), one);
+        T known = op.IfLess(op.Subtract(predicate, one), C(6), one, zero);
+        T narrow = op.Or(Eq(width, 1), native64 ? zero : Eq(width, 4));
+        // For checked unsigned mixed native/i32 arithmetic, the i32
+        // operand is zero-extended. The typed result still sets the width.
+        T widen = native64 ? op.And(Eq(width, 4), Eq(op.And(predicate, one), 0)) : zero;
+        T coercions = op.Or(op.Multiply(narrow, C(Narrow)),
+            op.Or(op.Multiply(op.And(widen, Eq(lhs, 1)), C(WidenLeft)),
+                op.Multiply(op.And(widen, Eq(rhs, 1)), C(WidenRight))));
+        T valid = op.And(known, op.And(Integral(width), op.And(Integral(lhs), Integral(rhs))));
+        return new(valid, predicate, coercions,
+            op.IfEqual(narrow, one, C(0x80000000), zero),
+            op.IfEqual(narrow, one, C(uint.MaxValue), C(0x80000000)));
+    }
 
     private static readonly (uint Type, long Min, ulong Max)[] ConversionBounds =
     [

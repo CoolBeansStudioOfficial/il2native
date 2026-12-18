@@ -34,7 +34,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T checkedConversion = CheckedConversion(op, kind);
         T shift = Range(kind, ShiftLeft, 3), convert = op.Or(Eq(kind, ConvertInteger), checkedConversion);
         T flags = op.IfEqual(checkedConversion, one, Field(RegisterPlan.ConversionFlags), zero);
-        T input = op.IfEqual(checkedConversion, one, zero, Field(RegisterPlan.Input));
+        T checkedBinary = op.Or(CheckedSum(op, kind), CheckedProduct(op, kind));
+        T input = op.IfEqual(op.Or(checkedConversion, checkedBinary), one, zero, Field(RegisterPlan.Input));
         T floatInput = IsFloatStack(op, input);
         T floatMath = op.And(IsFloatStack(op, result), FloatArithmeticOp(op, kind));
         T singleMath = op.And(floatMath, Eq(result, SingleStack));
@@ -51,12 +52,11 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T checkedProduct = CheckedProduct(op, kind);
         T faultableBinary = op.Or(division, op.Or(checkedSum, checkedProduct));
         T integerFault = op.Or(faultableBinary, checkedConversion);
-        // CLR checked unsigned arithmetic widens only the mixed i32
-        // operand as unsigned. div.un/rem.un use sign-extended CLI slots.
-        T widen = wide ? op.And(Eq(result, 4), op.Or(Eq(kind, AddOvfUn),
-            op.Or(Eq(kind, SubtractOvfUn), Eq(kind, MultiplyOvfUn)))) : zero;
-        T widenLeft = op.And(widen, Eq(Field(RegisterPlan.High), 1));
-        T widenRight = op.And(widen, Eq(input, 1));
+        T coercions = op.IfEqual(checkedBinary, one, Field(RegisterPlan.OverflowCoercions), zero);
+        T predicate = op.IfEqual(checkedBinary, one, Field(RegisterPlan.OverflowPredicate), zero);
+        T checkedNarrow = Eq(op.And(coercions, C(ArithmeticChecks.Narrow)), ArithmeticChecks.Narrow);
+        T widenLeft = Eq(op.And(coercions, C(ArithmeticChecks.WidenLeft)), ArithmeticChecks.WidenLeft);
+        T widenRight = Eq(op.And(coercions, C(ArithmeticChecks.WidenRight)), ArithmeticChecks.WidenRight);
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, faultableBinary)));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(op.Or(convert, floatConversion), Eq(kind, Dup)))));
@@ -88,10 +88,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         state[0] = w.Position;
         op.Fold(division, state, new BinaryGuards(this, left, right, release, markLocal));
         w.Position = state[0];
-        T add = Range(kind, AddOvf, 2);
+        T add = Range(predicate, ArithmeticChecks.SignedAdd, 2);
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
-        EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
-        EmitProductGuard(ref w, kind, checkedProduct, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
+        state[0] = w.Position;
+        op.Fold(checkedSum, state, new OverflowGuards(this, predicate, checkedNarrow, left, right,
+            widenLeft, widenRight, release, markLocal, false));
+        op.Fold(checkedProduct, state, new OverflowGuards(this, predicate, checkedNarrow, left, right,
+            widenLeft, widenRight, release, markLocal, true));
+        w.Position = state[0];
         T checkedFloat = Eq(op.And(flags, C(ArithmeticChecks.Floating)), ArithmeticChecks.Floating);
         T unsignedTarget = Eq(op.And(flags, C(ArithmeticChecks.UnsignedResult)), ArithmeticChecks.UnsignedResult);
         T extendInput = Eq(op.And(flags, C(ArithmeticChecks.ZeroExtend32)), ArithmeticChecks.ZeroExtend32);
@@ -392,10 +396,31 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Optional(op.And(enabled, widen), 0xa7, 0xad);
     }
 
-    private void EmitSumGuard(ref WasmWriter<T, TOps> w, T kind, T enabled, T add, T opcode,
+    private readonly struct OverflowGuards(WasmInstruction<T, TOps> instruction, T predicate, T narrow, T left, T right,
+        T widenLeft, T widenRight, T release, T mark, bool product) : IRowStep<T>
+    {
+        public void Apply(T index, scoped Span<T> state) =>
+            state[0] = instruction.EmitOverflowGuard(state[0], predicate, narrow, left, right,
+                widenLeft, widenRight, release, mark, product);
+    }
+
+    private T EmitOverflowGuard(T cursor, T predicate, T narrow, T left, T right,
+        T widenLeft, T widenRight, T release, T mark, bool product)
+    {
+        var w = new WasmWriter<T, TOps>(op, cursor);
+        if (product)
+            EmitProductGuard(ref w, predicate, narrow, left, right, widenLeft, widenRight, release, mark);
+        else
+            EmitSumGuard(ref w, predicate, narrow, left, right, widenLeft, widenRight, release, mark);
+        return w.Position;
+    }
+
+    private void EmitSumGuard(ref WasmWriter<T, TOps> w, T predicate,
         T narrow, T left, T right, T widenLeft, T widenRight, T release, T mark)
     {
-        T unsigned = op.And(enabled, Eq(op.And(op.Subtract(kind, C(AddOvf)), C(1)), 1));
+        T enabled = C(1), add = Range(predicate, ArithmeticChecks.SignedAdd, 2);
+        T opcode = op.IfEqual(add, enabled, C(0x7c), C(0x7d));
+        T unsigned = op.Or(Eq(predicate, ArithmeticChecks.UnsignedAdd), Eq(predicate, ArithmeticChecks.UnsignedSubtract));
         T signed = op.And(enabled, Eq(unsigned, 0));
         T unsignedAdd = op.And(unsigned, add), unsignedSub = op.And(unsigned, Eq(add, 0));
         T computed = op.Or(signed, unsignedAdd);
@@ -421,12 +446,11 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
     }
 
-    private void EmitProductGuard(ref WasmWriter<T, TOps> w, T kind, T enabled, T narrow,
+    private void EmitProductGuard(ref WasmWriter<T, TOps> w, T predicate, T narrow,
         T left, T right, T widenLeft, T widenRight, T release, T mark)
     {
-        T one = C(1);
-        T narrowProduct = op.And(enabled, narrow);
-        T signed = op.And(enabled, Eq(kind, MultiplyOvf));
+        T one = C(1), enabled = one, narrowProduct = narrow;
+        T signed = Eq(predicate, ArithmeticChecks.SignedMultiply);
 
         // A zero multiplicand cannot overflow. For nonzero a, the wrapped
         // product divided by a must equal b if and only if it did not wrap.
@@ -437,8 +461,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(signed, 0x20, left);
         w.Optional(signed, 0x42, 0x7f, 0x51);
         w.Index(signed, 0x20, right);
-        w.Integer(signed, op.IfEqual(narrow, one, C(0x80000000), C(0)),
-            op.IfEqual(narrow, one, C(uint.MaxValue), C(0x80000000)));
+        w.Integer(signed, Field(RegisterPlan.OverflowMinLow), Field(RegisterPlan.OverflowMinHigh));
         w.Optional(signed, 0x51, 0x71);
         FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
 
@@ -447,7 +470,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Byte(op.IfEqual(narrow, one, C(0x6c), C(0x7e)), enabled);
         LoadInteger(ref w, enabled, left, widenLeft); w.When(narrowProduct, 0xa7);
         T division = op.IfEqual(narrow, one, C(0x6d), C(0x7f));
-        w.Byte(op.Add(division, Eq(kind, MultiplyOvfUn)), enabled);
+        w.Byte(op.Add(division, Eq(predicate, ArithmeticChecks.UnsignedMultiply)), enabled);
         LoadInteger(ref w, enabled, right, widenRight); w.When(narrowProduct, 0xa7);
         w.Byte(op.IfEqual(narrow, one, C(0x47), C(0x52)), enabled);
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);

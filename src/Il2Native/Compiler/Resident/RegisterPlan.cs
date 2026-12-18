@@ -14,6 +14,8 @@ internal static class RegisterPlan
     // A checked conversion has one operand, no immediate and no call arity.
     internal const int RangeMinLow = Immediate, RangeMinHigh = High, RangeLimitLow = Right, RangeLimitHigh = Arity;
     internal const int ConversionFlags = Input;
+    internal const int OverflowPredicate = Arity, OverflowCoercions = Input,
+        OverflowMinLow = Immediate, OverflowMinHigh = High;
     // Calls, array operations and returns have no second successor.
     // Scratch caller roots become verified actions after callee modes are known.
     internal const int RegionActions = Second;
@@ -183,9 +185,7 @@ internal static class RegisterPlan
             T checkedBinary = op.Or(IntegerGraph.CheckedSum(op, kind), IntegerGraph.CheckedProduct(op, kind));
             T leftNodeId = Field(node, IntegerGraph.Parent);
             T leftNode = op.Multiply(op.Add(start, op.Subtract(leftNodeId, one)), C(IntegerGraph.Stride));
-            // Checked binary operations have no high immediate. Preserve
-            // the left stack type here; Input already carries the right one.
-            high = op.IfEqual(checkedBinary, one, Field(leftNode, IntegerGraph.ResultType), high);
+
             op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, high), one);
             op.Store(op.Add(dst, C(Storage)), Field(row, IntegerGraph.Storage), one);
             op.Store(op.Add(dst, C(Left)), Register(Field(row, IntegerGraph.Left)), one);
@@ -210,6 +210,29 @@ internal static class RegisterPlan
             op.Fold(IntegerGraph.CheckedConversion(op, kind), state,
                 new LowerConversion<T, TOps>(op, dst, kind, input, Field(row, IntegerGraph.Storage),
                     Field(row, IntegerGraph.Left), length, native64));
+            op.Fold(checkedBinary, state,
+                new LowerOverflow<T, TOps>(op, dst, kind, result, Field(leftNode, IntegerGraph.ResultType), input,
+                    Field(row, IntegerGraph.Left), Field(row, IntegerGraph.Right), length, native64));
+        }
+    }
+
+    private readonly struct LowerOverflow<T, TOps>(TOps op, T row, T kind, T width, T lhsType, T rhsType,
+        T lhs, T rhs, T length, bool native64) : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = C(0), one = C(1);
+            var check = ArithmeticChecks.OverflowCheck(op, kind, width, lhsType, rhsType, native64);
+            T operands = op.And(op.IfLess(op.Subtract(lhs, one), length, one, zero),
+                op.IfLess(op.Subtract(rhs, one), length, one, zero));
+            T error = op.IfEqual(op.And(check.Valid, operands), one, zero, C(InvalidOperation));
+            state[0] = op.IfEqual(state[0], zero, error, state[0]);
+            op.Store(op.Add(row, C(OverflowPredicate)), check.Predicate, one);
+            op.Store(op.Add(row, C(OverflowCoercions)), check.Coercions, one);
+            op.Store(op.Add(row, C(OverflowMinLow)), check.MinLow, one);
+            op.Store(op.Add(row, C(OverflowMinHigh)), check.MinHigh, one);
         }
     }
 
