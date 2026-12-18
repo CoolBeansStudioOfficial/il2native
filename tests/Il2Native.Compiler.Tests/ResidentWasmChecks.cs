@@ -26,6 +26,7 @@ internal static class ResidentWasmChecks
         results.Add((Radix.Main(), 0));
         var faults = new Dictionary<int, int>();
         foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive, ArrayPrograms.LoopAllocation,
+            ArrayPrograms.Direct, ArrayPrograms.Wrapped, ArrayPrograms.Gaps, ArrayPrograms.StackRoots, ArrayPrograms.LoopAlias,
             ArrayPrograms.Empty, ArrayPrograms.Singleton, ArrayPrograms.Large, ArrayPrograms.Below,
             ArrayPrograms.Above, ArrayPrograms.Missing, ArrayPrograms.EmptyWrite, ArrayPrograms.Negative })
         {
@@ -40,8 +41,6 @@ internal static class ResidentWasmChecks
         faults[images.Count] = WasmArrays.Exhausted;
         images.Add(Entry(ArrayPrograms.Exhaust));
         results.Add((0, 0));
-        images.Add(Entry(ArrayPrograms.LoopAlias));
-        results.Add((0, FrameOwnership.RepeatedAllocation));
         images.Add(Entry(ArrayPrograms.OtherType));
         results.Add((0, IntegerGraph.Unsupported));
         images.Add(Entry(ArrayPrograms.Escape));
@@ -79,8 +78,35 @@ internal static class ResidentWasmChecks
         return new { upload = ResidentCompiler.Upload(batch), cases };
     }
 
+    private static void VerifyLifetimePlan()
+    {
+        const int capacity = PeHeaderChecks.GraphBudget;
+        var data = PeBatch.Pack([Entry(ArrayPrograms.LoopAlias)], capacity).ExecuteScalar();
+        var graph = new ScalarWords(data.Graph, 0, data.GraphWidth);
+        var masks = new uint[capacity];
+        var live = new ScalarWords(masks, 0, capacity);
+        ReferenceLiveness.Define<uint, ScalarWords>(live, graph, data.GraphWidth, data.Closure);
+        int site = Array.FindIndex(masks, mask => mask != 0);
+        if (site < 0) throw new Exception("Missing loop lifetime");
+        void Check(uint expected)
+        {
+            var words = new uint[RegisterPlan.Width(capacity)];
+            Span<uint> status = stackalloc uint[2];
+            RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(words, 0, words.Length), graph, live,
+                data.GraphWidth, data.Closure, status);
+            if (status[0] != expected || (words[^1] == 0) != (expected != 0))
+                throw new Exception("Lifetime verification did not gate publication");
+        }
+        Check(0);
+        masks[site] = 0;
+        Check(FrameOwnership.InvalidPlan);
+        masks[site] = uint.MaxValue;
+        Check(FrameOwnership.InvalidPlan);
+    }
+
     internal static void Run()
     {
+        VerifyLifetimePlan();
         var managed = PeBatch.Pack([File.ReadAllBytes(typeof(Radix).Assembly.Location)]).ExecuteScalar();
         if (managed.Closure[0] != 0 || managed.Graph[^1] != 5)
             throw new Exception("Managed sorter did not close over its five methods");
@@ -100,6 +126,18 @@ internal static class ResidentWasmChecks
         byte[] shortRegion = ResidentCompiler.CompileWasm(sorter, new WasmTarget(StackBytes: peak - 1));
         byte[] rewind = ResidentCompiler.CompileWasm(Entry(ArrayPrograms.LoopAllocation),
             new WasmTarget(StackBytes: 804));
+        var limits = new[] {
+            (Program: (Func<int>)ArrayPrograms.Direct, Bytes: 20004),
+            (Program: (Func<int>)ArrayPrograms.Wrapped, Bytes: 20004),
+            (Program: (Func<int>)ArrayPrograms.LoopAlias, Bytes: 32008),
+            (Program: (Func<int>)ArrayPrograms.Gaps, Bytes: 20008),
+            (Program: (Func<int>)ArrayPrograms.StackRoots, Bytes: 20)
+        }.Select(pair => new {
+            pair.Bytes, Expected = pair.Program(),
+            Fit = ResidentCompiler.CompileWasm(Entry(pair.Program), new WasmTarget(StackBytes: pair.Bytes)),
+            Short = ResidentCompiler.CompileWasm(Entry(pair.Program), new WasmTarget(StackBytes: pair.Bytes - 1)),
+            Wide = ResidentCompiler.CompileWasm(Entry(pair.Program), new WasmTarget(Width: AddressWidth.Bits64, StackBytes: pair.Bytes))
+        }).ToArray();
         int loopValue = ArrayPrograms.LoopAllocation();
         var invalidLayout = PeBatch.Pack([sorter], target: new WasmTarget(StackBase: 0)).ExecuteScalar();
         if (invalidLayout.Publication is not [20, 0]) throw new Exception("Null region base accepted");
@@ -109,7 +147,7 @@ internal static class ResidentWasmChecks
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -128,6 +166,11 @@ internal static class ResidentWasmChecks
             }
             for (const test of cases)
                 if (!test.Status) run(test.Bytes, test.Expected, new WebAssembly.Memory({initial:1}), test.Fault, test.Fault ? 150 : 2);
+            for (const t of limits) {
+                run(t.Fit, t.Expected, new WebAssembly.Memory({initial:1}), 0, 3, t.Bytes);
+                run(t.Short, 0, new WebAssembly.Memory({initial:1}), 2, 3, t.Bytes - 1);
+                run(t.Wide, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}), 0, 3, t.Bytes);
+            }
             run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12, 2124);
             run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12, 2123);
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
@@ -135,7 +178,7 @@ internal static class ResidentWasmChecks
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -143,6 +186,6 @@ internal static class ResidentWasmChecks
             throw new TimeoutException("Resident WASM did not terminate");
         }
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
-        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules and two wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
+        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
 }

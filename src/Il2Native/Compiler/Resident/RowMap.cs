@@ -176,11 +176,16 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
     }
 
     internal int Parts { get; set; } = 1;
-    internal void BindSource(int width)
+    // Indexed inputs share the kernel's instruction stream and symbol
+    // namespace. Each view addresses only its own immutable binding.
+    internal WgslWords BindSource(int width)
     {
-        if (source >= 0) throw new InvalidOperationException("Duplicate indexed binding");
-        source = widths.Count;
+        var view = new WgslWords
+        {
+            source = widths.Count, widths = widths, body = body, symbols = symbols, Capacity = width
+        };
         widths.Add(width);
+        return view;
     }
 
     internal void Reserve(int width)
@@ -202,7 +207,7 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
 
     public void Store(string index, string value, string enabled)
     {
-        if (Capacity == 0) throw new InvalidOperationException("Missing indexed output");
+        if (source >= 0 || Capacity == 0) throw new InvalidOperationException("Missing indexed output");
         body.Append($"    if ({enabled} != 0u && {index} < {Capacity}u) {{ dst0[lane * {Capacity}u + {index}] = {value}; }}\n");
     }
     private bool byteWrites;
@@ -213,9 +218,10 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
         body.Append($"    put_byte(lane, {offset}, {value}, {enabled});\n");
     }
 
-    private readonly StringBuilder body = new();
-    private readonly List<int> widths = [];
-    private int next;
+    private StringBuilder body = new();
+    private List<int> widths = [];
+    private sealed class Symbols { internal int Next; }
+    private Symbols symbols = new();
     private bool usesArena;
 
     internal string[] Input(int width)
@@ -230,7 +236,7 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
 
     private string Bind(string expression)
     {
-        string name = $"v{next++}";
+        string name = $"v{symbols.Next++}";
         body.Append($"    let {name} = {expression};\n");
         return name;
     }
@@ -246,7 +252,7 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
     public void Fold<TStep>(string count, scoped Span<string> state, TStep step, int tailSlot = -1)
         where TStep : IRowStep<string>, allows ref struct
     {
-        string id = $"loop{next++}";
+        string id = $"loop{symbols.Next++}";
         for (int i = 0; i < state.Length; i++)
             body.Append($"    var {id}s{i} = {state[i]};\n");
         string tail = tailSlot < 0 ? "" : $" && {id} < {id}s{tailSlot}";

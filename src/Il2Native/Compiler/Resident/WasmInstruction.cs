@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
@@ -76,12 +77,27 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         op.Fold(op.IfEqual(table, one, literal, zero), state, new Case(op, src, row, ip, left));
         op.Fold(op.IfEqual(call, one, Field(RegisterPlan.Arity), zero), state, new Argument(op, left));
         w.Position = state[0];
+        // Reclaim at the next operation that can observe storage pressure.
+        // Scalar arrays have no finalizers. Calls need the high-water mark;
+        // allocations may also reuse a gap below a surviving alias.
+        T allocate = Eq(kind, NewArray);
+        T place = op.And(Eq(mode, 1), op.Or(call, allocate));
+        Restore(ref w, place);
+        T roots = op.IfEqual(place, one, Field(RegisterPlan.High), zero);
+        T search = op.And(allocate, op.IfEqual(roots, zero, zero, one));
+        w.Optional(search, 0x03, 0x40);
+        Protection<T> pending = default;
+        pending[0] = w.Position;
+        pending[1] = roots;
+        op.Fold(op.PopCount(roots), pending,
+            new Protect(op, allocate, left, op.Add(count, C(3)), op.Add(ip, C(1))));
+        w.Position = pending[0];
+        w.When(search, 0x0b);
         w.Index(call, 0x10, literal);
         w.When(op.And(call, nothing), 0x1a);
 
         T array = Range(kind, NewArray, 4);
         T element = Range(kind, LoadElement, 2);
-        Restore(ref w, op.And(Eq(kind, NewArray), Eq(mode, FrameOwnership.Rewind)));
         w.Index(array, 0x20, left);
         w.Index(element, 0x20, op.Add(left, one));
         w.Index(Eq(kind, StoreElement), 0x20, right);
@@ -122,6 +138,48 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(restart, 0x0c); w.When(restart, 1);
         w.B(0x0b);
         state[0] = w.Position;
+    }
+
+    // The plan determines the exact registers to protect. Incoming borrows
+    // are below the mark. For an allocation, restart after each collision:
+    // the cursor strictly increases, so each interval can block at most once.
+    [InlineArray(2)]
+    private struct Protection<TWord> { private TWord first; }
+
+    private readonly struct Protect(TOps op, T allocate, T length, T helper, T mark) : IRowStep<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T active = op.Literal(1), search = allocate;
+            T below = op.Subtract(state[1], active);
+            T slot = op.PopCount(op.Subtract(below, op.And(below, state[1])));
+            state[1] = op.And(below, state[1]);
+            var w = new WasmWriter<T, TOps>(op, state[0]);
+            w.Index(active, 0x20, slot);
+            w.Index(active, 0x20, mark);
+            w.Optional(active, 0x5a, 0x04, 0x40); // unsigned base >= invocation mark
+            End(ref w, slot, active);
+            w.Optional(active, 0x23, WasmArrays.Top, 0x56); // end > cursor
+            w.Optional(search, 0x23, WasmArrays.Top);
+            w.Index(search, 0x20, length);
+            w.Optional(search, 0x42, 1, 0x7c, 0x42, 2, 0x86, 0x7c);
+            w.Index(search, 0x20, slot);
+            w.Optional(search, 0x56, 0x71); // requested end > base
+            w.Optional(active, 0x04, 0x40);
+            End(ref w, slot, active);
+            w.Optional(active, 0x24, WasmArrays.Top);
+            w.Optional(search, 0x0c, 2);
+            w.Optional(active, 0x0b, 0x0b);
+            state[0] = w.Position;
+        }
+
+        private void End(ref WasmWriter<T, TOps> w, T slot, T active)
+        {
+            w.Index(active, 0x20, slot);
+            w.Index(active, 0x20, slot);
+            w.Index(active, 0x10, helper);
+            w.Optional(active, 0x42, 1, 0x7c, 0x42, 2, 0x86, 0x7c);
+        }
     }
 
     private void Restore(ref WasmWriter<T, TOps> w, T enabled)

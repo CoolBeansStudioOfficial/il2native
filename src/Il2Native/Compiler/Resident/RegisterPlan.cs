@@ -16,7 +16,7 @@ internal static class RegisterPlan
     [InlineArray(3)]
     private struct State<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, TOps src, int graphWidth, ReadOnlySpan<T> closure, Span<T> status)
+    internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth, ReadOnlySpan<T> closure, Span<T> status)
         where TOps : IIndexedWords<T>
     {
         T zero = dst.Literal(0), one = dst.Literal(1);
@@ -26,13 +26,13 @@ internal static class RegisterPlan
         state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
         state[1] = state[2] = zero;
         dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
-            new LowerMethod<T, TOps>(dst, src, end, count));
+            new LowerMethod<T, TOps>(dst, src, live, end, count));
         dst.Store(dst.Literal((uint)(dst.Capacity - 1)), dst.IfEqual(state[0], zero, count, zero), one);
         status[0] = state[0];
         status[1] = state[2];
     }
 
-    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, T end, T count) : IRowStep<T>
+    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, T end, T count) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -44,11 +44,11 @@ internal static class RegisterPlan
             T graph = op.Multiply(start, C(IntegerGraph.Stride));
             T locals = op.And(src.Load(op.Add(graph, C(IntegerGraph.Frame))), C(65535));
             T frame = op.Add(args, locals);
-            var proof = FrameOwnership.Verify(src, graph, length, count);
+            var proof = FrameOwnership.Verify(src, live, start, length, count, args, frame);
             state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
             state[2] = op.Or(state[2], proof.Managed);
             state[1] = C(0);
-            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, count, start, args, frame));
+            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, count, start, args, frame));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
@@ -58,7 +58,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct Lower<T, TOps>(TOps op, TOps src, T count, T start, T args, T frame)
+    private readonly struct Lower<T, TOps>(TOps op, TOps src, TOps live, T count, T start, T args, T frame)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -87,7 +87,11 @@ internal static class RegisterPlan
             state[1] = op.IfLess(state[1], size, size, state[1]);
             op.Store(dst, kind, one);
             op.Store(op.Add(dst, C(Immediate)), literal, one);
-            op.Store(op.Add(dst, C(High)), Field(row, IntegerGraph.High), one);
+            // Calls and allocations have no high immediate after resolution.
+            T boundary = op.IfEqual(kind, C(IntegerGraph.NewArray), one, call);
+            T roots = FrameOwnership.Roots(src, op.Multiply(start, C(IntegerGraph.Stride)),
+                op.IfEqual(boundary, one, op.Subtract(depth, one), zero), top, frame, live.Load(pos));
+            op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, Field(row, IntegerGraph.High)), one);
             op.Store(op.Add(dst, C(Storage)), Field(row, IntegerGraph.Storage), one);
             op.Store(op.Add(dst, C(Left)), Register(Field(row, IntegerGraph.Left)), one);
             op.Store(op.Add(dst, C(Right)), Register(Field(row, IntegerGraph.Right)), one);

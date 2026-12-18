@@ -69,13 +69,36 @@ public static class ArrayPrograms
         return sum;
     }
 
+    static int Touch(int[] a)
+    {
+        a[0] = 21;
+        return a[0];
+    }
+
+    static int Make() => Touch(new int[5000]);
+    public static int Direct() => Touch(new int[5000]) + Touch(new int[5000]);
+    public static int Wrapped() => Make() + Make();
+
+    public static int Gaps()
+    {
+        var x = new int[2000];
+        var y = new int[3000];
+        x[0] = 7;
+        y[0] = x[0];
+        var z = new int[2000];
+        z[0] = 35;
+        return y[0] + z[0];
+    }
+
+    public static int StackRoots() => Use(new int[1], new int[2]);
+
     public static int LoopAlias()
     {
         int[]? prior = null;
         int sum = 0;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 200; i++)
         {
-            var a = new int[1];
+            var a = new int[4000];
             a[0] = i;
             if (prior != null) sum += prior[0];
             prior = a;

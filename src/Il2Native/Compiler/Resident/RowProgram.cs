@@ -69,8 +69,7 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
         if (!available.Contains(slot.Id) || outputs.Contains(slot.Id))
             throw new InvalidOperationException("Missing or aliased input");
         inputs.Add(slot.Id);
-        Words.BindSource(slot.Width);
-        return Words;
+        return Words.BindSource(slot.Width);
     }
 
     public int Iterations(int parts) => 1;

@@ -30,6 +30,7 @@ EntryExecutionChecks.Run();
 ClosureChecks.Run();
 CompactionChecks.Run(null);
 FreezeChecks.Run();
+Console.WriteLine("Legacy Compilation.CompileWasm comparisons (excluded from resident coverage)");
 var bytes = Compile();
 using var contractInput = File.OpenRead(typeof(Fixture).Assembly.Location);
 var requiredBytes = Compilation.CompileWasm(new WasmTarget(Exceptions: FeaturePolicy.Required), contractInput);

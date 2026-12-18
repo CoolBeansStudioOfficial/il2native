@@ -39,7 +39,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies, registers, modules;
+    private readonly RowSlot graph, methodDependencies, registers, modules, live;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
     private readonly WasmTarget? target;
@@ -47,7 +47,7 @@ internal sealed class PeBatch
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
-        ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication])];
+        ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live])];
 
     private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes)
     {
@@ -63,6 +63,7 @@ internal sealed class PeBatch
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
+            live = new(18, capacity, "live");
             modules = new(16, budget / 4, "modules");
         }
         Count = count;
@@ -141,7 +142,9 @@ internal sealed class PeBatch
         frame.EndMap();
         if (target is not null)
         {
-            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), graph.Width,
+            ReferenceLiveness.Define(frame.Workspace(live), frame.Source(graph), graph.Width, frame.Read(Closure));
+            frame.EndMap();
+            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width,
                 frame.Read(Closure), frame.Write(Lowered));
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), registers.Width,
