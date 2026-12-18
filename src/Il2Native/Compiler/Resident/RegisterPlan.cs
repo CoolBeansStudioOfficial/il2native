@@ -82,7 +82,7 @@ internal static class RegisterPlan
             T retained = op.IfEqual(transfer, one, op.Load(action), op.Load(mask));
             op.Store(mask, op.IfEqual(rewind, one, retained, zero), boundary);
             T array = op.IfLess(op.Subtract(kind, C(IntegerGraph.NewArray)), C(4), one, zero);
-            T faultable = op.Or(op.Or(call, array), IntegerGraph.Division(op, kind));
+            T faultable = op.Or(op.Or(call, array), IntegerGraph.FaultableInteger(op, kind));
             T ret = op.IfEqual(kind, C(IntegerGraph.Return), one, zero);
             T owns = op.IfEqual(mode, zero, zero, one);
             T fault = op.IfEqual(op.And(owns, faultable), one, C(RestoreOnFault), zero);
@@ -148,9 +148,9 @@ internal static class RegisterPlan
             T missing = op.IfLess(id, count, zero, call);
             T end = op.IfEqual(kind, C(IntegerGraph.EndFinally), one, zero);
             T leave = op.IfEqual(kind, C(IntegerGraph.Leave), one, zero);
-            T division = IntegerGraph.Division(op, kind);
-            state[4] = op.Or(state[4], op.Multiply(division, C(HasFaults)));
-            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one, op.Or(end, division));
+            T integerFault = IntegerGraph.FaultableInteger(op, kind);
+            state[4] = op.Or(state[4], op.Multiply(integerFault, C(HasFaults)));
+            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one, op.Or(end, integerFault));
             T outEmpty = op.IfEqual(Field(row, IntegerGraph.Out), one, one, zero);
             T edgePresent = op.IfEqual(Field(row, IntegerGraph.First), zero, zero, one);
             T badEdge = op.IfEqual(op.And(outEmpty, edgePresent), one, zero, op.Or(leave, end));

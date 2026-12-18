@@ -73,7 +73,7 @@ internal static class IntegerGraphChecks
             GenericFixture: true);
         // A dead call must not import the unsupported body.
         yield return new([0x2b, 6, 0x28, 2,0,0,6, 0x2a, 0x1a, 0x2a], 5, 3, 2, 4,
-            Callees: [new(0, [0x17, 0x17, 0xd6, 0x2a])]);
+            Callees: [new(0, [0x17, 0x17, 0xd8, 0x2a])]);
         // Both successors are reachable in SSA. Execution takes the base case.
         yield return new([0x16, 0x2c, 6, 0x28, 1, 0, 0, 6, 0x2a, 0x1c, 0x2a], 6, 6, 5, 6);
         // Two assignments join before ldloc.0.
@@ -131,7 +131,7 @@ internal static class IntegerGraphChecks
         yield return ([0x14, 0x7a], Unsupported); // Throw needs an exceptional continuation.
         yield return ([0x17, 0xde, 1, 0x1f, 42, 0x2a], Invalid); // Targets the constant's operand.
         yield return ([0x17, 0xde, 0, 0x2a], Invalid);          // Return lacks its value after the leave.
-        foreach (byte opcode in new byte[] { 0xd6, 0xdb })
+        foreach (byte opcode in new byte[] { 0xd8, 0xd9 })
             yield return ([0x17, 0x16, opcode, 0x2a], Unsupported);
         yield return ([0x17, 0x5b, 0x2a], Invalid);
         yield return ([0x17, 0x17, 0x6a, 0x5e, 0x2a], Invalid);
@@ -160,7 +160,7 @@ internal static class IntegerGraphChecks
         yield return ([0x17, 0x18, 0x2a], Invalid);
         yield return ([0x2a], Invalid);
         yield return ([0x17, 0x00], Invalid);
-        yield return ([0x17, 0x17, 0xd6, 0x2a], Unsupported);
+        yield return ([0x17, 0x17, 0xd8, 0x2a], Unsupported);
         yield return ([0xfe], Invalid);
         yield return ([0x17, 0x2e, 0, 0x2a], Invalid);
         yield return ([0x16, 0x45, 0xff,0xff,0xff,0xff, 0x17,0x2a], Invalid);

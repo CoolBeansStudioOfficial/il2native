@@ -317,7 +317,7 @@ internal static class ResidentWasmChecks
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
         var faults = new Dictionary<int, int>();
-        foreach (var test in DivisionCases())
+        foreach (var test in FaultableIntegerCases())
         {
             faults[images.Count] = test.Fault;
             images.Add(test.Image);
@@ -555,7 +555,7 @@ internal static class ResidentWasmChecks
             .Append((Entry(GenericPrograms.ForwardedFlow), GenericPrograms.ForwardedFlow()))
             .Append((Entry(GenericPrograms.ForwardedLater), GenericPrograms.ForwardedLater()));
 
-    private static IEnumerable<(byte[] Image, int Expected, int Fault)> DivisionCases()
+    private static IEnumerable<(byte[] Image, int Expected, int Fault)> FaultableIntegerCases()
     {
         foreach (bool wide in new[] { false, true })
         foreach (var (op, code, a, b) in new (OpCode, byte, long, long)[]
@@ -564,10 +564,22 @@ internal static class ResidentWasmChecks
             (OpCodes.Div_Un, 0x5c, -1, 2), (OpCodes.Rem_Un, 0x5e, -1, 2),
             (OpCodes.Div, 0x5b, 1, 0), (OpCodes.Rem_Un, 0x5e, 1, 0),
             (OpCodes.Div, 0x5b, wide ? long.MinValue : int.MinValue, -1),
-            (OpCodes.Rem, 0x5d, wide ? long.MinValue : int.MinValue, -1)
+            (OpCodes.Rem, 0x5d, wide ? long.MinValue : int.MinValue, -1),
+            (OpCodes.Add_Ovf, 0xd6, -13, 7),
+            (OpCodes.Add_Ovf, 0xd6, wide ? long.MaxValue : int.MaxValue, 1),
+            (OpCodes.Add_Ovf, 0xd6, wide ? long.MinValue : int.MinValue, -1),
+            (OpCodes.Add_Ovf_Un, 0xd7, -1, 1),
+            (OpCodes.Add_Ovf_Un, 0xd7, wide ? long.MaxValue : int.MaxValue, 1),
+            (OpCodes.Sub_Ovf, 0xda, -11, -2),
+            (OpCodes.Sub_Ovf, 0xda, wide ? long.MinValue : int.MinValue, 1),
+            (OpCodes.Sub_Ovf, 0xda, wide ? long.MaxValue : int.MaxValue, -1),
+            (OpCodes.Sub_Ovf_Un, 0xdb, 0, 1),
+            (OpCodes.Sub_Ovf_Un, 0xdb, -1, 1),
+            (OpCodes.Sub_Ovf_Un, 0xdb, 0, -1),
+            (OpCodes.Add_Ovf_Un, 0xd7, 1, -1)
         })
         {
-            var oracle = new DynamicMethod("Division", typeof(int), Type.EmptyTypes);
+            var oracle = new DynamicMethod("FaultableInteger", typeof(int), Type.EmptyTypes);
             ILGenerator il = oracle.GetILGenerator();
             var bytes = new List<byte>();
             foreach (long operand in new[] { a, b })
@@ -590,7 +602,7 @@ internal static class ResidentWasmChecks
     private static (PeBatch Batch, byte[][] Artifacts) WideNativeOutput()
     {
         var wideInputs = NativeCases().Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
-            .Concat(WideProgramCases().Select(v => v.Image)).Concat(DivisionCases().Select(v => v.Image))
+            .Concat(WideProgramCases().Select(v => v.Image)).Concat(FaultableIntegerCases().Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
@@ -852,7 +864,7 @@ internal static class ResidentWasmChecks
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
         var widePrograms = WideProgramCases().Select(test => (test.Image, test.Expected, Fault: 0))
-            .Concat(DivisionCases()).Select(test => new { test.Expected, test.Fault,
+            .Concat(FaultableIntegerCases()).Select(test => new { test.Expected, test.Fault,
             Bytes = ResidentCompiler.CompileWasm(test.Image, new WasmTarget(Width: AddressWidth.Bits64))
         }).ToArray();
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };

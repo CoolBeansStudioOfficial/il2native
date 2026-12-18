@@ -30,8 +30,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T shift = Range(kind, ShiftLeft, 3), convert = Eq(kind, ConvertInteger);
         T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
         T shortShift = op.And(shift, narrowResult);
-        T division = Division(op, kind);
-        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, division)));
+        T division = Division(op, kind), checkedSum = CheckedSum(op, kind);
+        T integerFault = op.Or(division, checkedSum);
+        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, integerFault)));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
         hasLeft = op.Or(hasLeft, op.And(ret, Eq(nothing, 0)));
@@ -56,10 +57,13 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(useResume, 0x21, ip);
 
         T array = Range(kind, NewArray, 4);
-        T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), op.Or(ret, division))),
+        T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), op.Or(ret, integerFault))),
             one, Field(RegisterPlan.RegionActions), zero);
         T release = Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault);
         EmitDivisionGuards(ref w, kind, division, narrowResult, left, right, release, markLocal);
+        T add = Range(kind, AddOvf, 2);
+        T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
+        EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, release, markLocal);
 
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
@@ -78,6 +82,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T math = op.Add(C(0x7c), op.Subtract(kind, C(Add)));
         math = op.IfEqual(Range(kind, And, 3), one, op.Add(C(0x83), op.Subtract(kind, C(And))), math);
         w.Byte(math, arithmetic);
+        w.Byte(sumOpcode, checkedSum);
         w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), unary);
         w.Byte(op.Add(op.IfEqual(shortShift, one, C(0x74), C(0x86)), op.Subtract(kind, C(ShiftLeft))), shift);
         w.Byte(op.Add(op.IfEqual(narrowResult, one, C(0x6d), C(0x7f)), op.Subtract(kind, C(Divide))), division);
@@ -240,6 +245,35 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(signed, 0x20, right);
         w.Optional(signed, 0x42, 0x7f, 0x51, 0x71);
         FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
+    }
+
+    private void EmitSumGuard(ref WasmWriter<T, TOps> w, T kind, T enabled, T add, T opcode,
+        T narrow, T left, T right, T release, T mark)
+    {
+        T unsigned = op.And(enabled, Eq(op.And(op.Subtract(kind, C(AddOvf)), C(1)), 1));
+        T signed = op.And(enabled, Eq(unsigned, 0));
+        T unsignedAdd = op.And(unsigned, add), unsignedSub = op.And(unsigned, Eq(add, 0));
+        T computed = op.Or(signed, unsignedAdd);
+        T narrowResult = op.And(computed, narrow);
+
+        // Signed: the result differs in sign from a, and the operands had
+        // equal signs for addition (different signs for subtraction).
+        w.Index(signed, 0x20, left);
+        w.Index(computed, 0x20, left); w.Index(computed, 0x20, right);
+        w.Byte(opcode, computed);
+        w.Optional(narrowResult, 0xa7, 0xac);
+        w.When(signed, 0x85); // a xor r
+        w.Index(signed, 0x20, left); w.Index(signed, 0x20, right);
+        w.When(signed, 0x85); // a xor b
+        w.Optional(op.And(signed, add), 0x42, 0x7f, 0x85);
+        w.Optional(signed, 0x83, 0x42, 0, 0x53); // sign bit set
+
+        // Unsigned: addition wrapped if r < a; subtraction underflows if
+        // a < b. Sign-extended i32 values preserve their unsigned order.
+        w.Index(unsignedAdd, 0x20, left);
+        w.Index(unsignedSub, 0x20, left); w.Index(unsignedSub, 0x20, right);
+        w.When(unsigned, 0x54);
+        FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
     }
 
     private void FaultIf(ref WasmWriter<T, TOps> w, T enabled, byte code, T release, T mark)

@@ -153,7 +153,7 @@ internal static class FinallyEdges
             // Effects in the same method but outside the protected region
             // propagate to callers without requiring this handler to unwind.
             T arrayOp = op.IfLess(op.Subtract(kind, C(NewArray)), C(5), one, zero);
-            safeOp = op.Or(safeOp, op.And(outside, op.Or(arrayOp, Division(op, kind))));
+            safeOp = op.Or(safeOp, op.And(outside, op.Or(arrayOp, FaultableInteger(op, kind))));
             T nonReference = Eq(Eq(Field(row, Storage), IntegerSignatures.IntArray), 0);
             safeOp = op.And(safeOp, op.Or(outside, nonReference));
 
