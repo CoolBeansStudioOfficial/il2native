@@ -27,9 +27,9 @@ internal static class ResidentPipelineChecks
         ];
         string[] tail = [
             "signatures,bodies,ssa,dependencies,moduleBodies,ownerBodies -> closure",
+            linked ? "input+graph,catalog -> diagnosticOrigins" :
+                "input+graph,methods,signatures -> diagnosticOrigins",
             linked ? "graph,moduleOrder,closure -> semanticIds,frozen" : "graph,closure -> semanticIds,frozen",
-            linked ? "input+graph,frozen,catalog -> diagnosticOrigins" :
-                "input+graph,frozen,methods,signatures -> diagnosticOrigins",
             "graph,frozen -> live",
             "graph,frozen,live,semanticIds -> solution",
             "exports,graph,frozen,solution,semanticIds -> jobs",
@@ -37,7 +37,8 @@ internal static class ResidentPipelineChecks
             "graph,frozen,solution,semanticIds,jobs+update:registers -> registers,lowered",
             "registers,exports,lowered -> modules,encoded",
             "encoded+update:modules -> modules,publication",
-            "publication -> marks"
+            linked ? "moduleOrder,frozen,publication+update:diagnosticOrigins -> diagnosticOrigins,marks" :
+                "frozen,publication+update:diagnosticOrigins -> diagnosticOrigins,marks"
         ];
         var expected = front.Concat(tail).ToArray();
         var seen = new HashSet<int>();
@@ -108,7 +109,15 @@ internal static class ResidentPipelineChecks
         var p = dispatches[planner];
         dispatches[planner] = p with { Buffers = p.Buffers.Select(id => id == solution ? graph : id).ToArray() };
         try { Verify(program with { Dispatches = dispatches }); }
-        catch (InvalidOperationException e) when (e.Message.Contains("expected", StringComparison.Ordinal)) { return; }
+        catch (InvalidOperationException e) when (e.Message.Contains("expected", StringComparison.Ordinal))
+        {
+            var kernels = (RowShader[])program.Kernels.Clone();
+            int final = program.Dispatches[^1].Kernel;
+            kernels[final] = kernels[final] with { UsesArena = true };
+            try { Verify(program with { Kernels = kernels }); }
+            catch (InvalidOperationException reopened) when (reopened.Message.Contains("expected", StringComparison.Ordinal)) { return; }
+            throw new Exception("The pass proof accepted reopening the images during publication");
+        }
         throw new Exception("The pass proof accepted a plan with no solution dependency");
     }
 }

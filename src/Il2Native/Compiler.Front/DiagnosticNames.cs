@@ -4,8 +4,6 @@ namespace Il2Native.Compiler.Resident;
 // Hosts only decode the selected UTF-8 names; they never locate a member.
 internal static class DiagnosticNames
 {
-    internal const int NameWidth = 6; // assembly index, token, assembly range, method range
-    internal const int Width = 11; // followed by the optional declaration miss
 
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, T imageStart, T token,
         ReadOnlySpan<T> methods, ReadOnlySpan<T> info, Span<T> output)

@@ -12,7 +12,7 @@ internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodi
         uint status = Publication[2 * lane];
         if (status == 0) return null;
         var diagnostic = ResidentDiagnostics.Catalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown);
-        int at = DiagnosticNames.Width * lane;
+        int at = DiagnosticOriginRow.Width * lane;
         uint token = Origins[at + 1];
         if (token == 0) return diagnostic;
         var image = PeBatch.Image(Input.Span, lane);
@@ -98,7 +98,7 @@ internal sealed class PeBatch
         if (target is not null)
         {
             target.Validate();
-            origins = new(assemblyCount == 0 ? 20 : 21, DiagnosticNames.Width, "diagnosticOrigins");
+            origins = new(assemblyCount == 0 ? 20 : 21, DiagnosticOriginRow.Width, "diagnosticOrigins");
             solution = new(origins.Id + 1, ResidentSolution.Width(capacity), "solution");
             frozen = new(solution.Id + 1, ResidentFreeze.Width, "frozen");
             semanticIds = new(frozen.Id + 1, ResidentMethodIds.Width(capacity), "semanticIds");
@@ -271,17 +271,11 @@ internal sealed class PeBatch
         frame.EndMap();
         if (target is not null)
         {
-            ResidentFreeze.Define(frame.Workspace(semanticIds), frame.Source(graph),
-                linked ? frame.Source(moduleOrder) : default!, assemblyCount,
-                graphCapacity, frame.Read(Closure), frame.Write(frozen));
-            frame.EndMap();
-            // Finish looking up diagnostic source facts before analysis.
+            // Finish front-end source lookup before the program is frozen.
             // Only their checked byte ranges leave the device at publication.
             var words = frame.Words;
             var source = frame.Source(graph);
             T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodDirectory.DiagnosticMethodIndex(graphCapacity)));
-            var freeze = frame.Read(frozen);
-            token = words.IfEqual(freeze[4], zero, token, freeze[4]);
             var identities = linked ? frame.Source(catalog) : default!;
             var (part, local) = linked ? ImageCatalog.Origin(identities, token) : (zero, token);
             var origin = frame.Write(origins);
@@ -293,19 +287,18 @@ internal sealed class PeBatch
                 ImageCatalog.Read(identities, words.Multiply(part, words.Literal(ImageCatalog.Width)), image);
                 var view = new ImageWindow<T, TOps, TSource>(words, frame.Image, image[0], image[1]);
                 DiagnosticNames.Define(words, view, image[0], origin[1],
-                    image[ImageCatalog.Methods..ImageCatalog.Info], image[ImageCatalog.Info..ImageCatalog.Nesting], origin[2..DiagnosticNames.NameWidth]);
+                    image[ImageCatalog.Methods..ImageCatalog.Info], image[ImageCatalog.Info..ImageCatalog.Nesting], origin[2..DiagnosticOriginRow.NameWidth]);
             }
             else
             {
                 DiagnosticNames.Define(words, frame.Image, zero, origin[1],
-                    frame.Read(Methods), frame.Read(Signatures)[..30], origin[2..DiagnosticNames.NameWidth]);
+                    frame.Read(Methods), frame.Read(Signatures)[..30], origin[2..DiagnosticOriginRow.NameWidth]);
             }
-            var (requestedAssembly, requested) = linked ? ImageCatalog.Origin(identities, freeze[6]) : (zero, freeze[6]);
-            origin[6] = freeze[5];
-            origin[7] = requestedAssembly;
-            origin[8] = requested;
-            origin[9] = freeze[7];
-            origin[10] = freeze[8];
+            origin[DiagnosticOriginRow.NameWidth..].Fill(zero);
+            frame.EndMap();
+            ResidentFreeze.Define(frame.Workspace(semanticIds), frame.Source(graph),
+                linked ? frame.Source(moduleOrder) : default!, assemblyCount,
+                graphCapacity, frame.Read(Closure), frame.Write(frozen));
             frame.EndMap();
             ReferenceLiveness.Define(frame.Workspace(live),
                 new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)));
@@ -340,6 +333,9 @@ internal sealed class PeBatch
             ResidentWasm.Link(frame.Update(modules), frame.Read(encoded), layout, frame.Write(Publication));
             frame.EndMap();
         }
+        if (target is not null)
+            FreezeDiagnosticProjection.Define(frame.Update(origins), linked ? frame.Source(moduleOrder) : default!,
+                assemblyCount, frame.Read(frozen));
         frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];
         frame.EndMap();
     }

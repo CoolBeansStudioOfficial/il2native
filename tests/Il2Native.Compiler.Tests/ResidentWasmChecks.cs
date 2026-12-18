@@ -116,15 +116,15 @@ internal static class ResidentWasmChecks
             var slotNames = rowProgram.Slots.ToDictionary(slot => slot.Id, slot => slot.Name);
             var emitter = rowProgram.Dispatches.Single(d => d.Buffers.Any(id => slotNames[id] == "encoded") && d.Update == -1);
             var kernel = rowProgram.Kernels[emitter.Kernel];
-            int analysisAt = Array.FindIndex(rowProgram.Dispatches, step =>
+            int frozenAt = Array.FindIndex(rowProgram.Dispatches, step =>
                 step.Buffers.Skip(rowProgram.Kernels[step.Kernel].InputWidths.Length)
-                    .Any(id => slotNames[id] == "live"));
+                    .Any(id => slotNames[id] == "frozen"));
             int originsAt = Array.FindIndex(rowProgram.Dispatches, step =>
                 step.Buffers.Skip(rowProgram.Kernels[step.Kernel].InputWidths.Length)
                     .Any(id => slotNames[id] == "diagnosticOrigins"));
-            if (originsAt < 0 || analysisAt <= originsAt ||
-                rowProgram.Dispatches.Skip(analysisAt).Any(step => rowProgram.Kernels[step.Kernel].UsesArena))
-                throw new Exception("No phase from liveness onward may access the input assembly arena");
+            if (originsAt < 0 || frozenAt <= originsAt ||
+                rowProgram.Dispatches.Skip(frozenAt).Any(step => rowProgram.Kernels[step.Kernel].UsesArena))
+                throw new Exception("No phase from Program freeze onward may access the input assembly arena");
             if (kernel.UsesArena ||
                 !emitter.Buffers.Take(kernel.InputWidths.Length).Select(id => slotNames[id])
                     .SequenceEqual(["registers", "exports", "lowered"]) ||
@@ -1353,6 +1353,22 @@ internal static class ResidentWasmChecks
         }
     }
 
+    private static void VerifyDiagnosticProjection()
+    {
+        uint[] names = [0, 0x06000001, 40, 4, 48, 8, 0, 0, 0, 0, 0];
+        var origins = new ScalarWords((uint[])names.Clone(), 0, names.Length);
+        var modules = ScalarWords.Source([0, 2, 100, 0, 200, 1], 0, 6);
+        uint[] frozen = [ResidentFreeze.UndeclaredCall, 0, 0, 0, 0, 5, 0x060000cc, 7, 9];
+        FreezeDiagnosticProjection.Define(origins, modules, 3, frozen);
+        if (Enumerable.Range(0, names.Length).Any(i => origins.Load((uint)i) != names[i]))
+            throw new Exception("Projection changed earlier diagnostics when freeze had no caller");
+        frozen[4] = 0x06000067;
+        FreezeDiagnosticProjection.Define(origins, modules, 3, frozen);
+        uint[] expected = [1, 0x06000003, 0, 0, 0, 0, 5, 2, 0x06000004, 7, 9];
+        if (Enumerable.Range(0, expected.Length).Any(i => origins.Load((uint)i) != expected[i]))
+            throw new Exception("Projection did not preserve the exact linked call-site assembly and local tokens");
+    }
+
     private static void VerifyFreezeGate()
     {
         const int capacity = PeHeaderChecks.GraphBudget;
@@ -1387,7 +1403,7 @@ internal static class ResidentWasmChecks
                 uint shape = imported.Graph[call - SsaRows.High + SsaRows.Arity] & SsaRows.CallShapeMask;
                 if (header[6] != target || header[7] != shape || header[8] != replacement)
                     throw new Exception("Freeze lost the requested declaration or failed selection");
-                var originRow = new uint[DiagnosticNames.Width];
+                var originRow = new uint[DiagnosticOriginRow.Width];
                 originRow[1] = origin;
                 originRow[6] = offset;
                 originRow[8] = target;
@@ -1641,6 +1657,7 @@ internal static class ResidentWasmChecks
         VerifyDiagnosticNames();
         VerifyUnlinkedMethodIds();
         VerifyFreezeGate();
+        VerifyDiagnosticProjection();
         VerifyLifetimePlan();
         VerifyOperationGate();
         var linked = Link().Module;
