@@ -20,7 +20,9 @@ internal static class ResidentWasm
         T C(uint n) => dst.Literal(n);
         T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
         T count = src.Load(end);
-        T managed = lowered[1], prior = lowered[0];
+        T managed = dst.And(lowered[1], C(HasArrays));
+        T faults = dst.IfEqual(dst.And(lowered[1], C(HasFaults)), zero, zero, one);
+        T prior = lowered[0];
         if (!WasmArrays.Fits(target))
             prior = dst.IfEqual(prior, zero, dst.IfEqual(managed, zero, zero, C(InvalidRegion)), prior);
         T main = roots.Load(C(2)), helpers = dst.Add(dst.Add(count, main), one);
@@ -63,15 +65,15 @@ internal static class ResidentWasm
         w.Position = cursor[0];
         w.End(functions);
 
-        WasmArrays.Globals(ref w, managed, dst, target);
+        WasmArrays.Globals(ref w, faults, dst, target);
         w.B(7);
         T exports = w.Begin();
-        w.U(dst.Add(dst.Add(named, main), dst.IfEqual(managed, one, C(4), one)));
+        w.U(dst.Add(dst.Add(named, main), dst.IfEqual(faults, one, C(4), one)));
         w.Optional(main, "\u0004main\0"u8);
         w.Number(main, count);
         foreach (byte b in "\u0005start\0"u8) w.B(b);
         w.U(dst.Add(count, main));
-        WasmArrays.Exports(ref w, managed);
+        WasmArrays.Exports(ref w, faults);
         cursor[0] = w.Position;
         dst.Fold(named, cursor, new WasmExports<T, TOps, TSource>(dst, roots, image, first, managed, ExportSection.Names));
         w.Position = cursor[0];
@@ -81,19 +83,19 @@ internal static class ResidentWasm
         T code = w.Begin();
         w.U(total);
         cursor[0] = w.Position;
-        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, helpers, managed, Section.Body, target.Width == AddressWidth.Bits64));
+        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, helpers, managed, Section.Body, target.Width == AddressWidth.Bits64, faults));
         w.Position = cursor[0];
         // main wraps the first directory method. No static initialization
         // effects are admitted yet, so start has no work.
-        w.Byte(dst.IfEqual(managed, one, C(17), C(5)), main);
+        w.Byte(dst.IfEqual(faults, one, C(17), C(5)), main);
         w.When(main, 0);
         for (byte g = WasmArrays.Fault; g <= WasmArrays.Offset; g++)
-            w.Optional(dst.And(main, managed), 0x41, 0, 0x24, g);
+            w.Optional(dst.And(main, faults), 0x41, 0, 0x24, g);
         w.Optional(main, 0x10, 0, 0xa7, 0x0b);
         w.Bytes(2, 0, 0x0b);
         cursor[0] = w.Position;
         dst.Fold(managed, cursor, new WasmArrays.Bodies<T, TOps>(dst, target));
-        dst.Fold(named, cursor, new WasmExports<T, TOps, TSource>(dst, roots, image, first, managed, ExportSection.Bodies, target.Width == AddressWidth.Bits64));
+        dst.Fold(named, cursor, new WasmExports<T, TOps, TSource>(dst, roots, image, first, faults, ExportSection.Bodies, target.Width == AddressWidth.Bits64));
         w.Position = cursor[0];
         w.End(code);
 
@@ -129,7 +131,7 @@ internal static class ResidentWasm
 
     private enum Section { Type, Index, Body }
 
-    private readonly struct Function<T, TOps>(TOps op, TOps src, T end, T helpers, T managed, Section section, bool wide = false) : IRowStep<T>
+    private readonly struct Function<T, TOps>(TOps op, TOps src, T end, T helpers, T managed, Section section, bool wide = false, T faults = default!) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -169,7 +171,7 @@ internal static class ResidentWasm
                 w.B(0x03); w.B(0x40);
                 state[0] = w.Position;
                 op.Fold(src.Load(op.Add(entry, C(1))), state,
-                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, helpers, managed, resumes, wide));
+                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, helpers, managed, faults, resumes, wide));
                 w.Position = state[0];
                 w.B(0); w.B(0x0b); w.B(0); w.B(0x0b);
                 w.End(mark);
@@ -187,14 +189,14 @@ internal static class ResidentWasm
         }
     }
 
-    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T helpers, T managed, T resumes, bool wide) : IRowStep<T>
+    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T helpers, T managed, T faults, T resumes, bool wide) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T row = op.Multiply(op.Add(start, pc), op.Literal(Stride));
             T enabled = op.IfEqual(src.Load(row), op.Literal(0), op.Literal(0), op.Literal(1));
-            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, helpers, managed, resumes, wide));
+            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, helpers, managed, faults, resumes, wide));
         }
     }
 }

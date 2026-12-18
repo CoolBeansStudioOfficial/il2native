@@ -6,7 +6,7 @@ namespace Il2Native.Compiler.Resident;
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
 internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
-    T method, T helpers, T managed, T resumes, bool wide) : IRowStep<T>
+    T method, T helpers, T managed, T faults, T resumes, bool wide) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -123,7 +123,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
 
         // The originating operation records its location. Callers preserve
         // that site and release their own region before propagating the fault.
-        T check = op.Or(array, op.And(call, managed));
+        T check = op.Or(array, op.And(call, faults));
         w.Optional(check, 0x23, WasmArrays.Fault, 0x04, 0x40);
         w.Pc(array, method);
         w.Optional(array, 0x24, WasmArrays.Method);

@@ -15,10 +15,11 @@ internal static class RegisterPlan
     internal const uint RewindBefore = 1, RestoreOnFault = 2, RestoreOnReturn = 4, CarryReturn = 8;
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
+    internal const uint HasArrays = 1, HasFaults = 2;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
 
-    [InlineArray(4)]
+    [InlineArray(5)]
     private struct State<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth, int capacity, ReadOnlySpan<T> closure, Span<T> status)
@@ -29,7 +30,7 @@ internal static class RegisterPlan
         T count = src.Load(end);
         State<T> state = default;
         state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
-        state[1] = state[2] = state[3] = zero;
+        state[1] = state[2] = state[3] = state[4] = zero;
         // The transient effect rows occupy the future method-mode words.
         // No ownership plan or physical register assignment runs until proof.
         T effectFlag = src.Load(dst.Literal((uint)MethodQueue.EffectFlagIndex(capacity)));
@@ -44,7 +45,7 @@ internal static class RegisterPlan
             new FinishMethod<T, TOps>(dst, planEnd));
         dst.Store(planEnd, published, one);
         status[0] = state[0];
-        status[1] = state[2];
+        status[1] = dst.Or(state[2], state[4]);
     }
 
     private readonly struct FinishMethod<T, TOps>(TOps op, T end) : IRowStep<T>
@@ -107,7 +108,8 @@ internal static class RegisterPlan
             T frame = op.Add(args, locals);
             var proof = FrameOwnership.Verify(src, live, start, length, count, args, frame);
             state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
-            state[2] = op.Or(state[2], proof.Managed);
+            state[2] = op.Or(state[2], op.Multiply(proof.Managed, C(HasArrays)));
+            state[4] = op.Or(state[4], op.Multiply(proof.Managed, C(HasFaults)));
             state[1] = state[3] = C(0);
             op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, count, start, length, args, frame));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));

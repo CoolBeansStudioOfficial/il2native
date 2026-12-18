@@ -8,7 +8,7 @@ internal enum ExportSection { Types, Names, Bodies }
 // Keep the public numeric ABI separate from the internal all-i64 convention.
 // The directory prefix is optional Main followed by the named roots in attribute order.
 internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, TSource source, T first,
-    T managed, ExportSection section, bool wide = false) : IRowStep<T>
+    T faults, ExportSection section, bool wide = false) : IRowStep<T>
     where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
 {
     private readonly TSource image = source;
@@ -45,7 +45,7 @@ internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, 
                 mark = w.Begin();
                 w.B(0);
                 for (byte g = WasmArrays.Fault; g <= WasmArrays.Offset; g++)
-                    w.Optional(managed, 0x41, 0, 0x24, g);
+                    w.Optional(faults, 0x41, 0, 0x24, g);
                 break;
         }
         state[0] = w.Position;
