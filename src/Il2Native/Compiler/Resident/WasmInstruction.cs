@@ -41,12 +41,17 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Pc(Eq(ret, 0), first);
         w.Index(Eq(ret, 0), 0x21, ip);
         T resumeLocal = op.Add(ip, one), markLocal = op.Add(resumeLocal, resumes);
-        T routed = op.And(resumes, Eq(Eq(literal, 0), 0));
+        T hasResume = Eq(Eq(resumes, 0), 0);
+        T routed = op.And(hasResume, Eq(Eq(literal, 0), 0));
         T saveResume = op.And(routed, Eq(kind, Leave));
         T useResume = op.And(routed, Eq(kind, EndFinally));
+        T nextInner = Field(RegisterPlan.High);
+        T saveInner = op.And(Eq(resumes, 2), op.And(Eq(kind, Leave), Eq(Eq(nextInner, 0), 0)));
         w.Pc(saveResume, op.Subtract(literal, one));
         w.Index(saveResume, 0x21, resumeLocal);
-        w.Index(useResume, 0x20, resumeLocal);
+        w.Pc(saveInner, op.Subtract(nextInner, one));
+        w.Index(saveInner, 0x21, op.Add(resumeLocal, one));
+        w.Index(useResume, 0x20, op.Add(resumeLocal, nextInner));
         w.Index(useResume, 0x21, ip);
 
         w.Optional(Eq(kind, Null), 0x42, 0);

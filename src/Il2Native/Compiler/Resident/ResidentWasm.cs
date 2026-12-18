@@ -146,6 +146,7 @@ internal static class ResidentWasm
                 T registers = src.Load(op.Add(entry, C(3)));
                 T flags = src.Load(op.Add(entry, C(4)));
                 T resumes = op.IfEqual(op.And(flags, C(FinallyResume)), C(0), C(0), C(1));
+                resumes = op.IfEqual(op.And(flags, C(InnerFinallyResume)), C(0), resumes, C(2));
                 T mode = op.IfEqual(managed, C(1), op.And(flags, C(OwnershipMask)), C(0));
                 T owns = op.IfEqual(mode, C(0), C(0), C(1));
                 w.Byte(op.Add(C(2), owns), C(1));

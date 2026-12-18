@@ -3,16 +3,16 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
 
-// Normal-unwind subset: one finally or a statically routed nested pair.
+// Normal-unwind subset: one finally or a nested pair with explicit resume edges.
 // Direct calls are provisional until the frozen graph proves they cannot throw.
 // Install explicit verified continuations before SSA traversal.
 internal static class FinallyEdges
 {
     // Each handler summary stores its first target, presence of endfinally,
     // and whether another leave needs a different target.
-    private const int Shape = 0, Outer = 1, RouteHead = 4, Inner = 5;
+    private const int Shape = 0, Outer = 1, RouteHead = 4, Inner = 5, InnerRouteHead = 8;
     private const int Target = 0, HasEnd = 1, Multiple = 2;
-    [InlineArray(8)]
+    [InlineArray(9)]
     private struct Plan<T> { private T first; }
 
     internal readonly ref struct Prepare<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> body)
@@ -59,15 +59,11 @@ internal static class FinallyEdges
 
             Plan<T> plan = default;
             plan[Shape] = shape;
-            for (int slot = 1; slot < 8; slot++) plan[slot] = zero;
+            for (int slot = 1; slot < 9; slot++) plan[slot] = zero;
             op.Fold(op.IfEqual(shape, one, size, zero), plan, new Check<T, TOps>(op, outer, inner, nested));
             T outerReady = op.And(Eq(Eq(plan[Outer + Target], 0), 0), plan[Outer + HasEnd]);
             T innerReady = op.And(Eq(Eq(plan[Inner + Target], 0), 0), plan[Inner + HasEnd]);
-            // The existing single resume local cannot encode a multi-destination
-            // chain. Until chained routes are explicit, both nested legs must
-            // have a single verified successor.
-            T staticChain = op.And(op.And(innerReady, Eq(plan[Outer + Multiple], 0)), Eq(plan[Inner + Multiple], 0));
-            T valid = op.And(op.And(plan[Shape], outerReady), op.IfEqual(nested, one, staticChain, one));
+            T valid = op.And(op.And(plan[Shape], outerReady), op.IfEqual(nested, one, innerReady, one));
             T publish = op.IfEqual(valid, one, size, zero);
             op.Fold(publish, plan, new InstallLeaves<T, TOps>(op, outer, inner, nested));
             op.Fold(publish, plan, new InstallEnds<T, TOps>(op, inner, nested));
@@ -185,6 +181,14 @@ internal static class FinallyEdges
             op.Store(op.Add(row, op.Literal(Literal)), target, dynamic);
             op.Store(op.Add(row, op.Literal(High)), state[RouteHead], link);
             state[RouteHead] = op.IfEqual(link, one, op.Add(pc, one), state[RouteHead]);
+            // One leave may resume two handlers. Their next destinations
+            // and successor-list links are independent.
+            T innerTarget = op.IfEqual(exit, one, op.Add(outer.Handler, one), target);
+            T innerDynamic = op.And(exitInner, state[Inner + Multiple]);
+            T innerLink = op.IfEqual(innerTarget, state[Inner + Target], zero, innerDynamic);
+            op.Store(op.Add(row, op.Literal(InnerFinallyTarget)), innerTarget, innerDynamic);
+            op.Store(op.Add(row, op.Literal(InnerFinallyLink)), state[InnerRouteHead], innerLink);
+            state[InnerRouteHead] = op.IfEqual(innerLink, one, op.Add(pc, one), state[InnerRouteHead]);
             T handler = op.IfEqual(exitInner, one, inner.Handler, outer.Handler);
             op.Store(field, op.Add(handler, one), op.Or(exit, exitInner));
         }
@@ -206,7 +210,9 @@ internal static class FinallyEdges
             T end = op.IfEqual(op.Load(row), op.Literal(EndFinally), one, zero);
             T inside = op.And(nested, op.IfEqual(inner.Classify(op, pc), op.Literal(2), one, zero));
             op.Store(op.Add(row, op.Literal(First)), op.IfEqual(inside, one, state[Inner + Target], state[Outer + Target]), end);
-            op.Store(op.Add(row, op.Literal(Literal)), state[RouteHead], end);
+            T list = op.IfEqual(inside, one, state[InnerRouteHead], state[RouteHead]);
+            op.Store(op.Add(row, op.Literal(Literal)), list, end);
+            op.Store(op.Add(row, op.Literal(FinallyResumeSelector)), inside, end);
         }
     }
 }

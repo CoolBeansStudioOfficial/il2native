@@ -26,19 +26,25 @@ internal static class IntegerGraph
         LoadLocal = 33, StoreLocal = 34, LoadArgument = 35, StoreArgument = 36, Call = 37,
         Constant64 = 38, ShiftLeft = 39, ShiftRight = 40, ShiftRightUn = 41, ConvertInteger = 42,
         NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51;
+    // A Leave has no call arity and never defines an SSA stack value. A
+    // second resume edge may use those otherwise empty words.
+    internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
+    internal const int FinallyResumeSelector = High; // endfinally only
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
     private struct State<T> { private T first; }
 
-    [InlineArray(6)]
+    [InlineArray(7)]
     private struct RouteState<T> { private T first; }
 
-    internal static (T Target, T Next) FinallyContinuation<T, TOps>(TOps src, T start, T head)
+    internal static (T Target, T Next) FinallyContinuation<T, TOps>(TOps src, T start, T head, T inner)
         where TOps : IIndexedWords<T>
     {
         T row = src.Multiply(src.Add(start, src.Subtract(head, src.Literal(1))), src.Literal(Stride));
-        return (src.Load(src.Add(row, src.Literal(Literal))), src.Load(src.Add(row, src.Literal(High))));
+        T target = src.IfEqual(inner, src.Literal(1), src.Literal(InnerFinallyTarget), src.Literal(Literal));
+        T link = src.IfEqual(inner, src.Literal(1), src.Literal(InnerFinallyLink), src.Literal(High));
+        return (src.Load(src.Add(row, target)), src.Load(src.Add(row, link)));
     }
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
@@ -531,6 +537,7 @@ internal static class IntegerGraph
             RouteState<T> route = default;
             for (int field = 0; field < 4; field++) route[field] = state[field];
             route[4] = headRoute;
+            route[6] = op.Load(Field(row, FinallyResumeSelector));
             route[5] = op.IfEqual(headRoute, zero, zero, size);
             op.Fold(route[5], route, new FinallyTransfers<T, TOps>(op, edges), 5);
             for (int field = 0; field < 4; field++) state[field] = route[field];
@@ -542,7 +549,7 @@ internal static class IntegerGraph
     {
         public void Apply(T i, scoped Span<T> state)
         {
-            var (target, next) = FinallyContinuation(op, op.Literal(0), state[4]);
+            var (target, next) = FinallyContinuation(op, op.Literal(0), state[4], state[6]);
             edges.Connect(target, state);
             state[4] = next;
             state[5] = op.IfEqual(next, op.Literal(0), op.Literal(0), state[5]);

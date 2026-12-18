@@ -205,7 +205,9 @@ internal static class ResidentWasmChecks
         foreach (var (program, expected) in new (Func<int>, int)[]
         {
             (ExceptionPrograms.NestedFinallyOnLeave, 123),
-            (ExceptionPrograms.NestedThenOuterLeave, 1243)
+            (ExceptionPrograms.NestedThenOuterLeave, 1243),
+            (ExceptionPrograms.NestedFinallyWithTwoDestinations, 1366),
+            (ExceptionPrograms.NestedFinallyWithTwoDynamicHandlers, 2489)
         })
         {
             if (program() != expected) throw new Exception($"Incorrect .NET nested finally oracle for {program.Method.Name}");
@@ -312,7 +314,7 @@ internal static class ResidentWasmChecks
         {
             (ExceptionPrograms.FilterBeforeFinally, 42),
             (ExceptionPrograms.FilterFailureContinuesSearch, 42),
-            (ExceptionPrograms.NestedFinallyWithTwoDestinations, 1366)
+            (ExceptionPrograms.ThreeNestedFinally, 1234)
         })
         {
             if (program() != expected) throw new Exception($"Incorrect .NET exception oracle for {program.Method.Name}");
@@ -464,13 +466,20 @@ internal static class ResidentWasmChecks
         }
         foreach (uint unsupported in new[] { IntegerGraph.Throw, IntegerGraph.DeferredNumeric, uint.MaxValue, 0u })
             Check(EntryImages.Build(42, false), _ => 0, (graph, row) => graph[row + IntegerGraph.Kind] = unsupported);
-        Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph =>
+        int Find(uint[] graph, uint kind)
         {
             for (int row = 0; row < graph.Length - IntegerGraph.Stride; row += IntegerGraph.Stride)
-                if (graph[row + IntegerGraph.Kind] == IntegerGraph.EndFinally && graph[row + IntegerGraph.In] != 0)
+                if (graph[row + IntegerGraph.Kind] == kind && graph[row + IntegerGraph.In] != 0)
                     return row;
             return -1;
-        }, (graph, row) => graph[row + IntegerGraph.First] = 0);
+        }
+        Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph => Find(graph, IntegerGraph.EndFinally),
+            (graph, row) => graph[row + IntegerGraph.First] = 0);
+        var nested = Entry(ExceptionPrograms.NestedFinallyOnLeave);
+        Check(nested, graph => Find(graph, IntegerGraph.EndFinally),
+            (graph, row) => graph[row + IntegerGraph.FinallyResumeSelector] = 2);
+        Check(nested, graph => Find(graph, IntegerGraph.Leave),
+            (graph, row) => graph[row + IntegerGraph.InnerFinallyTarget] = uint.MaxValue);
     }
 
     internal static void Run()

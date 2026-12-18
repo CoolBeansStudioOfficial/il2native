@@ -12,7 +12,7 @@ internal static class RegisterPlan
     internal const int CallerRoots = Second; // calls have no second successor
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
-    internal const uint OwnershipMask = 3, FinallyResume = 4;
+    internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
 
     [InlineArray(4)]
@@ -56,7 +56,7 @@ internal static class RegisterPlan
             state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
             state[2] = op.Or(state[2], proof.Managed);
             state[1] = state[3] = C(0);
-            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, count, start, args, frame));
+            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, count, start, length, args, frame));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
@@ -66,7 +66,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct Lower<T, TOps>(TOps op, TOps src, TOps live, T count, T start, T args, T frame)
+    private readonly struct Lower<T, TOps>(TOps op, TOps src, TOps live, T count, T start, T length, T args, T frame)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -83,8 +83,10 @@ internal static class RegisterPlan
             T node = op.Multiply(op.Add(start, op.Subtract(top, one)), C(IntegerGraph.Stride));
             T input = op.IfEqual(top, zero, zero, Field(node, IntegerGraph.ResultType));
             T literal = Field(row, IntegerGraph.Literal);
+            T resumeSlot = Field(row, IntegerGraph.FinallyResumeSelector);
+            T resumeFlag = op.IfEqual(resumeSlot, zero, C(FinallyResume), C(InnerFinallyResume));
             T resume = op.IfEqual(kind, C(IntegerGraph.EndFinally),
-                op.IfEqual(literal, zero, zero, C(FinallyResume)), zero);
+                op.IfEqual(literal, zero, zero, resumeFlag), zero);
             T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
             state[3] = op.Or(state[3], resume);
             T id = op.Subtract(Field(row, IntegerGraph.High), one);
@@ -96,8 +98,13 @@ internal static class RegisterPlan
             T edgePresent = op.IfEqual(Field(row, IntegerGraph.First), zero, zero, one);
             T badEdge = op.IfEqual(op.And(outEmpty, edgePresent), one, zero, op.Or(leave, end));
             T badHandlerStack = op.IfEqual(depth, one, zero, end);
+            T selectorInvalid = op.IfLess(resumeSlot, C(2), zero, end);
+            T innerTarget = Field(row, IntegerGraph.InnerFinallyTarget);
+            T destinationInvalid = op.IfLess(length, literal, leave, zero);
+            destinationInvalid = op.IfLess(length, innerTarget, leave, destinationInvalid);
+            T badResume = op.Or(selectorInvalid, destinationInvalid);
             T invalid = op.IfEqual(depth, zero, zero,
-                op.IfEqual(known, one, op.Or(badEdge, badHandlerStack), one));
+                op.IfEqual(known, one, op.Or(op.Or(badEdge, badHandlerStack), badResume), one));
             T error = op.IfEqual(invalid, one, C(InvalidOperation), op.IfEqual(missing, one, C(Unresolved), zero));
             state[0] = op.IfEqual(state[0], zero, error, state[0]);
             T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
@@ -112,7 +119,8 @@ internal static class RegisterPlan
             T boundary = op.IfEqual(kind, C(IntegerGraph.NewArray), one, call);
             T roots = FrameOwnership.Roots(src, op.Multiply(start, C(IntegerGraph.Stride)),
                 op.IfEqual(boundary, one, op.Subtract(depth, one), zero), top, frame, live.Load(pos));
-            op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, Field(row, IntegerGraph.High)), one);
+            T high = op.IfEqual(leave, one, innerTarget, Field(row, IntegerGraph.High));
+            op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, high), one);
             op.Store(op.Add(dst, C(Storage)), Field(row, IntegerGraph.Storage), one);
             op.Store(op.Add(dst, C(Left)), Register(Field(row, IntegerGraph.Left)), one);
             op.Store(op.Add(dst, C(Right)), Register(Field(row, IntegerGraph.Right)), one);

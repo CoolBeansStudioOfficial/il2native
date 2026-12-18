@@ -76,6 +76,48 @@ public static class ExceptionPrograms
 
     public static int NestedFinallyWithTwoDestinations() => NestedSplit(0) + NestedSplit(1);
 
+    public static int NestedFinallyWithTwoDynamicHandlers() =>
+        NestedTwoDynamic(0) + NestedTwoDynamic(1) + NestedTwoDynamic(2);
+
+    private static int NestedTwoDynamic(int choice)
+    {
+        int state = 1;
+        try
+        {
+            try
+            {
+                if (choice == 0) goto InnerDone;
+                if (choice == 1) goto Left;
+                goto Right;
+            }
+            finally { state = state * 10 + 2; }
+        InnerDone:
+            state = state * 10 + 4;
+        }
+        finally { state = state * 10 + 3; }
+    Left:
+        return state;
+    Right:
+        return state + 1000;
+    }
+
+    public static int ThreeNestedFinally()
+    {
+        int state = 1;
+        try
+        {
+            try
+            {
+                try { goto Done; }
+                finally { state = state * 10 + 2; }
+            }
+            finally { state = state * 10 + 3; }
+        }
+        finally { state = state * 10 + 4; }
+    Done:
+        return state;
+    }
+
     private static int NestedSplit(int choice)
     {
         int state = 1;
