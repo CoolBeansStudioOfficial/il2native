@@ -84,7 +84,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), op.Or(ret, integerFault))),
             one, Field(RegisterPlan.RegionActions), zero);
         T release = Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault);
-        EmitDivisionGuards(ref w, kind, division, narrowResult, left, right, release, markLocal);
+        EmitBinaryGuards(ref w, left, right, release, markLocal);
         T add = Range(kind, AddOvf, 2);
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
         EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
@@ -347,24 +347,31 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         (Greater, 0x64, 0), (GreaterUn, 0x65, 1), (Less, 0x63, 0), (LessUn, 0x66, 1)
     ];
 
-    private void EmitDivisionGuards(ref WasmWriter<T, TOps> w, T kind, T division, T narrow,
-        T left, T right, T release, T mark)
+    private void EmitBinaryGuards(ref WasmWriter<T, TOps> w, T left, T right, T release, T mark)
     {
-        w.Index(division, 0x20, right);
-        w.When(division, 0x50); // i64.eqz: narrow registers are already canonical
-        FaultIf(ref w, division, WasmArrays.DivideByZero, release, mark);
+        T fault = Field(RegisterPlan.ZeroFault);
+        T enabled = Eq(Eq(fault, 0), 0);
+        w.Index(enabled, 0x20, right);
+        w.When(enabled, 0x50);
+        EncodeFault(ref w, enabled, TransportFault(fault), release, mark);
 
-        T signed = op.And(division, Eq(op.And(op.Subtract(kind, C(Divide)), C(1)), 0));
-        // The CLR reports signed MinValue / -1 and MinValue % -1 as overflow.
-        // Wasm signed rem returns zero in this case, so both need the guard.
-        w.Index(signed, 0x20, left);
-        w.Integer(signed, op.IfEqual(narrow, C(1), C(0x80000000), C(0)),
-            op.IfEqual(narrow, C(1), C(uint.MaxValue), C(0x80000000)));
-        w.When(signed, 0x51);
-        w.Index(signed, 0x20, right);
-        w.Optional(signed, 0x42, 0x7f, 0x51, 0x71);
-        FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
+        fault = Field(RegisterPlan.PairFault);
+        enabled = Eq(Eq(fault, 0), 0);
+        w.Index(enabled, 0x20, left);
+        w.Integer(enabled, Field(RegisterPlan.PairLeftLow), Field(RegisterPlan.PairLeftHigh));
+        w.When(enabled, 0x51);
+        w.Index(enabled, 0x20, right);
+        T rhs = Field(RegisterPlan.PairRight);
+        // A target peephole for the common -1 constant, not a trap rule.
+        T shortConst = Eq(rhs, uint.MaxValue);
+        w.Optional(op.And(enabled, shortConst), 0x42, 0x7f);
+        w.Integer(op.And(enabled, Eq(shortConst, 0)), rhs, op.Subtract(C(0), op.ShiftRight(rhs, 31)));
+        w.Optional(enabled, 0x51, 0x71);
+        EncodeFault(ref w, enabled, TransportFault(fault), release, mark);
     }
+
+    private T TransportFault(T fault) => op.IfEqual(fault, C(ArithmeticChecks.DivideByZero),
+        C(WasmArrays.DivideByZero), C(WasmArrays.Overflow));
 
     private void LoadInteger(ref WasmWriter<T, TOps> w, T enabled, T slot, T widen)
     {
@@ -510,9 +517,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
     }
 
-    private void FaultIf(ref WasmWriter<T, TOps> w, T enabled, byte code, T release, T mark)
+    private void FaultIf(ref WasmWriter<T, TOps> w, T enabled, byte code, T release, T mark) =>
+        EncodeFault(ref w, enabled, C(code), release, mark);
+
+    private void EncodeFault(ref WasmWriter<T, TOps> w, T enabled, T code, T release, T mark)
     {
-        w.Optional(enabled, 0x04, 0x40, 0x41, code, 0x24, WasmArrays.Fault);
+        w.Optional(enabled, 0x04, 0x40, 0x41);
+        w.Byte(code, enabled);
+        w.Optional(enabled, 0x24, WasmArrays.Fault);
         w.Pc(enabled, method); w.Optional(enabled, 0x24, WasmArrays.Method);
         w.Pc(enabled, pc); w.Optional(enabled, 0x24, WasmArrays.Offset);
         Restore(ref w, op.And(enabled, release), mark);

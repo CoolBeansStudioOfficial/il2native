@@ -14,6 +14,22 @@ internal static class ResidentWasmChecks
 
     internal static void CheckEncoderInputs()
     {
+        var words = new ScalarWords([], 0, 0);
+        foreach (bool native64 in new[] { false, true })
+        foreach (uint width in new uint[] { 1, 2, 4 })
+        {
+            uint low = width == 1 || width == 4 && !native64 ? 0x80000000u : 0u;
+            uint high = low == 0 ? 0x80000000u : uint.MaxValue;
+            var signed = new ConditionalFaults<uint>(ArithmeticChecks.DivideByZero, ArithmeticChecks.Overflow, low, high, uint.MaxValue);
+            var unsigned = signed with { PairFault = 0 };
+            foreach (uint kind in new uint[] { IntegerGraph.Divide, IntegerGraph.Remainder })
+                if (ArithmeticChecks.Division(words, kind, width, native64) != signed ||
+                    ArithmeticChecks.Division(words, kind + 1, width, native64) != unsigned)
+                    throw new Exception("Incorrect ordered signed or unsigned division guards");
+        }
+        if (ArithmeticChecks.Division(words, IntegerGraph.Divide, IntegerGraph.SingleStack, false).ZeroFault != 0 ||
+            ArithmeticChecks.Division(words, IntegerGraph.Divide, IntegerGraph.FloatStack, true).PairFault != 0)
+            throw new Exception("IEEE division must not have managed integer guards");
         var input = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
         var program = PeBatch.Pack([input], target: new()).WebGpuProgram();
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;
@@ -1120,6 +1136,11 @@ internal static class ResidentWasmChecks
                     return row;
             return -1;
         }
+        byte[] division = EntryImages.Build(0, false, maxStack: 2, instructions: [0x17, 0x17, 0x5b, 0x2a]);
+        Check(division, graph => Find(graph, IntegerGraph.Divide),
+            (graph, row) => graph[row + IntegerGraph.Left] = 0);
+        Check(division, graph => Find(graph, IntegerGraph.Divide),
+            (graph, row) => graph[row + IntegerGraph.Right] = uint.MaxValue);
         Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph => Find(graph, IntegerGraph.EndFinally),
             (graph, row) => graph[row + IntegerGraph.First] = 0);
         var nested = Entry(ExceptionPrograms.NestedFinallyOnLeave);

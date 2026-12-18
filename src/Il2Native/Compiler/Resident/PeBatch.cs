@@ -253,7 +253,7 @@ internal sealed class PeBatch
                 graph.Width, graphCapacity, frame.Read(Closure));
             frame.EndMap();
             RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width,
-                new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered));
+                new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), new ExportDirectory<T, TOps>(frame.Source(exports)), registers.Width,
                 frame.Read(Lowered), target, frame.Write(Publication));
