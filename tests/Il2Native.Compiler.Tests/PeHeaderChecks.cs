@@ -38,6 +38,10 @@ internal static class PeHeaderChecks
             (1, [0x07, 1, 8], IntegerGraph.Invalid),     // Non-instantiation signature.
             (1, [0x0a, 2, 8], IntegerGraph.Invalid),     // Truncated argument sequence.
             (1, [0x0a, 2, 8, 10], IntegerGraph.Invalid), // Definition has only one type parameter.
+            (1, [0x0a, 1], IntegerGraph.Invalid),        // No argument bytes.
+            (1, [0x0a, 1, 1], IntegerGraph.Invalid),     // Void is not an argument.
+            (1, [0x0a, 1, 8, 10], IntegerGraph.Invalid), // Trailing type after a complete unary substitution.
+            (1, [0x0a, 1, 0x1d, 8], IntegerGraph.Unsupported), // Array binding remains symbolic.
             (1, [0x0a, 0x80, 1, 8], IntegerGraph.Invalid) // Noncanonical encoded arity.
         })
             vectors.Add(Rejected(Valid(EntryImages.Build(42, wideHeaps: rid == 2,
@@ -477,6 +481,7 @@ internal static class PeHeaderChecks
                 if (reader.GetTableRowCount(table) != count || !facts.Slice(i * 4, 4).SequenceEqual(row))
                     throw new Exception($"Incorrect generic metadata layout in {table}");
             }
+            var identities = new List<(uint Definition, uint Primitive)>();
             for (int rid = 1; rid <= tables[1].Count; rid++)
             {
                 var handle = MetadataTokens.MethodSpecificationHandle(rid);
@@ -488,7 +493,16 @@ internal static class PeHeaderChecks
                     envelope.Owner != (uint)MetadataTokens.GetToken(spec.Method) || envelope.Arity != (uint)oracle.ReadCompressedInteger() ||
                     !image.AsSpan((int)envelope.Start, (int)(envelope.End - envelope.Start)).SequenceEqual(oracle.ReadBytes(oracle.RemainingBytes)))
                     throw new Exception($"Incorrect MethodSpec parent or arguments for row {rid}");
+                uint expectedType = rid == 1 ? (uint)SignatureTypeCode.Int32 : (uint)SignatureTypeCode.Int64;
+                uint expectedDefinition = spec.Method.Kind == HandleKind.MethodDefinition
+                    ? (uint)MetadataTokens.GetToken(spec.Method) : 0;
+                if (envelope.Definition != expectedDefinition || envelope.PrimitiveArgument != expectedType)
+                    throw new Exception($"Incorrect closed primitive identity for MethodSpec row {rid}");
+                identities.Add((envelope.Definition, envelope.PrimitiveArgument));
             }
+            if (identities[0].Definition != identities[2].Definition || identities[0] == identities[2] ||
+                identities[1].Definition != 0)
+                throw new Exception("Closed identities must distinguish substitutions and keep MemberRef binding open.");
         }
         Console.WriteLine($"PASS: {batch.Count} PE/CLI rows, {failed.Length} ordered diagnostics, generic tables with narrow and wide heaps.");
         if (outputPath is not null)

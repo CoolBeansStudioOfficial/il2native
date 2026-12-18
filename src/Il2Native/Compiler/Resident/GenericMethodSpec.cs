@@ -1,11 +1,12 @@
 namespace Il2Native.Compiler.Resident;
 
 // Read the checked MethodSpec envelope (ECMA-335 II.22.29 and II.23.2.15).
-// The owner token is local to the defining image of the row. Arguments are
-// still a slice: binding and validating the types requires a generic context.
+// Owner is a token in the referencing image, not an instance identity.
+// A MethodDef can identify the local definition immediately. A MemberRef
+// still needs binding before a definition can be assigned.
 internal static class GenericMethodSpec
 {
-    internal static (T Valid, T Owner, T Arity, T Start, T End) Read<T, TOps, TSource>(
+    internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument) Read<T, TOps, TSource>(
         TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
@@ -34,6 +35,18 @@ internal static class GenericMethodSpec
         T start = op.Add(countAt, Prefix(op, first)), end = op.Add(payload, length);
         valid = op.IfEqual(read.Byte(payload), C(0x0a), valid, zero);
         valid = op.IfEqual(arity, zero, zero, valid);
+        valid = op.IfLess(length, op.Add(one, Prefix(op, first)), zero, valid);
+        T bytes = op.Subtract(end, start);
+        // Every encoded type has at least one byte, even if its meaning
+        // must be determined in a generic context.
+        valid = op.IfLess(bytes, arity, zero, valid);
+        T firstType = read.Byte(op.IfEqual(valid, one, start, zero));
+        T scalar = op.IfLess(op.Subtract(firstType, two), C(12), one, zero);
+        scalar = op.Or(scalar, op.IfLess(op.Subtract(firstType, C(0x18)), two, one, zero));
+        T primitive = op.IfEqual(arity, one, scalar, zero);
+        T reserved = op.IfLess(firstType, two, one, zero); // END and VOID are not arguments.
+        valid = op.IfEqual(reserved, one, zero, valid);
+        valid = op.IfEqual(primitive, one, op.IfEqual(bytes, one, valid, zero), valid);
 
         // A MethodDef and a MemberRef store the generic method signature in
         // different tables but impose the same arity contract on a MethodSpec.
@@ -53,7 +66,12 @@ internal static class GenericMethodSpec
         valid = op.IfEqual(ownerArity, arity, valid, zero);
 
         T Keep(T value) => op.IfEqual(valid, one, value, zero);
-        return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end));
+        // With the source module, (Definition, PrimitiveArgument) is an
+        // exact key for this small closed subset. Neither the MethodSpec
+        // row nor its blob offset participates. Zero leaves binding open.
+        T definitionToken = op.IfEqual(kind, zero, ownerToken, zero);
+        T argument = op.IfEqual(primitive, one, firstType, zero);
+        return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument));
     }
 
     private static T Prefix<T, TOps>(TOps op, T lead) where TOps : IWordOps<T> =>
