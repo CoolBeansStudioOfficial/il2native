@@ -86,8 +86,17 @@ internal static class MethodSections
             valid = op.IfFits(tryStart, trySize, one, codeSize, valid, zero);
             valid = op.IfFits(handler, handlerSize, one, codeSize, valid, zero);
             valid = op.IfEqual(trySize, zero, zero, op.IfEqual(handlerSize, zero, zero, valid));
+            // A clause's own try, filter and handler are disjoint. Nesting
+            // between distinct clauses is a separate control-flow question.
+            T tryEnd = op.Add(tryStart, trySize), handlerEnd = op.Add(handler, handlerSize);
+            var words = op;
+            T AtMost(T left, T right) => words.IfLess(right, left, zero, one);
+            T separate = op.Or(AtMost(tryEnd, handler), AtMost(handlerEnd, tryStart));
+            valid = op.And(valid, separate);
             T filter = op.IfEqual(op.And(flags, op.Literal(7)), one, one, zero);
-            valid = op.IfEqual(filter, one, op.IfLess(tokenOrFilter, handler, valid, zero), valid);
+            T ordered = op.IfLess(tokenOrFilter, handler, one, zero);
+            T separateFilter = op.Or(AtMost(tryEnd, tokenOrFilter), AtMost(handler, tryStart));
+            valid = op.IfEqual(filter, one, op.And(valid, op.And(ordered, separateFilter)), valid);
             state[0] = op.Add(offset, stride);
             state[1] = valid;
             state[2] = op.IfLess(state[0], limit, op.IfEqual(valid, one, state[2], zero), zero);

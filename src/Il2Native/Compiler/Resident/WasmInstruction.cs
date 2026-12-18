@@ -152,7 +152,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         var returned = new Protect(op, zero, zero, op.Add(helpers, one), op.Add(ip, one));
         returned.Emit(ref w, left, carry);
         w.When(ret, 0x0f);
-        T restart = op.Or(Eq(kind, Jump), op.Or(conditional, table));
+        // The resident import admits Leave only with no EH sections. Its
+        // cleared SSA stack needs no register moves on this dispatcher edge.
+        T restart = op.Or(op.Or(Eq(kind, Jump), Eq(kind, Leave)), op.Or(conditional, table));
         w.When(restart, 0x0c); w.When(restart, 1);
         w.B(0x0b);
         state[0] = w.Position;

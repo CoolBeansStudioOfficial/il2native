@@ -11,9 +11,9 @@ internal static class EntryImages
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
-        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally)
+        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false)
     {
-        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata ||
+        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata || intArrayFixture ||
             (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
         TypeDefinitionHandle owner = default;
         AssemblyReferenceHandle runtime = default;
@@ -30,10 +30,14 @@ internal static class EntryImages
             MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(moduleFirstMethod));
         if (separateOwner)
         {
+            BlobHandle runtimeToken = intArrayFixture
+                ? metadata.GetOrAddBlob(new byte[] { 0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a })
+                : default;
             runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
-                new Version(11, 0, 0, 0), default, default, 0, default);
+                new Version(11, 0, 0, 0), default, runtimeToken, 0, default);
             var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),
                 metadata.GetOrAddString("Object"));
+            if (intArrayFixture) metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Int32"));
             TypeDefinitionHandle AddType(string name, int firstMethod) => metadata.AddTypeDefinition(
                 TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
                 default, metadata.GetOrAddString(name), objectType,
@@ -57,7 +61,9 @@ internal static class EntryImages
                 for (int i = 0; i < localCount; i++)
                 {
                     var local = slots.AddVariable().Type();
-                    if (nativeLocals) local.IntPtr(); else local.Int32();
+                    if (intArrayFixture) local.SZArray().Int32();
+                    else if (nativeLocals) local.IntPtr();
+                    else local.Int32();
                 }
                 handle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(signature));
             }

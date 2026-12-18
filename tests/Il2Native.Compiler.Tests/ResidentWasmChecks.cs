@@ -160,6 +160,26 @@ internal static class ResidentWasmChecks
         }
     }
 
+    private static byte[] LeaveWithArray(bool retain = false)
+    {
+        byte[] allocate = [0x1f, 100, 0x8d, 2, 0, 0, 1];
+        byte[] code = retain
+            ? [..allocate, 0x25, 0x0a, 0x25, 0x16, 0x1f, 17, 0x9e, 0xde, 0,
+                ..allocate, 0x25, 0x16, 0x1f, 42, 0x9e, 0x26, 0x06, 0x16, 0x94, 0x2a]
+            : [..allocate, 0xde, 0, ..allocate, 0x8e, 0x69, 0x2a];
+        var image = EntryImages.Build(0, false, maxStack: retain ? 4 : 1, locals: retain ? 1 : 0,
+            intArrayFixture: true, instructions: code);
+        var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+        try
+        {
+            using var bytes = new MemoryStream(image, writable: false);
+            if (context.LoadFromStream(bytes).EntryPoint?.Invoke(null, null) is not int value || value != (retain ? 17 : 100))
+                throw new Exception("Incorrect .NET result for leaving an array on the stack");
+        }
+        finally { context.Unload(); }
+        return image;
+    }
+
     private static (PeBatch Batch, Case[] Cases) Compile()
     {
         var images = new List<byte[]> { File.ReadAllBytes(typeof(Fixture).Assembly.Location) };
@@ -186,6 +206,10 @@ internal static class ResidentWasmChecks
         faults[images.Count] = WasmArrays.Exhausted;
         images.Add(Entry(ArrayPrograms.Exhaust));
         results.Add((0, 0));
+        images.Add(LeaveWithArray());
+        results.Add((100, 0));
+        images.Add(LeaveWithArray(retain: true));
+        results.Add((17, 0));
         images.Add(Entry(ArrayPrograms.OtherType));
         results.Add((0, IntegerGraph.Unsupported));
         int library = images.Count;
@@ -405,13 +429,21 @@ internal static class ResidentWasmChecks
             Bytes = ResidentCompiler.CompileWasm(input.Image, new WasmTarget(Width: AddressWidth.Bits64))
         }).ToArray();
         byte[] nativeLibrary = File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location);
+        var leavePlans = new[] { (Retain: false, Bytes: 404, Expected: 100), (Retain: true, Bytes: 808, Expected: 17) }
+            .Select(test =>
+            {
+                var input = LeaveWithArray(test.Retain);
+                return new { test.Bytes, test.Expected,
+                    Exact = ResidentCompiler.CompileWasm(input, new WasmTarget(StackBytes: test.Bytes)),
+                    Short = ResidentCompiler.CompileWasm(input, new WasmTarget(StackBytes: test.Bytes - 1)) };
+            }).ToArray();
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -450,6 +482,10 @@ internal static class ResidentWasmChecks
                 run(t.Wide, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}), 0, 3, t.Bytes);
             }
             run(linked, linkedValue, new WebAssembly.Memory({initial:1}));
+            for (const t of leavePlans) {
+                run(t.Exact, t.Expected, new WebAssembly.Memory({initial:1}), 0, 3, t.Bytes);
+                run(t.Short, 0, new WebAssembly.Memory({initial:1}), 2, 3, t.Bytes - 1);
+            }
             run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12, 2124);
             run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12, 2123);
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
@@ -469,7 +505,7 @@ internal static class ResidentWasmChecks
             assert.equal(wideExports.native_u(0x180000000n), 0x180000000n);
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {

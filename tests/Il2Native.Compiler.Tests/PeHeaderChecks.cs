@@ -97,11 +97,18 @@ internal static class PeHeaderChecks
             if (fat) BinaryPrimitives.WriteUInt32LittleEndian(longHandler.AsSpan(aligned + 20), uint.MaxValue);
             else longHandler[aligned + 11] = byte.MaxValue;
             vectors.Add(Rejected(sample with { Image = longHandler, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+            var overlap = image.ToArray();
+            if (fat) BinaryPrimitives.WriteUInt32LittleEndian(overlap.AsSpan(aligned + 16), (uint)section.TryOffset);
+            else BinaryPrimitives.WriteUInt16LittleEndian(overlap.AsSpan(aligned + 9), (ushort)section.TryOffset);
+            vectors.Add(Rejected(sample with { Image = overlap, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
             if (kind == ExceptionRegionKind.Filter)
             {
-                var badFilter = image.ToArray();
-                BinaryPrimitives.WriteUInt32LittleEndian(badFilter.AsSpan(aligned + (fat ? 24 : 12)), (uint)section.HandlerOffset);
-                vectors.Add(Rejected(sample with { Image = badFilter, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+                foreach (int endpoint in new[] { section.HandlerOffset, section.TryOffset })
+                {
+                    var badFilter = image.ToArray();
+                    BinaryPrimitives.WriteUInt32LittleEndian(badFilter.AsSpan(aligned + (fat ? 24 : 12)), (uint)endpoint);
+                    vectors.Add(Rejected(sample with { Image = badFilter, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+                }
             }
         }
         vectors.Add(Valid(EntryImages.Build(42, true)));

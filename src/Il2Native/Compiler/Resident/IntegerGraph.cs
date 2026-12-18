@@ -25,7 +25,7 @@ internal static class IntegerGraph
         Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32,
         LoadLocal = 33, StoreLocal = 34, LoadArgument = 35, StoreArgument = 36, Call = 37,
         Constant64 = 38, ShiftLeft = 39, ShiftRight = 40, ShiftRightUn = 41, ConvertInteger = 42,
-        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47;
+        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -39,10 +39,14 @@ internal static class IntegerGraph
         T zero = op.Literal(0), one = op.Literal(1);
         T size = body[3];
         T overflow = op.IfLess(available, size, one, zero);
-        T limit = op.IfEqual(overflow, zero, size, zero);
+        // Do not give protected methods a normal-only graph. Lowering a leave
+        // there requires explicit finally continuations and ownership edges.
+        T protectedBody = body[6];
+        T limit = op.IfEqual(op.Or(overflow, protectedBody), zero, size, zero);
         State<T> decode = default;
         decode[Cursor] = decode[Count] = decode[Last] = zero;
-        decode[Error] = op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded));
+        decode[Error] = op.IfEqual(protectedBody, zero,
+            op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded)), op.Literal(Unsupported));
         op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals));
         op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments.Count, 16), locals.Count), limit);
         T instructions = decode[Count];
@@ -86,7 +90,10 @@ internal static class IntegerGraph
             T active = op.IfEqual(state[Cursor], pc, Eq(state[Error], 0), zero);
             T at = op.Add(start, pc), code = read.Byte(at);
             T small = Range(code, 0x15, 10);
-            T shortBranch = Range(code, 0x2b, 13), longBranch = Range(code, 0x38, 13);
+            T shortLeave = Eq(code, 0xde), longLeave = Eq(code, 0xdd);
+            T leave = op.Or(shortLeave, longLeave);
+            T shortBranch = op.Or(Range(code, 0x2b, 13), shortLeave);
+            T longBranch = op.Or(Range(code, 0x38, 13), longLeave);
             T branch = op.Or(shortBranch, longBranch);
             T shortSlot = op.Or(op.Or(Eq(code, 0x0e), Eq(code, 0x10)), op.Or(Eq(code, 0x11), Eq(code, 0x13)));
             T shortOperand = op.Or(shortSlot, op.Or(shortBranch, Eq(code, 0x1f)));
@@ -120,10 +127,16 @@ internal static class IntegerGraph
             T branchKind = op.IfLess(branchId, C(3), op.Add(C(Jump), branchId),
                 op.Add(C(BranchEqual - 3), branchId));
             kind = op.IfEqual(branch, one, branchKind, kind);
+            kind = op.IfEqual(leave, one, C(Leave), kind);
             kind = op.IfEqual(table, one, C(Switch), kind);
             T compare = op.And(extended, Range(arg, 1, 5));
             kind = op.IfEqual(compare, one, op.Add(C(Equal - 1), arg), kind);
             kind = op.IfEqual(Range(code, 0x58, 3), one, op.Add(C(Add), op.Subtract(code, C(0x58))), kind);
+            // These known one-byte operations need exception effects that the
+            // resident subset cannot lower yet. Keep their instruction
+            // boundaries even in dead blocks; only a reached use blocks SSA.
+            T deferredNumeric = op.Or(Range(code, 0x5b, 4), Range(code, 0xd6, 6));
+            kind = op.IfEqual(deferredNumeric, one, C(DeferredNumeric), kind);
             kind = op.IfEqual(Range(code, 0x5f, 3), one, op.Add(C(And), op.Subtract(code, C(0x5f))), kind);
             kind = op.IfEqual(code, C(0x65), C(Negate), kind);
             kind = op.IfEqual(code, C(0x66), C(Not), kind);
@@ -167,7 +180,8 @@ internal static class IntegerGraph
             T storage = op.IfEqual(slot, one, type, conversion);
             storage = op.IfEqual(kind, C(Return), arguments.Result, storage);
 
-            T fall = op.Or(Eq(kind, Jump), Eq(kind, Return));
+            T jump = op.Or(Eq(kind, Jump), leave);
+            T fall = op.Or(jump, Eq(kind, Return));
             T badTarget = op.IfLess(target, size, zero, branch);
             T badFall = op.IfLess(next, size, zero, Eq(fall, 0));
             T error = op.IfEqual(op.Or(badTarget, badFall), zero, zero, C(Invalid));
@@ -183,12 +197,13 @@ internal static class IntegerGraph
             T row = op.Multiply(pc, C(Stride));
             T first = op.IfEqual(fall, zero, op.Add(next, one), zero);
             T destination = op.Add(target, one);
-            first = op.IfEqual(kind, C(Jump), destination, first);
+            first = op.IfEqual(jump, one, destination, first);
             T second = op.IfEqual(op.And(branch, Eq(fall, 0)), one, destination, zero);
             op.Store(row, op.IfEqual(active, one, kind, zero), one);
             T immediate = op.IfEqual(op.Or(table, Eq(kind, Call)), one, word, op.IfEqual(kind, C(Constant), literal, zero));
             immediate = op.IfEqual(op.Or(Eq(kind, Constant64), Eq(kind, NewArray)), one, word, immediate);
             immediate = op.IfEqual(slot, one, ordinal, immediate);
+            immediate = op.IfEqual(deferredNumeric, one, code, immediate);
             op.Store(op.Add(row, C(Literal)), op.IfEqual(active, one, immediate, zero), one);
             op.Store(op.Add(row, C(First)), op.IfEqual(active, one, first, zero), one);
             op.Store(op.Add(row, C(Second)), op.IfEqual(active, one, second, zero), one);
@@ -411,7 +426,8 @@ internal static class IntegerGraph
             produced = op.IfEqual(length, one, C(4), op.IfEqual(get, one, one, produced));
             T produces = op.IfEqual(produced, zero, zero, one);
             T remaining = op.Subtract(depth, pops);
-            T after = op.Add(remaining, produces);
+            T leave = Eq(kind, Leave);
+            T after = op.IfEqual(leave, one, zero, op.Add(remaining, produces));
             T bad = op.IfLess(depth, need, one, zero);
             bad = op.IfLess(maxStack, after, one, bad);
             bad = op.IfEqual(kind, C(Return), op.IfEqual(depth, retCount, bad, one), bad);
@@ -446,8 +462,10 @@ internal static class IntegerGraph
             op.Fold(op.IfEqual(validate, one, pops, zero), consumed,
                 new Consume<T, TOps, TSource>(op, image));
             bad = op.Or(bad, consumed[1]);
+            T deferred = op.And(active, Eq(kind, DeferredNumeric));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
-            T live = op.And(active, Eq(bad, 0));
+            state[Error] = op.IfEqual(deferred, one, C(Unsupported), state[Error]);
+            T live = op.And(active, op.And(Eq(bad, 0), Eq(deferred, 0)));
             T lhs = op.IfEqual(need, zero, zero, op.Subtract(depth, binary));
             // Calls consume the inclusive SSA operand range Left..Right in argument order.
             T range = op.IfEqual(pops, zero, zero, op.Or(Eq(kind, Call), op.Or(get, put)));
@@ -457,7 +475,7 @@ internal static class IntegerGraph
             op.Store(Field(row, Out), op.Add(after, one), live);
             op.Store(Field(row, ResultType), produced, live);
             op.Store(Field(row, Parent), consumed[0], op.And(live, produces));
-            T output = op.IfEqual(produces, one, op.Add(pc, one), consumed[0]);
+            T output = op.IfEqual(leave, one, zero, op.IfEqual(produces, one, op.Add(pc, one), consumed[0]));
             var edges = new Edges<T, TOps>(op, pc, op.Add(after, one), output, live);
             edges.Connect(op.Load(Field(row, First)), state);
             edges.Connect(op.Load(Field(row, Second)), state);

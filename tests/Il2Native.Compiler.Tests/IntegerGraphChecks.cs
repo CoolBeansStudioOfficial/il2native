@@ -12,6 +12,11 @@ internal static class IntegerGraphChecks
     internal static IEnumerable<Case> Valid()
     {
         yield return new([0x06, 0x2a], 2, 2, 1, 0, Locals: 1);
+        // A leave with no protected region still discards the full evaluation stack.
+        yield return new([0x17, 0x25, 0xde, 1, 0x18, 0x1f, 42, 0x2a], 6, 5, 4, 42);
+        yield return new([0x17, 0xdd, 1, 0, 0, 0, 0x00, 0x1f, 42, 0x2a], 5, 4, 3, 42);
+        // The cleared edge joins an ordinary branch with an already-empty stack.
+        yield return new([0x16, 0x2c, 3, 0x17, 0xde, 0, 0x1f, 42, 0x2a], 6, 6, 6, 42);
         yield return new([0x1b, 0x0d, 0x09, 0x2a], 4, 4, 3, 5, Locals: 4);
         yield return new([0x1a, 0x13, 255, 0x11, 255, 0x2a], 4, 4, 3, 4, Locals: 256);
         yield return new([0x18, 0xfe, 14, 0, 1, 0xfe, 12, 0, 1, 0x2a], 4, 4, 3, 2, Locals: 257);
@@ -60,6 +65,9 @@ internal static class IntegerGraphChecks
         yield return new([0x1b, 0x28, 2,0,0,6, 0x2a], 3, 3, 2, 120,
             Callees: [new(1, [0x02, 0x2c, 11, 0x02, 0x02, 0x17, 0x59, 0x28, 2,0,0,6,
                 0x5a, 0x2a, 0x17, 0x2a])], Methods: 2);
+        // Known numeric instructions in a disconnected block do not reach lowering.
+        foreach (byte opcode in new byte[] { 0x5b, 0x5e, 0xd6, 0xdb })
+            yield return new([0x2b, 4, 0x17, 0x16, opcode, 0x2a, 0x1f, 42, 0x2a], 7, 3, 2, 42);
         // A dead call must not import the unsupported body.
         yield return new([0x2b, 6, 0x28, 2,0,0,6, 0x2a, 0x1a, 0x2a], 5, 3, 2, 4,
             Callees: [new(0, [0x17, 0x17, 0x5b, 0x2a])]);
@@ -117,6 +125,10 @@ internal static class IntegerGraphChecks
     internal static IEnumerable<(byte[] Il, uint Status)> InvalidCases()
     {
         yield return ([0x21, 1,2,3,4,5,6,7], Invalid);
+        yield return ([0x17, 0xde, 1, 0x1f, 42, 0x2a], Invalid); // Targets the constant's operand.
+        yield return ([0x17, 0xde, 0, 0x2a], Invalid);          // Return lacks its value after the leave.
+        foreach (byte opcode in new byte[] { 0x5b, 0x5e, 0xd6, 0xdb })
+            yield return ([0x17, 0x16, opcode, 0x2a], Unsupported);
         yield return ([0x17, 0x6a, 0x2a], Invalid); // wrong return width
         yield return ([0x17, 0x6a, 0x18, 0x58, 0x69, 0x2a], Invalid);
         yield return ([0x17, 0x18, 0x6a, 0x62, 0x2a], Invalid);
@@ -306,7 +318,7 @@ internal static class IntegerGraphChecks
                 Constant => (int)Field(Literal), Dup => a, Add => a + b, Subtract => a - b,
                 LoadLocal => locals[Field(Literal)], StoreLocal => 0,
                 Multiply => a * b, And => a & b, Or => a | b, Xor => a ^ b,
-                Negate => -a, Not => ~a, Nop or Pop or Jump or IfTrue or IfFalse or Switch => 0,
+                Negate => -a, Not => ~a, Nop or Pop or Jump or Leave or IfTrue or IfFalse or Switch => 0,
                 >= BranchEqual and <= BranchLtUn => 0,
                 Equal => a == b ? 1 : 0, Greater => a > b ? 1 : 0, Less => a < b ? 1 : 0,
                 GreaterUn => Unsigned(a) > Unsigned(b) ? 1 : 0, LessUn => Unsigned(a) < Unsigned(b) ? 1 : 0,
