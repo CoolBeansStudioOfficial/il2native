@@ -60,6 +60,13 @@ public sealed partial class Solver
         && (s_noBoxIdUniversalSkip || !t.IsCanonicalSubtype(CanonicalFormKind.Universal));
     static readonly bool s_noBoxIdUniversalSkip = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOXID_UNIVERSAL_SKIP") == "1";
 
+    // Explicit reach input, not a constructed receiver. Only an executable boxing
+    // site can activate the existing box-from-type-ID rule for these identities.
+    internal void SeedExposedTypeObjects(IEnumerable<TypeDesc> types)
+    {
+        foreach (var t in types) AddTypeObject(t);
+    }
+
     void AddTypeObject(TypeDesc t)
     {
         if (_typeObjects.Add(t)) _typeObjectList.Add(t);

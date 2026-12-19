@@ -106,6 +106,7 @@ internal sealed class ScanReachInputs
     internal readonly bool DynamicRankedArrayAllocation;
     internal readonly uint KnownMetadataRanks, KnownAllocationRanks;
     internal readonly ImmutableArray<ArrayType> ExactArrayMetadata;
+    internal readonly ImmutableArray<TypeDesc> ExposedTypeObjects;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
@@ -116,6 +117,10 @@ internal sealed class ScanReachInputs
     internal ScanReachInputs(Result scan, LiteralReflectionNames? literalNames = null)
     {
         LiteralNames = literalNames;
+        // Snapshot only positive Type-object producers. A generated reflection record
+        // alone is not an object exposure and is never a construction witness.
+        ExposedTypeObjects = [.. scan.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>()
+            .OrderBy(Il2Native.IL.Memory.StableKey.Of, StringComparer.Ordinal)];
         var methods = new List<MethodDesc>();
         var types = new List<TypeDesc>();
         var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeMetadataRow>();

@@ -110,6 +110,7 @@ static class NeedsChecks
         CheckMetadataRankWithoutAllocation(c, dir);
         CheckPreinitBoxWitness(c, dir);
         CheckBoxSiteIdentity(c, dir);
+        CheckFrozenReflectiveTypeObjects(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
@@ -279,6 +280,45 @@ static class NeedsChecks
         c.True("Ordinary same-name helper compiles", wasm != null);
         if (wasm != null)
             c.Eq("Ordinary same-name helper matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name, source));
+    }
+
+
+    static void CheckFrozenReflectiveTypeObjects(Checks c, string framework)
+    {
+        const string source = """
+            using System;
+            public struct NamedValue { public long Count; }
+            public struct FieldOnly { public long Count; }
+            public class Carrier { public FieldOnly Meta; }
+            static class Program
+            {
+                static void Main()
+                {
+                    Console.WriteLine(Type.GetType("NamedValue")!.Name);
+                    Console.WriteLine(typeof(Carrier).GetField("Meta")!.Name);
+                }
+            }
+            """;
+        const string name = "frozen_type_objects";
+        var refs = Directory.GetFiles(framework, "*.dll");
+        var dll = Build.Compile(name, [source], refs, dir: Path.Combine(Build.Dir, name));
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var assembly = ctx.Load(name);
+        var named = assembly.GetType(""u8, "NamedValue"u8);
+        var fieldOnly = assembly.GetType(""u8, "FieldOnly"u8);
+        var scanner = MethodSource.Probe(new IlCompiler(ctx, TestConfiguration.BuildTarget()), [assembly.EntryPoint!]);
+        var frozen = new ScanReachInputs(scanner);
+        c.True("The frozen handoff carries the reached Type.GetType object", frozen.ExposedTypeObjects.Contains(named));
+        c.True("A field signature alone does not expose or construct its type",
+            !frozen.ExposedTypeObjects.Contains(fieldOnly) && !frozen.Constructed.Contains(fieldOnly));
+        c.True("The type object handoff does not mark a boxed value as constructed",
+            !frozen.Constructed.Contains(named));
+        var (wasm, _) = Compile(framework, name + "_run", source, _ => { });
+        c.True("The type object handoff compiles", wasm != null);
+        if (wasm != null)
+            c.Eq("The type object handoff matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name, source));
     }
 
 
