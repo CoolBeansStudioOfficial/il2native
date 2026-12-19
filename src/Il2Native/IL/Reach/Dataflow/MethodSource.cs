@@ -191,8 +191,8 @@ public sealed class MethodSource : IDependencySource
     // call argument. Use the original fact, not a guessed constructed class
     // or target, for both dispatch eligibility and direct argument transfer.
     internal static Val ReceiverValue(MethodDesc owner, Node operand, Val refined, IFactView facts) =>
-        refined.State == Val.S.Top && operand is { Op: Opc.Arg, I: var index }
-            ? facts.Value(new Cell('a', owner, (int)index))
+        operand is { Op: Opc.Arg, I: var index }
+            ? Val.Meet(refined, facts.Value(new Cell('a', owner, (int)index)))
             : refined;
 
     internal static bool HasReceiver(MethodDesc owner, Node operand, Val refined, IFactView facts) =>
