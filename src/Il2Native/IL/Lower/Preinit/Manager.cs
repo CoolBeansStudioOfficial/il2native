@@ -43,7 +43,6 @@ internal sealed class PreinitManager
         lock (_results) foreach (var r in _results) if (r.Value.Ok && r.Value.Statics != null) ok.Add((r.Key, r.Value.Statics));
         return ok;
     }
-    internal int ResultCount { get { lock (_results) return _results.Count; } }
     internal (int All, int Ok) ResultCounts => (_results.Count, _results.Values.Count(r => r.Ok));
     readonly Dictionary<string, PStr> _literals = new();
     readonly TypeDesc _stringType;

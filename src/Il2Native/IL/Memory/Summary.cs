@@ -90,11 +90,26 @@ public interface IReachHost
     /// <summary>This round's module is the one encoded (IlCompiler.FinalRound, PlanContext.FinalRound): the passes that only
     /// shape the encoded module run in it alone.</summary>
     bool FinalRound => true;
-    /// <summary>The exact types the compile-time run of static constructors (Lower/Preinit) left in a memory key: a static's
-    /// value, the stores into an instance field or the elements of the objects that run made. Empty: none; null: not
-    /// known (an object the type sets cannot name). The type sets start the key from them (ProgramSolution.InitOf): those
-    /// objects are data, which no store in the IR shows.</summary>
-    IReadOnlyCollection<TypeDesc>? PreinitHolds(MemKey k) => System.Array.Empty<TypeDesc>();
+    /// <summary>Publish the initial holds that reached static constructors left, before solving their type sets.</summary>
+    internal PreinitHoldInputs CapturePreinitHolds() => PreinitHoldInputs.Empty;
+}
+
+/// <summary>Exact type-set seeds from the reached static image. A missing key
+/// holds nothing from the image; a null row represents an unknown type.</summary>
+internal sealed class PreinitHoldInputs
+{
+    internal static PreinitHoldInputs Empty { get; } = new(new());
+    readonly Dictionary<MemKey, ReadOnlyMemory<TypeDesc>?> _holds;
+
+    internal PreinitHoldInputs(Dictionary<MemKey, HashSet<TypeDesc>?> holds)
+    {
+        _holds = new(holds.Count);
+        foreach (var (key, row) in holds)
+            _holds.Add(key, row == null ? (ReadOnlyMemory<TypeDesc>?)null : new ReadOnlyMemory<TypeDesc>(row.ToArray()));
+    }
+
+    internal ReadOnlyMemory<TypeDesc>? Read(MemKey key) =>
+        _holds.TryGetValue(key, out var row) ? row : ReadOnlyMemory<TypeDesc>.Empty;
 }
 
 /// <summary>A method's local transfer summary (the local part; section 3.2's transfer functions): built

@@ -336,10 +336,13 @@ public sealed partial class ProgramSolution
     /// calls it too: Groups.cs counts only the IR's calls as a method's callers when it is none.</summary>
     internal HashSet<MethodDesc>? ExternalRoots;
 
+    PreinitHoldInputs _preinitHoldInputs = PreinitHoldInputs.Empty;
+
     /// <summary>Solves the type sets over the held bodies (Solver.Solve, before the released types are taken).</summary>
     internal void SolveTypeSets(IReadOnlyCollection<MethodDesc> externalRoots)
     {
         if (s_noTypeSets) return;
+        if (!s_noPreinitSeeds) _preinitHoldInputs = _host.CapturePreinitHolds();
         // (the constructed types' index, which the released types and the cones need anyway: not timed as the solve's)
         EnsureIndex();
         SolveTypeSetsOnce(externalRoots);
@@ -496,8 +499,8 @@ public sealed partial class ProgramSolution
         if (init != null && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Static or KeyKind.Field or KeyKind.Elem && !s_noPreinitSeeds)
         {
             var pk = v.Key.Index != 0 ? v.Key with { Index = 0 } : v.Key;
-            if (_host.PreinitHolds(pk) is not { } held) init = null;
-            else foreach (var t in held) { if (Exact(t) is not { } x) { init = null; break; } init = Join(init, x); }
+            if (_preinitHoldInputs.Read(pk) is not { } held) init = null;
+            else foreach (var t in held.Span) { if (Exact(t) is not { } x) { init = null; break; } init = Join(init, x); }
         }
         return init;
     }
