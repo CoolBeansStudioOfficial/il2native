@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection.Metadata;
 using Il2Native.IL.Reach;
 using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
@@ -54,7 +55,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -138,9 +139,25 @@ public sealed partial class IlCompiler
 
     /// <summary>What lowering of a node will ask for that the IR does not show. The node's
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
+    static readonly Cell AssemblyMetadataModules = new('x', "modules with reachable assembly metadata");
+
+    static EcmaModule? DefinitionModule(TypeDesc type)
+    {
+        while (type is ParameterizedType parameterized) type = parameterized.ParameterType;
+        return (type.GetTypeDefinition() as MetadataType)?.Module as EcmaModule;
+    }
+
     internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
     {
         if (DataflowNoNeeds && n is not RuntimeHelperNode) return;
+        // Positive sources of observable assembly identities. A metadata-read
+        // declaration subscribes to this cell rather than to the loader's cache.
+        if (n is MethodNode { Method.OwningType: var owner } && DefinitionModule(owner) is { } methodModule)
+            sink.Add(AssemblyMetadataModules, methodModule);
+        if (n is ConstructedNode { Type: var constructedType } && DefinitionModule(constructedType) is { } typeModule)
+            sink.Add(AssemblyMetadataModules, typeModule);
+        if (n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc reflected } && DefinitionModule(reflected) is { } reflectionModule)
+            sink.Add(AssemblyMetadataModules, reflectionModule);
         // (a constructed type's finalizer: the generated destroy runs it on a dying object, through no recorded call
         // (RequestFinalizers, Finalizers.cs), so its argument is unknown)
         if (n is ConstructedNode { Type: var ft } && FinalizerOf(ft) is { } fin)
@@ -153,7 +170,47 @@ public sealed partial class IlCompiler
         }
         switch (n)
         {
+            case AssemblyAttributeRowsNode { MetadataOnly: true }:
+                foreach (var module in facts.Set(AssemblyMetadataModules).OfType<EcmaModule>()
+                    .OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal))
+                    foreach (var definition in _attempt.Sources.ReadModule(module).AssemblyAttributes)
+                    {
+                        if (definition.Constructor is not { } ctor) continue;
+                        Il2Native.IL.Types.AttributeSource? source = null;
+                        string? decodeError = null;
+                        try { source = definition.Read(); }
+                        catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException)
+                        {
+                            decodeError = ex.GetType().Name;
+                        }
+                        sink.Static(new AssemblyAttributeDataDefinitionNode(definition, ctor, source, decodeError),
+                            "metadata read of a reachable assembly");
+                    }
+                break;
+            case AssemblyAttributeDataDefinitionNode { Definition: var attributeDefinition, Source: { } source }:
+                foreach (var metadataType in AttributeMetadataTypes(source))
+                    for (var required = metadataType; ; )
+                    {
+                        sink.Static(new GeneratedNode(GenKind.ReflectionRecord, required), "type named by assembly attribute data");
+                        if (required is not ParameterizedType parameterized) break;
+                        required = parameterized.ParameterType;
+                    }
+                foreach (var (type, mask, byName) in AttributeArgumentDemands(source.Module, source.Constructor,
+                    (DefType)source.Constructor.OwningType, source.Arguments))
+                    sink.Static(new AssemblyAttributeMemberDemandNode(attributeDefinition, type, mask, byName),
+                        "assembly attribute argument has a trimming annotation");
+                break;
+            case AssemblyAttributeMemberDemandNode annotatedDemand:
+                sink.Static(new GeneratedNode(GenKind.ReflectionRecord, annotatedDemand.Type), "type named by an annotated attribute argument");
+                if (annotatedDemand.ByName) sink.Add(ReflectionSource.TypeObjects, annotatedDemand.Type);
+                FlowSolver.DamQueries(annotatedDemand.Type, annotatedDemand.Mask, q => sink.Static(
+                    new ReflectedNode(annotatedDemand.Type, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name),
+                    "members required by an annotated assembly attribute argument"));
+                break;
             case RootNode:
+                if (_programModule != null) sink.Add(AssemblyMetadataModules, _programModule);
+                if (_ctx.SystemModule is EcmaModule coreModule) sink.Add(AssemblyMetadataModules, coreModule);
+                foreach (var module in ExportModules) sink.Add(AssemblyMetadataModules, module);
                 // A planned build can use this family regardless of what ownership proves.
                 // Declare it in scan, not by returning from solve to add it as a root.
                 if (Il2Native.IL.Memory.Pipeline.Planned)

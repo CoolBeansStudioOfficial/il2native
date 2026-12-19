@@ -1,8 +1,12 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
+using System.Linq;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Reach.Dataflow;
 
@@ -20,6 +24,24 @@ internal sealed record AssemblyAttributeRowsNode(bool MetadataOnly) : DepNode
     internal static readonly AssemblyAttributeRowsNode Metadata = new(true);
     public override string ToString() => MetadataOnly ? "assembly attribute metadata rows" : "assembly attribute factory rows";
 }
+internal sealed record AssemblyAttributeDataDefinitionNode(
+    AttributeDefinition Definition, MethodDesc Constructor, AttributeSource? Source, string? DecodeError) : DepNode
+{
+    public override string ToString() => $"assembly attribute metadata: {Definition}";
+}
+internal sealed record AssemblyAttributeMemberDemandNode(
+    AttributeDefinition Definition, TypeDesc Type, int Mask, bool ByName) : DepNode
+{
+    public override string ToString() => $"assembly attribute member demand: {Definition}, {Type}, {Mask}";
+}
+
+// These values cross Freeze. Neither the scanner's nodes nor Front's lazy
+// attribute definitions are required to select or emit a metadata record.
+internal readonly record struct AssemblyAttributeMetadataKey(EcmaModule Module, int Row);
+internal readonly record struct AssemblyAttributeMetadataRow(
+    AssemblyAttributeMetadataKey Key, MethodDesc Constructor, AttributeSource? Source, string? DecodeError);
+internal readonly record struct AssemblyAttributeMemberDemand(TypeDesc Type, int Mask, bool ByName);
+
 internal readonly struct ScanDependency
 {
     // A managed-flow declaration is unconditional. Share the guard slot with
@@ -49,15 +71,26 @@ internal sealed class ScanReachInputs
     internal readonly IReadOnlyList<MethodDesc> Methods;
     internal readonly IReadOnlyList<TypeDesc> Constructed;
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
+    internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
+    internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan)
     {
         var methods = new List<MethodDesc>();
         var types = new List<TypeDesc>();
+        var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeMetadataRow>();
+        var attributeMembers = ImmutableArray.CreateBuilder<AssemblyAttributeMemberDemand>();
         foreach (var n in scan.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
+            else if (n is AssemblyAttributeDataDefinitionNode an)
+                attributes.Add(new(new(an.Definition.Module, an.Definition.RowNumber), an.Constructor, an.Source, an.DecodeError));
+            else if (n is AssemblyAttributeMemberDemandNode demand)
+                attributeMembers.Add(new(demand.Type, demand.Mask, demand.ByName));
+        AssemblyAttributeDefinitions = [.. attributes.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
+            .ThenBy(a => a.Key.Row)];
+        AssemblyAttributeMemberDemands = [.. attributeMembers.Distinct()];
         foreach (var (_, to, _, origin) in scan.LiveEdgesWithOrigins)
             if (to is MethodNode method && origin == DependencyOrigin.ExternalObligation)
                 _external.Add(method.Method);

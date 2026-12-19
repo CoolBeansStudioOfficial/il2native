@@ -67,11 +67,17 @@ internal static class AssemblyAttributeInputChecks
     {
         const string source = """
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Reflection;
-            [assembly: Marker(17, Label = "kept")]
+            [assembly: Marker(17, "AssemblyMetadataRoot", Label = "kept")]
+            public static class AssemblyMetadataRoot
+            {
+                public static int KeptByAttribute() => 42;
+            }
             public sealed class MarkerAttribute : Attribute
             {
-                public MarkerAttribute(int n) => throw new ApplicationException("metadata must not call the constructor");
+                public MarkerAttribute(int n, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] string typeName) =>
+                    throw new ApplicationException("metadata must not call the constructor");
                 public string Label { get => ""; set => throw new ApplicationException("metadata must not call the setter"); }
             }
             static class P
@@ -83,6 +89,13 @@ internal static class AssemblyAttributeInputChecks
                         if (row.AttributeType != typeof(MarkerAttribute)) continue;
                         Console.WriteLine(row.AttributeType.Name);
                         Console.WriteLine(row.ConstructorArguments[0].Value);
+                        var typeName = (string)row.ConstructorArguments[1].Value!;
+                        Console.WriteLine(typeName);
+                        // Inspect the retained metadata, not the method body.
+                        // This program never invokes the method.
+                        var target = Type.GetType(typeName, throwOnError: true)!;
+                        foreach (var member in target.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                            Console.WriteLine(member.Name);
                         Console.WriteLine(row.NamedArguments[0].MemberName + "=" + row.NamedArguments[0].TypedValue.Value);
                     }
                 }
@@ -100,6 +113,9 @@ internal static class AssemblyAttributeInputChecks
                 f.Name.Contains("MarkerAttribute", StringComparison.Ordinal) &&
                 (f.Name.StartsWith("attribute ", StringComparison.Ordinal) ||
                  f.Name.Contains("..ctor(", StringComparison.Ordinal) || f.Name.Contains(".set_Label(", StringComparison.Ordinal))));
+        c.True("reflection metadata does not retain the annotated method's executable body without an invocation",
+            result.Success && backend.Input is { } input && !input.Functions.Any(f =>
+                f.Name.Contains("AssemblyMetadataRoot.KeptByAttribute(", StringComparison.Ordinal)));
         if (result.Success)
             c.Eq("assembly attribute data matches .NET without invoking the constructor or setter",
                 EndToEnd.Run(result.Module, name, false), Build.Oracle(name, source));

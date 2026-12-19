@@ -1,5 +1,6 @@
 #nullable enable
 using Il2Native.IL.Ir;
+using Il2Native.IL.Reach.Dataflow;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -34,7 +35,7 @@ public sealed partial class IlCompiler
     readonly List<EcmaModule> _assemblyList = [];
     readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction Factory)>> _assemblyAttributes = new();
     readonly HashSet<AttributeDefinition> _attributesDone = [];
-    readonly HashSet<AttributeDefinition> _assemblyAttributeDataDone = [];
+    readonly HashSet<AssemblyAttributeMetadataKey> _assemblyAttributeDataDone = [];
     readonly Dictionary<EcmaModule, List<AttributeSource>> _assemblyAttributeData = new();
     bool _assemblyMetadataWanted;
     Blob? _assemblyMetadataTable;
@@ -275,32 +276,42 @@ public sealed partial class IlCompiler
         // Older boundary assemblies use their name table for the factory rows too.
         bool wantFactories = _scanReachInputs is not { AssemblyAttributeRows: false } ||
             HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyAttributeRows") == null;
-        if (!wantFactories && !_assemblyMetadataWanted) return false;
+        if (_assemblyMetadataWanted)
+        {
+            var shapes = _scanReachInputs?.AssemblyAttributeDefinitions ??
+                throw new InvalidOperationException("Assembly attribute metadata requires a published scan declaration.");
+            foreach (var row in shapes)
+            {
+                var (key, ctor, sourceRow, decodeError) = row;
+                if (!_assemblyAttributeDataDone.Add(key)) continue;
+                var m = key.Module;
+                if (sourceRow is not { } source)
+                {
+                    Warn(DiagnosticIds.AttributeNotKept, $"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({decodeError}): not kept");
+                    continue;
+                }
+                AssemblyIndex(m);
+                if (!_assemblyAttributeData.TryGetValue(m, out var records)) _assemblyAttributeData[m] = records = [];
+                records.Add(source);
+                NeedAttributeSource(source);
+                any = true;
+            }
+        }
+        if (_assemblyMetadataWanted)
+            foreach (var demand in _scanReachInputs!.AssemblyAttributeMemberDemands)
+                if (_assemblyAttributeMemberDemandsDone.Add(demand))
+                    KeepAttributeArgument(demand.Type, demand.Mask, demand.ByName);
+        if (!wantFactories) return any;
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType) || Il2Native.IL.Reach.ProgramFacts.Off;
         foreach (var m in _assemblyList.ToList())
         {
             foreach (var definition in _attempt.Sources.ReadModule(m).AssemblyAttributes)
             {
-                bool factory = wantFactories && !_attributesDone.Contains(definition);
-                bool metadata = _assemblyMetadataWanted && !_assemblyAttributeDataDone.Contains(definition);
-                if ((!factory && !metadata) || definition.Constructor is not { } ctor) continue;
+                if (_attributesDone.Contains(definition) || definition.Constructor is not { } ctor) continue;
                 var at = ctor.OwningType;
-                // The metadata API enumerates its assembly's rows without a type filter.
-                // Only an invocation lookup applies the existing attribute factory filter.
-                factory &= all || Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
-                if (metadata && _assemblyAttributeDataDone.Add(definition))
-                {
-                    if (ReadAttributeSource(m, ctor, definition.Read) is { } source)
-                    {
-                        if (!_assemblyAttributeData.TryGetValue(m, out var records)) _assemblyAttributeData[m] = records = [];
-                        records.Add(source);
-                        NeedAttributeSource(source);
-                        AnnotatedAttributeArguments(m, ctor, (DefType)at, source.Arguments);
-                        any = true;
-                    }
-                }
-                if (factory && _attributesDone.Add(definition) && PrepareAttributeFactory(m, ctor, definition.Read) is { } f)
+                if (!all && !Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType)) continue;
+                if (_attributesDone.Add(definition) && PrepareAttributeFactory(m, ctor, definition.Read) is { } f)
                 {
                     if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];
                     list.Add((at, f));
@@ -396,6 +407,7 @@ public sealed partial class IlCompiler
     /// <summary>The types named by the arguments of the attributes the program can read, with the DynamicallyAccessedMembers
     /// mask of the parameter, field or property each argument goes to (MemberRecords.ResolveMemberQueries keeps what the mask says).</summary>
     readonly List<(TypeDesc Type, int Mask)> _attributeArgumentTypes = [];
+    readonly HashSet<AssemblyAttributeMemberDemand> _assemblyAttributeMemberDemandsDone = [];
     static readonly bool s_noAttributeArgumentMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ATTRIBUTE_ARGUMENT_MEMBERS") == "1";
 
     /// <summary>An attribute's argument that names a type (a typeof, or a type name string) and goes to a parameter, field or
@@ -404,23 +416,38 @@ public sealed partial class IlCompiler
     /// public constructors, which TypeDescriptor.GetConverter finds by GetConstructor(Type[]) (IL2NATIVE_NO_ATTRIBUTE_ARGUMENT_MEMBERS=1: not).</summary>
     void AnnotatedAttributeArguments(EcmaModule m, MethodDesc ctor, DefType at, CustomAttributeValue<TypeDesc> v)
     {
-        if (s_noAttributeArgumentMembers) return;
-        void Arg(object? value, int mask)
+        foreach (var (type, mask, byName) in AttributeArgumentDemands(m, ctor, at, v))
+            KeepAttributeArgument(type, mask, byName);
+    }
+
+    void KeepAttributeArgument(TypeDesc type, int mask, bool byName)
+    {
+        if (byName) { Reflectable(type); NoteTypeOf(type); }
+        _attributeArgumentTypes.Add((type, mask));
+    }
+
+    static IEnumerable<(TypeDesc Type, int Mask, bool ByName)> AttributeArgumentDemands(
+        EcmaModule m, MethodDesc ctor, DefType at, CustomAttributeValue<TypeDesc> v)
+    {
+        if (s_noAttributeArgumentMembers) yield break;
+        TypeDesc? Arg(object? value, int mask)
         {
-            if (mask == 0) return;
+            if (mask == 0) return null;
             TypeDesc? named = value as TypeDesc;
             if (value is string name)
             {
                 try { named = m.GetTypeByCustomAttributeTypeName(name); }
                 catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { named = null; }
-                // (a name Type.GetType finds at run time, as Type.GetType("name")'s are)
-                if (named != null) { Reflectable(named); NoteTypeOf(named); }
             }
-            if (named == null || named.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
-            _attributeArgumentTypes.Add((named, mask));
+            return named != null && !named.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
+                ? named : null;
         }
         for (int i = 0; i < v.FixedArguments.Length; i++)
-            Arg(v.FixedArguments[i].Value, Il2Native.IL.Reach.FlowSolver.Annotation(new Il2Native.IL.Reach.FlowLoc(ctor, i + 1)));
+        {
+            var value = v.FixedArguments[i].Value;
+            int mask = Il2Native.IL.Reach.FlowSolver.Annotation(new Il2Native.IL.Reach.FlowLoc(ctor, i + 1));
+            if (Arg(value, mask) is { } type) yield return (type, mask, value is string);
+        }
         foreach (var na in v.NamedArguments)
         {
             if (na.Name == null) continue;
@@ -430,7 +457,7 @@ public sealed partial class IlCompiler
                 if (na.Kind == CustomAttributeNamedArgumentKind.Field) { if (b.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == na.Name) is { } fd) { mask = Il2Native.IL.Reach.FlowSolver.Annotation(new Il2Native.IL.Reach.FlowLoc(fd, -2)); break; } }
                 else if (b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + na.Name) is { } setter) { mask = Il2Native.IL.Reach.FlowSolver.Annotation(new Il2Native.IL.Reach.FlowLoc(setter, 1)); break; }
             }
-            Arg(na.Value, mask);
+            if (Arg(na.Value, mask) is { } type) yield return (type, mask, na.Value is string);
         }
     }
 
