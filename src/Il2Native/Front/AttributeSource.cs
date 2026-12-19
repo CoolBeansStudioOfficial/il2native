@@ -5,15 +5,27 @@ using System.Reflection.Metadata;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
-namespace Il2Native.IL.Lower;
+namespace Il2Native.IL.Types;
 
-// An attribute's blob decoded from the constructor's signature (ECMA-335 II.23.3), for the blobs System.Reflection.Metadata's
-// CustomAttributeDecoder refuses: an argument whose type is an enum nested in a generic class (Outer<int>.Code is a
-// GENERICINST in the constructor's signature, which the decoder does not read). The signature is the instantiated
-// constructor's (MethodDesc), so the types are already the ones the argument has.
-static class AttributeBlob
+/// <summary>An attribute already bound to its constructor and typed values, not to metadata blob bytes.</summary>
+internal readonly record struct AttributeSource(EcmaModule Module, MethodDesc Constructor, CustomAttributeValue<TypeDesc> Arguments)
 {
-    public static CustomAttributeValue<TypeDesc> Decode(EcmaModule m, CustomAttribute ca, MethodDesc ctor)
+    internal static AttributeSource Read(EcmaModule module, CustomAttribute attribute, MethodDesc constructor)
+    {
+        try
+        {
+            return new(module, constructor, attribute.DecodeValue(new CustomAttributeTypeProvider(module)));
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException)
+        {
+            // The standard reader can refuse enums in closed generic containers.
+            // The instantiated constructor's signature still specifies their types.
+            return new(module, constructor, ReadFromSignature(module, attribute, constructor));
+        }
+    }
+
+    // ECMA-335 II.23.3: the serialized custom attribute.
+    static CustomAttributeValue<TypeDesc> ReadFromSignature(EcmaModule m, CustomAttribute ca, MethodDesc ctor)
     {
         var r = m.MetadataReader.GetBlobReader(ca.Value);
         if (r.ReadUInt16() != 1) throw new BadImageFormatException();
@@ -35,11 +47,11 @@ static class AttributeBlob
 
     static string? ReadSerString(ref BlobReader r)
     {
-        if (r.RemainingBytes > 0 && r.PeekByte() == 0xFF) { r.ReadByte(); return null; }
+        if (r.RemainingBytes > 0 && PeekByte(ref r) == 0xFF) { r.ReadByte(); return null; }
         return r.ReadSerializedString();
     }
 
-    static byte PeekByte(this ref BlobReader r) { int o = r.Offset; byte b = r.ReadByte(); r.Offset = o; return b; }
+    static byte PeekByte(ref BlobReader r) { int o = r.Offset; byte b = r.ReadByte(); r.Offset = o; return b; }
 
     /// <summary>The type a FieldOrPropType tag names (II.23.3: a primitive code, string, Type, boxed, an enum with its type
     /// name, an array of one of them).</summary>

@@ -216,7 +216,7 @@ public sealed partial class IlCompiler
                 wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
                 if (!wanted && attributeClass && at is MetadataType { Name: var _ } um && um.GetName() == "AttributeUsageAttribute" && um.GetNamespace() == "System") wanted = true;
                 if (!wanted) continue;
-                var f = AttributeFactory(m, ca, ctor);
+                var f = PrepareAttributeFactory(m, ca, ctor);
                 if (f == null) continue;
                 list.Add((at, f));
             }
@@ -284,7 +284,7 @@ public sealed partial class IlCompiler
                 wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
                 if (!wanted) continue;
                 _attributesDone.Add((m, h));
-                var f = AttributeFactory(m, ca, ctor);
+                var f = PrepareAttributeFactory(m, ca, ctor);
                 if (f == null) continue;
                 list.Add((at, f));
                 any = true;
@@ -293,16 +293,21 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    LowFunction? AttributeFactory(EcmaModule m, CustomAttribute ca, MethodDesc ctor)
+    LowFunction? PrepareAttributeFactory(EcmaModule module, CustomAttribute attribute, MethodDesc constructor)
     {
-        CustomAttributeValue<TypeDesc> v;
-        try { v = ca.DecodeValue(new CustomAttributeTypeProvider(m)); }
-        catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException)
+        AttributeSource source;
+        try { source = AttributeSource.Read(module, attribute, constructor); }
+        catch (Exception e) when (e is BadImageFormatException or TypeSystemException)
         {
-            // (the library's decoder does not read an enum nested in a generic class: the blob is read from the constructor's signature)
-            try { v = AttributeBlob.Decode(m, ca, ctor); }
-            catch (Exception ex2) when (ex2 is BadImageFormatException or TypeSystemException) { Warn(DiagnosticIds.AttributeNotKept, $"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({ex2.GetType().Name}): not kept"); return null; }
+            Warn(DiagnosticIds.AttributeNotKept, $"the attribute {constructor.OwningType} of {module.Assembly.GetName().Name} cannot be decoded ({e.GetType().Name}): not kept");
+            return null;
         }
+        return AttributeFactory(source);
+    }
+
+    LowFunction? AttributeFactory(AttributeSource source)
+    {
+        var (m, ctor, v) = source;
         var t = (DefType)ctor.OwningType;
         var f = Module.AddFunction($"attribute {t} of {m.Assembly.GetName().Name}", ThunkType);
         f.TableRoot = true;
