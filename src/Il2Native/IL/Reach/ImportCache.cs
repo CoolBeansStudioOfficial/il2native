@@ -51,6 +51,7 @@ public sealed class ImportCache : IDisposable
     /// the store's key; null: not given.</summary>
     public string? PluginConfig { get; set; }
     readonly string _featureKey;
+    internal Il2Native.IL.Lower.ReflectionThunk.Table? ReflectionThunks { get; set; }
 
     /// <summary>The configuration of the store opened by this cache, retained for evidence after disposal.</summary>
     internal ConfigKey? OpenedConfig { get; private set; }
@@ -71,6 +72,7 @@ public sealed class ImportCache : IDisposable
     {
         ReadFrom = readFrom;
         _featureKey = featureKey;
+        ReflectionThunks = readFrom?.ReflectionThunks;
         if (readFrom != null) return;
         if (s_dump == null) return;
         lock (s_all)
@@ -233,7 +235,7 @@ public sealed class ImportCache : IDisposable
             }
             else if (settings.Mode != CacheMode.Off && m.Context is Il2Native.IL.Types.IlContext ctx)
             {
-                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null, lowering: ReadFrom != null);
+                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null, lowering: ReadFrom != null, ReflectionThunks);
                 OpenedConfig = _persisted?.StoreConfiguration;
             }
             Volatile.Write(ref _persistedTried, true);
@@ -294,10 +296,10 @@ public sealed class ImportCache : IDisposable
             public bool Bad;
         }
 
-        PersistedImports(CacheStore store, ConfigKey config, Il2Native.IL.Types.IlContext ctx, Func<ModuleDesc, bool> isFramework, HashSet<string> programTags, CacheSettings settings)
+        PersistedImports(CacheStore store, ConfigKey config, Il2Native.IL.Types.IlContext ctx, Func<ModuleDesc, bool> isFramework, HashSet<string> programTags, CacheSettings settings, Il2Native.IL.Lower.ReflectionThunk.Table? thunks)
         {
             _store = store; StoreConfiguration = config; _ctx = ctx; _programTags = programTags;
-            _symbols = new SymbolCodec(ctx) { IsFrameworkModule = m => isFramework(m), LoadsModules = false };
+            _symbols = new SymbolCodec(ctx, thunks ?? new()) { IsFrameworkModule = m => isFramework(m), LoadsModules = false };
             _codec = new ImportCodec(_symbols, isFramework);
             Verify = settings.Mode == CacheMode.Verify; Stats = settings.Stats;
         }
@@ -305,13 +307,13 @@ public sealed class ImportCache : IDisposable
         internal ConfigKey StoreConfiguration { get; }
 
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
-        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig = null, bool lowering = false)
+        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig, bool lowering, Il2Native.IL.Lower.ReflectionThunk.Table? thunks)
         {
             try
             {
                 var (key, isFramework, programTags, fwDir) = Config(ctx, featureKey, pluginConfig, lowering);
                 var store = CacheStore.OpenDefault(fwDir, key, settings);
-                return store == null ? null : new PersistedImports(store, key, ctx, isFramework, programTags, settings);
+                return store == null ? null : new PersistedImports(store, key, ctx, isFramework, programTags, settings, thunks);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

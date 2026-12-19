@@ -691,7 +691,7 @@ public sealed partial class IlCompiler
             thunk = null;
             if (!f.OwningType.IsGenericDefinition && ReflectionThunk.CanAccess(f) && InvokerReached("RuntimeFieldInfo", "GetValueInternal", "SetValueInternal"))
             {
-                thunk = FunctionFor(ReflectionThunk.ForField(f));
+                thunk = FunctionFor(ReflectionThunks.ForField(f));
                 thunk.TableRoot = true;
             }
             _fieldThunks[f] = thunk;
@@ -740,7 +740,7 @@ public sealed partial class IlCompiler
         LowFunction? thunk = null;
         if (MethodThunkable(m))
         {
-            if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
+            if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunks.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
         ParamAttributes(em, pi);
         NotePointerTarget(m);
@@ -754,10 +754,10 @@ public sealed partial class IlCompiler
     // (the scanner's rule for the thunks: IL2NATIVE_NO_SCAN_THUNKS=1, none, and lowering's thunks are misses the engine resumes for)
     static readonly bool s_noScanThunks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_THUNKS") == "1";
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(MethodDesc m)
-        => s_noScanThunks || m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunk.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunk.ForMethod(m) : null;
+        => s_noScanThunks || m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunks.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunks.ForMethod(m) : null;
 
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(FieldDesc f)
-        => s_noScanThunks || f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunk.ForField(f);
+        => s_noScanThunks || f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunks.ForField(f);
 
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
     {
@@ -769,7 +769,7 @@ public sealed partial class IlCompiler
         {
             if (!_ctorThunks.TryGetValue(c, out thunk) && InvokerReached("RuntimeConstructorInfo", "InternalInvoke"))
             {
-                thunk = FunctionFor(ReflectionThunk.ForCtor(c));
+                thunk = FunctionFor(ReflectionThunks.ForCtor(c));
                 thunk.TableRoot = true;
                 _ctorThunks[c] = thunk;
             }

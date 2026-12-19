@@ -156,6 +156,20 @@ static class TypeSystemChecks
             typeof(IBackEnd).Assembly != typeof(LowModule).Assembly);
         c.True("the public composition root is built without the concrete backend",
             typeof(Il2NativeCompiler).Assembly.GetReferencedAssemblies().All(a => a.Name != "Il2Native.Wasm"));
+        Internal.TypeSystem.MethodDesc member = T("Base").GetMethods().Single(f => f.GetName() == "M");
+        var firstThunk = ((Il2Native.IL.Memory.IReachHost)first).ReflectionThunkOf(member)!;
+        var secondThunk = ((Il2Native.IL.Memory.IReachHost)second).ReflectionThunkOf(member)!;
+        var firstSymbols = new Il2Native.IL.Cache.SymbolCodec(ctx, first.ReflectionThunks);
+        var secondSymbols = new Il2Native.IL.Cache.SymbolCodec(ctx, second.ReflectionThunks);
+        var bytes = new Il2Native.IL.Cache.CacheWriter(64);
+        firstSymbols.Write(ref bytes, firstThunk);
+        var encoded = bytes.ToArray();
+        var rereadFirst = new Il2Native.IL.Cache.CacheReader(encoded);
+        var rereadSecond = new Il2Native.IL.Cache.CacheReader(encoded);
+        c.True("a cached thunk resolves to the declaration of the build that reads it",
+            firstThunk != null && secondThunk != null && !ReferenceEquals(firstThunk, secondThunk) &&
+            ReferenceEquals(firstThunk, firstSymbols.ReadMethod(ref rereadFirst)) &&
+            ReferenceEquals(secondThunk, secondSymbols.ReadMethod(ref rereadSecond)));
         c.True("type-system context takes only the target descriptor",
             typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
                 .SequenceEqual([typeof(TargetDetails)]));
