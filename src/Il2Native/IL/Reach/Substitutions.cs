@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Text;
 using System.Xml.Linq;
+using Il2Native.IL.Ir;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
@@ -89,12 +90,13 @@ public sealed class Substitutions
 
     readonly Features _features;
     internal string FeatureKey => _features.Key;
-    internal bool NoThreads { get; }
-    public Substitutions(Features? features = null) : this(features, false) { }
-    internal Substitutions(Features? features, bool noThreads)
+    internal RuntimeIntrinsicInputs IntrinsicInputs { get; }
+    internal bool NoThreads => IntrinsicInputs.NoThreads;
+    public Substitutions(Features? features = null) : this(features, default) { }
+    internal Substitutions(Features? features, RuntimeIntrinsicInputs inputs)
     {
         _features = features ?? Features.Default;
-        NoThreads = noThreads;
+        IntrinsicInputs = inputs;
     }
 
     readonly Dictionary<MethodDesc, Stub> _methods = new();

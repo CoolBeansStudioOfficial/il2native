@@ -22,7 +22,7 @@ public sealed partial class IlCompiler : IReachHost
     ImportedMethod ImportMethod(MethodDesc m, bool observe = false)
     {
         var observations = observe ? new ImportObservations() : null;
-        var u = new ImportedMethod(m) { Resources = Facts.Resources, Sources = _attempt.Sources, Observations = observations, NoThreads = NoThreads };
+        var u = new ImportedMethod(m, Facts.Substitutions.IntrinsicInputs) { Resources = Facts.Resources, Sources = _attempt.Sources, Observations = observations };
         // (IL2NATIVE_SIZE_CUT=text|text..., a measurement aid only, it changes behaviour: each method whose name contains
         // one of the texts has no body (it traps), so what only it reached is not emitted)
         if (s_sizeCut != null && m.ToString() is { } mn && s_sizeCut.Any(c => mn.Contains(c, System.StringComparison.Ordinal))) return u;

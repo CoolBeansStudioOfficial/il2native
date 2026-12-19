@@ -111,7 +111,7 @@ static class ImportCacheChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var entry = ctx.Load(asm).EntryPoint ?? throw new Exception(name + " has no entry point");
-        var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
+        var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget(), checkedBuild: EndToEnd.s_checked);
         comp.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
         byte[] module = comp.Compile(entry);
         if (name == s_programs[0] && comp.DataflowRequests != 0)
@@ -278,7 +278,7 @@ static class ImportCacheChecks
         {
             var ctx = SideContext(name, out var program);
             var entry = program.EntryPoint ?? throw new Exception(name + " has no entry point");
-            var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
+            var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget(), checkedBuild: EndToEnd.s_checked);
             comp.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
             var bytes = comp.Compile(entry);
             return (bytes, Loaded(ctx), comp.ScanImports ?? throw new Exception("No scan cache."));

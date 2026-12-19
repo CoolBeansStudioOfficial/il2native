@@ -124,10 +124,10 @@ public sealed partial class IlCompiler
         internal readonly DefinitionSources Sources;
         internal readonly ImmutableArray<ArtifactSection> ArtifactSections;
 
-        internal BuildAttempt(DefinitionSources sources, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections, bool? noThreads)
+        internal BuildAttempt(DefinitionSources sources, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections, bool? noThreads, bool checkedBuild)
         {
             Target = target ?? throw new ArgumentNullException(nameof(target));
-            Substitutions = new Substitutions(features, noThreads ?? Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADS") == "1");
+            Substitutions = new Substitutions(features, new(noThreads ?? Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADS") == "1", checkedBuild));
             Resources = new ResourceStrings(Substitutions);
             Sources = sources;
             ArtifactSections = artifactSections;
@@ -145,11 +145,11 @@ public sealed partial class IlCompiler
     Il2Native.IL.Memory.ProgramState? Il2Native.IL.Memory.IReachHost.SolveState => _pluginSolveState ?? _attempt.SolveState;
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
-    public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null, bool? noThreads = null)
-        : this(ctx, new BuildAttempt(new DefinitionSources(ctx), target, features ?? Features.Default, [], noThreads)) { }
+    public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null, bool? noThreads = null, bool checkedBuild = false)
+        : this(ctx, new BuildAttempt(new DefinitionSources(ctx), target, features ?? Features.Default, [], noThreads, checkedBuild)) { }
 
-    internal IlCompiler(LoadedAssemblies program, TargetCapabilities target, Features? features, bool? noThreads = null)
-        : this(program.Context, new BuildAttempt(program.Sources, target, features ?? Features.Default, program.ArtifactSections, noThreads))
+    internal IlCompiler(LoadedAssemblies program, TargetCapabilities target, Features? features, bool? noThreads = null, bool checkedBuild = false)
+        : this(program.Context, new BuildAttempt(program.Sources, target, features ?? Features.Default, program.ArtifactSections, noThreads, checkedBuild))
     {
         ProgramModule = program.Main;
         ExportModules.AddRange(program.RootModules);
@@ -238,7 +238,7 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache(Facts.Substitutions.FeatureKey, NoThreads) : null;
+        using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache(Facts.Substitutions.FeatureKey, Facts.Substitutions.IntrinsicInputs) : null;
         if (ownedImports != null) { Facts.Cache = ownedImports; ConfigureImportCache(ownedImports); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
         LoweredProgram result;
@@ -301,7 +301,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
+        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;

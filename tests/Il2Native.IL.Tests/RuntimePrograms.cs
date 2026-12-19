@@ -37,7 +37,7 @@ static class RuntimePrograms
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
-        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = isChecked };
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget(), checkedBuild: isChecked);
         if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
         var bytes = comp.Compile(entry);
         warnings?.AddRange(comp.Warnings);

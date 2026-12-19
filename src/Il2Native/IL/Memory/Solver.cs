@@ -460,14 +460,14 @@ public sealed partial class ProgramSolution
     internal ResourceStrings? ResourcePolicy { get; init; }
     internal DefinitionSources? Sources { get; init; }
     internal Body ImportForAnalysis(MethodDesc method, Internal.IL.MethodIL il) =>
-        Importer.Import(method, il, Sources?.Read(il) ?? MethodSourceShape.Read(il), null, ResourcePolicy, noThreads: _noThreads);
+        Importer.Import(method, il, Sources?.Read(il) ?? MethodSourceShape.Read(il), null, ResourcePolicy, intrinsics: _intrinsics);
     internal CloneAuditState CloneAudit { get; }
-    readonly bool _noThreads;
+    readonly RuntimeIntrinsicInputs _intrinsics;
     internal ProgramSolution(IReachHost host, CloneAuditState cloneAudit)
     {
         _host = host;
         CloneAudit = cloneAudit;
-        _noThreads = host.NoThreads;
+        _intrinsics = host.IntrinsicInputs;
     }
 
     /// <summary>The late-imported seeds with their requesters (IReachHost.SeedNeeds).</summary>
@@ -1122,7 +1122,7 @@ public sealed partial class ProgramSolution
     /// Local and no atomic is emitted.</summary>
     /// (Threads.SpawnCore in the runtime; IL2NATIVE_NO_THREADS=1, a module for an engine without threads, starts none:
     /// SpawnCore throws there, Rt.NoThreads)
-    public bool Threaded => _threaded ??= !_noThreads
+    public bool Threaded => _threaded ??= !_intrinsics.NoThreads
         && _arrival.Any(m => m.GetName() == "SpawnCore" && m.OwningType is MetadataType t && t.GetName() == "Threads" && t.GetNamespace() == "Il2Native.Runtime");
     bool? _threaded;
     /// <summary>GC.GetGeneration is reached (from any assembly: a call, a delegate, a reflection record): the build records the births
