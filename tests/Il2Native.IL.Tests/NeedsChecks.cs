@@ -325,6 +325,10 @@ static class NeedsChecks
                 c.Eq("Canonical vector runtime witness: " + root.GetName(), scan.LiveEdges.Any(edge =>
                     edge.To is RuntimeHelperNode { Helper: var helper } && helper.GetName() == "NewDynArray" &&
                     edge.Reason == reason), expect);
+                if (!ArrayTypeNameFacts.MadePointersDisabled)
+                    c.Eq("Canonical pointer vector witness: " + root.GetName(), scan.LiveEdges.Any(edge =>
+                        Equals(edge.To, new ConstructedNode(ctx.CanonType.MakePointerType().MakeArrayType())) &&
+                        edge.Reason == "canonical pointer vector for a reachable reflective allocation"), expect);
             }
         }
         CheckWitness(module.EntryPoint!, true);
