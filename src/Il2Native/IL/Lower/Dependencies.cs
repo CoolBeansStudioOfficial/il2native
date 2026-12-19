@@ -722,6 +722,16 @@ public sealed partial class IlCompiler
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
                 if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
+                    if (trace && Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1")
+                    {
+                        var neededReceivers = scanRoots.Select(x => x.Item1).OfType<ReceiverUnknownNode>()
+                            .Select(x => x.Method).ToHashSet();
+                        foreach (var method in neededReceivers.OrderBy(Il2Native.IL.Memory.StableKey.Of, StringComparer.Ordinal))
+                            Console.Error.WriteLine($"scan: late receiver {method}");
+                        foreach (var (from, to, why, origin) in r.LiveEdgesWithOrigins)
+                            if (to is MethodNode receiver && neededReceivers.Contains(receiver.Method))
+                                Console.Error.WriteLine($"scan:   late receiver provenance {receiver.Method} <- {from}, {why}, {origin}");
+                    }
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
