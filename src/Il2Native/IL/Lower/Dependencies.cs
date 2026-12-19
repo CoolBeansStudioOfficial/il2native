@@ -172,6 +172,10 @@ public sealed partial class IlCompiler
         sink.Static(new KeyNode(LiteralMemberTargets), "annotated unresolved reflection may consume literal names");
     }
 
+    LiteralReflectionNames? FreezeLiteralNames(Result scan) => scan.IsLive(new KeyNode(LiteralMemberTargets))
+        ? LiteralNames(scan.Set(LiteralQueryModules).OfType<EcmaModule>(), scan.Set(ReachableModules).OfType<EcmaModule>())
+        : null;
+
     static bool LiteralTarget(object candidate, out MetadataType type)
     {
         if (candidate is MetadataType mt && !mt.IsGenericDefinition &&
@@ -772,7 +776,7 @@ public sealed partial class IlCompiler
             if (c.Facts.PreinitStatic != null)
                 c.Facts.PreinitStatic = x.PreMgr.FreezeStaticValues().Read;
             c.Facts.Previous = RoundFacts.FromScanResult(r, c.Facts.PreinitStatic);
-            c._scanReachInputs = new ScanReachInputs(r);
+            c._scanReachInputs = new ScanReachInputs(r, x.FreezeLiteralNames(r));
             c._resumeLeft = resume - discCount < MaxResumes;
             c.Discovery = discovery;
             // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key

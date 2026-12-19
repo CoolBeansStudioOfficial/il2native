@@ -92,10 +92,12 @@ internal sealed class ScanReachInputs
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
     internal readonly ImmutableArray<AssemblyAttributeFactoryRow> AssemblyAttributeFactoryRows;
+    internal readonly LiteralReflectionNames? LiteralNames;
     readonly HashSet<MethodDesc> _external = [];
 
-    internal ScanReachInputs(Result scan)
+    internal ScanReachInputs(Result scan, LiteralReflectionNames? literalNames = null)
     {
+        LiteralNames = literalNames;
         var methods = new List<MethodDesc>();
         var types = new List<TypeDesc>();
         var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeMetadataRow>();
