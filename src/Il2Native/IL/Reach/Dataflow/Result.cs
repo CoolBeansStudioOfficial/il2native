@@ -50,7 +50,7 @@ internal static class DynamicArraySites
 }
 
 internal enum ReflectiveArrayRankUse : byte { Metadata, Allocation }
-internal sealed record ReflectiveArrayRankDemandNode(MethodDesc Source, ReflectiveArrayRankUse Use, int Rank = 0) : DepNode
+internal sealed record ReflectiveArrayRankDemandNode(MethodDesc Source, ReflectiveArrayRankUse Use, int Rank = 0, ArrayType? ExactType = null) : DepNode
 {
     public override string ToString() => $"array rank {(Rank == 0 ? "any" : Rank.ToString())} ({Use}): {Source}";
 }
@@ -105,6 +105,7 @@ internal sealed class ScanReachInputs
     internal readonly bool UnknownReflectedArrayMetadataRank, UnknownReflectedArrayAllocationRank;
     internal readonly bool DynamicRankedArrayAllocation;
     internal readonly uint KnownMetadataRanks, KnownAllocationRanks;
+    internal readonly ImmutableArray<ArrayType> ExactArrayMetadata;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
@@ -122,6 +123,7 @@ internal sealed class ScanReachInputs
         var attributePresence = ImmutableArray.CreateBuilder<AssemblyAttributePresence>();
         var attributeFactories = ImmutableArray.CreateBuilder<AssemblyAttributeFactoryRow>();
         bool metadataRank = false, allocationRank = false, dynamicAllocation = false;
+        var exactArrayMetadata = new HashSet<ArrayType>();
         foreach (var n in scan.LiveNodes)
             if (n is MethodNode mn)
             {
@@ -141,7 +143,8 @@ internal sealed class ScanReachInputs
             {
                 if (rank.Use == ReflectiveArrayRankUse.Metadata)
                 {
-                    if (rank.Rank == 0) metadataRank = true;
+                    if (rank.ExactType is { } exact) exactArrayMetadata.Add(exact);
+                    else if (rank.Rank == 0) metadataRank = true;
                     else KnownMetadataRanks |= 1u << (rank.Rank - 1);
                 }
                 else
@@ -153,6 +156,11 @@ internal sealed class ScanReachInputs
         UnknownReflectedArrayMetadataRank = metadataRank;
         UnknownReflectedArrayAllocationRank = allocationRank;
         DynamicRankedArrayAllocation = dynamicAllocation;
+        ExactArrayMetadata = [.. exactArrayMetadata.OrderBy(Il2Native.IL.Memory.StableKey.Of, StringComparer.Ordinal)];
+        // Until the physical allocation obligations use their own table,
+        // mixed builds still need the legacy common template ranks.
+        if (dynamicAllocation)
+            foreach (var exact in ExactArrayMetadata) KnownMetadataRanks |= 1u << (exact.Rank - 1);
         AssemblyAttributeDefinitions = [.. attributes.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
             .ThenBy(a => a.Key.Row)];
         AssemblyAttributeMemberDemands = [.. attributeMembers.Distinct()];

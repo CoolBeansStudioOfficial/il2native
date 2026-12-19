@@ -239,12 +239,15 @@ static class NeedsChecks
         const string source = """
             using System;
             sealed class MetadataRankOnly {}
+            sealed class FrozenRankOnly {}
             static class Program
             {
                 static void Main(string[] args)
                 {
                     var type = typeof(MetadataRankOnly).MakeArrayType(2 + args.Length);
                     Console.WriteLine(type.FullName + ":" + type.GetArrayRank());
+                    var exact = typeof(FrozenRankOnly).MakeArrayType(7);
+                    Console.WriteLine(exact.FullName + ":" + exact.GetArrayRank());
                 }
             }
             """;
@@ -254,6 +257,10 @@ static class NeedsChecks
             wasm != null && compiler?.Lowerer is { } lower &&
             compiler.FinalTypes.Values.OfType<ArrayType>().Any(a =>
                 a.Rank == 2 && a.ElementType is MetadataType element && element.GetName() == "MetadataRankOnly" && lower.HasMetadataOnlyMdArray(a)));
+        c.True("a frozen exact rank-seven type gets metadata but no physical layout",
+            wasm != null && compiler?.Lowerer is { } exactLower &&
+            compiler.FinalTypes.Values.OfType<ArrayType>().Any(a =>
+                a.Rank == 7 && a.ElementType is MetadataType element && element.GetName() == "FrozenRankOnly" && exactLower.HasMetadataOnlyMdArray(a)));
         if (wasm != null)
             c.Eq("a metadata-only ranked array lookup matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name, source));
     }
