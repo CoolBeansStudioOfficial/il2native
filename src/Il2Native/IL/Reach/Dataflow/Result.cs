@@ -50,9 +50,9 @@ internal static class DynamicArraySites
 }
 
 internal enum ReflectiveArrayRankUse : byte { Metadata, Allocation }
-internal sealed record ReflectiveArrayRankDemandNode(MethodDesc Source, ReflectiveArrayRankUse Use) : DepNode
+internal sealed record ReflectiveArrayRankDemandNode(MethodDesc Source, ReflectiveArrayRankUse Use, int Rank = 0) : DepNode
 {
-    public override string ToString() => $"unknown array rank ({Use}): {Source}";
+    public override string ToString() => $"array rank {(Rank == 0 ? "any" : Rank.ToString())} ({Use}): {Source}";
 }
 
 internal sealed record AssemblyAttributeDataDefinitionNode(
@@ -104,6 +104,7 @@ internal sealed class ScanReachInputs
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation, AssemblyAttributeInstantiation;
     internal readonly bool UnknownReflectedArrayMetadataRank, UnknownReflectedArrayAllocationRank;
     internal readonly bool DynamicRankedArrayAllocation;
+    internal readonly uint KnownTypeNameRanks;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
@@ -138,7 +139,8 @@ internal sealed class ScanReachInputs
                 attributeFactories.Add(factory.Row);
             else if (n is ReflectiveArrayRankDemandNode rank)
             {
-                metadataRank |= rank.Use == ReflectiveArrayRankUse.Metadata;
+                if (rank.Rank != 0) KnownTypeNameRanks |= 1u << (rank.Rank - 1);
+                else metadataRank |= rank.Use == ReflectiveArrayRankUse.Metadata;
                 allocationRank |= rank.Use == ReflectiveArrayRankUse.Allocation;
             }
         UnknownReflectedArrayMetadataRank = metadataRank;

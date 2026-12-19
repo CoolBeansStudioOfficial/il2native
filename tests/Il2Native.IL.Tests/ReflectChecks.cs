@@ -146,6 +146,29 @@ static class ReflectChecks
                 !x.R.IsLive(new ConstructedNode(T(x, "Invalid").MakeArrayType(2))));
         }
 
+        // The supplied operand can be separated from its IL literal by
+        // other argument expressions. SSA, not token proximity, selects rank.
+        {
+            const string source = """
+                using System;
+                sealed class Named {}
+                static class Program
+                {
+                    static void Main(string[] args)
+                    {
+                        var selected = "Named[,,,,]";
+                        Console.WriteLine(Type.GetType(selected, false, args.Length != 0)?.Name);
+                    }
+                }
+                """;
+            var x = ReachText(fw, source, "reflectTypeNameRank");
+            c.True("Scan takes the array rank from the Type.GetType name operand",
+                x.R.LiveNodes.OfType<ReflectiveArrayRankDemandNode>().Any(r =>
+                    r.Use == ReflectiveArrayRankUse.Metadata && r.Rank == 5));
+            c.True("Type.GetType array demand is not a construction witness",
+                !x.R.IsLive(new ConstructedNode(T(x, "Named").MakeArrayType(5))));
+        }
+
         // 795: GetMethod with a constant and a flowing name
         {
             var x = Reach(fw, "f795_getmethod_names");
