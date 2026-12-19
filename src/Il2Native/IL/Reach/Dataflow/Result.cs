@@ -27,6 +27,12 @@ internal sealed record AssemblyAttributeDataDefinitionNode(
 {
     public override string ToString() => $"assembly attribute metadata: {Definition}";
 }
+internal sealed record AssemblyAttributeMemberDemandNode(
+    AttributeDefinition Definition, TypeDesc Type, int Mask, bool ByName) : DepNode
+{
+    public override string ToString() => $"assembly attribute member demand: {Definition}, {Type}, {Mask}";
+}
+
 internal readonly struct ScanDependency
 {
     // A managed-flow declaration is unconditional. Share the guard slot with
@@ -57,6 +63,7 @@ internal sealed class ScanReachInputs
     internal readonly IReadOnlyList<TypeDesc> Constructed;
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
     internal readonly ImmutableArray<AssemblyAttributeDataDefinitionNode> AssemblyAttributeDefinitions;
+    internal readonly ImmutableArray<AssemblyAttributeMemberDemandNode> AssemblyAttributeMemberDemands;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan)
@@ -64,11 +71,14 @@ internal sealed class ScanReachInputs
         var methods = new List<MethodDesc>();
         var types = new List<TypeDesc>();
         var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeDataDefinitionNode>();
+        var attributeMembers = ImmutableArray.CreateBuilder<AssemblyAttributeMemberDemandNode>();
         foreach (var n in scan.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
             else if (n is AssemblyAttributeDataDefinitionNode an) attributes.Add(an);
+            else if (n is AssemblyAttributeMemberDemandNode demand) attributeMembers.Add(demand);
         AssemblyAttributeDefinitions = attributes.ToImmutable();
+        AssemblyAttributeMemberDemands = attributeMembers.ToImmutable();
         foreach (var (_, to, _, origin) in scan.LiveEdgesWithOrigins)
             if (to is MethodNode method && origin == DependencyOrigin.ExternalObligation)
                 _external.Add(method.Method);

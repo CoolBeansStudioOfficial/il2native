@@ -55,7 +55,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -187,7 +187,7 @@ public sealed partial class IlCompiler
                             "metadata read of a reachable assembly");
                     }
                 break;
-            case AssemblyAttributeDataDefinitionNode { Source: { } source }:
+            case AssemblyAttributeDataDefinitionNode { Definition: var attributeDefinition, Source: { } source }:
                 foreach (var metadataType in AttributeMetadataTypes(source))
                     for (var required = metadataType; ; )
                     {
@@ -195,6 +195,17 @@ public sealed partial class IlCompiler
                         if (required is not ParameterizedType parameterized) break;
                         required = parameterized.ParameterType;
                     }
+                foreach (var (type, mask, byName) in AttributeArgumentDemands(source.Module, source.Constructor,
+                    (DefType)source.Constructor.OwningType, source.Arguments))
+                    sink.Static(new AssemblyAttributeMemberDemandNode(attributeDefinition, type, mask, byName),
+                        "assembly attribute argument has a trimming annotation");
+                break;
+            case AssemblyAttributeMemberDemandNode annotatedDemand:
+                sink.Static(new GeneratedNode(GenKind.ReflectionRecord, annotatedDemand.Type), "type named by an annotated attribute argument");
+                if (annotatedDemand.ByName) sink.Add(ReflectionSource.TypeObjects, annotatedDemand.Type);
+                FlowSolver.DamQueries(annotatedDemand.Type, annotatedDemand.Mask, q => sink.Static(
+                    new ReflectedNode(annotatedDemand.Type, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name),
+                    "members required by an annotated assembly attribute argument"));
                 break;
             case RootNode:
                 if (_programModule != null) sink.Add(AssemblyMetadataModules, _programModule);
