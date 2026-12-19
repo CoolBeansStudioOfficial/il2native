@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
+using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
