@@ -239,7 +239,8 @@ function compileOnce(b, p, env) {
 // ---- grouping the phases
 function groups(run) {
   const g = { reach: [0, 0, 0], solve: [0, 0, 0], lower: [0, 0, 0], 'lower-final': [0, 0, 0], late: [0, 0, 0], encode: [0, 0, 0], other: [0, 0, 0] };
-  const enc = run.phases.find((x) => x.name === 'encode');
+  const isBackend = name => name === 'encode' || name === 'back end';
+  const enc = run.phases.find((x) => isBackend(x.name));
   const finalRound = enc?.round ?? Math.max(-1, ...run.phases.map((x) => x.round ?? -1));
   const other = {};
   for (const ph of run.phases) {
@@ -249,7 +250,7 @@ function groups(run) {
     else if (['summaries', 'type sets', 'groups', 'released', 'signatures'].includes(n)) k = 'solve';
     else if (n === 'lower') k = ph.round === finalRound ? 'lower-final' : 'lower';
     else if (['generate late', 'layout', 'late parts, layout'].includes(n)) k = 'late';
-    else if (n === 'encode') k = 'encode';
+    else if (isBackend(n)) k = 'encode';
     else { k = 'other'; other[n] = (other[n] ?? 0) + ph.ms; }
     g[k][0] += ph.ms; g[k][1] += ph.cpuS ?? 0; g[k][2] = Math.max(g[k][2], ph.peakMB ?? 0);
   }
