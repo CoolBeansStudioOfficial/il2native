@@ -387,7 +387,7 @@ public sealed partial class IlCompiler
                     RuntimeHelper(sink, method, reason);
                 }
                 break;
-            case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when !s_noScanDynTypes && ua.ElementType == ua.Context.UniversalCanonType:
+            case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when !ArrayTypeNameFacts.ScanDynamicTypesDisabled && ua.ElementType == ua.Context.UniversalCanonType:
                 // (the universal array is constructed: its run time, UniversalArrays.cs UnivArrayConstructed)
                 foreach (var name in s_univArrayHelpers) Helper(sink, "Il2Native.Runtime", "DynTypes", name, "the universal array's run time");
                 break;
@@ -1002,7 +1002,7 @@ public sealed partial class IlCompiler
         void Add(DepNode n, string why) { if (!r.IsMarked(n)) roots.Add((n, why)); }
         // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
         List<MemberQuery>? queries = null;
-        if (!s_noScanDynTypes && Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
+        if (!ArrayTypeNameFacts.ScanDynamicTypesDisabled && Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
         // The legacy query reconciliation still needs the lowered flow's types;
         // literal member dependencies are declared by Scan, not this resumption.
         FlowSolver? scanFlow = null;
@@ -1032,7 +1032,7 @@ public sealed partial class IlCompiler
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries?.Count} sinks {scanFlow?.UnknownUnnamedSinks.Count}");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} enabled {Il2Native.IL.Types.IlContext.CanonEnabled} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
-        if (!s_noScanDynTypes && CanonActive)
+        if (!ArrayTypeNameFacts.ScanDynamicTypesDisabled && CanonActive)
         {
             foreach (var name in s_dynTypesHelpers) if (HelperMethod("Il2Native.Runtime", "DynTypes", name) is { } hm) Add(new RuntimeHelperNode(hm), "scanner: made types' runtime");
             Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
@@ -1045,7 +1045,7 @@ public sealed partial class IlCompiler
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
-        if (!s_noScanDynTypes && Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
+        if (!ArrayTypeNameFacts.ScanDynamicTypesDisabled && Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
         return roots;
     }
@@ -1056,7 +1056,7 @@ public sealed partial class IlCompiler
     static readonly bool s_noScanReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_RECEIVERS") == "1";
     static readonly bool s_noScanQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_QUERIES") == "1";
     static readonly bool s_noScanLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LITERALS") == "1";
-    static readonly bool s_noScanDynTypes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DYNTYPES") == "1";
+
     static readonly string[] s_dynTypesHelpers = ["Entry", "Forward", "IsInstance", "Unsupported", "StaticBase", "EnsureStatics", "LookupOn", "ArrayStore", "NewDynArray", "CloneArray", "ArrayFor"];
     static readonly string[] s_univArrayHelpers = ["UnivTypeElemSizeImpl", "UnivRetainContents", "UnivRankCode", "UnivNoteImpl", "UnivExactId", "UnivElemSize", "UnivDestroy", "UnivCounted", "UnivCopy", "UnivClear", "UnivAssign", "UnivArenaVisit", "UnivArenaIsSlot", "UnivArenaClear"];
     static readonly bool s_noHelperMissResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HELPER_MISS_RESUME") == "1";

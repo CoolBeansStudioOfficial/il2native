@@ -21,7 +21,7 @@ namespace Il2Native.IL.Lower;
 
 public sealed partial class IlCompiler
 {
-    internal static readonly bool s_noUnivArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_ARRAYS") == "1";
+    internal static bool s_noUnivArrays => Il2Native.IL.Reach.Dataflow.ArrayTypeNameFacts.UniversalArraysDisabled;
     /// <summary>IL2NATIVE_NO_UNIVERSAL_MD_ARRAYS=1: no universal md template (__UniversalCanon[*], [,], ...): a made md array of a value type throws
     /// PlatformNotSupportedException, as before.</summary>
     internal static readonly bool s_noUnivMdArrays = s_noUnivArrays || Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_MD_ARRAYS") == "1";

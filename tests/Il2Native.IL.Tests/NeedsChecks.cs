@@ -106,6 +106,7 @@ static class NeedsChecks
 
         CheckGroupAlternatives(c, dir);
         CheckReflectiveVectorWitness(c, dir);
+        CheckUniversalVectorWitness(c, dir);
         CheckMetadataRankWithoutAllocation(c, dir);
         CheckPreinitBoxWitness(c, dir);
 
@@ -240,6 +241,49 @@ static class NeedsChecks
             ArrayTypeNameFacts.KnownReflectiveArrayConstruction(create, [element, Val.Of(0)])?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
             ArrayTypeNameFacts.KnownReflectiveArrayConstruction(create, [element, Val.Of(-1)]) == null &&
             ArrayTypeNameFacts.KnownReflectiveArrayConstruction(query, [element, Val.Of(0)]) == null);
+    }
+
+    static void CheckUniversalVectorWitness(Checks c, string framework)
+    {
+        if (!IlContext.UniversalActive || ArrayTypeNameFacts.ScanDynamicTypesDisabled ||
+            ArrayTypeNameFacts.UniversalArraysDisabled || ArrayTypeNameFacts.ReflectedArraysDisabled) return;
+        const string source = """
+            using System;
+            static class P
+            {
+                static Type Element(string[] args) => args.Length == 0 ? typeof(int) : typeof(long);
+                static void Main(string[] args)
+                {
+                    var array = Array.CreateInstance(Element(args), 2);
+                    Console.WriteLine(array.Length + ":" + array.GetType().GetElementType());
+                }
+                public static Type Metadata(string[] args) => Element(args).MakeArrayType();
+                public static Array Fault(string[] args) => Array.CreateInstance(Element(args), -1);
+            }
+            """;
+        const string name = "unknown_vector_allocation";
+        var refs = Directory.GetFiles(framework, "*.dll");
+        var dll = Build.Compile(name, [source], refs, dir: Path.Combine(Build.Dir, "universal-vector-scan"));
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var module = ctx.Load(name);
+        var type = module.GetType(""u8, "P"u8);
+        var wanted = new ConstructedNode(ctx.UniversalCanonType.MakeArrayType());
+        bool Declares(MethodDesc root)
+        {
+            var scan = MethodSource.Probe(new IlCompiler(ctx, TestConfiguration.BuildTarget()), [root]);
+            return scan.LiveEdges.Any(edge => Equals(edge.To, wanted) &&
+                edge.Reason == "universal vector for a reachable reflective allocation");
+        }
+        c.True("Scan's unknown element vector declaration has a reachable allocation witness", Declares(module.EntryPoint!));
+        c.True("Metadata and a guaranteed failure are not universal vector witnesses",
+            !Declares(type.GetMethods().Single(m => m.GetName() == "Metadata")) &&
+            !Declares(type.GetMethods().Single(m => m.GetName() == "Fault")));
+        var (wasm, _) = Compile(framework, name + "_run", source, _ => { });
+        c.True("Unknown element vector compiles", wasm != null);
+        if (wasm != null)
+            c.Eq("Unknown element vector matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name, source));
     }
 
     static void CheckMetadataRankWithoutAllocation(Checks c, string framework)

@@ -207,6 +207,8 @@ public sealed class MethodSource : IDependencySource
                     if (ops.Length is >= 2 and <= 4 && ops[0].Obj is TypeDesc &&
                         ArrayTypeNameFacts.KnownReflectiveArrayConstruction(md, ops) is { } reflectiveArray)
                         sink.Replacement(new ConstructedNode(reflectiveArray), "fixed-rank reflective array allocation");
+                    if (ops.Length == 2 && ArrayTypeNameFacts.UniversalVectorAllocation(md, ops) is { } universalVector)
+                        sink.Replacement(new ConstructedNode(universalVector), "universal vector for a reachable reflective allocation");
                     meets.Add((md, ops));
                 }
                 else if (n.Op == Opc.NewObj)
