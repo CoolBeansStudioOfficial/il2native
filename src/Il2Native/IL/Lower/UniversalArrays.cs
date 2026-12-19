@@ -126,22 +126,6 @@ public sealed partial class IlCompiler
     /// <summary>Whether x is an array of __UniversalCanon of any rank (whether or not the program made it).</summary>
     internal static bool IsUnivArrayType(TypeDesc x) => x is ArrayType a && a.ElementType == a.Context.UniversalCanonType;
 
-    /// <summary>A round step (CanonicalArrays.cs RequestArrayTemplates): with the universal array made, the universal md templates of the ranks the
-    /// program's creators can ask for (every rank when one is not known); true: one was constructed.</summary>
-    bool UnivMdTemplatesFor(IEnumerable<int> ranks)
-    {
-        if (s_noUnivMdArrays || _univArrayType == null || !_typeIds.ContainsKey(_univArrayType)) return false;
-        bool made = false;
-        foreach (int r in ranks)
-        {
-            var at = _ctx.UniversalCanonType.MakeArrayType(r);
-            if (_constructed.Contains(at)) continue;
-            Constructed(at); Reflectable(at);
-            made = true;
-        }
-        return made;
-    }
-
     LowFunction DynArraysFn(string name) => FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", name));
 
     /// <summary>rt.exact_tid's case for the universal array (object in local 0): the side table's.</summary>

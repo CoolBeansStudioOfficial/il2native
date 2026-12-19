@@ -491,9 +491,9 @@ public sealed partial class IlCompiler
     internal Blob InstancesTable => _instances ??= DataBlob(new byte[4], 4);
 
     Blob? _mdArrays;
-    /// <summary>The table of the constructed arrays that are not vectors (TypeInfo.MdArrays, DynArrays.ProgramMdArray reads it): [count] then
-    /// [element id, rank, array id] each. Only a constructed type can be an object's header (its destroy, copies and casts exist). Filled when the
-    /// ids are final (EmitTypeTables).</summary>
+    /// <summary>The lookup table of non-vector array type identities: [count]
+    /// then [element id, rank, array id]. A metadata-only identity is valid
+    /// for Type.GetType, but has no allocation, destroy, copy or cast code.</summary>
     internal Blob MdArraysTable => _mdArrays ??= DataBlob(new byte[4], 4);
 
     /// <summary>A table by type id, filled when the module's types are known.</summary>
@@ -916,9 +916,12 @@ public sealed partial class IlCompiler
         }
         if (_mdArrays != null)
         {
+            if (_metadataOnlyMdArrays.Count > 0 && _functions.Keys.Any(Il2Native.IL.Reach.Dataflow.DynamicArraySites.AllocatesRankedArray))
+                throw new InvalidOperationException("A runtime ranked-array allocator was not declared in Scan; metadata-only ranks have no allocation plan.");
             var mb = new List<byte>();
             int made = 0;
-            foreach (var t in _constructedOrder)
+            foreach (var t in _constructedOrder.Concat(_metadataOnlyMdArrays
+                .Where(t => !_constructed.Contains(t)).OrderBy(Il2Native.IL.Memory.StableKey.Of, StringComparer.Ordinal)))
             {
                 if (t is not ArrayType { IsSzArray: false } at || !_typeIds.ContainsKey(at.ElementType)) continue;
                 mb.AddRange(BitConverter.GetBytes(final(at.ElementType))); mb.AddRange(BitConverter.GetBytes(at.Rank)); mb.AddRange(BitConverter.GetBytes(final(at)));
