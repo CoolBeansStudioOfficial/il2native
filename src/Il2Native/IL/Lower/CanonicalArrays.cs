@@ -182,7 +182,7 @@ public sealed partial class IlCompiler
         {
             any = scan.UnknownReflectedArrayMetadataRank || scan.UnknownReflectedArrayAllocationRank;
             for (int rank = 1; rank <= MaxArrayRank; rank++)
-                if ((scan.KnownTypeNameRanks & (1u << (rank - 1))) != 0) ranks.Add(rank);
+                if ((scan.KnownMetadataRanks & (1u << (rank - 1))) != 0) ranks.Add(rank);
         }
         else
         {
@@ -264,7 +264,8 @@ public sealed partial class IlCompiler
                         if (known) list.AddRange(ArrayTypeNameFacts.NameRanks(lastStr!)); else list.Add(-1);
                         if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {gt}: {(known ? "\"" + lastStr + "\" ranks " + string.Join(",", ArrayTypeNameFacts.NameRanks(lastStr!)) : "rank any")}");
                     }
-                    else if (callee is { } target && !ArrayTypeNameFacts.IsTypeGetType(target) && RankTaking(target))
+                    else if (callee is { } target && !ArrayTypeNameFacts.IsTypeGetType(target) && RankTaking(target) &&
+                        (_scanReachInputs == null || !ArrayTypeNameFacts.IsMakeArrayType(target)))
                     {
                         var sig = target.Signature;
                         int r = address ? -1
