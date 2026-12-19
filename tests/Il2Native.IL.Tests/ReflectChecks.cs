@@ -192,6 +192,29 @@ static class ReflectChecks
                 ranks.SequenceEqual(new[] { 4, 5 }));
         }
 
+        {
+            const string source = """
+                using System;
+                sealed class Element {}
+                static class Program
+                {
+                    static void Main(string[] args)
+                    {
+                        int[] lengths = [1, 2, 3, 4, 5];
+                        Console.WriteLine(Array.CreateInstance(typeof(Element), lengths).Rank);
+                        try { _ = Array.CreateInstance(typeof(Element), -1, 1); }
+                        catch (ArgumentOutOfRangeException) { Console.WriteLine("invalid"); }
+                    }
+                }
+                """;
+            var x = ReachText(fw, source, "reflectArrayAllocationRankOperand");
+            var ranks = x.R.LiveNodes.OfType<ReflectiveArrayRankDemandNode>()
+                .Where(r => r.Use == ReflectiveArrayRankUse.Allocation)
+                .Select(r => r.Rank).Distinct().Order().ToArray();
+            c.True("Scan uses the actual immutable length of the lengths array, not neighboring IL",
+                ranks.SequenceEqual(new[] { 5 }));
+        }
+
         // 795: GetMethod with a constant and a flowing name
         {
             var x = Reach(fw, "f795_getmethod_names");

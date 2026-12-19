@@ -186,6 +186,9 @@ public sealed class MethodSource : IDependencySource
                     else if (value.State != Val.S.Top)
                         sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata), "an unknown Type.MakeArrayType rank");
                 }
+                if ((n.Op is Opc.Call or Opc.LdFtn) && ArrayTypeNameFacts.IsRankedCreateInstance(md) &&
+                    body.Method.OwningType is MetadataType allocationCaller && allocationCaller.Module != _host.TypeSystem.SystemModule)
+                    ArrayTypeNameFacts.DeclareAllocationRank(md, n, sccp, sink);
                 if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
                     if (n.Op != Opc.Call || n.A.Length == 0 || ProgramFacts.NoExactDevirt ||
                         HasReceiver(body.Method, n.A[0], sccp.Operand(n, 0), facts))

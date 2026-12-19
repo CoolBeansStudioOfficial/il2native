@@ -104,7 +104,7 @@ internal sealed class ScanReachInputs
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation, AssemblyAttributeInstantiation;
     internal readonly bool UnknownReflectedArrayMetadataRank, UnknownReflectedArrayAllocationRank;
     internal readonly bool DynamicRankedArrayAllocation;
-    internal readonly uint KnownMetadataRanks;
+    internal readonly uint KnownMetadataRanks, KnownAllocationRanks;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
@@ -139,9 +139,16 @@ internal sealed class ScanReachInputs
                 attributeFactories.Add(factory.Row);
             else if (n is ReflectiveArrayRankDemandNode rank)
             {
-                if (rank.Rank != 0) KnownMetadataRanks |= 1u << (rank.Rank - 1);
-                else metadataRank |= rank.Use == ReflectiveArrayRankUse.Metadata;
-                allocationRank |= rank.Use == ReflectiveArrayRankUse.Allocation;
+                if (rank.Use == ReflectiveArrayRankUse.Metadata)
+                {
+                    if (rank.Rank == 0) metadataRank = true;
+                    else KnownMetadataRanks |= 1u << (rank.Rank - 1);
+                }
+                else
+                {
+                    if (rank.Rank == 0) allocationRank = true;
+                    else KnownAllocationRanks |= 1u << (rank.Rank - 1);
+                }
             }
         UnknownReflectedArrayMetadataRank = metadataRank;
         UnknownReflectedArrayAllocationRank = allocationRank;

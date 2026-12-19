@@ -1,5 +1,7 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
+using Il2Native.IL.Ir;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Reach.Dataflow;
@@ -25,6 +27,41 @@ internal static class ArrayTypeNameFacts
             if (t is MetadataType b && b.Module == owner.Context.SystemModule &&
                 b.GetName() == "Type" && b.GetNamespace() == "System") return true;
         return false;
+    }
+
+    internal static bool IsRankedCreateInstance(MethodDesc m)
+    {
+        if (m.GetName() != "CreateInstance" || m.HasInstantiation ||
+            !m.OwningType.IsWellKnownType(WellKnownType.Array) ||
+            !m.Signature.IsStatic || m.Signature.Length < 2) return false;
+        return m.Signature[1] is ArrayType ||
+            m.Signature.Length is 3 or 4 && m.Signature[1].IsWellKnownType(WellKnownType.Int32);
+    }
+
+    internal static void DeclareAllocationRank(MethodDesc method, Node call, Sccp values, IDepSink sink)
+    {
+        void Rank(int rank) => sink.Static(new ReflectiveArrayRankDemandNode(method, ReflectiveArrayRankUse.Allocation, rank),
+            rank == 0 ? "a reflective array allocation with unknown rank" : "a reflective array allocation rank");
+        if (call.Op != Opc.Call) { Rank(0); return; }
+        if (values.Operand(call, 0).State == Val.S.Const) return; // null element type
+        if (method.Signature[1] is not ArrayType)
+        {
+            for (int i = 1; i < call.A.Length; i++)
+                if (values.Operand(call, i).IsInt(out _, out long hi) && hi < 0) return;
+            Rank(call.A.Length - 1);
+            return;
+        }
+        var lengths = values.Operand(call, 1);
+        if (lengths.State == Val.S.Const ||
+            call.A.Length > 2 && values.Operand(call, 2).State == Val.S.Const) return;
+        // A new array's length cannot be changed even if its contents escape.
+        if (call.A[1] is { Op: Opc.NewArr } source && values.Operand(source, 0).IsInt(out long minRank, out long maxRank))
+        {
+            int first = (int)Math.Clamp(minRank, call.A.Length == 2 ? 2 : 1, MaxArrayRank + 1);
+            int last = (int)Math.Clamp(maxRank, 0, MaxArrayRank);
+            for (int rank = first; rank <= last; rank++) Rank(rank);
+        }
+        else if (lengths.State != Val.S.Top) Rank(0);
     }
 
     /// <summary>The ranks of the arrays that are not vectors a type name asks for, generic arguments' included: `[*]` is 1, `[,]` 2, ...; `[]` is a

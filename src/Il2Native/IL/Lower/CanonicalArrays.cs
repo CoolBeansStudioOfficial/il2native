@@ -174,22 +174,18 @@ public sealed partial class IlCompiler
     (SortedSet<int> Ranks, bool Any) ReflectedArrayRanks()
     {
         var ranks = new SortedSet<int>();
-        // Keep the two inputs separate at Freeze. This legacy template
-        // consumer still needs both ranks; it no longer asks emitted thunks
-        // to decide what reflection can reach.
-        bool any;
+        // The Scan-backed path uses only the frozen rank obligations. The
+        // template runtime still consumes the union for mixed-demand builds.
         if (_scanReachInputs is { } scan)
         {
-            any = scan.UnknownReflectedArrayMetadataRank || scan.UnknownReflectedArrayAllocationRank;
+            uint known = scan.KnownMetadataRanks | scan.KnownAllocationRanks;
             for (int rank = 1; rank <= MaxArrayRank; rank++)
-                if ((scan.KnownMetadataRanks & (1u << (rank - 1))) != 0) ranks.Add(rank);
+                if ((known & (1u << (rank - 1))) != 0) ranks.Add(rank);
+            return (ranks, scan.UnknownReflectedArrayMetadataRank || scan.UnknownReflectedArrayAllocationRank);
         }
-        else
-        {
-            any = false;
-            foreach (var m in ArrayCreators())
-                if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
-        }
+        bool any = false;
+        foreach (var m in ArrayCreators())
+            if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
         var methods = new List<MethodDesc>(_functions.Keys);
         methods.AddRange(_why.Keys);
         foreach (var m in methods)
@@ -258,14 +254,13 @@ public sealed partial class IlCompiler
                     // this candidate; other calls can replace the array.
                     if (callee?.GetName() != "InitializeArray" && !(callee != null && RankTaking(callee) && callee.GetName() == "CreateInstance" && callee.Signature[1] is ArrayType))
                         lastLenArray = -1;
-                    if (_scanReachInputs == null && callee is { } gt && ArrayTypeNameFacts.IsTypeGetType(gt))
+                    if (callee is { } gt && ArrayTypeNameFacts.IsTypeGetType(gt))
                     {
                         bool known = !address && lastStr != null;
                         if (known) list.AddRange(ArrayTypeNameFacts.NameRanks(lastStr!)); else list.Add(-1);
                         if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {gt}: {(known ? "\"" + lastStr + "\" ranks " + string.Join(",", ArrayTypeNameFacts.NameRanks(lastStr!)) : "rank any")}");
                     }
-                    else if (callee is { } target && !ArrayTypeNameFacts.IsTypeGetType(target) && RankTaking(target) &&
-                        (_scanReachInputs == null || !ArrayTypeNameFacts.IsMakeArrayType(target)))
+                    else if (callee is { } target && RankTaking(target))
                     {
                         var sig = target.Signature;
                         int r = address ? -1
