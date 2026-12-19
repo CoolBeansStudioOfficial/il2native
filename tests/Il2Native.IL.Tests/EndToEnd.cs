@@ -203,8 +203,13 @@ static class EndToEnd
         finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
         // This fixture previously imported a virtual dependency after scan.
         // The runtime output alone would not detect that regression.
-        if (name == "f110_preinit_data" && comp.DataflowRequests != 0)
-            throw new InvalidOperationException("f110 requested a dependency after scan.");
+        if (name == "f110_preinit_data")
+        {
+            if (comp.DataflowRequests != 0)
+                throw new InvalidOperationException("f110 requested a dependency after scan.");
+            if (comp.ScanReentriesInAttempt != 0)
+                throw new InvalidOperationException($"f110 reopened scan {comp.ScanReentriesInAttempt} times.");
+        }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape, comp.ScanImports);
         output.CopyNativeLibraries(Build.Dir); // The emitted artifact includes its side-module file list.

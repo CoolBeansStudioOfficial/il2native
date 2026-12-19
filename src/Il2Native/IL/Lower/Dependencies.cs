@@ -89,6 +89,8 @@ public sealed partial class IlCompiler
     /// <summary>After a Dataflow compile: the engine's resumes after the memory solve (2.5), and lowering's requests outside the
     /// fixed point (all, and those asked by marked code or generated parts).</summary>
     public int DataflowResumes { get; private set; }
+    /// <summary>Every reentry into the scanner within the published attempt, including discovery-only runs.</summary>
+    public int ScanReentriesInAttempt { get; private set; }
     public int DataflowMisses { get; private set; }
     public int DataflowPrimaryMisses { get; private set; }
     /// <summary>After a Dataflow compile: the primary misses of every lowering, the ones the engine resumed from included (761).</summary>
@@ -709,6 +711,7 @@ public sealed partial class IlCompiler
                 c._solver?.CheckEncodable();
                 var lowered = c.SealLowProgram();
                 DataflowResumes = resume - discCount;
+                ScanReentriesInAttempt = e.Resumes;
                 ReportMisses(c, entry, earlierPrimaryMisses);
                 c.ReportRequiresWarnings(diagnosticInputs, r);
                 Diagnostics.AddRange(c.Diagnostics);

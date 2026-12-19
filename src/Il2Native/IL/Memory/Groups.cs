@@ -172,6 +172,7 @@ public sealed class GroupFacts
     public int PartPairs => PartUp.Count;
 
     /// <summary>Some type is cycle-capable (lowering emits the group support only then: A2.6).</summary>
+    internal bool UsedLiteralLeafProof { get; set; }
     public bool AnyCycles => CapableTypes.Count > 0;
 
     /// <summary>The cycle-capable types, in the solution's stable type order.</summary>
@@ -410,6 +411,12 @@ public sealed partial class ProgramSolution
         readonly Dictionary<int, int> _pseudoNode = new();     // pseudo id -> its node
         readonly Dictionary<int, int> _pseudoType = new();     // its node -> D's type index
         Dictionary<TypeDesc, int>? _typeIndex;
+
+        bool _usedLiteralLeaf;
+
+        bool IsLiteralLeaf(TypeDesc type) =>
+            type.IsString && !S.DependentHandlesSeen &&
+            TypeIndex(type) is int i && i >= 0 && _adj[i].Count == 0;
 
         int TypeIndex(TypeDesc t)
         {
@@ -1984,9 +1991,18 @@ public sealed partial class ProgramSolution
                     _ => null,
                 };
                 if (holds == null) return false;
+                bool usedLiteralLeaf = false;
                 for (int k = 0; k < holds.Length && k < v.A.Length; k++)
                 {
-                    if (holds[k] == 0) continue;
+                    var arg = v.A[k];
+                    if (holds[k] == 0 || arg.Op == Opc.LdNull) continue;
+                    // A literal is a leaf only if the solved group graph says so. A
+                    // dependent handle can otherwise give even a string outgoing edges.
+                    if (arg.Op == Opc.LdStr && arg.Type is { } type && G.IsLiteralLeaf(type))
+                    {
+                        usedLiteralLeaf = true;
+                        continue;
+                    }
                     int budget = 64;
                     int d = Steps(v.A[k], x, new HashSet<Node>(), ref budget);
                     if (d >= Inf || d < (holds[k] == 2 ? 1 : 0)) return false;
@@ -2024,6 +2040,7 @@ public sealed partial class ProgramSolution
                     int d = Steps(w, x, new HashSet<Node>(), ref budget);
                     if (d < 1 || d >= Inf) return false;
                 }
+                G._usedLiteralLeaf |= usedLiteralLeaf;
                 return true;
             }
 
@@ -3060,6 +3077,7 @@ public sealed partial class ProgramSolution
                 foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
             long graphMs = clock.ElapsedMilliseconds;
             ScanBodies();
+            facts.UsedLiteralLeafProof = _usedLiteralLeaf;
             CloseFromSites();
             SealOwnedArrays();
             long scanMs = clock.ElapsedMilliseconds - graphMs;
