@@ -6,6 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../src/Il2Native/BackEndContract/BackEnd.cs" />
-    <ProjectReference Include="../Core/Core.csproj" />
+    <ProjectReference Include="../IR/IR.csproj" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The middle end's staged representation and the writer's low contract.
+       The active front end has no reference to this assembly. -->
+  <PropertyGroup>
+    <RootNamespace>Il2Native.IL.Ir</RootNamespace>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Il2Native.Core.csproj" />
+    <InternalsVisibleTo Include="Il2Native.IL" />
+    <InternalsVisibleTo Include="Il2Native.IL.Tests" />
+  </ItemGroup>
+</Project>
