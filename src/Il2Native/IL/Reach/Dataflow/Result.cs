@@ -28,6 +28,14 @@ internal sealed record AssemblyAttributeFactoryCandidateNode(AttributeDefinition
 {
     public override string ToString() => $"assembly attribute factory invocation: {Definition}";
 }
+internal sealed record AssemblyAttributePresenceNode(AssemblyAttributeMetadataKey Key, TypeDesc Type) : DepNode
+{
+    public override string ToString() => $"assembly attribute presence: {Type}";
+}
+internal sealed record AssemblyAttributeRecipeNode(AssemblyAttributeFactoryRow Row) : DepNode
+{
+    public override string ToString() => $"assembly attribute recipe: {Row.Constructor.OwningType}";
+}
 internal sealed record AssemblyAttributeDataDefinitionNode(
     AttributeDefinition Definition, MethodDesc Constructor, AttributeSource? Source, string? DecodeError) : DepNode
 {
@@ -77,6 +85,8 @@ internal sealed class ScanReachInputs
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
+    internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
+    internal readonly ImmutableArray<AssemblyAttributeFactoryRow> AssemblyAttributeFactoryRows;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan)
@@ -85,6 +95,8 @@ internal sealed class ScanReachInputs
         var types = new List<TypeDesc>();
         var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeMetadataRow>();
         var attributeMembers = ImmutableArray.CreateBuilder<AssemblyAttributeMemberDemand>();
+        var attributePresence = ImmutableArray.CreateBuilder<AssemblyAttributePresence>();
+        var attributeFactories = ImmutableArray.CreateBuilder<AssemblyAttributeFactoryRow>();
         foreach (var n in scan.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
@@ -92,9 +104,17 @@ internal sealed class ScanReachInputs
                 attributes.Add(new(new(an.Definition.Module, an.Definition.RowNumber), an.Constructor, an.Source, an.DecodeError));
             else if (n is AssemblyAttributeMemberDemandNode demand)
                 attributeMembers.Add(new(demand.Type, demand.Mask, demand.ByName));
+            else if (n is AssemblyAttributePresenceNode presence)
+                attributePresence.Add(new(presence.Key, presence.Type));
+            else if (n is AssemblyAttributeRecipeNode factory)
+                attributeFactories.Add(factory.Row);
         AssemblyAttributeDefinitions = [.. attributes.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
             .ThenBy(a => a.Key.Row)];
         AssemblyAttributeMemberDemands = [.. attributeMembers.Distinct()];
+        AssemblyAttributePresenceRows = [.. attributePresence.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
+            .ThenBy(a => a.Key.Row)];
+        AssemblyAttributeFactoryRows = [.. attributeFactories.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
+            .ThenBy(a => a.Key.Row)];
         foreach (var (_, to, _, origin) in scan.LiveEdgesWithOrigins)
             if (to is MethodNode method && origin == DependencyOrigin.ExternalObligation)
                 _external.Add(method.Method);

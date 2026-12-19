@@ -33,7 +33,8 @@ public sealed partial class IlCompiler
     bool _assembliesWanted, _resourcesWanted;
     EcmaModule? _programModule;
     readonly List<EcmaModule> _assemblyList = [];
-    readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction Factory)>> _assemblyAttributes = new();
+    readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction? Factory)>> _assemblyAttributes = new();
+    readonly HashSet<AssemblyAttributeMetadataKey> _frozenAssemblyAttributesDone = [];
     readonly HashSet<AttributeDefinition> _attributesDone = [];
     readonly HashSet<AssemblyAttributeMetadataKey> _assemblyAttributeDataDone = [];
     readonly Dictionary<EcmaModule, List<AttributeSource>> _assemblyAttributeData = new();
@@ -302,6 +303,35 @@ public sealed partial class IlCompiler
                 if (_assemblyAttributeMemberDemandsDone.Add(demand))
                     KeepAttributeArgument(demand.Type, demand.Mask, demand.ByName);
         if (!wantFactories) return any;
+        if (_scanReachInputs is { AssemblyAttributeRows: true } scan)
+        {
+            if (scan.AttributeInstantiation)
+            {
+                foreach (var row in scan.AssemblyAttributeFactoryRows)
+                {
+                    if (!_frozenAssemblyAttributesDone.Add(row.Key)) continue;
+                    var module = row.Key.Module;
+                    if (row.Recipe is not { } recipe)
+                    {
+                        string reason = row.DecodeError != null ? $"cannot be decoded ({row.DecodeError})"
+                            : "has a value the factories do not make (an array or a boxed value)";
+                        Warn(DiagnosticIds.AttributeNotKept, $"the attribute {row.Constructor.OwningType} of {module.Assembly.GetName().Name} {reason}: not kept");
+                        continue;
+                    }
+                    AddAssemblyAttributeRow(module, row.Constructor.OwningType, AttributeFactory(recipe));
+                    any = true;
+                }
+            }
+            else
+                foreach (var row in scan.AssemblyAttributePresenceRows)
+                {
+                    if (!_frozenAssemblyAttributesDone.Add(row.Key)) continue;
+                    Reflectable(row.Type);
+                    AddAssemblyAttributeRow(row.Key.Module, row.Type, null);
+                    any = true;
+                }
+            return any;
+        }
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType) || Il2Native.IL.Reach.ProgramFacts.Off;
         foreach (var m in _assemblyList.ToList())
@@ -313,13 +343,19 @@ public sealed partial class IlCompiler
                 if (!all && !Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType)) continue;
                 if (_attributesDone.Add(definition) && PrepareAttributeFactory(m, ctor, definition.Read) is { } f)
                 {
-                    if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];
-                    list.Add((at, f));
+                    AddAssemblyAttributeRow(m, at, f);
                     any = true;
                 }
             }
         }
         return any;
+    }
+
+    void AddAssemblyAttributeRow(EcmaModule module, TypeDesc type, LowFunction? factory)
+    {
+        AssemblyIndex(module);
+        if (!_assemblyAttributes.TryGetValue(module, out var list)) _assemblyAttributes[module] = list = [];
+        list.Add((type, factory));
     }
 
     LowFunction? PrepareAttributeFactory(EcmaModule module, CustomAttribute attribute, MethodDesc constructor) =>
@@ -486,7 +522,7 @@ public sealed partial class IlCompiler
         {
             var list = _assemblyAttributes.GetValueOrDefault(m) ?? [];
             if (list.Count == 0) { words.Add(0); words.Add(0); continue; }
-            var pairs = list.SelectMany(a => new[] { final(a.Type), Module.TableSlot(a.Factory) + 1 }).ToArray();
+            var pairs = list.SelectMany(a => new[] { final(a.Type), a.Factory == null ? 0 : Module.TableSlot(a.Factory) + 1 }).ToArray();
             var lb = DataBlob([.. pairs.SelectMany(BitConverter.GetBytes)], 4);
             words.Add(list.Count);
             relocs.Add((words.Count * 4, lb)); words.Add(0);

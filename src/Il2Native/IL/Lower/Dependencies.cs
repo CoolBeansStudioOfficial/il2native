@@ -148,6 +148,9 @@ public sealed partial class IlCompiler
     /// <summary>What lowering of a node will ask for that the IR does not show. The node's
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
     static readonly Cell ReachableModules = new('x', "reachable modules");
+    // Owned by the scanner. Reprocessing a node cannot recreate a value with
+    // different embedded array identities or reopen Front's bound payload.
+    readonly Dictionary<Il2Native.IL.Types.AttributeDefinition, AssemblyAttributeFactoryRow> _scanAttributeRecipes = new();
 
     static EcmaModule? DefinitionModule(TypeDesc type)
     {
@@ -216,16 +219,29 @@ public sealed partial class IlCompiler
                         if (definition.Constructor is not { } constructor) continue;
                         if (!allAttributes && !Il2Native.IL.Reach.ProgramFacts.ContainsInChain(
                             attributeTypes, constructor.OwningType, attributeType)) continue;
+                        var key = new AssemblyAttributeMetadataKey(definition.Module, definition.RowNumber);
+                        sink.Static(new AssemblyAttributePresenceNode(key, constructor.OwningType), "assembly attribute type can be queried");
+                        sink.Static(new GeneratedNode(GenKind.ReflectionRecord, constructor.OwningType), "attribute type in an assembly presence query");
                         sink.Conditional(AttributeInstantiationNode.Instance, new AssemblyAttributeFactoryCandidateNode(definition),
                             "a reachable assembly attribute factory may run");
                     }
                 break;
             case AssemblyAttributeFactoryCandidateNode { Definition: var factoryDefinition }:
-                if (factoryDefinition.Constructor == null) break;
-                AttributeFactoryRecipe? factoryRecipe;
-                try { factoryRecipe = BindAttributeFactory(factoryDefinition.Read()); }
-                catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { break; }
-                if (factoryRecipe != null) DeclareAttributeFactoryEffects(factoryRecipe, sink);
+                if (factoryDefinition.Constructor is not { } factoryConstructor) break;
+                if (!_scanAttributeRecipes.TryGetValue(factoryDefinition, out var factoryRow))
+                {
+                    AttributeFactoryRecipe? recipe = null;
+                    string? diagnostic = null;
+                    try { recipe = BindAttributeFactory(factoryDefinition.Read()); }
+                    catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException)
+                    {
+                        diagnostic = ex.GetType().Name;
+                    }
+                    factoryRow = new(new(factoryDefinition.Module, factoryDefinition.RowNumber), factoryConstructor, recipe, diagnostic);
+                    _scanAttributeRecipes.Add(factoryDefinition, factoryRow);
+                }
+                sink.Static(new AssemblyAttributeRecipeNode(factoryRow), "the bound assembly factory declaration");
+                if (factoryRow.Recipe is { } factoryRecipe) DeclareAttributeFactoryEffects(factoryRecipe, sink);
                 break;
             case AssemblyAttributeRowsNode { MetadataOnly: true }:
                 foreach (var module in facts.Set(ReachableModules).OfType<EcmaModule>()

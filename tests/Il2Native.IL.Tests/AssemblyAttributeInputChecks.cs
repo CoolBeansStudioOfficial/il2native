@@ -59,8 +59,36 @@ internal static class AssemblyAttributeInputChecks
         if (result.Success)
             c.Eq("assembly name lookup and the attribute type name match .NET",
                 EndToEnd.Run(result.Module, name, false), Build.Oracle(name, Source));
+        CheckPresenceOnly(c, fw, refs);
         if (info.GetMethods().Any(m => m.GetName() == "AssemblyAttributeDataRows"))
             CheckMetadataOnly(c, fw, refs);
+    }
+
+    static void CheckPresenceOnly(Checks c, string fw, string[] refs)
+    {
+        const string source = """
+            using System;
+            [assembly: PresenceOnly]
+            public sealed class PresenceOnlyAttribute : Attribute
+            {
+                public PresenceOnlyAttribute() => throw new ApplicationException("IsDefined must not make an attribute");
+            }
+            static class P
+            {
+                static void Main() => Console.WriteLine(typeof(P).Assembly.IsDefined(typeof(PresenceOnlyAttribute), false));
+            }
+            """;
+        const string name = "assembly-attribute-presence";
+        var dll = Build.Compile(name, [source], refs);
+        var backend = new Observe(TestConfiguration.NewBackEnd());
+        var result = Il2NativeCompiler.Compile(new() { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked }, backend);
+        c.True("assembly attribute presence does not require a factory or constructor",
+            result.Success && backend.Input is { } output && !output.Functions.Any(f =>
+                f.Name.Contains("PresenceOnlyAttribute", StringComparison.Ordinal) &&
+                (f.Name.StartsWith("attribute ", StringComparison.Ordinal) || f.Name.Contains("..ctor(", StringComparison.Ordinal))));
+        if (result.Success)
+            c.Eq("assembly IsDefined matches .NET",
+                EndToEnd.Run(result.Module, name, false), Build.Oracle(name, source));
     }
 
     static void CheckMetadataOnly(Checks c, string fw, string[] refs)
