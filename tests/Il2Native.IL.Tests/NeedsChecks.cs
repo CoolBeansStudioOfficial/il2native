@@ -110,6 +110,7 @@ static class NeedsChecks
         CheckMetadataRankWithoutAllocation(c, dir);
         CheckPreinitBoxWitness(c, dir);
         CheckBoxSiteIdentity(c, dir);
+        CheckCanonicalCastDependencies(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
@@ -174,6 +175,43 @@ static class NeedsChecks
             !ac.Lowerer.Module.Functions.Any(f => f.Name.StartsWith("delegate dynamic ", StringComparison.Ordinal)));
         if (arity != null) c.Eq("767 the arity table still reports the signature's arity",
             EndToEnd.Run(arity, "n767_delegate_arity", false), "1\n");
+    }
+
+    static void CheckCanonicalCastDependencies(Checks c, string framework)
+    {
+        if (!IlContext.CanonEnabled) return;
+        const string name = "canonical_cast_dependencies";
+        const string source = """
+            static class Tests<T> where T : class
+            {
+                public static object Cast(object value) => (T)value;
+                public static bool Test(object value) => value is T;
+                public static object Fixed(object value) => (string)value;
+            }
+            static class P { static void Main() { } }
+            """;
+        var refs = Directory.GetFiles(framework, "*.dll");
+        var dll = Build.Compile(name, [source], refs, dir: Path.Combine(Build.Dir, name));
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var definition = (MetadataType)ctx.Load(name).GetType(""u8, "Tests`1"u8);
+        var shared = ctx.GetInstantiatedType(definition, new Instantiation(ctx.CanonType));
+        void Check(string methodName, bool instance, bool failure)
+        {
+            var def = definition.GetMethods().Single(m => m.GetName() == methodName);
+            var method = ctx.GetMethodForInstantiatedType(def, shared);
+            var scan = MethodSource.Probe(new IlCompiler(ctx, TestConfiguration.BuildTarget()), [method]);
+            var helpers = scan.LiveEdges.Where(e => e.From is MethodNode from && from.Method == method &&
+                    e.To is RuntimeHelperNode { Helper.OwningType: MetadataType owner } &&
+                    owner.Module == ctx.SystemModule && owner.GetNamespace() == "Il2Native.Runtime" && owner.GetName() == "DynTypes")
+                .Select(e => ((RuntimeHelperNode)e.To).Helper.GetName()).ToHashSet();
+            c.Eq(methodName + " declares shared instance-test helper", helpers.Contains("IsInstance"), instance);
+            c.Eq(methodName + " declares shared cast failure only when required", helpers.Contains("CastFailed"), failure);
+        }
+        Check("Cast", instance: true, failure: true);
+        Check("Test", instance: true, failure: false);
+        Check("Fixed", instance: false, failure: false);
     }
 
     static void CheckPreinitBoxWitness(Checks c, string framework)
