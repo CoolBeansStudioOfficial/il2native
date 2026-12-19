@@ -13,13 +13,55 @@ on:
       runs:
         description: runs per side (each the best of five in-process repetitions)
         default: '5'
+      compiler_baseline:
+        description: optional full commit SHA for a paired compiler-time comparison only
+        default: ''
 
 concurrency:
-  group: bench-${{ github.ref }}
+  group: bench-${{ github.ref }}-${{ inputs.compiler_baseline != '' && 'compiler-time' || 'runtime' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  compiler-time:
+    if: github.event_name == 'workflow_dispatch' && inputs.compiler_baseline != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate the pinned baseline
+        shell: bash
+        env:
+          BASE: ${{ inputs.compiler_baseline }}
+        run: |
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$BASE" HEAD
+      - uses: ./.github/actions/setup
+      - name: Compare compiler phases on the same runner
+        shell: bash
+        env:
+          BASE: ${{ inputs.compiler_baseline }}
+          RUNS: ${{ inputs.runs }}
+          DOTNET_GCHeapHardLimit: '0x200000000'
+        run: |
+          [[ "$RUNS" =~ ^[1-9]$ ]] || { echo "runs must be between 1 and 9"; exit 2; }
+          set -o pipefail
+          git restore --source=HEAD -- global.json
+          dotnet --version
+          node tools/compile-bench.mjs --no-build --programs hello,bench,frames --runs "$RUNS" \
+            --env IL2NATIVE_CACHE=off --json "$RUNNER_TEMP/compiler-time.json" \
+            "baseline=@$BASE" candidate= | tee "$RUNNER_TEMP/compiler-time.txt"
+          { echo '### Same-runner compiler time'; echo; sed 's/^/    /' "$RUNNER_TEMP/compiler-time.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compiler-time
+          path: |
+            ${{ runner.temp }}/compiler-time.json
+            ${{ runner.temp }}/compiler-time.txt
+
   bench:
+    if: github.event_name != 'workflow_dispatch' || inputs.compiler_baseline == ''
     strategy:
       fail-fast: false
       matrix:
