@@ -89,7 +89,7 @@ namespace System.Reflection
                 case RuntimeAssembly asm:
                     {
                         // the assembly table: count, the names, then (attribute count, list) per assembly
-                        int table = Il2Native.Runtime.TypeInfo.AssemblyNames(), n = Il2Native.Runtime.Meta.I(table, 0);
+                        int table = Il2Native.Runtime.TypeInfo.AssemblyAttributeRows(), n = Il2Native.Runtime.Meta.I(table, 0);
                         return (Il2Native.Runtime.Meta.I(table, 1 + n + 2 * asm.Index), Il2Native.Runtime.Meta.I(table, 2 + n + 2 * asm.Index));
                     }
                 default: return (0, 0);

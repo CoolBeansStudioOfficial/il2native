@@ -263,6 +263,11 @@ public sealed partial class IlCompiler
         bool any = false;
         if (_assemblyList.Count == 0 && _programModule != null) _assemblyList.Add(_programModule);
         foreach (var m in _ctx.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal).ToList()) AssemblyIndex(m);
+        // Older boundary assemblies use the name-table operation for both demands.
+        // With separate operations the frozen scan tells whether rows can be read.
+        if (_scanReachInputs is { AssemblyAttributeRows: false } &&
+            HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyAttributeRows") != null)
+            return false;
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType) || Il2Native.IL.Reach.ProgramFacts.Off;
         foreach (var m in _assemblyList.ToList())
