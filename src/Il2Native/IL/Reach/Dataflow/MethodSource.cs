@@ -168,8 +168,9 @@ public sealed class MethodSource : IDependencySource
                     if (!md.IsStaticConstructor && (md.Signature.IsStatic || md.IsConstructor || md.OwningType.IsValueType) && md.OwningType is MetadataType { IsBeforeFieldInit: false } it) inits.Add(it);
                     var ops = new Val[n.A.Length];
                     for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
-                    if (ops.Length == 2 && ops[0].Obj is TypeDesc && Il2Native.IL.Lower.IlCompiler.KnownVectorConstruction(md, ops[0], ops[1]) is { } vector)
-                        sink.Replacement(new ConstructedNode(vector), "call with a known reflective vector element");
+                    if (ops.Length is >= 2 and <= 4 && ops[0].Obj is TypeDesc &&
+                        Il2Native.IL.Lower.IlCompiler.KnownReflectiveArrayConstruction(md, ops) is { } reflectiveArray)
+                        sink.Replacement(new ConstructedNode(reflectiveArray), "fixed-rank reflective array allocation");
                     meets.Add((md, ops));
                 }
                 else if (n.Op == Opc.NewObj)

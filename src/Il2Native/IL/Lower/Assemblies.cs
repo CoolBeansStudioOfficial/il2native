@@ -161,18 +161,21 @@ public sealed partial class IlCompiler
         !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) &&
         t is not MetadataType { IsByRefLike: true } && !t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
-    /// <summary>A reachable Array.CreateInstance(Type, int) with a known element
-    /// and a length that can succeed constructs this vector. Looking up an array
-    /// Type, taking a method address, and naming a collection interface are not such sites.</summary>
-    internal static ArrayType? KnownVectorConstruction(MethodDesc call, Il2Native.IL.Reach.Val element, Il2Native.IL.Reach.Val length)
+    /// <summary>A reachable fixed-rank Array.CreateInstance call with a known
+    /// element and lengths that can succeed witnesses construction. A type-name
+    /// lookup, a method address, or a guaranteed failure does not.</summary>
+    internal static ArrayType? KnownReflectiveArrayConstruction(MethodDesc call, ReadOnlySpan<Il2Native.IL.Reach.Val> arguments)
     {
-        if (s_noReflectedArrays || !call.OwningType.IsWellKnownType(WellKnownType.Array) || !call.Signature.IsStatic ||
-            call.GetName() != "CreateInstance" || call.Signature.Length != 2 ||
-            !call.Signature[1].IsWellKnownType(WellKnownType.Int32) ||
-            element is not { State: Il2Native.IL.Reach.Val.S.NonNull, Obj: TypeDesc type } ||
-            !CanCreateClosedArrayOf(type) || length.IsInt(out _, out long maximum) && maximum < 0)
-            return null;
-        return type.MakeArrayType();
+        var sig = call.Signature;
+        if (s_noReflectedArrays || !call.OwningType.IsWellKnownType(WellKnownType.Array) || !sig.IsStatic ||
+            call.GetName() != "CreateInstance" || sig.Length is < 2 or > 4 || sig.Length != arguments.Length ||
+            arguments[0] is not { State: Il2Native.IL.Reach.Val.S.NonNull, Obj: TypeDesc type } ||
+            !CanCreateClosedArrayOf(type)) return null;
+        for (int i = 1; i < sig.Length; i++)
+            if (!sig[i].IsWellKnownType(WellKnownType.Int32) ||
+                arguments[i].IsInt(out _, out long maximum) && maximum < 0) return null;
+        int rank = sig.Length - 1;
+        return rank == 1 ? type.MakeArrayType() : type.MakeArrayType(rank);
     }
 
     static bool IsSubclassOf(TypeDesc t, TypeDesc baseType)

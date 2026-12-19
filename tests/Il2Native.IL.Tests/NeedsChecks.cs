@@ -228,9 +228,9 @@ static class NeedsChecks
         var query = ctx.SystemModule.GetType("System"u8, "Type"u8)!.GetMethods().First(m => m.GetName() == "MakeArrayType");
         var element = Val.TypeObject(ctx.GetWellKnownType(WellKnownType.Int32));
         c.True("768 an actual vector allocation has a typed witness; metadata lookup and guaranteed failure do not",
-            IlCompiler.KnownVectorConstruction(create, element, Val.Of(0))?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
-            IlCompiler.KnownVectorConstruction(create, element, Val.Of(-1)) == null &&
-            IlCompiler.KnownVectorConstruction(query, element, Val.Of(0)) == null);
+            IlCompiler.KnownReflectiveArrayConstruction(create, [element, Val.Of(0)])?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
+            IlCompiler.KnownReflectiveArrayConstruction(create, [element, Val.Of(-1)]) == null &&
+            IlCompiler.KnownReflectiveArrayConstruction(query, [element, Val.Of(0)]) == null);
     }
 
     static void CheckGroupAlternatives(Checks c, string framework)

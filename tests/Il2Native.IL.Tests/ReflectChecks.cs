@@ -119,6 +119,33 @@ static class ReflectChecks
             mine.AddRange(Mine(queried)); mine.AddRange(Mine(called));
         }
 
+        // Exact rank-two allocation is a real Scan witness. Neither a
+        // Type.MakeArrayType lookup nor a call that must throw constructs it.
+        {
+            const string source = """
+                using System;
+                sealed class Allocated {}
+                sealed class NamedOnly {}
+                sealed class Invalid {}
+                static class Program
+                {
+                    static void Main()
+                    {
+                        Console.WriteLine(typeof(NamedOnly).MakeArrayType(2).Name);
+                        Console.WriteLine(Array.CreateInstance(typeof(Allocated), 1, 2).Length);
+                        try { _ = Array.CreateInstance(typeof(Invalid), -1, 2); }
+                        catch (ArgumentOutOfRangeException) { Console.WriteLine("invalid"); }
+                    }
+                }
+                """;
+            var x = ReachText(fw, source, "reflectFixedRankArray");
+            c.True("known rank-two Array.CreateInstance declares its constructed type at Scan",
+                x.R.IsLive(new ConstructedNode(T(x, "Allocated").MakeArrayType(2))));
+            c.True("an array type lookup and an invalid dimension are not construction witnesses",
+                !x.R.IsLive(new ConstructedNode(T(x, "NamedOnly").MakeArrayType(2))) &&
+                !x.R.IsLive(new ConstructedNode(T(x, "Invalid").MakeArrayType(2))));
+        }
+
         // 795: GetMethod with a constant and a flowing name
         {
             var x = Reach(fw, "f795_getmethod_names");
