@@ -23,7 +23,7 @@ namespace Il2Native.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The entry format and cache-premise version (the first byte of every entry).</summary>
-    public const byte Version = 7; // Require the primitive receiver provider premise in new entries.
+    public const byte Version = 8; // Carry activation operands in the imported type-flow facts.
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;
@@ -52,7 +52,7 @@ internal sealed class ImportCodec
             "_unaddressed", "ReturnsRead", "OutWrites", "ReturnReadPath", "EmitTypes", "ReplacedCalls", "ReplacedSlots",
         ],
         [typeof(Il2Native.IL.Memory.Plan.OutWrite)] = ["Param", "Direct", "Callee", "CalleeParam"],
-        [typeof(FlowFacts)] = ["Edges", "Sinks", "NamedTypes", "Makes"],
+        [typeof(FlowFacts)] = ["Edges", "Sinks", "NamedTypes", "Makes", "Activations"],
         [typeof(FlowExpr)] = ["Types", "Locs", "Instances", "BaseOf", "Makes", "Interfaces", "ObjectRefs", "Unknown"],
         [typeof(MethodExpr)] = ["Sources", "Unknown"],
         [typeof(FlowMake)] = ["Def", "Method", "Args", "Site", "Lib"],
@@ -479,6 +479,11 @@ internal sealed class ImportCodec
             c.Types(ref w, f.NamedTypes);
             w.Count(f.Makes.Count);
             foreach (var m in f.Makes) Make(ref w, m);
+            w.Count(f.Activations.Count);
+            foreach (var (type, nonPublic, site) in f.Activations)
+            {
+                Expr(ref w, type); w.Bool(nonPublic); w.String(site);
+            }
         }
 
         void Loc(ref CacheWriter w, FlowLoc l) { c.Obj(ref w, l.Owner); w.S32(l.Slot); }
@@ -553,6 +558,7 @@ internal sealed class ImportCodec
             }
             c.ReadTypes(ref r, f.NamedTypes);
             for (int i = 0, n = r.Count(1); i < n; i++) f.Makes.Add(Make(ref r));
+            for (int i = 0, n = r.Count(3); i < n; i++) f.Activations.Add((Expr(ref r), r.Bool(), r.StringNotNull()));
             return f;
         }
 

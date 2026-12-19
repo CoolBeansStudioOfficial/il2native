@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Memory;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
@@ -41,6 +42,9 @@ public sealed record ActivationNode : DepNode
     public static readonly ActivationNode Instance = new();
     public override string ToString() => "activation";
 }
+
+/// <summary>A template is activated by the Type operand of a reached allocation, not merely by naming its definition.</summary>
+internal sealed record CanonicalActivationNode(MethodDesc Constructor) : DepNode;
 
 /// <summary>RuntimeHelpers.GetUninitializedObject's allocation (GetUninitializedObjectInternal) is reached: every type the program constructs or
 /// takes the Type object of that it can make an object of is constructed (Lower/Activation.cs RequestActivation's first rule).</summary>
@@ -117,7 +121,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     // before any ownership or lowering decision.
     internal Action<FlowSink, IDepSink>? DeclareUnresolvedQuery { get; init; }
 
-    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or UninitializedNode or ConstructedNode or ReflectedInvocationNode or ReflectedAddressNode;
+    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or CanonicalActivationNode or UninitializedNode or ConstructedNode or ReflectedInvocationNode or ReflectedAddressNode;
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -135,6 +139,10 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 break;
             case GenericDamNode { Instance: var x }: GenericDam(x, sink); break;
             case ActivationNode: Activation(facts, sink); break;
+            case CanonicalActivationNode { Constructor: var ctor }:
+                sink.Static(new ConstructedNode(ctor.OwningType), "activation of a made type");
+                Invocable(ctor, "activation of a made type", sink, directActivation: true);
+                break;
             case UninitializedNode: Uninitialized(facts, sink); break;
             case ConstructedNode { Type: var t }: DamOf(t, "instantiation", sink); break;
         }
@@ -393,6 +401,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                     DeclareUnresolvedQuery?.Invoke(sk, sink);
                 }
             }
+            foreach (var (type, nonPublic, site) in ff.Activations)
+                MadeTypeActivation(type, nonPublic, site, f, sink);
             foreach (var mk in ff.Makes) Make(mk, f, sink);
         }
     }
@@ -705,6 +715,30 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     static bool IsFramework(MetadataType t) => t.Module is EcmaModule em && (em == em.Context.SystemModule || (em.Assembly.GetName().Name ?? "") is var n && (n.StartsWith("System.", StringComparison.Ordinal) || n.StartsWith("Microsoft.", StringComparison.Ordinal) || n is "System" or "mscorlib" or "netstandard"));
 
     // ------------------------------------------------------------------ Activator
+
+    void MadeTypeActivation(FlowExpr type, bool nonPublic, string site, IFactView facts, IDepSink sink)
+    {
+        if (!IlContext.CanonEnabled || ArrayTypeNameFacts.OpenGenericsDisabled) return;
+        foreach (var make in type.Makes)
+        {
+            // Keep the early declaration specific to one runtime-selected
+            // reference argument. Do not infer a possible allocation from a
+            // malformed argument vector or a value-type-only family.
+            if (make.Def == null || make.Args is not { Length: 1 } args || !Eval(args[0], facts).Unknown) continue;
+            foreach (var def in ByName(Eval(make.Def, facts).Types))
+            {
+                if (def is not MetadataType { IsAbstract: false, IsInterface: false } ||
+                    def.Instantiation.Length != 1 || def.Instantiation[0] is not GenericParameterDesc { HasReferenceTypeConstraint: true } ||
+                    InstantiationSource.Template(def) is not { } template || !IlContext.IsCanonTemplate(template)) continue;
+                foreach (var ctor in template.GetMethods())
+                {
+                    if (!ctor.IsConstructor || ctor.Signature.IsStatic || ctor.Signature.Length != 0 ||
+                        (!nonPublic && !IsPublic(ctor))) continue;
+                    sink.Conditional(ActivationNode.Instance, new CanonicalActivationNode(ctor), site);
+                }
+            }
+        }
+    }
 
     static bool IsActivation(MethodDesc m) => m.OwningType is MetadataType { Name: var _ } ot && ot.GetName() == "RuntimeType" && ot.GetNamespace() == "System"
         && ot.Module == ot.Context.SystemModule && m.GetName() is "CreateInstanceOfT" or "CreateInstanceMono" or "CallDefaultStructConstructor";

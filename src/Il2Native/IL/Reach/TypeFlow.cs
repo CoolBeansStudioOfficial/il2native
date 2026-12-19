@@ -93,7 +93,9 @@ public sealed class FlowFacts
     public readonly List<FlowSink> Sinks = [];
     public readonly List<TypeDesc> NamedTypes = [];
     public readonly List<FlowMake> Makes = [];
-    public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0 || Makes.Count > 0;
+    // Unlike member lookup, a live activation can witness an allocation.
+    public readonly List<(FlowExpr Type, bool NonPublic, string Site)> Activations = [];
+    public bool Any => Edges.Count > 0 || Sinks.Count > 0 || NamedTypes.Count > 0 || Makes.Count > 0 || Activations.Count > 0;
     public override string ToString() => $"flow facts: {Edges.Count} edges, {Sinks.Count} sinks, {Makes.Count} makes";
 }
 
@@ -477,6 +479,12 @@ sealed class FlowBuilder
         // (Activator.CreateInstance(Type) and (Type, bool) are served by the activation switch, not by records)
         bool activation = c.Signature.IsStatic && c.OwningType is MetadataType { Name: var _ } ao && ao.GetName() == "Activator" && ao.GetNamespace() == "System" && c.GetName() == "CreateInstance"
             && sig.Length >= 1 && IsTypeType(sig[0]) && (sig.Length == 1 || sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean));
+        if (activation && c.OwningType is MetadataType coreActivator && coreActivator.Module == _m.Context.SystemModule && n.A.Length == sig.Length)
+        {
+            var argument = Eval(n.A[0]);
+            if (argument.Makes.Count > 0)
+                Facts.Activations.Add((argument, sig.Length == 2 && ConstArg(n, 1) != 0, Site(n, c)));
+        }
         int skipEdge = Narrowed(n, c);
         for (int j = 0; j < sig.Length && j + off < n.A.Length; j++)
         {

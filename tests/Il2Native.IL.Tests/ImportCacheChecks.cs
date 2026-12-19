@@ -49,6 +49,30 @@ static class ImportCacheChecks
                 return info.Imports;
             });
             RoundTrip(c, "hello (framework)", scan);
+            if (Il2Native.IL.Types.IlContext.CanonEnabled)
+            {
+                var activation = WithCache("off", null, () =>
+                {
+                    const string src = """
+                        using System;
+                        sealed class Item<T> where T : class { public Item() { } }
+                        static class P
+                        {
+                            public static void Main(string[] args)
+                            {
+                                var type = typeof(Item<>).MakeGenericType(Type.GetType(args[0])!);
+                                GC.KeepAlive(Activator.CreateInstance(type));
+                            }
+                        }
+                        """;
+                    EndToEnd.CompileOnFramework(fw, "activation_importcache", src, countObjects: false, out var info);
+                    return info.Imports;
+                });
+                c.True("511 made-type activation has its operand and source in kept imports",
+                    activation?.Entries().Any(e => e.Summary.Flow?.Activations.Any(a =>
+                        a.Type.Makes.Count > 0 && a.Site.Length > 0) == true) == true);
+                RoundTrip(c, "made-type activation (framework)", activation);
+            }
         }
 
         var root = Path.Combine(Build.Dir, "import-cache");

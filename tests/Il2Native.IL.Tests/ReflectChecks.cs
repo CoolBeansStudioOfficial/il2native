@@ -245,6 +245,42 @@ static class ReflectChecks
             mine.AddRange(Mine(x));
         }
 
+        if (IlContext.CanonEnabled)
+        {
+            const string prefix = """
+                using System;
+                sealed class OpenBox<T> where T : class
+                {
+                    public OpenBox() { }
+                    public object Cast(object value) => (T)value;
+                }
+                sealed class Unrelated { public Unrelated() { } }
+                static class Test
+                {
+                    static int Main(string[] args)
+                    {
+                        var made = typeof(OpenBox<>).MakeGenericType(Type.GetType(args[0])!);
+                """;
+            const string suffix = """
+                    }
+                }
+                """;
+            var metadata = ReachText(fw, prefix + "\nGC.KeepAlive(Activator.CreateInstance(typeof(Unrelated))); return made.Name.Length;\n" + suffix, "reflectOpenActivationMetadata");
+            var activated = ReachText(fw, prefix + "\nvar value = Activator.CreateInstance(made)!; return value.GetType().GetMethod(\"Cast\")!.Invoke(value, new object[] { \"x\" }) is string ? 0 : 1;\n" + suffix, "reflectOpenActivated");
+            TypeDesc Template(Reached x) => InstantiationSource.Template(T(x, "OpenBox`1"))!;
+            var named = Template(metadata);
+            var live = Template(activated);
+            var ctor = M(live, ".ctor");
+            var cast = M(live, "Cast");
+            c.True("an unrelated Activator call does not construct a metadata-only open type",
+                !metadata.R.IsLive(new ConstructedNode(named)));
+            c.True("activation of the actual made-type operand declares construction and its constructor in Scan",
+                activated.R.IsLive(new CanonicalActivationNode(ctor)) && activated.R.IsLive(new ConstructedNode(live)) &&
+                activated.R.IsLive(new MethodNode(ctor)));
+            c.True("an invoked member of the activated open type has an executable body in Scan",
+                activated.R.IsLive(new ReflectedInvocationNode(cast)) && activated.R.IsLive(new MethodNode(cast)));
+        }
+
         // 797: MakeGenericType
         string graph1;
         {
