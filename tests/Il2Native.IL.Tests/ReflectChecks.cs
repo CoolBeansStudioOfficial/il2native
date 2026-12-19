@@ -109,6 +109,9 @@ static class ReflectChecks
             c.True("querying ConstructorInfo preserves the record and does not construct the type",
                 queried.R.IsMarked(new GeneratedNode(GenKind.ReflectionRecord, q)) &&
                 !queried.R.IsMarked(new ConstructedNode(q)) && !Marked(queried, M(q, ".ctor")));
+            c.True("constructor metadata does not contribute an opaque receiver or an activation effect",
+                queried.R.Value(new Cell('a', M(q, ".ctor"), 0)).State == Val.S.Top &&
+                !queried.R.IsMarked(new InitNode(q)));
             var called = ReachText(fw, lib + "\n" + invoke, "reflectCtorInvoked");
             var t = T(called, "Candidate");
             c.True("invoking ConstructorInfo preserves the constructor body and witnesses construction",

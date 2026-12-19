@@ -54,6 +54,17 @@ public sealed record UninitializedNode : DepNode
 public sealed record FlowOf(MethodDesc Method) { public override string ToString() => "flow of " + Method; }
 
 /// <summary>A Type value no flow follows (Cell('y') member): any Type.</summary>
+// Reflection can reach metadata without ever providing a receiver or
+// arguments. These obligations are activated by use of an invoker or address.
+internal sealed record ReflectedInvocationNode(MethodDesc Method) : DepNode
+{
+    public override string ToString() => "reflected invocation of " + Method;
+}
+internal sealed record ReflectedAddressNode(MethodDesc Method) : DepNode
+{
+    public override string ToString() => "reflected address of " + Method;
+}
+
 public sealed class UnknownType
 {
     public static readonly UnknownType Instance = new();
@@ -102,7 +113,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>The sources to give the engine beside MethodSource (MethodSource.Probe's sources); this object is also the facet.</summary>
     public IEnumerable<IDependencySource> Sources => [this, Generics];
 
-    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or UninitializedNode or ConstructedNode;
+    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or UninitializedNode or ConstructedNode or ReflectedInvocationNode or ReflectedAddressNode;
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -110,6 +121,14 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         {
             case FlowNode { Method: var m }: Flow(m, facts, sink); break;
             case ReflectedNode r: Reflected(r, facts, sink); break;
+            case ReflectedInvocationNode call:
+                DeclareInvocation(call.Method, "reflection invocation", sink, reflectConstructor: true, thunk: true);
+                break;
+            case ReflectedAddressNode address:
+                sink.Static(new MethodNode(address.Method), "reflection exposes the function address");
+                if (address.Method.Signature.IsStatic) sink.Static(new InitNode(address.Method.OwningType), "function pointer entry");
+                DeclareUnknownArguments(address.Method, sink);
+                break;
             case GenericDamNode { Instance: var x }: GenericDam(x, sink); break;
             case ActivationNode: Activation(facts, sink); break;
             case UninitializedNode: Uninitialized(facts, sink); break;
@@ -575,29 +594,28 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// virtual one dispatched; a static one starting its type's initializer.</summary>
     void Invocable(MethodDesc m, string why, IDepSink sink, bool directActivation = false)
     {
-        if (HasSignatureVariables(m.Instantiation) || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
-        // (a reflected member's body is called only through its record's invoke thunk, which RuntimeMethodInfo.InternalInvoke (a
-        // constructor's: RuntimeConstructorInfo.InternalInvoke) alone reads: MethodInfo.Invoke, CreateDelegate's binding and
-        // PropertyInfo.GetValue all go through it, and lowering makes the thunk only once it is reached (MemberRecords.InvokerReached).
-        // So the body and its slot are needed once the invoker is marked too; Activator keeps its own path. IL2NATIVE_NO_REFLECT_INVOKER_GATE=1: always)
+        // A record alone cannot invoke its member. The runtime invoker proves
+        // that the body, thunk, and opaque receiver are all possible.
         var invoker = directActivation ? null : InvokerOf(m.IsConstructor);
-        void Need(DepNode target) { if (invoker != null) sink.Conditional(invoker, target, why); else sink.Static(target, why); }
-        if (!m.IsAbstract) Need(new MethodNode(m));
-        if (!directActivation && m.IsConstructor && m.OwningType is MetadataType { IsAbstract: false, IsInterface: false } owner)
+        if (invoker == null)
         {
-            // A query guarantees a metadata record, not an instance. Keep the
-            // allocation alternative behind the same invocation gate as its body.
-            var construction = new ConstructedNode(owner);
-            if (invoker != null) sink.Conditional(invoker, construction, "reflected constructor invocation");
-            else sink.Static(construction, "reflected constructor (no invocation gate)");
+            DeclareInvocation(m, why, sink, reflectConstructor: !directActivation, thunk: false);
+            return;
         }
-        // (the record's invoke thunk, which lowering makes once the invoker is reached: marked with it, so lowering asks for nothing new)
-        if (invoker != null && _host.ReflectionThunkOf(m) is { } thunk) sink.Conditional(invoker, new MethodNode(thunk), why + " (its invoke thunk)");
-        // (MethodHandle.GetFunctionPointer gives the method's own function, for a calli: the body is needed once it is marked too, Lower/MethodPointers.cs)
-        if (!m.IsAbstract && invoker != null) foreach (var p in PointerGetters()) sink.Conditional(p, new MethodNode(m), why + " (its function pointer)");
-        if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) Need(new SlotUseNode(m));
-        // (Invoke and CreateDelegate dispatch a virtual method: every implementation of its slot gets arguments no recorded call
-        // holds, so the slot's dispatch facts are unknown: Cell('v', slot) Bottom, values' DispatchFacts.Unknown)
+        sink.Conditional(invoker, new ReflectedInvocationNode(m), why);
+        if (!m.IsAbstract)
+            foreach (var pointer in PointerGetters())
+                sink.Conditional(pointer, new ReflectedAddressNode(m), why + " (its function pointer)");
+    }
+
+    void DeclareInvocation(MethodDesc m, string why, IDepSink sink, bool reflectConstructor, bool thunk)
+    {
+        if (!m.IsAbstract) sink.Static(new MethodNode(m), why);
+        if (reflectConstructor && m.IsConstructor && m.OwningType is MetadataType { IsAbstract: false, IsInterface: false } owner)
+            sink.Static(new ConstructedNode(owner), "reflected constructor invocation");
+        if (thunk && _host.ReflectionThunkOf(m) is { } call)
+            sink.Static(new MethodNode(call), why + " (its invoke thunk)");
+        if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) sink.Static(new SlotUseNode(m), why);
         if (m.IsVirtual)
         {
             sink.Contribute(new Cell('v', m), Val.Bottom);
@@ -605,9 +623,13 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 sink.Contribute(new Cell('v', def), Val.Bottom);
         }
         if (m.Signature.IsStatic || m.IsConstructor) sink.Static(new InitNode(m.OwningType), why);
+        DeclareUnknownArguments(m, sink);
+    }
+
+    static void DeclareUnknownArguments(MethodDesc m, IDepSink sink)
+    {
         int n = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
-        // (the value behind a value type's receiver, which a primitive's method reads: values' DispatchFacts.UnknownReceiver)
         if (!m.Signature.IsStatic && m.OwningType.IsValueType) sink.Contribute(new Cell('a', m, -1), Val.Bottom);
         Indirect(m, sink);
     }
