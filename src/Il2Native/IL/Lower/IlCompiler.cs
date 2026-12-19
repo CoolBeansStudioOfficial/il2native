@@ -340,6 +340,11 @@ public sealed partial class IlCompiler
         _entryMethod = entry;
         _solver = new Il2Native.IL.Memory.Solver(this, Facts.Resources, _attempt.Sources) { Entry = entry, Discovery = LightSolve };
         if (_flow != null) _solver.ImportBatch = ReachImports();
+        if (_scanReachInputs is { } scan)
+        {
+            _solver.SeedExposedTypeObjects(scan.ExposedTypeObjects);
+            Facts.TypeObjects.UnionWith(scan.ExposedTypeObjects);
+        }
         if (entry != null) _solver.Root(entry);
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
