@@ -107,14 +107,9 @@ public static class Ownership
         return def.OwningType is Internal.TypeSystem.Ecma.EcmaType et && et.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute");
     }
 
-    /// <summary>The bases of each derived address, in definition order (an address of an address has its bases).
-    /// Phis of addresses are not followed: an address carried around a loop does not keep its object; phis of byref-like
-    /// values (spans) are.</summary>
-    /// <summary>Bases a call's result has besides its operands: the replaceable object its callee's address points into, read
-    /// again after the call by the plan (Memory/Plan.cs's reloads).</summary>
-    internal static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, List<Node>> ExtraBases = new();
-
-    internal static void FindBases(Body body, Info info)
+    /// <summary>The bases of each derived address, in definition order. Reloads
+    /// from the preceding ownership step can add a base to a call's result.</summary>
+    static void FindBases(Body body, Info info, IReadOnlyDictionary<Node, Node>? reloads)
     {
         // (a variable of an address or a span (a local the IL stores a Span in, a ref local in the frame): everything
         // ever stored into it, for every read of it, wherever it is: a span local read in a loop keeps the array it
@@ -166,7 +161,8 @@ public static class Ownership
                             if (IsRef(a) && a.Op is not (Opc.LdNull or Opc.LdStr)) (l ??= []).Add(a);
                             else if (info.Bases.TryGetValue(a, out var ab)) (l ??= []).AddRange(ab);
                         }
-                    if (n.Op == Opc.Call && ExtraBases.TryGetValue(n, out var eb) && eb.All(x => x.Block == b && b.Code.Contains(x))) (l ??= []).AddRange(eb);
+                    if (n.Op == Opc.Call && reloads?.TryGetValue(n, out var reload) == true && reload.Block == b && b.Code.Contains(reload))
+                        (l ??= []).Add(reload);
                     if (l == null) continue;
                     var d = l.Distinct().ToList();
                     if (!info.Bases.TryGetValue(n, out var old) || old.Count != d.Count) { info.Bases[n] = d; changed = true; }
@@ -198,12 +194,14 @@ public static class Ownership
 
     /// <summary>The analysis without the insertion (Memory/Plan.cs builds on it): the edges split, the reference
     /// values, the bases and the naive liveness.</summary>
-    public static Info Analyze(Body body)
+    public static Info Analyze(Body body) => Analyze(body, null);
+
+    internal static Info Analyze(Body body, IReadOnlyDictionary<Node, Node>? reloads)
     {
         SplitEdges(body);
         var info = new Info();
         foreach (var b in body.Blocks) { foreach (var n in b.Phis) if (IsRef(n)) info.RefValues.Add(n); foreach (var n in b.Code) if (IsRef(n)) info.RefValues.Add(n); }
-        FindBases(body, info);
+        FindBases(body, info, reloads);
         Liveness(body, info);
         return info;
     }
