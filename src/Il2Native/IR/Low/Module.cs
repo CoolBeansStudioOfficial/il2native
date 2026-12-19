@@ -56,10 +56,10 @@ public sealed class LowSig : IEquatable<LowSig>
 /// middle end's, for the middle end's own passes and for a back end's names and traces; none is a target's.</summary>
 public sealed class LowFunction
 {
-    public string Name;
-    public LowSig Sig;
+    public string Name { get; internal set; }
+    public LowSig Sig { get; internal set; }
     /// <summary>The body (Stage.Low); null for an import and before the function is lowered.</summary>
-    public Body? Body;
+    public Body? Body { get; internal set; }
     public string? ImportModule, ImportName;
     public List<string> Exports = [];
     /// <summary>Creation order, for reproducible tie-breaking.</summary>
@@ -100,9 +100,9 @@ public sealed class LowFunction
     /// <summary>Code went into this function whose place among its loops is not known.</summary>
     public bool NoFieldHoist;
     /// <summary>The builder of the body while it is open (LowBuilder.Finish closes it).</summary>
-    public LowBuilder? Builder;
+    internal LowBuilder? Builder;
     /// <summary>The body taken away (a new one is built in its place).</summary>
-    public void ResetBody() { Body = null; Builder = null; }
+    internal void ResetBody() { Body = null; Builder = null; }
     /// <summary>The body given to another function of the same signature (this one gets a new body).</summary>
     public void MoveBodyTo(LowFunction to)
     {
@@ -237,15 +237,15 @@ public sealed class LowModule
     /// <summary>Lowering's parallel waves: set on a thread that lowers a method of a wave. The module is the driver's:
     /// a wave thread's table slots go to the method's log, and any other addition throws, so that the method is lowered
     /// again serially in its place.</summary>
-    [ThreadStatic] public static IWaveRoute? Wave;
+    [ThreadStatic] internal static IWaveRoute? Wave;
 
-    public interface IWaveRoute
+    internal interface IWaveRoute
     {
         int TableSlot(LowFunction f);
     }
 
     /// <summary>On a wave thread: a request lowering cannot buffer.</summary>
-    public static void SerialOnly(string what)
+    internal static void SerialOnly(string what)
     {
         if (Wave != null) throw new WaveSerialOnlyException(what);
     }
