@@ -205,7 +205,7 @@ public sealed class MethodSource : IDependencySource
                     var ops = new Val[n.A.Length];
                     for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
                     if (ops.Length is >= 2 and <= 4 && ops[0].Obj is TypeDesc &&
-                        Il2Native.IL.Lower.IlCompiler.KnownReflectiveArrayConstruction(md, ops) is { } reflectiveArray)
+                        ArrayTypeNameFacts.KnownReflectiveArrayConstruction(md, ops) is { } reflectiveArray)
                         sink.Replacement(new ConstructedNode(reflectiveArray), "fixed-rank reflective array allocation");
                     meets.Add((md, ops));
                 }

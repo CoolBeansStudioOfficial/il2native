@@ -228,10 +228,18 @@ static class NeedsChecks
             m.Signature[1].IsWellKnownType(WellKnownType.Int32));
         var query = ctx.SystemModule.GetType("System"u8, "Type"u8)!.GetMethods().First(m => m.GetName() == "MakeArrayType");
         var element = Val.TypeObject(ctx.GetWellKnownType(WellKnownType.Int32));
+        var ranked = ctx.GetWellKnownType(WellKnownType.Array).GetMethods().Single(m =>
+            m.GetName() == "CreateInstance" && m.Signature.Length == 3 &&
+            m.Signature[1].IsWellKnownType(WellKnownType.Int32) &&
+            m.Signature[2].IsWellKnownType(WellKnownType.Int32));
+        c.True("Scan's ranked array rule distinguishes empty legal allocations from guaranteed failure",
+            ArrayTypeNameFacts.KnownReflectiveArrayConstruction(ranked, [element, Val.Of(0), Val.Of(2)]) is { Rank: 2, IsSzArray: false } &&
+            ArrayTypeNameFacts.KnownReflectiveArrayConstruction(ranked, [element, Val.Of(2), Val.Of(-1)]) == null &&
+            ArrayTypeNameFacts.KnownReflectiveArrayConstruction(ranked, [element, Val.Of(2)]) == null);
         c.True("768 an actual vector allocation has a typed witness; metadata lookup and guaranteed failure do not",
-            IlCompiler.KnownReflectiveArrayConstruction(create, [element, Val.Of(0)])?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
-            IlCompiler.KnownReflectiveArrayConstruction(create, [element, Val.Of(-1)]) == null &&
-            IlCompiler.KnownReflectiveArrayConstruction(query, [element, Val.Of(0)]) == null);
+            ArrayTypeNameFacts.KnownReflectiveArrayConstruction(create, [element, Val.Of(0)])?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
+            ArrayTypeNameFacts.KnownReflectiveArrayConstruction(create, [element, Val.Of(-1)]) == null &&
+            ArrayTypeNameFacts.KnownReflectiveArrayConstruction(query, [element, Val.Of(0)]) == null);
     }
 
     static void CheckMetadataRankWithoutAllocation(Checks c, string framework)

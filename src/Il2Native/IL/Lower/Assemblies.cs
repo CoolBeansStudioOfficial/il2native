@@ -94,7 +94,7 @@ public sealed partial class IlCompiler
 
     bool RequestArrayTypes()
     {
-        if (!_typeTables.ContainsKey("array_of") || s_noReflectedArrays) return false;
+        if (!_typeTables.ContainsKey("array_of") || ArrayTypeNameFacts.ReflectedArraysDisabled) return false;
         bool any = false;
         // (an attribute query makes its result as an array of the attribute type it asks for: the types the program's
         // queries name (ProgramFacts.AttributeQueryTypes), or every attribute type when a query's type is not known)
@@ -122,16 +122,16 @@ public sealed partial class IlCompiler
         // (an array made of a Type that comes from elsewhere (Facts.ArrayElementUnknown): code can use it only as an object or through the
         // generic collection interfaces of its element type, so each T an instance of those names has its array: the array Microsoft.Extensions.
         // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
-        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays)
+        if (Facts.ArrayElementUnknown && !ArrayTypeNameFacts.ReflectedArraysDisabled && !s_noUnknownArrays)
             elements = elements.Concat(_types.Concat(_stubs.Keys.Select(m => m.OwningType)).ToList().OfType<MetadataType>().Where(IsCollectionInterfaceInstance).Select(x => x.Instantiation[0]));
         // (and the array types the program names (typeof(Place[])): a Type the program gets from elsewhere can be their element, and an array of it is made by reflection like .NET's; those of
         // reference types, which need no code of their own beyond the array type's: a value-type element keeps the clear exception)
-        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays && !s_noDeclaredArrays)
+        if (Facts.ArrayElementUnknown && !ArrayTypeNameFacts.ReflectedArraysDisabled && !s_noUnknownArrays && !s_noDeclaredArrays)
             elements = elements.Concat(_types.ToList().OfType<ArrayType>().Where(a => a.IsSzArray && !a.ElementType.IsValueType && !a.ElementType.IsPointer).Select(a => a.ElementType));
         var kept = new List<TypeDesc>();
         foreach (var t in elements.ToList())
         {
-            if (!CanCreateClosedArrayOf(t)) continue;
+            if (!ArrayTypeNameFacts.CanCreateClosedArrayOf(t)) continue;
             kept.Add(t);
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;
@@ -153,30 +153,6 @@ public sealed partial class IlCompiler
 
     /// <summary>IL2NATIVE_NO_UNKNOWN_ARRAYS=1: no arrays for the element types of Type flows the analysis cannot name, and TypeInfo.ArrayOf answers with any array type that has an id.</summary>
     internal static readonly bool s_noUnknownArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNKNOWN_ARRAYS") == "1";
-
-    static readonly bool s_noReflectedArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTED_ARRAYS") == "1";
-
-    static bool CanCreateClosedArrayOf(TypeDesc t) =>
-        !t.IsByRef && !t.IsFunctionPointer && !t.IsVoid && !t.IsGenericDefinition &&
-        !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) &&
-        t is not MetadataType { IsByRefLike: true } && !t.IsCanonicalSubtype(CanonicalFormKind.Any);
-
-    /// <summary>A reachable fixed-rank Array.CreateInstance call with a known
-    /// element and lengths that can succeed witnesses construction. A type-name
-    /// lookup, a method address, or a guaranteed failure does not.</summary>
-    internal static ArrayType? KnownReflectiveArrayConstruction(MethodDesc call, ReadOnlySpan<Il2Native.IL.Reach.Val> arguments)
-    {
-        var sig = call.Signature;
-        if (s_noReflectedArrays || !call.OwningType.IsWellKnownType(WellKnownType.Array) || !sig.IsStatic ||
-            call.GetName() != "CreateInstance" || sig.Length is < 2 or > 4 || sig.Length != arguments.Length ||
-            arguments[0] is not { State: Il2Native.IL.Reach.Val.S.NonNull, Obj: TypeDesc type } ||
-            !CanCreateClosedArrayOf(type)) return null;
-        for (int i = 1; i < sig.Length; i++)
-            if (!sig[i].IsWellKnownType(WellKnownType.Int32) ||
-                arguments[i].IsInt(out _, out long maximum) && maximum < 0) return null;
-        int rank = sig.Length - 1;
-        return rank == 1 ? type.MakeArrayType() : type.MakeArrayType(rank);
-    }
 
     static bool IsSubclassOf(TypeDesc t, TypeDesc baseType)
     {

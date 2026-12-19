@@ -38,6 +38,30 @@ internal static class ArrayTypeNameFacts
             m.Signature.Length is 3 or 4 && m.Signature[1].IsWellKnownType(WellKnownType.Int32);
     }
 
+    internal static readonly bool ReflectedArraysDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTED_ARRAYS") == "1";
+
+    internal static bool CanCreateClosedArrayOf(TypeDesc t) =>
+        !t.IsByRef && !t.IsFunctionPointer && !t.IsVoid && !t.IsGenericDefinition &&
+        !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) &&
+        t is not MetadataType { IsByRefLike: true } && !t.IsCanonicalSubtype(CanonicalFormKind.Any);
+
+    /// <summary>A reachable fixed-rank Array.CreateInstance call with a known
+    /// element and lengths that can succeed witnesses construction. A type-name
+    /// lookup, a method address, or a guaranteed failure does not.</summary>
+    internal static ArrayType? KnownReflectiveArrayConstruction(MethodDesc call, ReadOnlySpan<Val> arguments)
+    {
+        var sig = call.Signature;
+        if (ReflectedArraysDisabled || !call.OwningType.IsWellKnownType(WellKnownType.Array) || !sig.IsStatic ||
+            call.GetName() != "CreateInstance" || sig.Length is < 2 or > 4 || sig.Length != arguments.Length ||
+            arguments[0] is not { State: Val.S.NonNull, Obj: TypeDesc type } ||
+            !CanCreateClosedArrayOf(type)) return null;
+        for (int i = 1; i < sig.Length; i++)
+            if (!sig[i].IsWellKnownType(WellKnownType.Int32) ||
+                arguments[i].IsInt(out _, out long maximum) && maximum < 0) return null;
+        int rank = sig.Length - 1;
+        return rank == 1 ? type.MakeArrayType() : type.MakeArrayType(rank);
+    }
+
     internal static void DeclareAllocationRank(MethodDesc method, Node call, Sccp values, IDepSink sink)
     {
         void Rank(int rank) => sink.Static(new ReflectiveArrayRankDemandNode(method, ReflectiveArrayRankUse.Allocation, rank),
