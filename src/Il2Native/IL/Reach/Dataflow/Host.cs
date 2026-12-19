@@ -53,6 +53,9 @@ public sealed partial class IlCompiler : IDataflowHost
                         if (RoundFacts.FieldTracked(f) && PreMgr.ValOf(v, f.FieldType) is { } fv) stores.Add((f, fv));
                     break;
                 case PArr a: objects.Add(a.Type); break;
+                // The interpreter already boxed this value. Its runtime type
+                // can supply a receiver; a plain inline struct is not a box.
+                case PBox b: objects.Add(b.Type); break;
                 // (a Type object in the data is a RuntimeType: constructed, so that its virtual calls dispatch)
                 case PTypeObj when RuntimeTypeOfPreinit is { } rtt: objects.Add(rtt); break;
             }

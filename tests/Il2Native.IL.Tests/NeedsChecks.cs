@@ -106,6 +106,7 @@ static class NeedsChecks
 
         CheckGroupAlternatives(c, dir);
         CheckReflectiveVectorWitness(c, dir);
+        CheckPreinitBoxWitness(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
@@ -170,6 +171,42 @@ static class NeedsChecks
             !ac.Lowerer.Module.Functions.Any(f => f.Name.StartsWith("delegate dynamic ", StringComparison.Ordinal)));
         if (arity != null) c.Eq("767 the arity table still reports the signature's arity",
             EndToEnd.Run(arity, "n767_delegate_arity", false), "1\n");
+    }
+
+    static void CheckPreinitBoxWitness(Checks c, string framework)
+    {
+        if (Il2Native.IL.Lower.Preinit.PreinitManager.Off) return;
+        const string name = "n769_preinit_box";
+        const string source = """
+            using System;
+            interface IStamp { int Number(); }
+            readonly struct Stamp(int value) : IStamp { public int Number() => value; }
+            readonly struct InlineStamp(int value) { public readonly int Value = value; }
+            static class Storage
+            {
+                public static readonly IStamp Value = new Stamp(73);
+                public static readonly InlineStamp Inline = new InlineStamp(11);
+            }
+            static class P { static void Main() => Console.WriteLine(Storage.Value.Number()); }
+            """;
+        var refs = Directory.GetFiles(framework, "*.dll");
+        var dll = Build.Compile(name, [source], refs, dir: Path.Combine(Build.Dir, "box-scan"));
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var module = ctx.Load(name);
+        var stamp = module.GetType(""u8, "Stamp"u8);
+        var host = new IlCompiler(ctx, TestConfiguration.BuildTarget());
+        var scan = MethodSource.Probe(host, [module.EntryPoint!]);
+        c.True("769 the initialized boxed value declares its concrete receiver during Scan",
+            scan.IsMarked(new ConstructedNode(stamp)) &&
+            scan.NodesOf<MethodNode>().Any(n => n.Method.OwningType == stamp && n.Method.GetName() == "Number"));
+        c.True("769 an inline value in the same image is not a constructed receiver",
+            !scan.IsMarked(new ConstructedNode(module.GetType(""u8, "InlineStamp"u8))));
+        var (wasm, _) = Compile(framework, name + "_build", source, _ => { });
+        c.True("769 a dispatch on the preinitialized box compiles", wasm != null);
+        if (wasm != null)
+            c.Eq("769 a dispatch on the preinitialized box matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name + "_oracle", source));
     }
 
     static void CheckReflectiveVectorWitness(Checks c, string framework)
