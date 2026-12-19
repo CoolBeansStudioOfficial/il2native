@@ -18,6 +18,11 @@ internal sealed record AttributeInstantiationNode : DepNode
     internal static readonly AttributeInstantiationNode Instance = new();
     public override string ToString() => "attribute factory invocation";
 }
+internal sealed record AssemblyAttributeInstantiationNode : DepNode
+{
+    internal static readonly AssemblyAttributeInstantiationNode Instance = new();
+    public override string ToString() => "assembly attribute factory invocation";
+}
 internal sealed record AssemblyAttributeRowsNode(bool MetadataOnly) : DepNode
 {
     internal static readonly AssemblyAttributeRowsNode Factories = new(false);
@@ -82,7 +87,7 @@ internal sealed class ScanReachInputs
 {
     internal readonly IReadOnlyList<MethodDesc> Methods;
     internal readonly IReadOnlyList<TypeDesc> Constructed;
-    internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
+    internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation, AssemblyAttributeInstantiation;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
@@ -123,6 +128,7 @@ internal sealed class ScanReachInputs
         AssemblyAttributeRows = scan.IsLive(AssemblyAttributeRowsNode.Factories);
         AssemblyAttributeDataRows = scan.IsLive(AssemblyAttributeRowsNode.Metadata);
         AttributeInstantiation = scan.IsLive(AttributeInstantiationNode.Instance);
+        AssemblyAttributeInstantiation = scan.IsLive(AssemblyAttributeInstantiationNode.Instance);
     }
 
     internal bool IsExternal(MethodDesc method) => _external.Contains(method);

@@ -57,7 +57,9 @@ namespace System.Reflection
 
                 internal static Attribute[] GetCustomAttributesInternal(ICustomAttributeProvider obj, Type attributeType, bool pseudoAttrs)
         {
-            var (n, a) = AttributeList(obj);
+            if (obj is RuntimeAssembly assembly)
+                return InstantiateAssemblyAttributes(assembly, attributeType);
+            var (n, a) = MemberAttributeList(obj);
             var found = Il2Native.Runtime.Meta.Attributes(n, a, attributeType);
             // il2native: [Extension], which the C# compiler puts on an extension method (a flag of its record)
             if (obj is RuntimeMethodInfo em && (Il2Native.Runtime.Meta.I((int)em.mhandle, 2) & (1 << 17)) != 0
@@ -71,18 +73,26 @@ namespace System.Reflection
             return found;
         }
 
-        /// <summary>il2native: where the compiler's reflection record keeps a provider's attributes.</summary>
-        static (int count, int addr) AttributeList(ICustomAttributeProvider obj)
+        // The compiler sees an executable assembly demand only when this
+        // runtime branch is reached. IsDefined needs the type rows, not this route.
+        static Attribute[] InstantiateAssemblyAttributes(RuntimeAssembly assembly, Type attributeType)
         {
-            if (obj is RuntimeAssembly assembly)
-            {
-                int table = Il2Native.Runtime.TypeInfo.AssemblyAttributeRows();
-                int n = Il2Native.Runtime.Meta.I(table, 0);
-                return (Il2Native.Runtime.Meta.I(table, 1 + n + 2 * assembly.Index),
-                    Il2Native.Runtime.Meta.I(table, 2 + n + 2 * assembly.Index));
-            }
-            return MemberAttributeList(obj);
+            var (count, addr) = AssemblyAttributeList(assembly, Il2Native.Runtime.TypeInfo.AssemblyAttributeFactoryRows());
+            return Il2Native.Runtime.Meta.Attributes(count, addr, attributeType);
         }
+
+        static (int count, int addr) AssemblyAttributeList(RuntimeAssembly assembly, int table)
+        {
+            int n = Il2Native.Runtime.Meta.I(table, 0);
+            return (Il2Native.Runtime.Meta.I(table, 1 + n + 2 * assembly.Index),
+                Il2Native.Runtime.Meta.I(table, 2 + n + 2 * assembly.Index));
+        }
+
+        /// <summary>il2native: where the compiler's reflection record keeps a provider's attributes.</summary>
+        static (int count, int addr) AttributeList(ICustomAttributeProvider obj) =>
+            obj is RuntimeAssembly assembly
+                ? AssemblyAttributeList(assembly, Il2Native.Runtime.TypeInfo.AssemblyAttributeRows())
+                : MemberAttributeList(obj);
 
         static (int count, int addr) MemberAttributeList(ICustomAttributeProvider obj)
         {

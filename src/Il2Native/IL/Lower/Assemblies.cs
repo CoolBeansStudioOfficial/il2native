@@ -305,7 +305,7 @@ public sealed partial class IlCompiler
         if (!wantFactories) return any;
         if (_scanReachInputs is { AssemblyAttributeRows: true } scan)
         {
-            if (scan.AttributeInstantiation)
+            if (scan.AssemblyAttributeInstantiation)
             {
                 foreach (var row in scan.AssemblyAttributeFactoryRows)
                 {

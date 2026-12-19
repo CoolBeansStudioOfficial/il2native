@@ -222,7 +222,7 @@ public sealed partial class IlCompiler
                         var key = new AssemblyAttributeMetadataKey(definition.Module, definition.RowNumber);
                         sink.Static(new AssemblyAttributePresenceNode(key, constructor.OwningType), "assembly attribute type can be queried");
                         sink.Static(new GeneratedNode(GenKind.ReflectionRecord, constructor.OwningType), "attribute type in an assembly presence query");
-                        sink.Conditional(AttributeInstantiationNode.Instance, new AssemblyAttributeFactoryCandidateNode(definition),
+                        sink.Conditional(AssemblyAttributeInstantiationNode.Instance, new AssemblyAttributeFactoryCandidateNode(definition),
                             "a reachable assembly attribute factory may run");
                     }
                 break;
@@ -588,16 +588,19 @@ public sealed partial class IlCompiler
             foreach (var n in bl.Code)
             {
                 if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc table &&
-                    table.GetName() is "AssemblyAttributeRows" or "AssemblyAttributeDataRows" &&
+                    table.GetName() is "AssemblyAttributeRows" or "AssemblyAttributeFactoryRows" or "AssemblyAttributeDataRows" &&
                     table.OwningType is MetadataType owner && owner.Module == _ctx.SystemModule)
                 {
                     var rows = IntrinsicKey(table) switch
                     {
-                        "TypeInfo.AssemblyAttributeRows" => AssemblyAttributeRowsNode.Factories,
+                        "TypeInfo.AssemblyAttributeRows" or "TypeInfo.AssemblyAttributeFactoryRows" => AssemblyAttributeRowsNode.Factories,
                         "TypeInfo.AssemblyAttributeDataRows" => AssemblyAttributeRowsNode.Metadata,
                         _ => null,
                     };
                     if (rows != null && seen.Add(rows)) r.Add((rows, "an assembly attribute table lookup"));
+                    if (IntrinsicKey(table) == "TypeInfo.AssemblyAttributeFactoryRows" &&
+                        seen.Add(AssemblyAttributeInstantiationNode.Instance))
+                        r.Add((AssemblyAttributeInstantiationNode.Instance, "runtime code instantiates assembly attributes"));
                 }
                 if (attributeFactoryCaller && n.Op == Il2Native.IL.Ir.Opc.Call &&
                     n.X is MethodDesc invoke && IntrinsicKey(invoke) == "TypeInfo.Invoke" &&
