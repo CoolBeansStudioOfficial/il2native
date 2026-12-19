@@ -27,7 +27,7 @@ namespace Il2Native.IL.Lower;
 // Rt.NoThreads), compiled once.
 public sealed partial class IlCompiler
 {
-    public static bool NoThreads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADS") == "1";
+    public bool NoThreads => _attempt.Substitutions.NoThreads;
     /// <summary>A module that runs no thread declares unshared memory (IL2NATIVE_UNSHARED_MEMORY=1; off by default until the hosts read
     /// the module's memory flag).</summary>
     internal static bool UnsharedMemory = Environment.GetEnvironmentVariable("IL2NATIVE_UNSHARED_MEMORY") == "1";

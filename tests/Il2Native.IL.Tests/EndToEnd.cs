@@ -183,7 +183,9 @@ static class EndToEnd
         ctx.SetCoreLib();
         var module = ctx.Load(name);
         var entry = module.EntryPoint!;
-        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = s_checked, KeepEscape = true };
+        // ("// no-block": one thread on a page host whose event loop drives it)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget(), noThreads: noThreads ? true : null) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
         // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
         foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
@@ -193,16 +195,12 @@ static class EndToEnd
         var oldStress = Environment.GetEnvironmentVariable("IL2NATIVE_GC_STRESS");
         if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1");
         Il2Native.IL.Ir.BackEndOutput output;
-        // ("// no-threads": the build has one thread, as IL2NATIVE_NO_THREADS=1: timers and the pool's work run when it waits)
-        // ("// no-block": the same build, run on the host of a page's main thread, whose event loop drives it: RunPrograms)
-        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
-        bool oldNoThreads = IlCompiler.NoThreads;
-        if (noThreads) IlCompiler.NoThreads = true;
+
         // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
         bool oldMemStats = Il2Native.IL.Ir.Constants.MemStats;
         if (LeakCheckOn) Il2Native.IL.Ir.Constants.MemStats = true;
         try { output = comp.Encode(entry); }
-        finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
+        finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
         // This fixture previously imported a virtual dependency after scan.
         // The runtime output alone would not detect that regression.
         if (name == "f110_preinit_data" && comp.DataflowRequests != 0)

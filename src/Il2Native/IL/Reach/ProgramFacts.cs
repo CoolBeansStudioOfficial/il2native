@@ -59,7 +59,7 @@ public sealed class ProgramFacts : ISccpOracle
 
     Body Imported(MethodDesc m, MethodIL il, ref MethodSourceShape? source, ImportObservations? observations, ImportFacts? facts = null)
     {
-        var body = Importer.Import(m, il, source ??= _sources?.Read(il) ?? MethodSourceShape.Read(il), facts, Resources, observations);
+        var body = Importer.Import(m, il, source ??= _sources?.Read(il) ?? MethodSourceShape.Read(il), facts, Resources, observations, Substitutions.NoThreads);
         return Rewrite is { } rewrite ? rewrite(m, body) : body;
     }
 

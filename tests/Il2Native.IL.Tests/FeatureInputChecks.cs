@@ -16,6 +16,20 @@ static class FeatureInputChecks
         }
         """;
 
+    const string ThreadModeSource = """
+        using System;
+        using System.Runtime.CompilerServices;
+        using Il2Native.Runtime;
+
+        static class P
+        {
+            static readonly bool Captured = Policy();
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            static bool Policy() => Rt.NoThreads();
+            static int Main() => (Captured ? 2 : 0) + (Policy() ? 1 : 0);
+        }
+        """;
+
     internal static void Run(Checks c)
     {
         c.Section("feature switches: the driver passes an immutable configuration to each build");
@@ -54,6 +68,30 @@ static class FeatureInputChecks
             c.True("a default build after a custom build matches the first default build byte-for-byte and by source map",
                 after.Module.AsSpan().SequenceEqual(baseline.Module) && after.SourceMap == baseline.SourceMap &&
                 RunModule(after, "again") == "disabled");
+
+            var threadMode = Build.Compile("thread-mode", [ThreadModeSource], Directory.GetFiles(fw, "*.dll"), dir: dir);
+            CompileResult CompileThreadMode(bool noThreads) => Il2NativeCompiler.Compile(new()
+            {
+                MainAssembly = threadMode, Framework = fw, Assemblies = [],
+                Checked = EndToEnd.s_checked, NoThreads = noThreads
+            }, TestConfiguration.NewBackEnd());
+            var threadStore = Path.Combine(dir, "thread-cache");
+            Environment.SetEnvironmentVariable("IL2NATIVE_CACHE_DIR", threadStore);
+            var ordinary = CompileThreadMode(false);
+            var single = CompileThreadMode(true);
+            var ordinaryAgain = CompileThreadMode(false);
+            var singleAgain = CompileThreadMode(true);
+            var ordinaryResult = ordinary.Success ? ResultCode(ordinary, "threaded-policy") : -1;
+            var singleResult = single.Success ? ResultCode(single, "single-policy") : -1;
+            c.True($"compiler instances fold their own thread policy (ordinary: {ordinaryResult}; single: {singleResult})",
+                ordinaryResult == 0 && singleResult == 3);
+            c.True("repeated interleaved builds reproduce each thread policy byte-for-byte and by source map",
+                ordinaryAgain.Success && singleAgain.Success && ordinary.Module.AsSpan().SequenceEqual(ordinaryAgain.Module) &&
+                single.Module.AsSpan().SequenceEqual(singleAgain.Module) && ordinary.SourceMap == ordinaryAgain.SourceMap &&
+                single.SourceMap == singleAgain.SourceMap);
+            if (ImportCache.On)
+                c.True("opposing thread policies use separate persistent import configurations",
+                    Directory.Exists(threadStore) && Directory.EnumerateDirectories(threadStore).Count() >= 2);
         }
         finally
         {
@@ -66,6 +104,17 @@ static class FeatureInputChecks
             var result = Il2NativeCompiler.Compile(options, TestConfiguration.NewBackEnd());
             if (!result.Success) throw new InvalidOperationException(string.Join("; ", result.Diagnostics));
             return result;
+        }
+
+        static int ResultCode(CompileResult result, string name)
+        {
+            var artifact = Path.Combine(Build.Dir, name + ".wasm");
+            File.WriteAllBytes(artifact, result.Module);
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node",
+                [Path.Combine(EndToEnd.RepoRoot, "host", "run.mjs"), artifact]))!;
+            if (process.WaitForExit(60_000)) return process.ExitCode;
+            process.Kill();
+            return -1;
         }
 
         static string RunModule(CompileResult result, string name) =>

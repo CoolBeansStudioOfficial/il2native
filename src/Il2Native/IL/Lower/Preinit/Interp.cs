@@ -152,7 +152,7 @@ internal sealed class Interp
     {
         if (TryIntrinsic(m, args, out var r)) return r;
         // (what the importer folds to a constant: the runtime's switches, the target's facts, ILLink substitutions)
-        if (Constants.OfIntrinsic(m) is long cv && m.Signature.Length == 0) return ConstOf(m.Signature.ReturnType, cv);
+        if (Constants.OfIntrinsic(m, _mgr.Substitutions.NoThreads) is long cv && m.Signature.Length == 0) return ConstOf(m.Signature.ReturnType, cv);
         if (Constants.Known(m) is long kv) return ConstOf(m.Signature.ReturnType, kv);
         if (_mgr.Substitutions.Method(m) is { } stub) return stub.HasValue ? ConstOf(m.Signature.ReturnType, stub.Value) : null;
         if (m.GetTypicalMethodDefinition() is EcmaMethod em)

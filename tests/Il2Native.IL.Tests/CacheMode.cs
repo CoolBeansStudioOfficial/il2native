@@ -191,20 +191,20 @@ static class CacheRunner
             ctx.SetCoreLib();
             var entry = ctx.Load(p.Name).EntryPoint!;
             var lines = p.Source.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
-            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = p.Checked, KeepEscape = true };
+            bool noThreads = p.Source.Contains("// no-threads", StringComparison.Ordinal);
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget(), noThreads: noThreads ? true : null) { Checked = p.Checked, KeepEscape = true };
             if (lines.Any(l => l.StartsWith("// live: "))) comp.CountObjects = true;
             foreach (var l in lines) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
             if (File.Exists(Path.Combine(fw!, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw!, "il2native.natives.txt"));
             bool stress = p.Source.Contains("// gc-stress", StringComparison.Ordinal);
             var oldStress = Environment.GetEnvironmentVariable("IL2NATIVE_GC_STRESS");
             if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1");
-            bool oldNoThreads = IlCompiler.NoThreads;
-            if (p.Source.Contains("// no-threads", StringComparison.Ordinal)) IlCompiler.NoThreads = true;
+
             bool oldMemStats = Il2Native.IL.Ir.Constants.MemStats;
             if (EndToEnd.LeakCheckOn) Il2Native.IL.Ir.Constants.MemStats = true;
             ConsoleIdiom.Reset();
             try { return comp.Compile(entry); }
-            finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
+            finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
         }
     }
 
