@@ -357,24 +357,16 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    LiteralScope? LiteralNames() => LiteralNames(Facts.Flow.UnknownUnnamedSinks, _ctx.Modules);
+    LiteralScope? LiteralNames() => LiteralNames(
+        Facts.Flow.UnknownUnnamedSinks.Select(_attempt.Sources.ReadUnreferencedCodeSource).OfType<EcmaModule>(), _ctx.Modules);
 
-    LiteralScope? LiteralNames(IEnumerable<MethodDesc> sinks, IEnumerable<EcmaModule> programModules)
+    LiteralScope? LiteralNames(IEnumerable<EcmaModule> annotationModules, IEnumerable<EcmaModule> programModules)
     {
         if (s_noLiteralMembers) return null;
-        var mods = new HashSet<EcmaModule>();
-        foreach (var m in sinks)
-        {
-            var d = m.GetTypicalMethodDefinition();
-            bool ruc = d is EcmaMethod em && em.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
-            for (var ot = d.OwningType as MetadataType; !ruc && ot != null; ot = ot.ContainingType)
-                ruc = ot.GetTypeDefinition() is EcmaType et && et.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
-            if (ruc && d.OwningType is MetadataType { Module: EcmaModule sm }) mods.Add(sm);
-        }
-        if (mods.Count == 0) return null;
+        var libraries = annotationModules.Distinct().OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal).ToArray();
+        if (libraries.Length == 0) return null;
         var programs = programModules.Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? ""))
             .Distinct().OrderBy(pm => pm.Assembly.GetName().Name, StringComparer.Ordinal).ToList();
-        var libraries = mods.OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal).ToArray();
         if (_literalScope != null && _literalScopePrograms.SequenceEqual(programs) &&
             _literalScopeLibraries.SequenceEqual(libraries)) return _literalScope;
         var scope = new LiteralScope();

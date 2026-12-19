@@ -147,7 +147,7 @@ public sealed partial class IlCompiler
 
     /// <summary>What lowering of a node will ask for that the IR does not show. The node's
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
-    static readonly Cell AssemblyMetadataModules = new('x', "modules with reachable assembly metadata");
+    static readonly Cell ReachableModules = new('x', "reachable modules");
 
     static EcmaModule? DefinitionModule(TypeDesc type)
     {
@@ -156,17 +156,17 @@ public sealed partial class IlCompiler
     }
 
     const string LiteralMemberTargets = "literal reflection targets";
-    static readonly Cell LiteralQuerySites = new('x', "unresolved literal reflection sites");
+    static readonly Cell LiteralQueryModules = new('x', "unresolved queries' annotated lexical sources");
     static readonly Cell LiteralQueryKinds = new('x', "unresolved literal reflection kinds");
-    static readonly Cell LiteralProgramModules = new('x', "program modules declaring member names");
 
-    static void DeclareUnresolvedLiteralQuery(FlowSink query, IDepSink sink)
+    void DeclareUnresolvedLiteralQuery(FlowSink query, IDepSink sink)
     {
         if (s_noScanLiterals || s_noLiteralMembers || query.Name != null) return;
-        if (query.At is { } site) sink.Add(LiteralQuerySites, site);
         if (query.Kind is not (QKind.Ctor or QKind.Array))
             sink.Add(LiteralQueryKinds, ReflectionSource.Members(query.Kind, query.Scope, query.Arity));
-        sink.Static(new KeyNode(LiteralMemberTargets), "unresolved reflection may consume literal names");
+        if (query.At is not { } site || _attempt.Sources.ReadUnreferencedCodeSource(site) is not { } module) return;
+        sink.Add(LiteralQueryModules, module);
+        sink.Static(new KeyNode(LiteralMemberTargets), "annotated unresolved reflection may consume literal names");
     }
 
     static bool LiteralTarget(object candidate, out MetadataType type)
@@ -187,15 +187,11 @@ public sealed partial class IlCompiler
         // Positive sources of observable assembly identities. A metadata-read
         // declaration subscribes to this cell rather than to the loader's cache.
         if (n is MethodNode { Method.OwningType: var owner } && DefinitionModule(owner) is { } methodModule)
-            sink.Add(AssemblyMetadataModules, methodModule);
+            sink.Add(ReachableModules, methodModule);
         if (n is ConstructedNode { Type: var constructedType } && DefinitionModule(constructedType) is { } typeModule)
-            sink.Add(AssemblyMetadataModules, typeModule);
+            sink.Add(ReachableModules, typeModule);
         if (n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc reflected } && DefinitionModule(reflected) is { } reflectionModule)
-            sink.Add(AssemblyMetadataModules, reflectionModule);
-        if (!s_noScanLiterals && !s_noLiteralMembers &&
-            n is MethodNode { Method.OwningType: MetadataType { Module: EcmaModule sourceModule } } &&
-            sourceModule != _ctx.SystemModule && !IsFrameworkName(sourceModule.Assembly.GetName().Name ?? ""))
-            sink.Add(LiteralProgramModules, sourceModule);
+            sink.Add(ReachableModules, reflectionModule);
         // (a constructed type's finalizer: the generated destroy runs it on a dying object, through no recorded call
         // (RequestFinalizers, Finalizers.cs), so its argument is unknown)
         if (n is ConstructedNode { Type: var ft } && FinalizerOf(ft) is { } fin)
@@ -209,7 +205,7 @@ public sealed partial class IlCompiler
         switch (n)
         {
             case AssemblyAttributeRowsNode { MetadataOnly: true }:
-                foreach (var module in facts.Set(AssemblyMetadataModules).OfType<EcmaModule>()
+                foreach (var module in facts.Set(ReachableModules).OfType<EcmaModule>()
                     .OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal))
                     foreach (var definition in _attempt.Sources.ReadModule(module).AssemblyAttributes)
                     {
@@ -246,6 +242,7 @@ public sealed partial class IlCompiler
                     "members required by an annotated assembly attribute argument"));
                 break;
             case KeyNode { Key: LiteralMemberTargets }:
+                if (facts.Set(LiteralQueryModules).Count == 0 || facts.Set(LiteralQueryKinds).Count == 0) break;
                 // Construction and explicit type-object uses may arrive in either
                 // order relative to the unresolved query. A declaration creates
                 // no new construction witness just by naming a type.
@@ -258,8 +255,8 @@ public sealed partial class IlCompiler
                 break;
             case LiteralMemberTypeNode target:
                 var kinds = facts.Set(LiteralQueryKinds);
-                if (kinds.Count == 0 || LiteralNames(facts.Set(LiteralQuerySites).OfType<MethodDesc>(),
-                    facts.Set(LiteralProgramModules).OfType<EcmaModule>()) is not { } names) break;
+                if (kinds.Count == 0 || LiteralNames(facts.Set(LiteralQueryModules).OfType<EcmaModule>(),
+                    facts.Set(ReachableModules).OfType<EcmaModule>()) is not { } names) break;
                 var memberSource = _attempt.Sources.ReadTypeMembers(target.Type);
                 foreach (var name in memberSource.Names)
                     if (names.Has(target.Type, name) || name == memberSource.DefaultMember)
@@ -269,11 +266,9 @@ public sealed partial class IlCompiler
                                     "literal reflection of an unresolved member");
                 break;
             case RootNode:
-                if (_programModule != null) sink.Add(AssemblyMetadataModules, _programModule);
-                if (_ctx.SystemModule is EcmaModule coreModule) sink.Add(AssemblyMetadataModules, coreModule);
-                foreach (var module in ExportModules) sink.Add(AssemblyMetadataModules, module);
-                if (_programModule != null) sink.Add(LiteralProgramModules, _programModule);
-                foreach (var module in ExportModules) sink.Add(LiteralProgramModules, module);
+                if (_programModule != null) sink.Add(ReachableModules, _programModule);
+                if (_ctx.SystemModule is EcmaModule coreModule) sink.Add(ReachableModules, coreModule);
+                foreach (var module in ExportModules) sink.Add(ReachableModules, module);
                 // A planned build can use this family regardless of what ownership proves.
                 // Declare it in scan, not by returning from solve to add it as a root.
                 if (Il2Native.IL.Memory.Pipeline.Planned)
@@ -652,7 +647,7 @@ public sealed partial class IlCompiler
         // IL2NATIVE_NO_DATAFLOW_REFLECTION=1: not)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATAFLOW_REFLECTION") != "1")
         {
-            var rf = new ReflectionSource(h, h.TypeSystem) { DeclareUnresolvedQuery = DeclareUnresolvedLiteralQuery };
+            var rf = new ReflectionSource(h, h.TypeSystem) { DeclareUnresolvedQuery = x.DeclareUnresolvedLiteralQuery };
             src.Facets.Add(rf);
             sources.AddRange(rf.Sources);
         }
