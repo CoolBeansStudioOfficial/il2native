@@ -376,7 +376,7 @@ public sealed partial class PluginContext
 
     // ------------------------------------------------------------------ diagnostics and sections
 
-    public void AddCustomSection(string name, byte[] data) => _state.Sections.Add((name, data));
+    public void AddCustomSection(string name, byte[] data) => _state.Sections.Add((name, [.. data]));
 
     public void Report(PluginSeverity severity, string id, string message, MethodDesc? method = null, Node? at = null) =>
         _state.Diagnostics.Add(new PluginDiagnostic(severity, id, _plugin + ": " + message, method, at)

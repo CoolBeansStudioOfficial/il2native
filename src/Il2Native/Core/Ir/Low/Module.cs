@@ -151,10 +151,10 @@ public sealed class LowData
 }
 
 /// <summary>A named section of metadata the output carries (the frames' names, a version, a plugin's data).</summary>
-public sealed class LowSection(string name, byte[] data)
+public sealed class LowSection(string name, ImmutableArray<byte> data)
 {
     public string Name { get; } = name;
-    public byte[] Data { get; } = data;
+    public ImmutableArray<byte> Data { get; } = data;
 }
 
 /// <summary>The low stage's module: every function, global, exception kind, data and section of the program, and the
@@ -166,7 +166,7 @@ public sealed class LowModule
     public readonly List<LowGlobal> Globals = [];
     public readonly List<LowTag> Tags = [];
     public readonly List<LowData> Data = [];
-    public readonly List<LowSection> Sections = [];
+    public ImmutableArray<LowSection> Sections { get; internal set; } = [];
     public ImmutableArray<ArtifactSection> ArtifactSections { get; internal set; } = [];
     public HostBindingPlan? HostBindings;
     public LinkagePlan Linkage { get; internal set; } = LinkagePlan.Empty;

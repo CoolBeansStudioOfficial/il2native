@@ -35,7 +35,9 @@ const probes = active ? [
     ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types'],
     ['ActiveWasm', 'ILReader', 'CS0122', type('global::Internal.IL.ILReader')],
     ['ActiveWasm', 'RequiredMemoryBytes', 'CS0200',
-        'internal static void Write(LowModule source) => source.RequiredMemoryBytes = 0;']
+        'internal static void Write(LowModule source) => source.RequiredMemoryBytes = 0;'],
+    ['ActiveWasm', 'Sections', 'CS0200',
+        'internal static void Write(LowModule source) => source.Sections = default;']
 ] : [
     ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
     ['Front', 'FeaturePolicy', 'CS0246', type('FeaturePolicy')],

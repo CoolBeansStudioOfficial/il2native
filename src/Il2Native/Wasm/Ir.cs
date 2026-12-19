@@ -195,8 +195,8 @@ internal sealed class DataSegment
     public int Index;
 }
 
-internal sealed class CustomSection(string name, byte[] data)
+internal sealed class CustomSection(string name, ReadOnlyMemory<byte> data)
 {
     public string Name { get; } = name;
-    public byte[] Data { get; } = data;
+    public ReadOnlyMemory<byte> Data { get; } = data;
 }
