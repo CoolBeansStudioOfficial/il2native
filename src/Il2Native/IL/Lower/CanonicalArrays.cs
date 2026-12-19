@@ -161,7 +161,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
-    internal const int MaxArrayRank = 32;
+    internal const int MaxArrayRank = ArrayTypeNameFacts.MaxArrayRank;
 
     static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
 
@@ -178,7 +178,11 @@ public sealed partial class IlCompiler
         // to decide what reflection can reach.
         bool any;
         if (_scanReachInputs is { } scan)
+        {
             any = scan.UnknownReflectedArrayMetadataRank || scan.UnknownReflectedArrayAllocationRank;
+            for (int rank = 1; rank <= MaxArrayRank; rank++)
+                if ((scan.KnownTypeNameRanks & (1u << (rank - 1))) != 0) ranks.Add(rank);
+        }
         else
         {
             any = false;
@@ -212,32 +216,12 @@ public sealed partial class IlCompiler
         string name = m.GetName();
         if (name is not ("MakeArrayType" or "CreateInstance" or "GetType") || m.HasInstantiation) return false;
         var sig = m.Signature;
-        if (name == "GetType") return IsTypeGetType(m);
+        if (name == "GetType") return ArrayTypeNameFacts.IsTypeGetType(m);
         // (Type.MakeArrayType(int) and its overrides: an instance method taking the rank, not a helper of the same name that takes a type
         // (the compiler's own TypeSystemHelpers.MakeArrayType(TypeDesc) made every program that holds it make arrays of every rank))
         if (name == "MakeArrayType") return sig.Length == 1 && (s_anyMakeArrayType || !sig.IsStatic && sig[0].IsWellKnownType(WellKnownType.Int32));
         if ( m.OwningType is not MetadataType mt || mt.GetName() != "Array" || mt.GetNamespace() != "System") return false;
         return sig.Length >= 2 && (sig[1] is ArrayType || sig.Length >= 3 && sig[1].IsWellKnownType(WellKnownType.Int32));
-    }
-
-    /// <summary>Type.GetType(string, ...), any overload: an array name ("Pear[,]") makes its array (TypeInfo.GetTypeByName), so it is a rank-taking
-    /// creator: a constant name gives its own ranks, any other every rank.</summary>
-    static bool IsTypeGetType(MethodDesc m) => m.GetName() == "GetType" && !m.HasInstantiation && m.OwningType is MetadataType mt && mt.GetName() == "Type"
-        && mt.GetNamespace() == "System" && m.Signature.IsStatic && m.Signature.Length >= 1 && m.Signature[0].IsString;
-
-    /// <summary>The ranks of the arrays that are not vectors a type name asks for, generic arguments' included: `[*]` is 1, `[,]` 2, ...; `[]` is a
-    /// vector (none). A rank .NET refuses (above 32) gives nothing (.NET's error).</summary>
-    internal static IEnumerable<int> NameRanks(string name)
-    {
-        for (int i = 0; i < name.Length; i++)
-        {
-            if (name[i] != '[') continue;
-            int j = i + 1;
-            if (j + 1 < name.Length && name[j] == '*' && name[j + 1] == ']') { yield return 1; continue; }
-            int commas = 0;
-            while (j < name.Length && name[j] == ',') { commas++; j++; }
-            if (commas > 0 && j < name.Length && name[j] == ']' && commas + 1 <= MaxArrayRank) yield return commas + 1;
-        }
     }
 
     /// <summary>The ranks of the rank-taking creator calls in a method's IL (-1: one whose rank the IL does not give): a fixed overload's own rank,
@@ -273,13 +257,13 @@ public sealed partial class IlCompiler
                     // this candidate; other calls can replace the array.
                     if (callee?.GetName() != "InitializeArray" && !(callee != null && RankTaking(callee) && callee.GetName() == "CreateInstance" && callee.Signature[1] is ArrayType))
                         lastLenArray = -1;
-                    if (callee is { } gt && IsTypeGetType(gt))
+                    if (_scanReachInputs == null && callee is { } gt && ArrayTypeNameFacts.IsTypeGetType(gt))
                     {
                         bool known = !address && lastStr != null;
-                        if (known) list.AddRange(NameRanks(lastStr!)); else list.Add(-1);
-                        if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {gt}: {(known ? "\"" + lastStr + "\" ranks " + string.Join(",", NameRanks(lastStr!)) : "rank any")}");
+                        if (known) list.AddRange(ArrayTypeNameFacts.NameRanks(lastStr!)); else list.Add(-1);
+                        if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {gt}: {(known ? "\"" + lastStr + "\" ranks " + string.Join(",", ArrayTypeNameFacts.NameRanks(lastStr!)) : "rank any")}");
                     }
-                    else if (callee is { } target && RankTaking(target))
+                    else if (callee is { } target && !ArrayTypeNameFacts.IsTypeGetType(target) && RankTaking(target))
                     {
                         var sig = target.Signature;
                         int r = address ? -1
@@ -313,7 +297,7 @@ public sealed partial class IlCompiler
         if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is MetadataType rt)
             foreach (var m in rt.GetMethods()) if (m.GetName() == "MakeArrayType") _arrayCreators.Add(m);
         if (_ctx.SystemModule.GetType("System"u8, "Type"u8, throwIfNotFound: false) is MetadataType ty)
-            foreach (var m in ty.GetMethods()) if (IsTypeGetType(m)) _arrayCreators.Add(m);
+            foreach (var m in ty.GetMethods()) if (ArrayTypeNameFacts.IsTypeGetType(m)) _arrayCreators.Add(m);
         return _arrayCreators;
     }
 

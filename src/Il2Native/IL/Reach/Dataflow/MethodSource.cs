@@ -157,6 +157,19 @@ public sealed class MethodSource : IDependencySource
                 if (n.X is not MethodDesc md) continue;
                 calls.Add(md);
                 if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) calls.Add(_host.ConstructorTarget(md));
+                // A callable name lookup may produce array metadata even when
+                // no array of that type can be allocated. Read the actual SSA
+                // operand, not the nearest string token in IL.
+                if ((n.Op is Opc.Call or Opc.LdFtn) && ArrayTypeNameFacts.IsTypeGetType(md) &&
+                    body.Method.OwningType is MetadataType caller && caller.Module != _host.TypeSystem.SystemModule)
+                {
+                    var name = n.Op == Opc.Call ? sccp.Operand(n, 0) : Val.Bottom;
+                    if (name.Obj is string text)
+                        foreach (int rank in ArrayTypeNameFacts.NameRanks(text))
+                            sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata, rank), "a type name's array metadata rank");
+                    else if (name.State is not Val.S.Top and not Val.S.Const)
+                        sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata), "an unknown type name's array metadata rank");
+                }
                 if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
                     if (n.Op != Opc.Call || n.A.Length == 0 || ProgramFacts.NoExactDevirt ||
                         HasReceiver(body.Method, n.A[0], sccp.Operand(n, 0), facts))
