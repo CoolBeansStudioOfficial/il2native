@@ -320,6 +320,9 @@ public sealed partial class IlCompiler
     /// <summary>A round step (Assemblies.cs RequestArrayTypes): the arrays that are not vectors reflection can make. With canonical code, the
     /// program's arrays of __Canon of each such rank (the templates of made arrays); without, the exact arrays of the element types the program's
     /// reflection names. True: something was constructed.</summary>
+    readonly HashSet<TypeDesc> _metadataOnlyMdArrays = [];
+    internal bool HasMetadataOnlyMdArray(TypeDesc type) => _metadataOnlyMdArrays.Contains(type) && !_constructed.Contains(type);
+
     bool RequestArrayTemplates(IEnumerable<TypeDesc> elements)
     {
         if (s_traceCreatorSites) Console.Error.WriteLine("RequestArrayTemplates");
@@ -328,10 +331,13 @@ public sealed partial class IlCompiler
         if (s_noMdTemplates) return univ;
         var (ranks, any) = ReflectedArrayRanks();
         bool made = false;
+        bool allocation = _scanReachInputs?.DynamicRankedArrayAllocation ?? true;
         void Make(TypeDesc at)
         {
             if (_constructed.Contains(at)) return;
-            Constructed(at); Reflectable(at);
+            if (allocation) Constructed(at);
+            else if (!_metadataOnlyMdArrays.Add(at)) return;
+            Reflectable(at);
             made = true;
         }
         if (ranks.Count == 0 && !any) return univ;
@@ -342,9 +348,11 @@ public sealed partial class IlCompiler
             if (any) for (int r = 1; r <= MaxArrayRank; r++) Make(_ctx.CanonType.MakeArrayType(r));
             else foreach (int r in ranks) Make(_ctx.CanonType.MakeArrayType(r));
             // (a made md array of a value type: the universal md templates of those ranks, Lower/UniversalArrays.cs)
-            var ur = new List<int>();
-            if (any) for (int r = 1; r <= MaxArrayRank; r++) ur.Add(r); else ur.AddRange(ranks);
-            if (UnivMdTemplatesFor(ur)) made = true;
+            if (!s_noUnivMdArrays && _univArrayType != null && _typeIds.ContainsKey(_univArrayType))
+            {
+                if (any) for (int r = 1; r <= MaxArrayRank; r++) Make(_ctx.UniversalCanonType.MakeArrayType(r));
+                else foreach (int r in ranks) Make(_ctx.UniversalCanonType.MakeArrayType(r));
+            }
         }
         // (the exact arrays of the elements the program names, those of value types always (no template holds them); an overload whose rank is
         // not fixed: the ranks .NET's own programs use, 1 (T[*], lower bounds) to 3)

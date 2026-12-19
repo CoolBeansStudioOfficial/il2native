@@ -106,6 +106,7 @@ static class NeedsChecks
 
         CheckGroupAlternatives(c, dir);
         CheckReflectiveVectorWitness(c, dir);
+        CheckMetadataRankWithoutAllocation(c, dir);
         CheckPreinitBoxWitness(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
@@ -231,6 +232,30 @@ static class NeedsChecks
             IlCompiler.KnownVectorConstruction(create, element, Val.Of(0))?.ElementType == ctx.GetWellKnownType(WellKnownType.Int32) &&
             IlCompiler.KnownVectorConstruction(create, element, Val.Of(-1)) == null &&
             IlCompiler.KnownVectorConstruction(query, element, Val.Of(0)) == null);
+    }
+
+    static void CheckMetadataRankWithoutAllocation(Checks c, string framework)
+    {
+        const string source = """
+            using System;
+            sealed class MetadataRankOnly {}
+            static class Program
+            {
+                static void Main(string[] args)
+                {
+                    var type = typeof(MetadataRankOnly).MakeArrayType(2 + args.Length);
+                    Console.WriteLine(type.FullName + ":" + type.GetArrayRank());
+                }
+            }
+            """;
+        const string name = "metadata_rank_without_allocation";
+        var (wasm, compiler) = Compile(framework, name, source, cm => cm.KeepLowerer = true);
+        c.True("a rank lookup preserves a metadata record without constructing that array",
+            wasm != null && compiler?.Lowerer is { } lower &&
+            compiler.FinalTypes.Values.OfType<ArrayType>().Any(a =>
+                a.Rank == 2 && a.ElementType is MetadataType element && element.GetName() == "MetadataRankOnly" && lower.HasMetadataOnlyMdArray(a)));
+        if (wasm != null)
+            c.Eq("a metadata-only ranked array lookup matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name, source));
     }
 
     static void CheckGroupAlternatives(Checks c, string framework)

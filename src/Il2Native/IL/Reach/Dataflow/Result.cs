@@ -24,6 +24,14 @@ internal sealed record AssemblyAttributeRowsNode(bool MetadataOnly) : DepNode
     internal static readonly AssemblyAttributeRowsNode Metadata = new(true);
     public override string ToString() => MetadataOnly ? "assembly attribute metadata rows" : "assembly attribute factory rows";
 }
+internal static class DynamicArraySites
+{
+    internal static bool AllocatesRankedArray(MethodDesc method) =>
+        method.GetName() == "NewMdArray" && method.Signature.IsStatic &&
+        method.OwningType is MetadataType owner && owner.Module == owner.Context.SystemModule &&
+        owner.GetNamespace() == "Il2Native.Runtime" && owner.GetName() == "DynTypes";
+}
+
 internal enum ReflectiveArrayRankUse : byte { Metadata, Allocation }
 internal sealed record ReflectiveArrayRankDemandNode(MethodDesc Source, ReflectiveArrayRankUse Use) : DepNode
 {
@@ -78,6 +86,7 @@ internal sealed class ScanReachInputs
     internal readonly IReadOnlyList<TypeDesc> Constructed;
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
     internal readonly bool UnknownReflectedArrayMetadataRank, UnknownReflectedArrayAllocationRank;
+    internal readonly bool DynamicRankedArrayAllocation;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     readonly HashSet<MethodDesc> _external = [];
@@ -88,9 +97,13 @@ internal sealed class ScanReachInputs
         var types = new List<TypeDesc>();
         var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeMetadataRow>();
         var attributeMembers = ImmutableArray.CreateBuilder<AssemblyAttributeMemberDemand>();
-        bool metadataRank = false, allocationRank = false;
+        bool metadataRank = false, allocationRank = false, dynamicAllocation = false;
         foreach (var n in scan.LiveNodes)
-            if (n is MethodNode mn) methods.Add(mn.Method);
+            if (n is MethodNode mn)
+            {
+                methods.Add(mn.Method);
+                dynamicAllocation |= DynamicArraySites.AllocatesRankedArray(mn.Method);
+            }
             else if (n is ConstructedNode cn) types.Add(cn.Type);
             else if (n is AssemblyAttributeDataDefinitionNode an)
                 attributes.Add(new(new(an.Definition.Module, an.Definition.RowNumber), an.Constructor, an.Source, an.DecodeError));
@@ -103,6 +116,7 @@ internal sealed class ScanReachInputs
             }
         UnknownReflectedArrayMetadataRank = metadataRank;
         UnknownReflectedArrayAllocationRank = allocationRank;
+        DynamicRankedArrayAllocation = dynamicAllocation;
         AssemblyAttributeDefinitions = [.. attributes.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
             .ThenBy(a => a.Key.Row)];
         AssemblyAttributeMemberDemands = [.. attributeMembers.Distinct()];
