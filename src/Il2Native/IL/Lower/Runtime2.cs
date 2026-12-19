@@ -545,6 +545,10 @@ public sealed partial class IlCompiler
         void Refl(TypeDesc t) { if (commit) { Reflectable(t); return; } Id(t); if (reflSet!.Add(t)) refl.Add(t); }
         if (!all) foreach (var t in Facts.TypeObjects) Refl(t);
         foreach (var t in _constructedOrder) Refl(t);
+        // A frozen positive exposure supplies the Type-object records, without
+        // widening the independent legacy member searches or construction heuristics.
+        if (!all && _scanReachInputs is { } scan)
+            foreach (var t in scan.ExposedTypeObjects) Refl(t);
         var list = all ? types : refl;
         void Add(TypeDesc t) { Id(t); if (!all) Refl(t); }
         Func<string, bool> table = k => _typeTables.ContainsKey(k) && (k is not ("array_of" or "pointer_of") || !all);
