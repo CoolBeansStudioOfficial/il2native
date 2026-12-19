@@ -258,9 +258,9 @@ public sealed partial class IlCompiler
                 var kinds = facts.Set(LiteralQueryKinds);
                 if (kinds.Count == 0 || LiteralNames(facts.Set(LiteralQuerySites).OfType<MethodDesc>(),
                     facts.Set(LiteralProgramModules).OfType<EcmaModule>()) is not { } names) break;
-                var indexer = DefaultMemberName(target.Type);
-                foreach (var name in MemberNamesOf(target.Type))
-                    if (names.Has(target.Type, name) || name == indexer)
+                var memberSource = _attempt.Sources.ReadTypeMembers(target.Type);
+                foreach (var name in memberSource.Names)
+                    if (names.Has(target.Type, name) || name == memberSource.DefaultMember)
                         foreach (var kind in kinds)
                             if (kind is int members)
                                 sink.Static(new ReflectedNode(target.Type, members | ReflectionSource.FromAny, name),

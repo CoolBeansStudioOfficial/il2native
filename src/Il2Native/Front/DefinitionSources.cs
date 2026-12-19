@@ -14,6 +14,7 @@ internal sealed class DefinitionSources(TypeSystemContext context)
 {
     readonly ConcurrentDictionary<EcmaMethod, Lazy<MethodSourceShape>> _sources = new();
     readonly ConcurrentDictionary<EcmaModule, ModuleSourceFacts> _modules = new();
+    readonly ConcurrentDictionary<MetadataType, Lazy<TypeMemberSource>> _typeMembers = new();
     readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceMemberUse>>> _memberUses = new();
     readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceOperandHint>>> _operandHints = new();
 
@@ -33,6 +34,13 @@ internal sealed class DefinitionSources(TypeSystemContext context)
         if (!ReferenceEquals(method.Context, context))
             throw new InvalidOperationException("A definition came from another compilation's type context.");
         return _memberUses.GetOrAdd(method, static m => new(() => SourceMemberUse.Read(m))).Value;
+    }
+
+    internal TypeMemberSource ReadTypeMembers(MetadataType type)
+    {
+        if (!ReferenceEquals(type.Context, context))
+            throw new InvalidOperationException("A reflection type came from another compilation's type context.");
+        return _typeMembers.GetOrAdd(type, static t => new(() => TypeMemberSource.Read(t))).Value;
     }
 
     internal ModuleSourceFacts ReadModule(EcmaModule module)
@@ -66,6 +74,7 @@ internal sealed class DefinitionSources(TypeSystemContext context)
     {
         _sources.Clear();
         _modules.Clear();
+        _typeMembers.Clear();
         _memberUses.Clear();
         _operandHints.Clear();
     }
