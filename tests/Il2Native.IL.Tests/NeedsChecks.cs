@@ -245,13 +245,15 @@ static class NeedsChecks
 
     static void CheckUniversalVectorWitness(Checks c, string framework)
     {
-        if (!IlContext.UniversalActive || ArrayTypeNameFacts.ScanDynamicTypesDisabled ||
-            ArrayTypeNameFacts.UniversalArraysDisabled || ArrayTypeNameFacts.ReflectedArraysDisabled) return;
+        bool universal = IlContext.UniversalActive && !ArrayTypeNameFacts.ScanDynamicTypesDisabled &&
+            !ArrayTypeNameFacts.UniversalArraysDisabled && !ArrayTypeNameFacts.ReflectedArraysDisabled;
+        bool canonical = ArrayTypeNameFacts.CanonicalVectorFamilyEnabled;
+        if (!universal && !canonical) return;
         const string source = """
             using System;
             static class P
             {
-                static Type Element(string[] args) => args.Length == 0 ? typeof(int) : typeof(long);
+                static Type Element(string[] args) => args.Length == 0 ? typeof(string) : typeof(int);
                 static void Main(string[] args)
                 {
                     var array = Array.CreateInstance(Element(args), 2);
@@ -269,17 +271,26 @@ static class NeedsChecks
         ctx.SetCoreLib();
         var module = ctx.Load(name);
         var type = module.GetType(""u8, "P"u8);
-        var wanted = new ConstructedNode(ctx.UniversalCanonType.MakeArrayType());
-        bool Declares(MethodDesc root)
+        void CheckWitness(MethodDesc root, bool expect)
         {
             var scan = MethodSource.Probe(new IlCompiler(ctx, TestConfiguration.BuildTarget()), [root]);
-            return scan.LiveEdges.Any(edge => Equals(edge.To, wanted) &&
-                edge.Reason == "universal vector for a reachable reflective allocation");
+            if (universal)
+                c.Eq("Universal vector witness: " + root.GetName(), scan.LiveEdges.Any(edge =>
+                    Equals(edge.To, new ConstructedNode(ctx.UniversalCanonType.MakeArrayType())) &&
+                    edge.Reason == "universal vector for a reachable reflective allocation"), expect);
+            if (canonical)
+            {
+                const string reason = "canonical vector for a reachable reflective allocation";
+                c.Eq("Canonical vector witness: " + root.GetName(), scan.LiveEdges.Any(edge =>
+                    Equals(edge.To, new ConstructedNode(ctx.CanonType.MakeArrayType())) && edge.Reason == reason), expect);
+                c.Eq("Canonical vector runtime witness: " + root.GetName(), scan.LiveEdges.Any(edge =>
+                    edge.To is RuntimeHelperNode { Helper: var helper } && helper.GetName() == "NewDynArray" &&
+                    edge.Reason == reason), expect);
+            }
         }
-        c.True("Scan's unknown element vector declaration has a reachable allocation witness", Declares(module.EntryPoint!));
-        c.True("Metadata and a guaranteed failure are not universal vector witnesses",
-            !Declares(type.GetMethods().Single(m => m.GetName() == "Metadata")) &&
-            !Declares(type.GetMethods().Single(m => m.GetName() == "Fault")));
+        CheckWitness(module.EntryPoint!, true);
+        CheckWitness(type.GetMethods().Single(m => m.GetName() == "Metadata"), false);
+        CheckWitness(type.GetMethods().Single(m => m.GetName() == "Fault"), false);
         var (wasm, _) = Compile(framework, name + "_run", source, _ => { });
         c.True("Unknown element vector compiles", wasm != null);
         if (wasm != null)

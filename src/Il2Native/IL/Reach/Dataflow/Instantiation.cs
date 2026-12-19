@@ -376,14 +376,21 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     {
         var ctx = t.Context;
         string why = "template " + t;
+        MadeArrayFamily(ctx, sink, why);
+        sink.Static(Record(t), why);
+        if (t.GetStaticConstructor() is { } cc) sink.Static(new MethodNode(cc), why);
+        sink.Static(Spec(t.GetTypeDefinition()), why);
+    }
+
+    // A reached class template or executable open vector allocator can use the
+    // same reference-element representation and its runtime operations.
+    internal static void MadeArrayFamily(TypeSystemContext ctx, IDepSink sink, string why)
+    {
         foreach (var h in s_templateHelpers) sink.Static(Helper(ctx, "DynTypes", h), why);
         sink.Static(Record(ctx.CanonType), why);
         var canonArray = ctx.CanonType.MakeArrayType();
         sink.Static(new ConstructedNode(canonArray), why);
         sink.Static(Record(canonArray), why);
-        sink.Static(Record(t), why);
-        if (t.GetStaticConstructor() is { } cc) sink.Static(new MethodNode(cc), why);
-        sink.Static(Spec(t.GetTypeDefinition()), why);
     }
 
     static readonly string[] s_templateHelpers = ["Entry", "Forward", "IsInstance", "Unsupported", "StaticBase", "EnsureStatics", "LookupOn", "ArrayStore", "NewDynArray", "CloneArray", "ArrayFor"];

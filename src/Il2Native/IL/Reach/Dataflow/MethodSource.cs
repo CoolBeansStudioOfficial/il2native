@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
 
 // The dependency source over today's imports and method summaries: the program
@@ -207,8 +208,14 @@ public sealed class MethodSource : IDependencySource
                     if (ops.Length is >= 2 and <= 4 && ops[0].Obj is TypeDesc &&
                         ArrayTypeNameFacts.KnownReflectiveArrayConstruction(md, ops) is { } reflectiveArray)
                         sink.Replacement(new ConstructedNode(reflectiveArray), "fixed-rank reflective array allocation");
-                    if (ops.Length == 2 && ArrayTypeNameFacts.UniversalVectorAllocation(md, ops) is { } universalVector)
-                        sink.Replacement(new ConstructedNode(universalVector), "universal vector for a reachable reflective allocation");
+                    if (ops.Length == 2 && ArrayTypeNameFacts.OpenVectorAllocation(md, ops) is { } vectorContext)
+                    {
+                        if (ArrayTypeNameFacts.CanonicalVectorFamilyEnabled)
+                            InstantiationSource.MadeArrayFamily(vectorContext, sink, "canonical vector for a reachable reflective allocation");
+                        if (!ArrayTypeNameFacts.UniversalArraysDisabled && IlContext.UniversalActive)
+                            sink.Replacement(new ConstructedNode(vectorContext.UniversalCanonType.MakeArrayType()),
+                                "universal vector for a reachable reflective allocation");
+                    }
                     meets.Add((md, ops));
                 }
                 else if (n.Op == Opc.NewObj)

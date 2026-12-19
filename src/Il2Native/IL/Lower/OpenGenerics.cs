@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Il2Native.IL.Reach.Dataflow;
 using Il2Native.IL.Types;
 using Internal.TypeSystem;
 
@@ -19,7 +20,7 @@ public sealed partial class IlCompiler
 {
     static readonly bool s_canonical = IlContext.CanonEnabled;
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1";
-    static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_GENERICS") == "1";
+    static bool s_noOpenGenerics => ArrayTypeNameFacts.OpenGenericsDisabled;
 
     List<TypeDesc> OpenGenericInstances()
     {

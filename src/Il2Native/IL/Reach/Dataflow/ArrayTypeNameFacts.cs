@@ -43,13 +43,18 @@ internal static class ArrayTypeNameFacts
     internal static readonly bool ScanDynamicTypesDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DYNTYPES") == "1";
     internal static readonly bool UniversalArraysDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_ARRAYS") == "1";
 
+    internal static readonly bool MdTemplatesDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
+    internal static readonly bool OpenGenericsDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_GENERICS") == "1";
+
+    internal static bool CanonicalVectorFamilyEnabled => Il2Native.IL.Types.IlContext.CanonEnabled &&
+        !ScanDynamicTypesDisabled && !ReflectedArraysDisabled && !MdTemplatesDisabled && !OpenGenericsDisabled;
+
     // This is a representation alternative for a real vector allocation whose
     // represented element may be a value type with no exact array layout.
     // Reading array metadata or merely taking the creator's address is not a witness.
-    internal static ArrayType? UniversalVectorAllocation(MethodDesc call, ReadOnlySpan<Val> arguments)
+    internal static TypeSystemContext? OpenVectorAllocation(MethodDesc call, ReadOnlySpan<Val> arguments)
     {
-        if (ReflectedArraysDisabled || ScanDynamicTypesDisabled || UniversalArraysDisabled ||
-            !Il2Native.IL.Types.IlContext.UniversalActive ||
+        if (ReflectedArraysDisabled || ScanDynamicTypesDisabled ||
             !call.OwningType.IsWellKnownType(WellKnownType.Array) ||
             call.GetName() != "CreateInstance" || !call.Signature.IsStatic ||
             call.Signature.Length != 2 || arguments.Length != 2 ||
@@ -63,7 +68,7 @@ internal static class ArrayTypeNameFacts
             length.IsInt(out _, out long max) && max < 0) return null;
         if (element.Type is { } exact && exact != type.Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false))
             return null; // a different exact Type implementation cannot allocate a vector here
-        return type.Context.UniversalCanonType.MakeArrayType();
+        return type.Context;
     }
 
     internal static bool CanCreateClosedArrayOf(TypeDesc t) =>

@@ -164,7 +164,7 @@ public sealed partial class IlCompiler
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
     internal const int MaxArrayRank = ArrayTypeNameFacts.MaxArrayRank;
 
-    static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
+    static bool s_noMdTemplates => ArrayTypeNameFacts.MdTemplatesDisabled;
 
     /// <summary>The ranks of the arrays that are not vectors reflection can make:
     /// a rank-taking creator (Array.CreateInstance with lengths, Type.MakeArrayType(int)) called from code outside CoreLib, or reachable by
