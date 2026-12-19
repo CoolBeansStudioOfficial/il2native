@@ -322,7 +322,7 @@ public sealed partial class IlCompiler
             made = true;
         }
         if (!allocation && _scanReachInputs is { } scan)
-            foreach (var exact in scan.ExactArrayMetadata) Make(exact);
+            foreach (var identity in scan.ExactArrayMetadata) Make(identity);
         if (ranks.Count == 0 && !any) return made || univ;
         bool canon = CanonActive;
         // (a made array of a reference element: every rank the program can ask for)
