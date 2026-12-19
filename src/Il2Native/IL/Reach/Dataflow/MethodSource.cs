@@ -170,6 +170,13 @@ public sealed class MethodSource : IDependencySource
                     for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
                     if (ops.Length == 2 && ops[0].Obj is TypeDesc && Il2Native.IL.Lower.IlCompiler.KnownVectorConstruction(md, ops[0], ops[1]) is { } vector)
                         sink.Replacement(new ConstructedNode(vector), "call with a known reflective vector element");
+                    if (!md.Signature.IsStatic && ops.Length != 0 && ProgramFacts.TraceArgumentOf(md))
+                    {
+                        var receiver = n.A[0];
+                        Console.Error.WriteLine($"scan receiver: {md} at {body.Method}, instruction {n.Id}, abstract value {ops[0]}, source {receiver.Id}:{receiver.Op} {receiver.X}");
+                        foreach (var input in receiver.A)
+                            Console.Error.WriteLine($"scan receiver input: {input.Id}:{input.Op} {input.X}");
+                    }
                     meets.Add((md, ops));
                 }
                 else if (n.Op == Opc.NewObj)

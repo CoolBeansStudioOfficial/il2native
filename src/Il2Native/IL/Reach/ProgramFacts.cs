@@ -45,6 +45,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The idioms (Lower/ConsoleIdiom.cs) are not applied (IdiomDataflowChecks: the same program with and without them).</summary>
     public bool NoIdioms;
     static readonly string? s_argTrace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_ARG_TRACE") is { Length: > 0 } at ? at : null;
+    internal static bool TraceArgumentOf(MethodDesc method) => s_argTrace != null && method.ToString()!.Contains(s_argTrace, StringComparison.Ordinal);
     MethodDesc? _curSummary;
     internal static string? FieldTrace => s_fieldTrace;
     static readonly string? s_fieldTrace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_FIELD_TRACE") is { Length: > 0 } ft ? ft : null;
