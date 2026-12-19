@@ -98,6 +98,8 @@ public sealed partial class IlCompiler
     public int DataflowResumes { get; private set; }
     /// <summary>Every reentry into the scanner within the published attempt, including discovery-only runs.</summary>
     public int ScanReentriesInAttempt { get; private set; }
+    /// <summary>Literal-expanded reflection edges in the initial Scan result, before Solve.</summary>
+    internal int InitialScanLiteralMemberEdges { get; private set; }
     public int DataflowMisses { get; private set; }
     public int DataflowPrimaryMisses { get; private set; }
     /// <summary>After a Dataflow compile: the primary misses of every lowering, the ones the engine resumed from included (761).</summary>
@@ -663,6 +665,8 @@ public sealed partial class IlCompiler
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
+        int initialLiteralMemberEdges = r.IsLive(new KeyNode(LiteralMemberTargets)) ?
+            r.LiveEdgesWithOrigins.Count(edge => edge.Item1 is LiteralMemberTypeNode && edge.Item2 is ReflectedNode) : 0;
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
@@ -849,6 +853,7 @@ public sealed partial class IlCompiler
                 var lowered = c.SealLowProgram();
                 DataflowResumes = resume - discCount;
                 ScanReentriesInAttempt = e.Resumes;
+                InitialScanLiteralMemberEdges = initialLiteralMemberEdges;
                 ReportMisses(c, entry, earlierPrimaryMisses);
                 c.ReportRequiresWarnings(diagnosticInputs, r);
                 Diagnostics.AddRange(c.Diagnostics);
