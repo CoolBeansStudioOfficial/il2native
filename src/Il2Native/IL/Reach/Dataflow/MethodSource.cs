@@ -149,6 +149,9 @@ public sealed class MethodSource : IDependencySource
                         if (nm.OwningType is MetadataType { IsBeforeFieldInit: false } ct && !ct.IsString) inits.Add(ct);
                         break;
                     case Opc.NewArr when n.Type is ArrayType at: made.Add(at); break;
+                    case Opc.CastClass or Opc.IsInst:
+                        InstantiationSource.DeclareRuntimeCast(body, n, sink);
+                        break;
                     case Opc.Box when n.X is TypeDesc bt: made.Add(bt.IsNullable ? bt.Instantiation[0] : bt); break;
                     case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
                         statics.Add(sf);
