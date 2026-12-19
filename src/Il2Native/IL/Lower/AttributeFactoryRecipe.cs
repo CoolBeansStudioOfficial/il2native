@@ -1,5 +1,6 @@
 #nullable enable
 using Il2Native.IL.Ir;
+using Il2Native.IL.Reach.Dataflow;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -12,19 +13,6 @@ namespace Il2Native.IL.Lower;
 
 public sealed partial class IlCompiler
 {
-    enum AttributeValueKind : byte { I32, I64, F32, F64, String, Type, Box, Array }
-
-    // Binding is independent of reachability and never creates a function, allocation witness,
-    // or call edge. An unsupported named assignment or array element invalidates the entire recipe.
-    sealed record AttributeValueRecipe(
-        AttributeValueKind Kind, object? Value = null, TypeDesc? Type = null,
-        ImmutableArray<AttributeValueRecipe> Elements = default);
-    sealed record AttributeAssignmentRecipe(
-        string? Name, FieldDesc? Field, MethodDesc? Setter, AttributeValueRecipe Value);
-    sealed record AttributeFactoryRecipe(
-        AttributeSource Source, ImmutableArray<AttributeValueRecipe> Parameters,
-        ImmutableArray<AttributeAssignmentRecipe> Assignments);
-
     static AttributeFactoryRecipe? BindAttributeFactory(AttributeSource source)
     {
         var (_, ctor, v) = source;

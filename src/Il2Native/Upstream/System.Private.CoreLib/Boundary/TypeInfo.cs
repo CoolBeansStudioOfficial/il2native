@@ -32,6 +32,7 @@ namespace Il2Native.Runtime
         [Intrinsic] public static extern int AssemblyNames();
         /// <summary>The same table, with the attribute rows used by reflection.</summary>
         [Intrinsic] public static extern int AssemblyAttributeRows();
+        [Intrinsic] public static extern int AssemblyAttributeFactoryRows();
         [Intrinsic] public static extern int AssemblyAttributeDataRows();
         /// <summary>The manifest resources: [count, (assembly name, resource name, offset, length, packed length)...]
         /// (string addresses; where the bytes are in their segment: ResourceInit).</summary>
