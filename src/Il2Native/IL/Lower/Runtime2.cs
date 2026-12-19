@@ -566,7 +566,7 @@ public sealed partial class IlCompiler
         for (int i = 0; i < list.Count; i++)
         {
             var t = list[i];
-            ReflectedTypeRelations.Visit(t, table, _instances != null, s_noKnownIndex ? () => new List<TypeDesc>(types) : () => Known(t), Add);
+            ReflectedTypeRelations.Visit(t, table, _instances != null, s_noKnownIndex ? () => new List<TypeDesc>(types) : () => Known(t), child => { if (!commit && s_boxFromIdTrace && ProbeBoxOrigin(child)) NoteBoxOrigin(child, "relation from " + t); Add(child); });
         }
         return list;
     }
@@ -622,6 +622,8 @@ public sealed partial class IlCompiler
                 continue;
             }
             if (s_boxFromIdTrace) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
+            if (s_boxFromIdTrace && _boxOrigins.TryGetValue(t, out var origins))
+                foreach (var origin in origins.Keys.OrderBy(o => o, StringComparer.Ordinal)) Console.Error.WriteLine($"box-origin: {t} <= {origin}");
             Constructed(t);
             // (the types constructed here are the roots CompileDataflow resumes the engine from)
             (BoxFromIdSeeds ??= []).Add(t);
@@ -650,7 +652,28 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
 
-    internal void Reflectable(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.Reflectable, t); return; } TypeId(t); if (_reflectable.Add(t)) _reflectableOrder.Add(t); }
+    // Isolated diagnostic branch: provenance for the late boxes observed in f125.
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, System.Collections.Concurrent.ConcurrentDictionary<string, byte>> _boxOrigins = new();
+
+    static bool ProbeBoxOrigin(TypeDesc t) => t is MetadataType m && (m.GetName() is
+        "DateOnly" or "DateTimeKind" or "AssemblyNameFlags" or "AssemblyNameParts" or "BindingFlags" or
+        "CallingConventions" or "MethodAttributes" or "CompilationRelaxations" or "DependentHandle" or
+        "StreamingContext" or "StreamingContextStates" or "StringComparison" or "StackCrawlMark" or "TimeOnly" or
+        "TokenType" or "InstructionArray" or "LabelScopeKind" or "KeyValuePair`2");
+
+    void NoteBoxOrigin(TypeDesc t, string reason)
+    {
+        if (!s_boxFromIdTrace || !ProbeBoxOrigin(t)) return;
+        _boxOrigins.GetOrAdd(t, _ => new()).TryAdd(reason, 0);
+    }
+
+    internal void Reflectable(TypeDesc t)
+    {
+        if (s_boxFromIdTrace && ProbeBoxOrigin(t)) NoteBoxOrigin(t, "direct " + GeneratedBy());
+        if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.Reflectable, t); return; }
+        TypeId(t);
+        if (_reflectable.Add(t)) _reflectableOrder.Add(t);
+    }
 
     /// <summary>A type whose name and table entries the program can see.</summary>
     bool IsReflectable(TypeDesc t) => _allTypesReflectable || _reflectable.Contains(t);
