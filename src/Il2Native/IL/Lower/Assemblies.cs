@@ -1,5 +1,6 @@
 #nullable enable
 using Il2Native.IL.Ir;
+using Il2Native.IL.Reach.Dataflow;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -34,7 +35,7 @@ public sealed partial class IlCompiler
     readonly List<EcmaModule> _assemblyList = [];
     readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction Factory)>> _assemblyAttributes = new();
     readonly HashSet<AttributeDefinition> _attributesDone = [];
-    readonly HashSet<AttributeDefinition> _assemblyAttributeDataDone = [];
+    readonly HashSet<AssemblyAttributeMetadataKey> _assemblyAttributeDataDone = [];
     readonly Dictionary<EcmaModule, List<AttributeSource>> _assemblyAttributeData = new();
     bool _assemblyMetadataWanted;
     Blob? _assemblyMetadataTable;
@@ -281,9 +282,9 @@ public sealed partial class IlCompiler
                 throw new InvalidOperationException("Assembly attribute metadata requires a published scan declaration.");
             foreach (var row in shapes)
             {
-                var (definition, ctor, sourceRow, decodeError) = row;
-                if (!_assemblyAttributeDataDone.Add(definition)) continue;
-                var m = definition.Module;
+                var (key, ctor, sourceRow, decodeError) = row;
+                if (!_assemblyAttributeDataDone.Add(key)) continue;
+                var m = key.Module;
                 if (sourceRow is not { } source)
                 {
                     Warn(DiagnosticIds.AttributeNotKept, $"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({decodeError}): not kept");
@@ -406,7 +407,7 @@ public sealed partial class IlCompiler
     /// <summary>The types named by the arguments of the attributes the program can read, with the DynamicallyAccessedMembers
     /// mask of the parameter, field or property each argument goes to (MemberRecords.ResolveMemberQueries keeps what the mask says).</summary>
     readonly List<(TypeDesc Type, int Mask)> _attributeArgumentTypes = [];
-    readonly HashSet<Il2Native.IL.Reach.Dataflow.AssemblyAttributeMemberDemandNode> _assemblyAttributeMemberDemandsDone = [];
+    readonly HashSet<AssemblyAttributeMemberDemand> _assemblyAttributeMemberDemandsDone = [];
     static readonly bool s_noAttributeArgumentMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ATTRIBUTE_ARGUMENT_MEMBERS") == "1";
 
     /// <summary>An attribute's argument that names a type (a typeof, or a type name string) and goes to a parameter, field or

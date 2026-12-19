@@ -29,7 +29,8 @@ internal sealed class AttributeDefinition
     internal EcmaModule Module => _module;
     internal MethodDesc? Constructor => _constructor.Value;
     internal AttributeSource Read() => _source.Value;
-    public override string ToString() => $"{_module.Assembly.GetName().Name} attribute {System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(_handle)}";
+    internal int RowNumber => System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(_handle);
+    public override string ToString() => $"{_module.Assembly.GetName().Name} attribute {RowNumber}";
 }
 
 /// <summary>An attribute already bound to its constructor and typed values, not to metadata blob bytes.</summary>
