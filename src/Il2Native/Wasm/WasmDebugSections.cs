@@ -53,7 +53,7 @@ internal static class WasmDebugSections
 
     static string JsonQuote(string s) => "\"" + System.Text.Json.JsonEncodedText.Encode(Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(s))).ToString() + "\"";
 
-    static string BuildSourceMap(List<(int off, int file, int line)> entries, List<string> files)
+    static string BuildSourceMap(List<(int off, int file, int line)> entries, IReadOnlyList<string> files)
     {
         const string B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         var sb = new StringBuilder();
@@ -81,9 +81,9 @@ internal static class WasmDebugSections
     }
 
     /// <summary>The encoded module with the lines, frames and inline sections after it, and its source map.</summary>
-    public static byte[] With(WasmModule.Encoded enc, LowModule low, WasmModule w, out string sourceMap)
+    public static byte[] With(WasmModule.Encoded enc, LowModuleView low, WasmModule w, out string sourceMap)
     {
-        var files = low.Files;
+        IReadOnlyList<string> files = low.Files;
         var positions = low.Positions;
         var fr = new Writer();
         int nfn = enc.FunctionOrder.Count == 0 ? 0 : enc.FunctionOrder.Max(f => f.Index) + 1;
@@ -122,7 +122,7 @@ internal static class WasmDebugSections
         var entries = new List<(int off, int file, int line)>();
         foreach (var l in enc.Lines.OrderBy(l => l.Offset))
         {
-            if (l.Pos < 0 || l.Pos >= positions.Count) { if (entries.Count > 0 && entries[^1].file != -1) entries.Add((l.Offset, -1, 0)); continue; }
+            if (l.Pos < 0 || l.Pos >= positions.Length) { if (entries.Count > 0 && entries[^1].file != -1) entries.Add((l.Offset, -1, 0)); continue; }
             var p = positions[l.Pos];
             if (entries.Count > 0 && entries[^1].file == p.File && entries[^1].line == p.Line) continue;
             entries.Add((l.Offset, p.File, p.Line));
@@ -191,7 +191,7 @@ internal static class WasmDebugSections
                 string nm = fn.FrameName ?? fn.Name;
                 if (!inNameIx.TryGetValue(nm, out int ni)) { ni = inNames.Count; inNames.Add(nm); inNameIx[nm] = ni; }
                 int fi = -1, line = 0;
-                if (pos >= 0 && pos < positions.Count) { fi = positions[pos].File; line = positions[pos].Line; }
+                if (pos >= 0 && pos < positions.Length) { fi = positions[pos].File; line = positions[pos].Line; }
                 rows.Add((pid, ni, fi, line));
                 return scopeIds[s] = rows.Count - 1;
             }

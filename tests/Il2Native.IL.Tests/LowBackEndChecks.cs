@@ -31,7 +31,7 @@ static class LowBackEndChecks
             foreach (var f in m.Functions)
                 if (f.Body != null && LowVerifier.Check(f, m) is { } problem) c.True("the low code is valid: " + problem, false);
             WasmOutput o;
-            try { o = WasmBackEnd.Compile(m, new WasmOptions { Optimize = optimize, ValidateAlways = true }); }
+            try { o = WasmBackEnd.Compile(m.ForEncoding(), new WasmOptions { Optimize = optimize, ValidateAlways = true }); }
             catch (Exception e) { c.True($"compiled (optimize {optimize}): {e}", false); continue; }
             c.True($"no validation problems (optimize {optimize}){string.Concat(o.ValidationProblems.Select(p => "\n      " + p))}", o.ValidationProblems.Count == 0);
             c.True($"the source map is Source Map v3 (optimize {optimize})", o.SourceMap.StartsWith("{\"version\":3,"));

@@ -35,7 +35,7 @@ static class TypeSystemChecks
     private sealed class RecordingBackEnd(IBackEnd real) : IBackEnd
     {
         internal int Encodes { get; private set; }
-        internal LowModule? Consumed { get; private set; }
+        internal LowModuleView? Consumed { get; private set; }
         internal int Discoveries { get; private set; }
         internal NativeLibraryFiles NativeFiles { get; } = new();
         public BackEndConfiguration Configure() => real.Configure();
@@ -44,7 +44,7 @@ static class TypeSystemChecks
             Discoveries++;
             return NativeFiles;
         }
-        public BackEndOutput Compile(LowModule module, BackEndOptions options)
+        public BackEndOutput Compile(LowModuleView module, BackEndOptions options)
         {
             Encodes++;
             Consumed = module;
@@ -180,7 +180,7 @@ static class TypeSystemChecks
         }, selected);
         c.True("the public entry point invokes only its supplied encoder with verified low code",
             fromPublicApi.Success && selected.Encodes == 1 &&
-            selected.Consumed is { ValidateAlways: true, ValidationProblems.Count: 0 });
+            selected.Consumed is { ValidateAlways: true, ValidationProblems.Length: 0 });
         var recording = new RecordingBackEnd(firstWriter);
         ArtifactSection authored = new("example.payload", [0, 255, 1], "test", "il2native.section:example.payload");
         var lowering = new Il2Native.IL.Lower.IlCompiler(loaded with { ArtifactSections = [authored] }, TestConfiguration.BuildTarget(recording), null);
@@ -207,9 +207,9 @@ static class TypeSystemChecks
         lowering.Diagnostics.Clear();
         c.True("lowering and encoding do not need to discover libraries again", recording.Discoveries == 1);
         c.True("the verified low result does not invoke the encoder",
-            recording.Encodes == 0 && lowered.Module.ValidateAlways && lowered.Module.ValidationProblems.Count == 0);
+            recording.Encodes == 0 && lowered.Module.ValidateAlways && lowered.Module.ValidationProblems.Length == 0);
         c.True("the low handoff does not carry middle-end callbacks",
-            lowered.Module.Canon == null && lowered.Module.LeafDestroy == null && lowered.Module.FlatDestroy == null &&
+            new[] { "Canon", "LeafDestroy", "FlatDestroy" }.All(name => typeof(LowModuleView).GetMember(name).Length == 0) &&
             !lowered.Module.TypeIds.IsEmpty);
         c.True("the sealed low handoff preserves authored bytes without creating a WASM version section",
             ReferenceEquals(lowered.Module.ArtifactSections.Single(), authored) &&

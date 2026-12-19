@@ -20,9 +20,11 @@ namespace Il2Native.IL.Ir;
 ///   naming the exception kind it takes (or none: all), its CatchVal nodes in its entry block.</summary>
 public static class LowVerifier
 {
-    public static string? Check(LowFunction f, LowModule? m = null)
+    public static string? Check(LowFunction f, LowModule? m = null) => CheckAgainst(f, m?.Globals);
+
+    internal static string? CheckAgainst(LowFunction f, IReadOnlyCollection<LowGlobal>? globals)
     {
-        try { CheckOrThrow(f, m); return null; }
+        try { CheckGlobalsOrThrow(f, globals); return null; }
         catch (LowInvalidException e) { return $"{f.Name}: {e.Message}"; }
     }
 
@@ -31,7 +33,9 @@ public static class LowVerifier
     static void Fail(string what, Node? n = null) =>
         throw new LowInvalidException(n == null ? what : $"{what} (at {Body.Format(n)} in {n.Block})");
 
-    public static void CheckOrThrow(LowFunction f, LowModule? m = null)
+    public static void CheckOrThrow(LowFunction f, LowModule? m = null) => CheckGlobalsOrThrow(f, m?.Globals);
+
+    static void CheckGlobalsOrThrow(LowFunction f, IReadOnlyCollection<LowGlobal>? globals)
     {
         var body = f.Body ?? throw new LowInvalidException("no body");
         if (body.Stage != Stage.Low) Fail("the body is not in the low stage");
@@ -88,7 +92,7 @@ public static class LowVerifier
             {
                 if (!LOps.IsLowKind(n.Kind)) Fail($"a value of kind {n.Kind}", n);
                 foreach (var a in n.A) if (!nodes.Contains(a)) Fail($"operand {a} is not a node of the body", n);
-                CheckOp(f, body, n, m);
+                CheckOp(f, body, n, globals);
             }
 
         // SSA: a definition dominates its uses
@@ -123,7 +127,7 @@ public static class LowVerifier
         if (n.A[i].Kind != k) Fail($"operand {i} is {n.A[i].Kind}, want {k}", n);
     }
 
-    static void CheckOp(LowFunction f, Body body, Node n, LowModule? m)
+    static void CheckOp(LowFunction f, Body body, Node n, IReadOnlyCollection<LowGlobal>? globals)
     {
         switch (n.Op)
         {
@@ -184,7 +188,7 @@ public static class LowVerifier
                 if (n.L is LOp.GlobalGet or LOp.GlobalSet)
                 {
                     if (n.X is not LowGlobal g) { Fail("a global's access without its global", n); return; }
-                    if (m != null && !m.Globals.Contains(g)) Fail($"global {g} is not the module's", n);
+                    if (globals != null && !globals.Contains(g)) Fail($"global {g} is not the module's", n);
                     if (n.L == LOp.GlobalGet) { if (n.Kind != g.Kind || n.A.Length != 0) Fail($"a read of {g} ({g.Kind}) as {n.Kind}", n); }
                     else { if (!g.Mutable) Fail($"a write of constant global {g}", n); if (n.Kind != VK.Void || n.A.Length != 1) Fail("a global's write is a value", n); Want(n, 0, g.Kind); }
                     return;
