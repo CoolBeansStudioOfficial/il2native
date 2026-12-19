@@ -665,7 +665,12 @@ public sealed partial class IlCompiler
                     foreach (var k in keys) e.Root(k, "the memory plan");
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
+                    if (trace)
+                    {
+                        Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
+                        foreach (var group in scanRoots.GroupBy(root => root.Item2).OrderBy(group => group.Key, StringComparer.Ordinal))
+                            Console.Error.WriteLine($"dataflow:   scan reentry declaration: {group.Count()} {group.Key}");
+                    }
                     // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
                     if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
                     if (e.NodeCount != marked) continue;
