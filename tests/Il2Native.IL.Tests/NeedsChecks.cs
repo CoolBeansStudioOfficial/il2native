@@ -110,6 +110,7 @@ static class NeedsChecks
         CheckMetadataRankWithoutAllocation(c, dir);
         CheckPreinitBoxWitness(c, dir);
         CheckBoxSiteIdentity(c, dir);
+        CheckMissingBoxWitness(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
@@ -174,6 +175,35 @@ static class NeedsChecks
             !ac.Lowerer.Module.Functions.Any(f => f.Name.StartsWith("delegate dynamic ", StringComparison.Ordinal)));
         if (arity != null) c.Eq("767 the arity table still reports the signature's arity",
             EndToEnd.Run(arity, "n767_delegate_arity", false), "1\n");
+    }
+
+    static void CheckMissingBoxWitness(Checks c, string framework)
+    {
+        const string name = "missing_box_witness";
+        const string missing = "MissingBoxDeclarationWitness";
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_DROP") != missing) return;
+        const string source = """
+            using System;
+            enum MissingBoxDeclarationWitness { One = 1 }
+            static class P
+            {
+                static void Main() => Console.WriteLine(Enum.ToObject(typeof(MissingBoxDeclarationWitness), 1));
+            }
+            """;
+        var refs = Directory.GetFiles(framework, "*.dll");
+        var dll = Build.Compile(name, [source], refs, dir: Path.Combine(Build.Dir, "missing-box-witness"));
+        for (int i = 0; i < 2; ++i)
+        {
+            var ctx = new IlContext(TestConfiguration.Browser32);
+            ctx.AddAssemblies(refs.Append(dll));
+            ctx.SetCoreLib();
+            var compiler = new IlCompiler(ctx, TestConfiguration.BuildTarget(), checkedBuild: EndToEnd.s_checked);
+            string? error = null;
+            try { _ = compiler.Compile(ctx.Load(name).EntryPoint!); }
+            catch (InvalidOperationException failure) { error = failure.Message; }
+            c.True("a missing box declaration fails before emitting on attempt " + (i + 1),
+                error?.Contains("B11d:", StringComparison.Ordinal) == true && error.Contains(missing, StringComparison.Ordinal));
+        }
     }
 
     static void CheckPreinitBoxWitness(Checks c, string framework)
