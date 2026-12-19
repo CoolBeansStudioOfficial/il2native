@@ -13,9 +13,13 @@ internal sealed class ModuleSourceFacts(EcmaModule module)
 {
     readonly Lazy<ImmutableArray<string>> _strings = new(() => ReadStrings(module));
     readonly Lazy<ImmutableHashSet<TypeDesc>> _externalTypes = new(() => ReadExternalTypeTokens(module));
+    readonly Lazy<ImmutableArray<AttributeDefinition>> _assemblyAttributes = new(() =>
+        [.. module.MetadataReader.GetAssemblyDefinition().GetCustomAttributes()
+            .Select(handle => new AttributeDefinition(module, handle))]);
 
     internal ImmutableArray<string> UserStrings => _strings.Value;
     internal ImmutableHashSet<TypeDesc> ExternalTypeTokens => _externalTypes.Value;
+    internal ImmutableArray<AttributeDefinition> AssemblyAttributes => _assemblyAttributes.Value;
 
     static ImmutableArray<string> ReadStrings(EcmaModule module)
     {

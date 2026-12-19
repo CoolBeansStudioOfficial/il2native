@@ -59,5 +59,49 @@ internal static class AssemblyAttributeInputChecks
         if (result.Success)
             c.Eq("assembly name lookup and the attribute type name match .NET",
                 EndToEnd.Run(result.Module, name, false), Build.Oracle(name, Source));
+        if (info.GetMethods().Any(m => m.GetName() == "AssemblyAttributeDataRows"))
+            CheckMetadataOnly(c, fw, refs);
+    }
+
+    static void CheckMetadataOnly(Checks c, string fw, string[] refs)
+    {
+        const string source = """
+            using System;
+            using System.Reflection;
+            [assembly: Marker(17, Label = "kept")]
+            public sealed class MarkerAttribute : Attribute
+            {
+                public MarkerAttribute(int n) => throw new ApplicationException("metadata must not call the constructor");
+                public string Label { get => ""; set => throw new ApplicationException("metadata must not call the setter"); }
+            }
+            static class P
+            {
+                static void Main()
+                {
+                    foreach (var row in typeof(P).Assembly.GetCustomAttributesData())
+                    {
+                        if (row.AttributeType != typeof(MarkerAttribute)) continue;
+                        Console.WriteLine(row.AttributeType.Name);
+                        Console.WriteLine(row.ConstructorArguments[0].Value);
+                        Console.WriteLine(row.NamedArguments[0].MemberName + "=" + row.NamedArguments[0].TypedValue.Value);
+                    }
+                }
+            }
+            """;
+        const string name = "assembly-attribute-metadata";
+        var dll = Build.Compile(name, [source], refs);
+        var backend = new Observe(TestConfiguration.NewBackEnd());
+        var result = Il2NativeCompiler.Compile(new()
+        {
+            MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked,
+        }, backend);
+        c.True("reading assembly attribute metadata does not emit the attribute's factory, constructor or setter",
+            result.Success && backend.Input is { } module && !module.Functions.Any(f =>
+                f.Name.Contains("MarkerAttribute", StringComparison.Ordinal) &&
+                (f.Name.StartsWith("attribute ", StringComparison.Ordinal) ||
+                 f.Name.Contains("..ctor(", StringComparison.Ordinal) || f.Name.Contains(".set_Label(", StringComparison.Ordinal))));
+        if (result.Success)
+            c.Eq("assembly attribute data matches .NET without invoking the constructor or setter",
+                EndToEnd.Run(result.Module, name, false), Build.Oracle(name, source));
     }
 }
