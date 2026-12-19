@@ -321,7 +321,9 @@ public sealed partial class IlCompiler
             Reflectable(at);
             made = true;
         }
-        if (ranks.Count == 0 && !any) return univ;
+        if (!allocation && _scanReachInputs is { } scan)
+            foreach (var exact in scan.ExactArrayMetadata) Make(exact);
+        if (ranks.Count == 0 && !any) return made || univ;
         bool canon = CanonActive;
         // (a made array of a reference element: every rank the program can ask for)
         if (canon)

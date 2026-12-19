@@ -190,6 +190,11 @@ static class ReflectChecks
                 .Select(r => r.Rank).Distinct().Order().ToArray();
             c.True("Scan keeps the SSA rank alternatives and excludes the always-throwing rank",
                 ranks.SequenceEqual(new[] { 4, 5 }));
+            var named = T(x, "Named");
+            var exact = x.R.LiveNodes.OfType<ReflectiveArrayRankDemandNode>().Where(r => r.ExactType?.ElementType == named)
+                .Select(r => r.ExactType!.Rank).Distinct().Order().ToArray();
+            c.True("Scan records exact metadata identities without constructing them",
+                exact.SequenceEqual(new[] { 4, 5 }) && !x.R.IsLive(new ConstructedNode(named.MakeArrayType(4))));
         }
 
         {

@@ -175,13 +175,17 @@ public sealed class MethodSource : IDependencySource
                     body.Method.OwningType is MetadataType rankCaller && rankCaller.Module != _host.TypeSystem.SystemModule)
                 {
                     var value = n.Op == Opc.Call ? sccp.Operand(n, 1) : Val.Bottom;
+                    var known = n.Op == Opc.Call && sccp.Operand(n, 0).Obj is
+                        MetadataType { IsValueType: false, IsGenericDefinition: false, IsByRefLike: false } element &&
+                        !element.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) &&
+                        !element.IsCanonicalSubtype(CanonicalFormKind.Any) ? element : null;
                     if (value.IsInt(out long min, out long max))
                     {
                         // Ranks outside this closed range always throw.
                         int firstRank = (int)Math.Clamp(min, 1, ArrayTypeNameFacts.MaxArrayRank + 1);
                         int lastRank = (int)Math.Clamp(max, 0, ArrayTypeNameFacts.MaxArrayRank);
                         for (int rank = firstRank; rank <= lastRank; rank++)
-                            sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata, rank), "a reachable Type.MakeArrayType rank");
+                            sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata, rank, known?.MakeArrayType(rank)), "a reachable Type.MakeArrayType rank");
                     }
                     else if (value.State != Val.S.Top)
                         sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata), "an unknown Type.MakeArrayType rank");
