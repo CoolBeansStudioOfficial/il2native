@@ -170,6 +170,22 @@ public sealed class MethodSource : IDependencySource
                     else if (name.State is not Val.S.Top and not Val.S.Const)
                         sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata), "an unknown type name's array metadata rank");
                 }
+                if ((n.Op is Opc.Call or Opc.LdFtn or Opc.LdVirtFtn) &&
+                    ArrayTypeNameFacts.IsMakeArrayType(md) &&
+                    body.Method.OwningType is MetadataType rankCaller && rankCaller.Module != _host.TypeSystem.SystemModule)
+                {
+                    var value = n.Op == Opc.Call ? sccp.Operand(n, 1) : Val.Bottom;
+                    if (value.IsInt(out long min, out long max))
+                    {
+                        // Ranks outside this closed range always throw.
+                        int firstRank = (int)Math.Clamp(min, 1, ArrayTypeNameFacts.MaxArrayRank + 1);
+                        int lastRank = (int)Math.Clamp(max, 0, ArrayTypeNameFacts.MaxArrayRank);
+                        for (int rank = firstRank; rank <= lastRank; rank++)
+                            sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata, rank), "a reachable Type.MakeArrayType rank");
+                    }
+                    else if (value.State != Val.S.Top)
+                        sink.Static(new ReflectiveArrayRankDemandNode(md, ReflectiveArrayRankUse.Metadata), "an unknown Type.MakeArrayType rank");
+                }
                 if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
                     if (n.Op != Opc.Call || n.A.Length == 0 || ProgramFacts.NoExactDevirt ||
                         HasReceiver(body.Method, n.A[0], sccp.Operand(n, 0), facts))

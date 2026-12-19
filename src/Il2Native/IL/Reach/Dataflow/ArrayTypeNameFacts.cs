@@ -14,6 +14,19 @@ internal static class ArrayTypeNameFacts
     internal static bool IsTypeGetType(MethodDesc m) => m.GetName() == "GetType" && !m.HasInstantiation && m.OwningType is MetadataType mt && mt.Module == mt.Context.SystemModule && mt.GetName() == "Type"
         && mt.GetNamespace() == "System" && m.Signature.IsStatic && m.Signature.Length >= 1 && m.Signature[0].IsString;
 
+    /// <summary>The ranked Type.MakeArrayType(int) contract, not similarly named helpers.</summary>
+    internal static bool IsMakeArrayType(MethodDesc m)
+    {
+        if (m.GetName() != "MakeArrayType" || m.HasInstantiation ||
+            m.OwningType is not MetadataType owner || owner.Module != owner.Context.SystemModule ||
+            m.Signature.IsStatic || m.Signature.Length != 1 ||
+            !m.Signature[0].IsWellKnownType(WellKnownType.Int32)) return false;
+        for (TypeDesc? t = owner; t != null; t = t.BaseType)
+            if (t is MetadataType b && b.Module == owner.Context.SystemModule &&
+                b.GetName() == "Type" && b.GetNamespace() == "System") return true;
+        return false;
+    }
+
     /// <summary>The ranks of the arrays that are not vectors a type name asks for, generic arguments' included: `[*]` is 1, `[,]` 2, ...; `[]` is a
     /// vector (none). A rank .NET refuses (above 32) gives nothing (.NET's error).</summary>
     internal static IEnumerable<int> NameRanks(string name)

@@ -169,6 +169,29 @@ static class ReflectChecks
                 !x.R.IsLive(new ConstructedNode(T(x, "Named").MakeArrayType(5))));
         }
 
+        {
+            const string source = """
+                using System;
+                sealed class Named {}
+                static class Program
+                {
+                    static void Main(string[] args)
+                    {
+                        var rank = args.Length == 0 ? 4 : 5;
+                        Console.WriteLine(typeof(Named).MakeArrayType(rank).Name);
+                        try { _ = typeof(Named).MakeArrayType(33); }
+                        catch (TypeLoadException) { Console.WriteLine("invalid"); }
+                    }
+                }
+                """;
+            var x = ReachText(fw, source, "reflectMakeArrayTypeRankOperand");
+            var ranks = x.R.LiveNodes.OfType<ReflectiveArrayRankDemandNode>()
+                .Where(r => r.Source.GetName() == "MakeArrayType" && r.Use == ReflectiveArrayRankUse.Metadata)
+                .Select(r => r.Rank).Distinct().Order().ToArray();
+            c.True("Scan keeps the SSA rank alternatives and excludes the always-throwing rank",
+                ranks.SequenceEqual(new[] { 4, 5 }));
+        }
+
         // 795: GetMethod with a constant and a flowing name
         {
             var x = Reach(fw, "f795_getmethod_names");
