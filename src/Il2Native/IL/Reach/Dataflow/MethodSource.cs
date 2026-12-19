@@ -149,6 +149,11 @@ public sealed class MethodSource : IDependencySource
                         if (nm.OwningType is MetadataType { IsBeforeFieldInit: false } ct && !ct.IsString) inits.Add(ct);
                         break;
                     case Opc.NewArr when n.Type is ArrayType at: made.Add(at); break;
+                    case Opc.TypeOf when n.I == 0 && n.X is TypeDesc exposed:
+                        // A fact-specialized executable body can materialize a type
+                        // object absent from the initial summary (a folded name lookup).
+                        sink.Add(ReflectionSource.TypeObjects, exposed);
+                        break;
                     case Opc.Box when n.X is TypeDesc bt: made.Add(bt.IsNullable ? bt.Instantiation[0] : bt); break;
                     case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
                         statics.Add(sf);
