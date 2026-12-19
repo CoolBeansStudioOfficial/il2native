@@ -25,8 +25,7 @@ namespace Il2Native.IL.Memory;
 // is not constructed (one only GenerateLate made reflectable) is a compile error, not a trap. No switch: off, the trap comes
 // back. IL2NATIVE_BOXFROMID_TRACE=1: the types the round step constructs.
 // IL2NATIVE_BOXFROMID_DROP=<name>: (a test of that check) types whose name holds it are never seeded, by the reach or the round step.
-// IL2NATIVE_BOXFROMID_CHECK=warn (a diagnostic setting): the check's error, and the round step's when no
-// round is left, are printed to stderr once each and the compile goes on, so that a whole suite can be run past a gap.
+// Missing construction evidence is a compiler defect and cannot publish a module.
 public sealed partial class Solver
 {
     static readonly string? s_boxFromIdDrop = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_DROP") is { Length: > 0 } d ? d : null;
@@ -125,16 +124,9 @@ public sealed partial class Solver
 
     int _boxableScanned;
 
-    static readonly bool s_boxFromIdWarn = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_CHECK") == "warn";
-    static readonly HashSet<string> s_boxFromIdWarned = [];
-
-    /// <summary>A gap the box-from-id round found (the end-of-lowering check, or the round step with no round left): a compile error, or with
-    /// IL2NATIVE_BOXFROMID_CHECK=warn the same line on stderr, once per line in the process.</summary>
-    public static void BoxFromIdGap(string message)
-    {
-        if (!s_boxFromIdWarn) throw new InvalidOperationException(message);
-        lock (s_boxFromIdWarned) if (s_boxFromIdWarned.Add(message)) Console.Error.WriteLine(message);
-    }
+    /// <summary>A missing box construction declaration is fatal for this attempt.</summary>
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    public static void BoxFromIdGap(string message) => throw new InvalidOperationException(message);
 
     /// <summary>Not a type IL2NATIVE_BOXFROMID_DROP names (the test of the end check: neither the reach nor the round step seeds it).</summary>
     public static bool BoxFromIdSeedable(TypeDesc t) => s_boxFromIdDrop == null || !t.ToString()!.Contains(s_boxFromIdDrop);

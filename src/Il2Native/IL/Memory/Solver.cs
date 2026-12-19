@@ -287,8 +287,8 @@ public sealed partial class Solver
     public bool NeedsAnotherRound => _lateRound || _roundWhy != null;
 
     /// <summary>The two reasons for another round, kept apart: a late import the solve did not cover
-    /// (Late), and the types lowering constructed (RequestRound, its reason). CheckEncodable raises each one's own error, so
-    /// IL2NATIVE_BOXFROMID_CHECK=warn can never turn off the release-effects error.</summary>
+    /// (Late), and the types lowering constructed (RequestRound, its reason). CheckEncodable reports
+    /// either missing declaration as a compiler defect before publication.</summary>
     bool _lateRound;
     string? _roundWhy;
 

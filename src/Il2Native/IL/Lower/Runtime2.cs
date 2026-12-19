@@ -613,14 +613,11 @@ public sealed partial class IlCompiler
         foreach (var t in missing)
         {
             // (no round after this one: the memory analyses' callee lists for a Top receiver are the solve's, which never saw t, so
-            // a method t declares itself (an override, or an interface's implementation) is missing from them; a hard error (a warning
-            // under IL2NATIVE_BOXFROMID_CHECK=warn) and not an analysis silently missing a callee. A type with no
+            // a method t declares itself (an override, or an interface's implementation) is missing from them: fail the attempt
+            // rather than publish a module whose analysis silently missed a callee. A type with no
             // method of its own (an enum, a plain struct) runs only its base's methods, which the solve has)
             if (!roundAfter && DeclaresVirtual(t))
-            {
                 Il2Native.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, which declares virtual methods the solve never saw (lowering made it reflectable after the reach, and no round follows)");
-                continue;
-            }
             if (s_boxFromIdTrace) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
             Constructed(t);
             // (the types constructed here are the roots CompileDataflow resumes the engine from)
