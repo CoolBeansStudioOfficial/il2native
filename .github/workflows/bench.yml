@@ -16,6 +16,13 @@ on:
       compiler_baseline:
         description: optional full commit SHA for a paired compiler-time comparison only
         default: ''
+      compiler_programs:
+        description: paired compiler workloads (hello,bench,frames or f125)
+        type: choice
+        default: hello,bench,frames
+        options:
+          - hello,bench,frames
+          - f125
 
 concurrency:
   group: bench-${{ github.ref }}-${{ inputs.compiler_baseline != '' && 'compiler-time' || 'runtime' }}
@@ -42,13 +49,14 @@ jobs:
         env:
           BASE: ${{ inputs.compiler_baseline }}
           RUNS: ${{ inputs.runs }}
+          COMPILER_PROGRAMS: ${{ inputs.compiler_programs }}
           DOTNET_GCHeapHardLimit: '0x200000000'
         run: |
           [[ "$RUNS" =~ ^[1-9]$ ]] || { echo "runs must be between 1 and 9"; exit 2; }
           set -o pipefail
           git restore --source=HEAD -- global.json
           dotnet --version
-          node tools/compile-bench.mjs --no-build --programs hello,bench,frames --runs "$RUNS" \
+          node tools/compile-bench.mjs --no-build --programs "$COMPILER_PROGRAMS" --runs "$RUNS" \
             --env IL2NATIVE_CACHE=off --json "$RUNNER_TEMP/compiler-time.json" \
             "baseline=@$BASE" candidate= | tee "$RUNNER_TEMP/compiler-time.txt"
           { echo '### Same-runner compiler time'; echo; sed 's/^/    /' "$RUNNER_TEMP/compiler-time.txt"; } >> "$GITHUB_STEP_SUMMARY"

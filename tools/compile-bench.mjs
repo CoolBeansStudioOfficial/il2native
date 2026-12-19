@@ -15,7 +15,7 @@
 // Default builds: main=@origin/main head=   (this tree against main).
 //
 // options:
-//   --programs hello,bench,frames,package,self   what is compiled (default hello,bench,package). package: the il2native CLI on
+//   --programs hello,bench,frames,package,self,f125   what is compiled (default hello,bench,package). package: the il2native CLI on
 //                                 tests/Packages/PackagesProbe (a console project with a NuGet package, built once by
 //                                 dotnet build); self: the il2native CLI compiling itself, slow and over
 //                                 10 GB, with a 12 GB heap cap unless --heap is given
@@ -81,7 +81,7 @@ let selfInput = opt('--self-input', null);
 const heapGiven = opt('--heap', process.env.DOTNET_GCHeapHardLimit ?? null);
 const heapFor = (p) => heapGiven ?? (p === 'self' ? '0xC00000000' : '0x300000000');
 for (const a of argv) if (a.startsWith('--')) { console.error(`compile-bench: unknown option ${a}`); process.exit(2); }
-for (const p of programs) if (!['hello', 'bench', 'frames', 'package', 'self'].includes(p)) { console.error(`compile-bench: unknown program ${p}`); process.exit(2); }
+for (const p of programs) if (!['hello', 'bench', 'frames', 'package', 'self', 'f125'].includes(p)) { console.error(`compile-bench: unknown program ${p}`); process.exit(2); }
 if (!existsSync(join(framework, 'System.Private.CoreLib.dll'))) { console.error(`compile-bench: no framework at ${framework} (node tools/build-corelib.mjs)`); process.exit(2); }
 
 const specs = argv.length ? argv : ['main=@origin/main', 'head='];
@@ -141,6 +141,7 @@ if (programs.includes('frames')) {
   src.frames = join(out, 'frames.cs');
   writeFileSync(src.frames, readFileSync(join(root, 'tools', 'frames', 'Frames.cs'), 'utf8') + '\nstatic class IlMain { static void Main(string[] args) => Frames.Run(args[0]); }\n');
 }
+if (programs.includes('f125')) src.f125 = join(root, 'tests', 'Il2Native.IL.Tests', 'FrameworkPrograms', 'f125_ldtoken_members.cs');
 let packageDll = null;
 if (programs.includes('package')) {
   const proj = join(root, 'tests', 'Packages', 'PackagesProbe');
