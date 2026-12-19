@@ -65,31 +65,8 @@ public sealed partial class IlCompiler
     /// them as data.</summary>
     TypeResult? RegisterPreinit(MetadataType t, TypeResult res)
     {
-        var found = new List<PObj>();
-        var local = new HashSet<PObj>(ReferenceEqualityComparer.Instance);
-        string? why = null;
-        void Walk(object? v)
-        {
-            if (why != null) return;
-            switch (v)
-            {
-                case float fl when float.IsNaN(fl): why = "a NaN in the data"; return;
-                case double db when double.IsNaN(db): why = "a NaN in the data"; return;
-                case PStruct s: foreach (var x in s.F.Values) Walk(x); return;
-                case PObj o:
-                    if (_preSeen.Contains(o) || !local.Add(o)) return;
-                    found.Add(o);
-                    switch (o)
-                    {
-                        case PTypeObj to: if (!PreinitTypeObject(to.T)) why = "a Type object in the data"; break;
-                        case PCls c: foreach (var x in c.F.Values) Walk(x); break;
-                        case PArr a: foreach (var x in a.E) Walk(x); break;
-                        case PBox b: Walk(b.V); break;
-                    }
-                    return;
-            }
-        }
-        foreach (var v in res.Statics!.Values) Walk(v);
+        var statics = res.Statics!;
+        var (found, why) = PreinitGraph.Collect(statics, PreinitTypeObject, _preSeen);
         // (an object a static holds, replaced by code that runs later, would stay as data after .NET frees it: a leak by the
         // bar. So only a type none of whose reference statics lowered code writes is preinitialized: the round before's
         // facts know (none in round 0, which is never the last of several; the constructor, not lowered when preinitialized, is no
@@ -98,7 +75,7 @@ public sealed partial class IlCompiler
         {
             var prev = Facts.Previous;
             if (prev != null)
-            foreach (var (f, v) in res.Statics)
+            foreach (var (f, v) in statics)
                 if (v != null && Kinds.Counted(f.FieldType) && prev.Written(f)) { why = "the reference static " + f + " is written after the constructor"; break; }
             if (why != null) { PreMgr.Refuse(t, why); return null; }
         }
