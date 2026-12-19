@@ -1546,7 +1546,7 @@ sealed class ProgramBorrows
             if (r.Wild) break;
             if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
             bool filter;
-            try { filter = EcmaMethodIL.Create(em) is { } il && il.GetExceptionRegions().Any(x => x.Kind == ILExceptionRegionKind.Filter); }
+            try { filter = Il2Native.IL.Types.MethodSourceShape.DefinitionHasFilter(em); }
             catch (Exception) { filter = false; }
             if (filter) r = r.Join(Of(m), _s.Pool);
         }

@@ -33,6 +33,13 @@ static class ImporterChecks
             public static long Wide(int a, long b) => a + b;
             public static int Generic<T>(bool b) => b ? 1 : 2;
             static int Flag;
+            public static int ReadFlag() => Flag;
+            public static int Computed() => Flag + 1;
+            public static int Filtered(int x)
+            {
+                try { return 1 / x; }
+                catch (DivideByZeroException) when (x == 0) { return 0; }
+            }
             public static int UseStatics(int n) { Flag = n; return Twice(Flag); }
         }
         public class Box { public object Value; }
@@ -170,6 +177,14 @@ static class ImporterChecks
         var generic = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic");
         CheckDefinitionSources(c, ctx, generic);
         CheckArrayOperandHints(c, ctx, generic);
+        EcmaMethod Definition(string name) => (EcmaMethod)type.GetMethods().Single(m => m.GetName() == name);
+        c.True("the front publishes the field identity only for an unadorned static load and return",
+            MethodSourceShape.ReturnedStaticField(Definition("ReadFlag"))?.GetName() == "Flag" &&
+            MethodSourceShape.DefinitionSize(Definition("ReadFlag")) == 6 &&
+            MethodSourceShape.ReturnedStaticField(Definition("Computed")) == null);
+        c.True("the front distinguishes a filter from a catch or finally in the source definition",
+            MethodSourceShape.DefinitionHasFilter(Definition("Filtered")) &&
+            !MethodSourceShape.DefinitionHasFilter(Definition("Guarded")));
         var lexical = Build.Program("moduleLexical", """
             .assembly extern System.Private.CoreLib {}
             .assembly moduleLexical {}

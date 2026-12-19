@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Memory;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
@@ -129,10 +130,7 @@ static class GuardedDevirt
     static bool ReadsReadonlyStatic(MethodDesc g)
     {
         if (!g.GetName().StartsWith("get_", StringComparison.Ordinal) || g.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em) return false;
-        if (Internal.IL.EcmaMethodIL.Create(em) is not { } il) return false;
-        var b = il.GetILBytes();
-        if (b.Length != 6 || b[0] != 0x7E || b[5] != 0x2A) return false;
-        return il.GetObject(b[1] | b[2] << 8 | b[3] << 16 | b[4] << 24) is FieldDesc { IsInitOnly: true, IsThreadStatic: false };
+        return MethodSourceShape.ReturnedStaticField(em) is { IsInitOnly: true, IsThreadStatic: false };
     }
 
     static bool InFilter(Region? r)
@@ -158,8 +156,7 @@ static class GuardedDevirt
         if (impl.IsAbstract || impl.IsPInvoke || impl.IsInternalCall || impl.IsNoInlining) return false;
         if (impl.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em) return false;
         int limit = em.IsAggressiveInlining ? 2 * Inline.Budget : Inline.Budget;
-        if (Internal.IL.EcmaMethodIL.Create(em) is not { } il) return false;
-        return il.GetILBytes().Length <= 6 * limit;
+        return MethodSourceShape.DefinitionSize(em) is { } size && size <= 6 * limit;
     }
 
     /// <summary>The arm merge: a second virtual call in the same block, on the same receiver (the same node, or the same element of

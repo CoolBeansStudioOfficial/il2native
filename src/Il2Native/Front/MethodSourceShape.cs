@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Internal.IL;
+using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Types;
@@ -111,6 +112,23 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
         }
         return new(bytes, transfers.ToImmutable(), targets?.ToImmutable() ?? [], uses?.ToImmutable() ?? [], regions,
             ReadFinallyTails(bytes.Span, regions), hasFilters);
+    }
+
+    /// <summary>The definition's size, or null if it has no ECMA body.</summary>
+    internal static int? DefinitionSize(EcmaMethod method) => EcmaMethodIL.Create(method)?.EncodedLength;
+
+    /// <summary>Whether the definition contains an exception filter, without interpreting it.</summary>
+    internal static bool DefinitionHasFilter(EcmaMethod method) =>
+        EcmaMethodIL.Create(method)?.ContainsFilter == true;
+
+    /// <summary>A lexical static-field read followed immediately by return. The consumer decides what the field proves.</summary>
+    internal static FieldDesc? ReturnedStaticField(EcmaMethod method)
+    {
+        if (EcmaMethodIL.Create(method) is not { EncodedLength: 6 } il) return null;
+        var bytes = il.GetILBytes();
+        return bytes is [(byte)ILOpcode.ldsfld, _, _, _, _, (byte)ILOpcode.ret]
+            ? il.GetObject(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1))) as FieldDesc
+            : null;
     }
 
     /// <summary>A lexical summary, not a decision to omit the method or its call.</summary>

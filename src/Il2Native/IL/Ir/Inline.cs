@@ -393,7 +393,7 @@ public static class Inline
         // (a body whose IL is far longer than the budget is not imported to be measured: compile time. An IL
         // instruction makes at most one node, and the shortest take one byte, but most take more; ILBytesPerNode
         // bytes a node leaves room for what the import's decided branches remove)
-        if (Internal.IL.EcmaMethodIL.Create(em) is { } il && il.GetILBytes().Length > ILBytesPerNode * limit) return null;
+        if (Il2Native.IL.Types.MethodSourceShape.DefinitionSize(em) is { } size && size > ILBytesPerNode * limit) return null;
         // (the body the reach phase imported, while lowering has not taken it: copied and planned here; else imported
         // again through the callback. Both are the import lowering would lower)
         Body body;

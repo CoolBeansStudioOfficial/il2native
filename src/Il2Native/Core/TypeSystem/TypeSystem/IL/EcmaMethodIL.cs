@@ -61,6 +61,27 @@ namespace Internal.IL
             }
         }
 
+        // Source facts can inspect these headers without allocating the IL
+        // byte array or converting the PE's exception-region rows.
+        internal int EncodedLength => _ilBytes?.Length ?? _methodBody.GetILReader().Length;
+        internal bool ContainsFilter
+        {
+            get
+            {
+                if (_ilExceptionRegions is { } rewritten)
+                {
+                    foreach (var region in rewritten)
+                        if (region.Kind == ILExceptionRegionKind.Filter) return true;
+                }
+                else
+                {
+                    foreach (var region in _methodBody.ExceptionRegions)
+                        if (region.Kind == ExceptionRegionKind.Filter) return true;
+                }
+                return false;
+            }
+        }
+
         public override byte[] GetILBytes()
         {
             if (_ilBytes != null)
