@@ -1036,7 +1036,12 @@ public sealed partial class IlCompiler
         {
             foreach (var name in s_dynTypesHelpers) if (HelperMethod("Il2Native.Runtime", "DynTypes", name) is { } hm) Add(new RuntimeHelperNode(hm), "scanner: made types' runtime");
             Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
-            Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
+            // The generic class/array runtime alone cannot produce pointer vectors.
+            // Its pointer representation is selected only by an actual PointerOf
+            // intrinsic (RuntimeType.MakePointerType, including the runtime name parser).
+            if (HelperMethod("Il2Native.Runtime", "TypeInfo", "PointerOf") is { } pointerOf &&
+                (r.IsMarked(new MethodNode(pointerOf)) || r.IsMarked(new RuntimeHelperNode(pointerOf))))
+                Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
         }
         // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
         // Bottom): their receiver unknown, so the engine reaches what their bodies call. IL2NATIVE_NO_SCAN_RECEIVERS=1: lowering asks for it)
