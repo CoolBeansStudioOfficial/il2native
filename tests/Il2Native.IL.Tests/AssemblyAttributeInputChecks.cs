@@ -89,7 +89,13 @@ internal static class AssemblyAttributeInputChecks
                         if (row.AttributeType != typeof(MarkerAttribute)) continue;
                         Console.WriteLine(row.AttributeType.Name);
                         Console.WriteLine(row.ConstructorArguments[0].Value);
-                        Console.WriteLine(row.ConstructorArguments[1].Value);
+                        var typeName = (string)row.ConstructorArguments[1].Value!;
+                        Console.WriteLine(typeName);
+                        // Inspect the retained metadata, not the method body.
+                        // This program never invokes the method.
+                        var target = Type.GetType(typeName, throwOnError: true)!;
+                        foreach (var member in target.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                            Console.WriteLine(member.Name);
                         Console.WriteLine(row.NamedArguments[0].MemberName + "=" + row.NamedArguments[0].TypedValue.Value);
                     }
                 }
@@ -107,8 +113,8 @@ internal static class AssemblyAttributeInputChecks
                 f.Name.Contains("MarkerAttribute", StringComparison.Ordinal) &&
                 (f.Name.StartsWith("attribute ", StringComparison.Ordinal) ||
                  f.Name.Contains("..ctor(", StringComparison.Ordinal) || f.Name.Contains(".set_Label(", StringComparison.Ordinal))));
-        c.True("trimming annotations on assembly attribute data retain the named type's members",
-            result.Success && backend.Input is { } input && input.Functions.Any(f =>
+        c.True("reflection metadata does not retain the annotated method's executable body without an invocation",
+            result.Success && backend.Input is { } input && !input.Functions.Any(f =>
                 f.Name.Contains("AssemblyMetadataRoot.KeptByAttribute(", StringComparison.Ordinal)));
         if (result.Success)
             c.Eq("assembly attribute data matches .NET without invoking the constructor or setter",
