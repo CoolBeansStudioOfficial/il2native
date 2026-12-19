@@ -17,6 +17,8 @@ public sealed class WasmOptions
     public bool ValidateAlways;
     /// <summary>Largest wasm32 linear memory, in 64 KiB pages. Zero leaves the profile default.</summary>
     public int MaxMemoryPages;
+    public WasmFeatures? Features;
+    internal string HostAbi = "js";
 }
 
 /// <summary>The WASM back end's output: the module's bytes (with its debug sections), its source map and the problems
@@ -39,6 +41,11 @@ public static class WasmBackEnd
     public static WasmOutput Compile(LowModule m, WasmOptions o)
     {
         var output = new WasmOutput();
+        if (WasmFeatureContract.Resolve(o.HostAbi, o.Features, out var contract) is { } badPolicy)
+        {
+            output.Diagnostics.Add(badPolicy);
+            return output;
+        }
         if (WasmMemoryLimits.CheckMaximum(o.MaxMemoryPages) is { } invalid)
         {
             output.Diagnostics.Add(invalid);
@@ -68,7 +75,12 @@ public static class WasmBackEnd
         w.MemoryMaxPages = maximum;
         WasmArtifactSections.Write(w, m, output.Diagnostics);
         w.ValidateAlways = validate;
-        var enc = w.Encode(o.Optimize);
+        var enc = w.Encode(o.Optimize, contract);
+        if (contract.Validate(enc.Features) is { } forbidden)
+        {
+            output.Diagnostics.Add(forbidden);
+            return output;
+        }
         output.Bytes = WasmDebugSections.With(enc, m, w, out output.SourceMap);
         output.ValidationProblems.AddRange(w.ValidationProblems);
         return output;
@@ -240,7 +252,7 @@ internal static class WasmMemoryLimits
 }
 
 /// <summary>The WASM back end as the compiler's target (wasm32: pointers of 4 bytes).</summary>
-public sealed class WasmTarget(string hostAbi = "js", int maxMemoryPages = 0) : IBackEnd
+public sealed class WasmTarget(string hostAbi = "js", int maxMemoryPages = 0, WasmFeatures? features = null) : IBackEnd
 {
     static IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
 
@@ -251,12 +263,12 @@ public sealed class WasmTarget(string hostAbi = "js", int maxMemoryPages = 0) : 
         // V8's kV8MaxWasmFunctionBrTableSize bounds the branch-table capability.
         return new(layout, new(layout.PointerSize, 65520, glue?.Description),
             glue == null ? new(DiagnosticSeverity.Error, "IL2N0005", $"no web binding backend '{hostAbi}' (there is: js)") :
-            WasmMemoryLimits.CheckMaximum(maxMemoryPages));
+            WasmMemoryLimits.CheckMaximum(maxMemoryPages) ?? WasmFeatureContract.Resolve(hostAbi, features, out _));
     }
     public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
-        var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize, MaxMemoryPages = maxMemoryPages });
+        var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize, MaxMemoryPages = maxMemoryPages, HostAbi = hostAbi, Features = features });
         if (o.Bytes.Length == 0)
             return new() { Problems = o.ValidationProblems, Diagnostics = o.Diagnostics };
         var bytes = options.SourceMapUrl is { } location && o.ValidationProblems.Count == 0 ?

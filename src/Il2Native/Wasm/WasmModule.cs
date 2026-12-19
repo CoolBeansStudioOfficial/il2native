@@ -129,6 +129,7 @@ internal sealed class WasmModule
     public sealed class Encoded
     {
         public byte[] Bytes = [];
+        internal readonly WasmFeatureUse Features = new();
         public List<LineEntry> Lines = [];
         /// <summary>Where an instruction that can be a frame's position in a trace (a call, a throw) lies in inlined
         /// code: its absolute byte offset in the module, and its inline scope.</summary>
@@ -251,7 +252,7 @@ internal sealed class WasmModule
         if (!failures.IsEmpty) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[failures.Keys.Min()]).Throw();
     }
 
-    public Encoded Encode(bool optimize)
+    public Encoded Encode(bool optimize, WasmFeatureContract? featureContract = null)
     {
         _encClock.Restart();
         bool validate = ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
@@ -382,6 +383,11 @@ internal sealed class WasmModule
             if (bt is FuncType ft) TypeOf(ft);
         }
 
+        var result = new Encoded { FunctionOrder = imports.Concat(defined).ToList() };
+        var features = result.Features;
+        if (MemoryShared) features.Add(WasmFeature.Threads, "the shared memory import");
+        if (Tags.Count > 0) features.Add(WasmFeature.Exceptions, "the exception tag section");
+        if (Data.Count > 0) features.Add(WasmFeature.BulkMemory, "the passive data segments");
         var w = new Writer();
         w.Bytes(0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00);
 
@@ -390,8 +396,8 @@ internal sealed class WasmModule
             s.U32(types.Count);
             foreach (var t in types)
             {
-                s.Byte(0x60); s.U32(t.Params.Length); foreach (var p in t.Params) s.Byte((byte)p);
-                s.U32(t.Results.Length); foreach (var r in t.Results) s.Byte((byte)r);
+                s.Byte(0x60); s.U32(t.Params.Length); foreach (var p in t.Params) { s.Byte((byte)p); features.Type(p, "a function parameter"); }
+                s.U32(t.Results.Length); foreach (var r in t.Results) { s.Byte((byte)r); features.Type(r, "a function result"); }
             }
         });
         Section(w, 2, s =>
@@ -414,7 +420,7 @@ internal sealed class WasmModule
                 s.U32(globals.Count);
                 foreach (var g in globals)
                 {
-                    s.Byte((byte)g.Type); s.Byte((byte)(g.Mutable ? 1 : 0));
+                    features.Type(g.Type, g.Name); s.Byte((byte)g.Type); s.Byte((byte)(g.Mutable ? 1 : 0));
                     switch (g.Type)
                     {
                         case ValType.I32: s.Byte(0x41); s.S32((int)g.Init); break;
@@ -443,7 +449,6 @@ internal sealed class WasmModule
 
         Step("live, indices, sections");
         // Code section: encode bodies, remembering source positions.
-        var result = new Encoded { FunctionOrder = imports.Concat(defined).ToList() };
         if (Environment.GetEnvironmentVariable("IL2NATIVE_INDEX") is { Length: > 0 } wantIdx) foreach (var x in wantIdx.Split(",")) if (int.TryParse(x, out int ix) && ix < result.FunctionOrder.Count) Console.Error.WriteLine($"function {ix}: {result.FunctionOrder.First(f => f.Index == ix || result.FunctionOrder.IndexOf(f) == ix).Name}");
         var code = new Writer();
         var relLines = new List<LineEntry>();
@@ -464,7 +469,7 @@ internal sealed class WasmModule
             var runs = new List<(int n, ValType t)>();
             foreach (var l in f.Locals)
                 if (runs.Count > 0 && runs[^1].t == l) runs[^1] = (runs[^1].n + 1, l); else runs.Add((1, l));
-            body.U32(runs.Count); foreach (var (n, t) in runs) { body.U32(n); body.Byte((byte)t); }
+            body.U32(runs.Count); foreach (var (n, t) in runs) { body.U32(n); body.Byte((byte)t); features.Type(t, f.Name); }
             var bodyLines = new List<(int off, int pos)>();
             List<(int off, int scope)>? bodyInlines = null;
             int lastPos = -1;
@@ -473,7 +478,7 @@ internal sealed class WasmModule
             {
                 if (ins.Pos >= 0 && ins.Pos != lastPos) { bodyLines.Add((body.Length, ins.Pos)); lastPos = ins.Pos; lineOpen = true; }
                 if (ins.Inl != 0 && ins.Op is Op.Call or Op.CallIndirect or Op.Throw or Op.ThrowRef) (bodyInlines ??= []).Add((body.Length, ins.Inl));
-                try { EncodeInstr(body, ins, TypeOf); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
+                try { EncodeInstr(body, ins, TypeOf, features, f.Name); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
             }
             body.Byte(0x0B);
             if (s_sizes != null) s_sizes.Add((body.Length, f.FrameName ?? f.Name));
@@ -533,26 +538,39 @@ internal sealed class WasmModule
         }
         w.Byte(0); w.U32(names.Length); w.Bytes(names.ToArray());
 
-        foreach (var cs in CustomSections)
+        foreach (var cs in CustomSections) WriteCustom(cs);
+        if (featureContract is { } contract) WriteCustom(contract.Section(features.Value));
+
+        void WriteCustom(CustomSection section)
         {
             var s = new Writer();
-            s.Name(cs.Name); s.ByteSpan(cs.Data.Span);
+            s.Name(section.Name); s.ByteSpan(section.Data.Span);
             w.Byte(0); w.U32(s.Length); w.Bytes(s.ToArray());
         }
         result.Bytes = w.ToArray();
         return result;
     }
 
-    void EncodeInstr(Writer b, Instr ins, Func<FuncType, int> typeOf)
+    void EncodeInstr(Writer b, Instr ins, Func<FuncType, int> typeOf, WasmFeatureUse features, string method)
     {
         var op = ins.Op;
-        if ((int)op > 0xFF) { b.Byte((byte)((int)op >> 8)); b.U32((int)op & 0xFF); }
+        if ((int)op > 0xFF)
+        {
+            var prefix = (byte)((int)op >> 8);
+            b.Byte(prefix); b.U32((int)op & 0xFF);
+            if (prefix == 0xFD) features.Add(WasmFeature.Simd, method);
+            else if (prefix == 0xFE) features.Add(WasmFeature.Threads, method);
+            else if (op is >= Op.MemoryInit and <= Op.MemoryFill) features.Add(WasmFeature.BulkMemory, method);
+        }
         else b.Byte((byte)op);
         switch (op)
         {
-            case Op.Block: case Op.Loop: case Op.If: BlockType(b, ins.Ref, typeOf); break;
+            case Op.Block: case Op.Loop: case Op.If:
+                if (ins.Ref is ValType kind) features.Type(kind, method);
+                BlockType(b, ins.Ref, typeOf); break;
             case Op.TryTable:
                 {
+                    features.Add(WasmFeature.Exceptions, method);
                     var tti = (TryTableInfo)ins.Ref!;
                     BlockType(b, tti.BlockType, typeOf);
                     b.U32(tti.Catches.Count);
@@ -564,7 +582,8 @@ internal sealed class WasmModule
                     }
                     break;
                 }
-            case Op.Throw: b.U32(((WasmTag)ins.Ref!).Index); break;
+            case Op.Throw: features.Add(WasmFeature.Exceptions, method); b.U32(((WasmTag)ins.Ref!).Index); break;
+            case Op.ThrowRef: features.Add(WasmFeature.Exceptions, method); break;
             case Op.Br: case Op.BrIf: b.U32((int)ins.Imm); break;
             case Op.BrTable:
                 {
