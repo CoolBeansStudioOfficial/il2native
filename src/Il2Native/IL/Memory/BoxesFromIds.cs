@@ -1,7 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using Il2Native.IL.Lower;
+using Il2Native.IL.Reach;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
@@ -13,7 +13,7 @@ namespace Il2Native.IL.Memory;
 // where .NET gives a value. The rule: once one of those sites is reached, every value type a type object can exist for is
 // constructed. "A type object can exist for T" is the closure of the reached methods' type objects (typeof, ldtoken, mkrefany,
 // a constant Type.GetType name) and the constructed types (GetType), over the relations lowering's reflectable types are
-// closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). With every type reflectable
+// closed over (ReflectedTypeRelations.Visit, every relation here: a superset of CloseTypeIds'). With every type reflectable
 // (IL2NATIVE_NO_REFLECTABLE_TYPES=1, no constant propagation) it is seeded too with the value types of the reached methods'
 // signatures and locals and of the constructed types' fields, the types lowering gives ids to. It grows with the reach (new
 // type objects, new constructed types) and is run to a fixed point in Reach's loop; a pass seeds in a stable order.
@@ -40,7 +40,7 @@ public sealed partial class Solver
     /// <summary>A method that makes an object of a type given as a type object (its id from a RuntimeType).</summary>
     public static bool IsBoxFromIdSite(MethodDesc m)
     {
-        if (m.OwningType is not MetadataType { } ot) return false;
+        if (m.OwningType is not MetadataType ot || ot.Module != ot.Context.SystemModule) return false;
         string name = m.GetName();
         if (ot.GetNamespace() == "System.Runtime.CompilerServices" && ot.GetName() == "RuntimeHelpers")
             return name is "InternalBox" or "InternalBoxValue" or "GetUninitializedObjectInternal";
@@ -74,7 +74,7 @@ public sealed partial class Solver
             foreach (var m in _order) if (IsBoxFromIdSite(m)) { _boxFromIdReached = true; break; }
             if (!_boxFromIdReached) return false;
         }
-        bool all = IlCompiler.AllReflectable;
+        bool all = ReflectedTypeRelations.AllReflectable;
         // (the sources: the reached methods' type objects, and in the all-reflectable modes their signatures' and locals' types)
         for (; _boxScanMethods < _order.Count; _boxScanMethods++)
         {
@@ -107,7 +107,7 @@ public sealed partial class Solver
         for (; _typeObjectsClosed < _typeObjectList.Count; _typeObjectsClosed++)
         {
             var t = _typeObjectList[_typeObjectsClosed];
-            IlCompiler.TypeObjectRelations(t, _ => true, true, () => _szArraysOf.TryGetValue(t, out var l) ? l : [], AddTypeObject);
+            ReflectedTypeRelations.Visit(t, _ => true, true, () => _szArraysOf.TryGetValue(t, out var l) ? l : [], AddTypeObject);
         }
         var seed = new List<TypeDesc>();
         for (; _boxableScanned < _typeObjectList.Count; _boxableScanned++)

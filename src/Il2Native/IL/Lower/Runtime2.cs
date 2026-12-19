@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
+using Il2Native.IL.Reach;
 using Il2Native.IL.Types;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
@@ -135,11 +136,6 @@ public sealed partial class IlCompiler
         }
         return null;
     }
-
-    /// <summary>The type a generic parameter's DeclaringType gives (as .NET's): its type definition, or its method's declaring type; null for other types.</summary>
-    static TypeDesc? GenericParameterOwner(TypeDesc t) => t is GenericParameterDesc gp
-        ? gp.AssociatedTypeOrMethod switch { TypeDesc owner => owner, MethodDesc m => m.OwningType, _ => null }
-        : null;
 
     LowFunction Thrower(MethodDesc m, string ns, string type, string message)
     {
@@ -527,7 +523,7 @@ public sealed partial class IlCompiler
         // handles', Rt.TypeIdOf's, then what the tables lead to from those; other ids only serve casts and dispatch,
         // and have no names and empty table entries. IL2NATIVE_NO_REFLECTABLE_TYPES=1, or without the constant
         // propagation that sees typeof: every type)
-        bool all = AllReflectable;
+        bool all = ReflectedTypeRelations.AllReflectable;
         ReflectableClosure(commit: true);
         _allTypesReflectable = all;
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"reflectable: {(all ? "all" : _reflectable.Count.ToString())} of {_types.Count} types; tables {string.Join(",", _typeTables.Keys)}");
@@ -539,7 +535,7 @@ public sealed partial class IlCompiler
     /// the same closure on a copy, nothing changed, the list returned).</summary>
     List<TypeDesc> ReflectableClosure(bool commit)
     {
-        bool all = AllReflectable;
+        bool all = ReflectedTypeRelations.AllReflectable;
         // (the state the closure grows: lowering's own, or a copy of it)
         var types = commit ? _types : new List<TypeDesc>(_types);
         var typeSet = commit ? null : new HashSet<TypeDesc>(_types);
@@ -570,33 +566,14 @@ public sealed partial class IlCompiler
         for (int i = 0; i < list.Count; i++)
         {
             var t = list[i];
-            TypeObjectRelations(t, table, _instances != null, s_noKnownIndex ? () => new List<TypeDesc>(types) : () => Known(t), Add);
+            ReflectedTypeRelations.Visit(t, table, _instances != null, s_noKnownIndex ? () => new List<TypeDesc>(types) : () => Known(t), Add);
         }
         return list;
     }
 
-    /// <summary>The types a type object of t leads to, that so have type objects too: its base, element, interfaces, generic
-    /// arguments, generic definition (with `definitions`), declaring type or generic parameter owner, and the single-dimension
-    /// arrays and the pointer types of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
-    /// reflectable types, by the tables the program reads) and the reach's "a type object of T can exist" (Memory/Solver.cs,
-    /// BoxesFromIds: every relation, a superset).</summary>
     /// <summary>IL2NATIVE_NO_KNOWN_INDEX=1: ReflectableClosure copies the whole type list for each type's arrays and pointers
     /// (for measuring; the module is the same).</summary>
     static readonly bool s_noKnownIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KNOWN_INDEX") == "1";
-
-    internal static void TypeObjectRelations(TypeDesc t, Func<string, bool> table, bool definitions, Func<IEnumerable<TypeDesc>> known, Action<TypeDesc> add)
-    {
-        if (table("base") && t.BaseType is { } b) add(b);
-        if (table("element") && t is ParameterizedType p) add(p.ParameterType);
-        if (table("interfaces")) foreach (var it in t.RuntimeInterfaces) add(it);
-        if (table("generic_args")) foreach (var a in t.Instantiation) add(a);
-        if (definitions && t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gi && !gi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) add(gi.GetTypeDefinition());
-        if (table("declaring") && t is MetadataType { ContainingType: { } ct }) add(ct);
-        if (table("declaring") && GenericParameterOwner(t) is { } gpo) add(gpo);
-        if (table("array_of")) foreach (var x in known()) if (x is ArrayType { IsSzArray: true } a && a.ElementType == t) add(x);
-        // (MakePointerType answers with the program's pointer type of a type it can see, so that pointer type is seen too)
-        if (table("pointer_of")) foreach (var x in known()) if (x is PointerType pt && pt.ParameterType == t) add(x);
-    }
 
     /// <summary>The box-from-id round (Memory/BoxesFromIds.cs): when a site that makes an object of a type given as a type object was lowered,
     /// every reflectable value type it can make is constructed, or the compile fails here naming the type (a box of it would
@@ -669,9 +646,6 @@ public sealed partial class IlCompiler
     /// <summary>On the dataflow path, whether the engine has a resume left after this lowering (CompileDataflow); null on the rounds.</summary>
     internal bool? _resumeLeft;
 
-    static readonly bool s_allReflectable = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTABLE_TYPES") == "1";
-    /// <summary>Every type with an id is reflectable (IL2NATIVE_NO_REFLECTABLE_TYPES=1, or no constant propagation): CloseTypeIds's `all`.</summary>
-    internal static bool AllReflectable => s_allReflectable || Il2Native.IL.Reach.ProgramFacts.Off;
     readonly HashSet<TypeDesc> _reflectable = [];
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
@@ -694,7 +668,7 @@ public sealed partial class IlCompiler
     {
         while (t is ParameterizedType p) t = p.ParameterType;
         // (a generic parameter: its owner's, as .NET's)
-        if (GenericParameterOwner(t) is { } owner) t = owner;
+        if (ReflectedTypeRelations.GenericParameterOwner(t) is { } owner) t = owner;
         while (t is MetadataType { ContainingType: { } c }) t = c;
         return t is MetadataType m ? m.GetNamespace() : "";
     }
@@ -952,7 +926,7 @@ public sealed partial class IlCompiler
                 "box_offset" => t => (null, t.IsValueType ? IlContext.ObjectHeader : 0),
                 "interfaces" => t => (Ids(t.RuntimeInterfaces), 0),
                 "generic_args" => t => (Ids(Enumerable.Range(0, t.Instantiation.Length).Select(i => t.Instantiation[i])), 0),
-                "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType ?? GenericParameterOwner(t))),
+                "declaring" => t => (null, IdOr((t as MetadataType)?.ContainingType ?? ReflectedTypeRelations.GenericParameterOwner(t))),
                 "attrs" => t => (null, Attributes(t)),
                 "array_of" => t => (null, IdOr(ArrayOfTable().GetValueOrDefault(t))),
                 "array_decl" => t => (null, IdOr(ArrayDeclaredTable().GetValueOrDefault(t))),

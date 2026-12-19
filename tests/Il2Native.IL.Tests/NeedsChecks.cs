@@ -109,6 +109,7 @@ static class NeedsChecks
         CheckUniversalVectorWitness(c, dir);
         CheckMetadataRankWithoutAllocation(c, dir);
         CheckPreinitBoxWitness(c, dir);
+        CheckBoxSiteIdentity(c, dir);
 
         // The stub has no cycle-group runtime. A default planned build must not restart
         // merely to discover its already configured keeper family.
@@ -242,6 +243,44 @@ static class NeedsChecks
             ArrayTypeNameFacts.KnownReflectiveArrayConstruction(create, [element, Val.Of(-1)]) == null &&
             ArrayTypeNameFacts.KnownReflectiveArrayConstruction(query, [element, Val.Of(0)]) == null);
     }
+
+    static void CheckBoxSiteIdentity(Checks c, string framework)
+    {
+        const string source = """
+            using System;
+            namespace System.Runtime.CompilerServices
+            {
+                internal static class RuntimeHelpers
+                {
+                    internal static int InternalBoxValue() => 42;
+                }
+            }
+            internal static class P
+            {
+                static void Main() =>
+                    Console.WriteLine(System.Runtime.CompilerServices.RuntimeHelpers.InternalBoxValue());
+            }
+            """;
+        const string name = "box_site_identity";
+        var refs = Directory.GetFiles(framework, "*.dll");
+        var dll = Build.Compile(name, [source], refs, dir: Path.Combine(Build.Dir, name));
+        var ctx = new IlContext(TestConfiguration.Browser32);
+        ctx.AddAssemblies(refs.Append(dll));
+        ctx.SetCoreLib();
+        var shadow = ctx.Load(name).GetType("System.Runtime.CompilerServices"u8, "RuntimeHelpers"u8)
+            .GetMethods().Single(m => m.GetName() == "InternalBoxValue");
+        var runtime = ctx.SystemModule.GetType("System.Runtime.CompilerServices"u8, "RuntimeHelpers"u8)
+            .GetMethods().First(m => m.GetName() == "InternalBoxValue");
+        c.True("An unrelated same-name method does not declare runtime boxing",
+            !Il2Native.IL.Memory.Solver.IsBoxFromIdSite(shadow));
+        c.True("The runtime's actual type-ID boxing method still declares boxing",
+            Il2Native.IL.Memory.Solver.IsBoxFromIdSite(runtime));
+        var (wasm, _) = Compile(framework, name + "_run", source, _ => { });
+        c.True("Ordinary same-name helper compiles", wasm != null);
+        if (wasm != null)
+            c.Eq("Ordinary same-name helper matches .NET", EndToEnd.Run(wasm, name, false), Build.Oracle(name, source));
+    }
+
 
     static void CheckUniversalVectorWitness(Checks c, string framework)
     {
