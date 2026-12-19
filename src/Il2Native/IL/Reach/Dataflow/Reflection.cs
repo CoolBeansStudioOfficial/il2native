@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Memory;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
