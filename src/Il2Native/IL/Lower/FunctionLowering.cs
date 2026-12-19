@@ -1636,7 +1636,7 @@ sealed partial class FunctionLowering
             HandoffCallee(n, m, ref f);
             E.Call(f);
         }
-        else E.Call(GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
+        else E.Call(_body.GuardFallbackTypes(n) is { } tested ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);

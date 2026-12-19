@@ -190,6 +190,20 @@ public sealed class Body
     internal TypeSystemEntity? RuntimeTarget(Node node) =>
         node.Op is Opc.CastClass or Opc.IsInst or Opc.TypeOf or Opc.NewArr or Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call or Opc.LdFtn
             && node.I > 0 && node.I <= RuntimeTargets.Length ? RuntimeTargets[(int)node.I - 1] : null;
+    // Exact fallback rows in this body, not facts about their IL offsets.
+    // Copies do not keep them unless a pass also transfers the guarding tests.
+    Dictionary<Node, TypeDesc[]>? _guardFallbacks;
+    internal void RecordGuardFallback(Node call, TypeDesc[] tested) =>
+        (_guardFallbacks ??= new())[call] = tested;
+    internal TypeDesc[]? GuardFallbackTypes(Node call) =>
+        _guardFallbacks?.GetValueOrDefault(call);
+    internal void CopyGuardFallbacksTo(Body copy, IReadOnlyDictionary<Node, Node> nodes)
+    {
+        if (_guardFallbacks == null) return;
+        foreach (var (call, tested) in _guardFallbacks)
+            if (nodes.TryGetValue(call, out var mapped)) copy.RecordGuardFallback(mapped, tested);
+    }
+
     /// <summary>The IL locals and arguments that are not SSA values (written in a protected region or a finally, or
     /// whose address is taken): variables of their own, read and written by VarLd and VarSt.</summary>
     public readonly List<Var> Vars = [];
