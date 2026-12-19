@@ -24,6 +24,10 @@ internal sealed record AssemblyAttributeRowsNode(bool MetadataOnly) : DepNode
     internal static readonly AssemblyAttributeRowsNode Metadata = new(true);
     public override string ToString() => MetadataOnly ? "assembly attribute metadata rows" : "assembly attribute factory rows";
 }
+internal sealed record AssemblyAttributeFactoryCandidateNode(AttributeDefinition Definition) : DepNode
+{
+    public override string ToString() => $"assembly attribute factory invocation: {Definition}";
+}
 internal sealed record AssemblyAttributeDataDefinitionNode(
     AttributeDefinition Definition, MethodDesc Constructor, AttributeSource? Source, string? DecodeError) : DepNode
 {
