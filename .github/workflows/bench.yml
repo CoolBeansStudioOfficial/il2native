@@ -50,8 +50,10 @@ jobs:
           dotnet --version
           node tools/compile-bench.mjs --no-build --programs hello,bench,frames --runs "$RUNS" \
             --env IL2NATIVE_CACHE=off --json "$RUNNER_TEMP/compiler-time.json" \
-            "baseline=@$BASE" candidate= | tee "$RUNNER_TEMP/compiler-time.txt"
+            "baseline=@$BASE" "candidate=@c9fb1a573fa17e16b4128b6f59547f8461117c16" | tee "$RUNNER_TEMP/compiler-time.txt"
           { echo '### Same-runner compiler time'; echo; sed 's/^/    /' "$RUNNER_TEMP/compiler-time.txt"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare emitted artifacts on the same Node runner
+        run: node tools/paired-runtime-probe.mjs "$RUNNER_TEMP/paired-runtime.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -59,6 +61,7 @@ jobs:
           path: |
             ${{ runner.temp }}/compiler-time.json
             ${{ runner.temp }}/compiler-time.txt
+            ${{ runner.temp }}/paired-runtime.json
 
   bench:
     if: github.event_name != 'workflow_dispatch' || inputs.compiler_baseline == ''
