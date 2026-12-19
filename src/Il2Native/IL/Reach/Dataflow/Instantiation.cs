@@ -171,6 +171,20 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
             }
     }
 
+    // The same relation is used by the executable Scan walk and the generic
+    // dependency check. The failure helper belongs to a cast, not a type test.
+    internal static void DeclareRuntimeCast(Body body, Node n, IDepSink sink)
+    {
+        if (RdTypeOf(body, n, Expressible) != null)
+            DeclareRuntimeCast(body.Method, n, sink, n.Op + " in " + body.Method);
+    }
+
+    static void DeclareRuntimeCast(MethodDesc bodyMethod, Node n, IDepSink sink, string why)
+    {
+        sink.Static(Helper(bodyMethod.Context, "DynTypes", "IsInstance"), why);
+        if (n.Op == Opc.CastClass) sink.Static(Helper(bodyMethod.Context, "DynTypes", "CastFailed"), why);
+    }
+
     /// <summary>The DynTypes function a method's lookups call (CanonicalLookups' RdTidNow).</summary>
     static string LookupHelper(MethodDesc m) => IsStructCtx(m) || IsGenericCtx(m) ? "LookupGM" : ReadsContextGlobal(m) ? "LookupOn" : "Lookup";
 
@@ -186,12 +200,8 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
             case Opc.TypeOf:
                 sink.Static(Helper(ctx, "System", "Type", "FromId"), why);
                 return;
-            case Opc.CastClass:
-                sink.Static(Helper(ctx, "DynTypes", "IsInstance"), why);
-                sink.Static(Helper(ctx, "DynTypes", "CastFailed"), why);
-                return;
-            case Opc.IsInst:
-                sink.Static(Helper(ctx, "DynTypes", "IsInstance"), why);
+            case Opc.CastClass or Opc.IsInst:
+                DeclareRuntimeCast(bodyMethod: m, n, sink, why);
                 return;
             case Opc.NewArr:
                 sink.Static(Helper(ctx, "DynTypes", "NewRefArray"), why);
