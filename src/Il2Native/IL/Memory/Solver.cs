@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Collections.Frozen;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Reach;
 using Il2Native.IL.Types;
@@ -326,7 +327,12 @@ public sealed partial class Solver
     /// <summary>The solution over what was reached (section 3). Called once the reach phase is done.</summary>
     public MethodDesc? Entry { get; set; }
 
-    public ProgramSolution Solve(bool scanInputsSupplied = false)
+    public ProgramSolution Solve(bool scanInputsSupplied = false) => SolveCore(scanInputsSupplied, null);
+
+    internal ProgramSolution Solve(Il2Native.IL.Reach.Dataflow.ScanReachInputs? scanInputs) =>
+        SolveCore(scanInputs != null, scanInputs?.GuardSources);
+
+    ProgramSolution SolveCore(bool scanInputsSupplied, FrozenDictionary<MethodDesc, GuardCandidateSource>? guardSources)
     {
 
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
@@ -341,6 +347,8 @@ public sealed partial class Solver
         {
             Entry = Entry, FinalRound = _host.FinalRound, ResourcePolicy = _resources, Sources = _sources,
             DependentsReleased = !skip, DependentHandlesSeen = state.DependentsSeen,
+            GuardSources = guardSources ?? _order.Where(m => _units[m]?.GuardSource != null)
+                .ToFrozenDictionary(m => m, m => _units[m]!.GuardSource!.Value),
         };
         // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) ? u?.ReadBody() : null;
@@ -463,6 +471,8 @@ public sealed partial class ProgramSolution
 
     internal ResourceStrings? ResourcePolicy { get; init; }
     internal DefinitionSources? Sources { get; init; }
+    internal FrozenDictionary<MethodDesc, GuardCandidateSource> GuardSources { get; init; } =
+        FrozenDictionary<MethodDesc, GuardCandidateSource>.Empty;
     internal Body ImportForAnalysis(MethodDesc method, Internal.IL.MethodIL il) =>
         Importer.Import(method, il, Sources?.Read(il) ?? MethodSourceShape.Read(il), null, ResourcePolicy, intrinsics: _intrinsics);
     internal CloneAuditState CloneAudit { get; }

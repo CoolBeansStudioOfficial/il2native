@@ -36,6 +36,10 @@ static class ImporterChecks
             public static long Wide(int a, long b) => a + b;
             public static int Generic<T>(bool b) => b ? 1 : 2;
             static int Flag;
+            static readonly int GuardReadonly = 6;
+            public static int GuardPositive => GuardReadonly;
+            public static int GuardMutable => Flag;
+            public static int GuardComputed => GuardReadonly + 1;
             public static int UseStatics(int n) { Flag = n; return Twice(Flag); }
         }
         public class Box { public object Value; public virtual int Read() => 1; public int Cell; }
@@ -232,6 +236,17 @@ static class ImporterChecks
         ctx.AddAssemblies([lexical]);
         var lexicalModule = ctx.Load("moduleLexical");
         var sources = new DefinitionSources(ctx);
+        GuardCandidateSource? GuardShape(string getter)
+        {
+            var method = (EcmaMethod)type.GetMethods().Single(m => m.GetName() == "get_" + getter);
+            var il = EcmaMethodIL.Create(method);
+            return sources.Read(il).GuardCandidate(il);
+        }
+        c.True("front describes an exact readonly static getter without classifying computed or mutable loads",
+            GuardShape("GuardPositive") is { ByteCount: 6, ReadsReadonlyStatic: true } &&
+            GuardShape("GuardMutable") is { ReadsReadonlyStatic: false } &&
+            GuardShape("GuardComputed") is { ReadsReadonlyStatic: false });
+        sources.Clear();
         var metadata = sources.ReadModule(lexicalModule);
         var memberUses = sources.ReadMemberUses((EcmaMethod)type.GetMethods().Single(x => x.GetName() == "UseStatics"));
         c.True("resolved static accesses and the call preserve their source order",

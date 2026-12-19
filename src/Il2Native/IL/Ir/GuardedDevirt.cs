@@ -55,9 +55,9 @@ static class GuardedDevirt
                 if (n.Op != Opc.Call || n.IsTerminator || (CallKind)n.Sub == CallKind.Direct || n.A.Length == 0 || n.A[0].Kind != VK.Ref) continue;
                 if (!Eligible(n)) continue;
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
-                if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
+                if (!targets.All(t => Usable(sol, t.Type, t.Impl))) continue;
                 int kb = s_noMerge ? -1 : FindPartner(body, sol, b, k, n, targets);
-                if (kb < 0 && !inLoop.Contains(b) && !(targets.Count == 1 && ReadonlyStatic(n.A[0]))) continue;
+                if (kb < 0 && !inLoop.Contains(b) && !(targets.Count == 1 && ReadonlyStatic(sol, n.A[0]))) continue;
                 var join = Rewrite(body, sol, b, k, kb, targets);
                 if (inLoop.Contains(b)) inLoop.Add(join);
                 done++;
@@ -114,20 +114,10 @@ static class GuardedDevirt
     /// <summary>The receiver is a static readonly field's object (EqualityComparer&lt;T&gt;.Default's comparer, made at compile
     /// time), or a static readonly auto-property's: a call on it over one class is guarded wherever it is, not only in a loop, since its class's method is as small
     /// as the call and goes in (RyuJIT devirtualizes such a call outright).</summary>
-    static bool ReadonlyStatic(Node r) => !s_noStaticGuards && (r.Op == Opc.LdSFld && r.X is FieldDesc { IsInitOnly: true, IsThreadStatic: false }
+    static bool ReadonlyStatic(ProgramSolution sol, Node r) => !s_noStaticGuards && (r.Op == Opc.LdSFld && r.X is FieldDesc { IsInitOnly: true, IsThreadStatic: false }
         // (or a static property's getter of no arguments, which the inliner makes that load: EqualityComparer<T>.Default)
-        || r.Op == Opc.Call && (CallKind)r.Sub == CallKind.Direct && r.A.Length == 0 && r.X is MethodDesc { Signature.IsStatic: true } g && ReadsReadonlyStatic(g));
-
-    /// <summary>A static getter whose whole body is <c>ldsfld</c> of a static readonly field and <c>ret</c> (an auto-property with
-    /// an initializer). Not a lazy getter such as Console.Out's: a guard there costs code outside loops for nothing.</summary>
-    static bool ReadsReadonlyStatic(MethodDesc g)
-    {
-        if (!g.GetName().StartsWith("get_", StringComparison.Ordinal) || g.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em) return false;
-        if (Internal.IL.EcmaMethodIL.Create(em) is not { } il) return false;
-        var b = il.GetILBytes();
-        if (b.Length != 6 || b[0] != 0x7E || b[5] != 0x2A) return false;
-        return il.GetObject(b[1] | b[2] << 8 | b[3] << 16 | b[4] << 24) is FieldDesc { IsInitOnly: true, IsThreadStatic: false };
-    }
+        || r.Op == Opc.Call && (CallKind)r.Sub == CallKind.Direct && r.A.Length == 0 && r.X is MethodDesc { Signature.IsStatic: true } g &&
+            sol.GuardSources.TryGetValue(g, out var source) && source.ReadsReadonlyStatic);
 
     static bool InFilter(Region? r)
     {
@@ -145,15 +135,14 @@ static class GuardedDevirt
 
     /// <summary>A class an exact test can name and whose method the inliner will take: a plain class (not a value type, an array,
     /// a delegate, an open type) with a method of an IL body no longer than the inliner's budget allows.</summary>
-    static bool Usable(TypeDesc t, MethodDesc impl)
+    static bool Usable(ProgramSolution sol, TypeDesc t, MethodDesc impl)
     {
         if (t.IsValueType || t.IsArray || t.IsPointer || t.IsByRef || t.IsInterface || t.IsGenericParameter || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
         if (t is MetadataType { IsAbstract: true }) return false;
         if (impl.IsAbstract || impl.IsPInvoke || impl.IsInternalCall || impl.IsNoInlining) return false;
-        if (impl.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em) return false;
-        int limit = em.IsAggressiveInlining ? 2 * Inline.Budget : Inline.Budget;
-        if (Internal.IL.EcmaMethodIL.Create(em) is not { } il) return false;
-        return il.GetILBytes().Length <= 6 * limit;
+        if (!sol.GuardSources.TryGetValue(impl, out var source)) return false;
+        int limit = source.AggressiveInlining ? 2 * Inline.Budget : Inline.Budget;
+        return source.ByteCount <= 6 * limit;
     }
 
     /// <summary>The arm merge: a second virtual call in the same block, on the same receiver (the same node, or the same element of
@@ -177,7 +166,7 @@ static class GuardedDevirt
                 if (!s_mergeBreak && !SameReceiver(body, sol, a, recv, x.A[0], stored)) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
                 // (every class of the first call answers the second slot with a method the inliner will take)
                 foreach (var (t, _) in targets)
-                    if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) { if (s_trace) Console.Error.WriteLine("  no partner: impl not usable"); return -1; }
+                    if (sol.GuardImpl(t, mb) is not { } impl || !Usable(sol, t, impl)) { if (s_trace) Console.Error.WriteLine("  no partner: impl not usable"); return -1; }
                 return j;
             }
             // (between the two: operations that read and compute, nothing that writes, throws, or calls)

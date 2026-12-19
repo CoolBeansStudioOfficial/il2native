@@ -402,7 +402,7 @@ public sealed partial class IlCompiler
     /// <summary>Phase 2: the whole-program solution (what plans read).</summary>
     void SolvePhase()
     {
-        Solution = _solver!.Solve(scanInputsSupplied: _scanReachInputs != null);
+        Solution = _solver!.Solve(_scanReachInputs);
         Solution.Entry = _entryMethod;
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)

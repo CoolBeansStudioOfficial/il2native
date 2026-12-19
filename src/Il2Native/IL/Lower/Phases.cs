@@ -46,7 +46,14 @@ public sealed partial class IlCompiler : IReachHost
         if (u.Il == null) return u;
         // (an ILLink substitution: the stub is the body, nothing is imported)
         if (Facts.Substitutions.Method(m) is not null) { u.Substituted = true; return u; }
-        try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts, observations); }
+        try
+        {
+            u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts, observations);
+            // The dataflow route reuses the immutable Scan publication in Solve.
+            // The legacy reach-only route obtains the same lexical record here.
+            if (_scanReachInputs == null)
+                u.GuardSource = _attempt.Sources.Read(u.Il).GuardCandidate(u.Il);
+        }
         catch (System.Exception e) when (u.Throws == null && ThrowingBodies.Applies(e))
         {
             // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)

@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Collections.Frozen;
 using System.IO;
 using System.Linq;
 using Il2Native.IL.Types;
@@ -111,6 +112,7 @@ internal sealed class ScanReachInputs
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
     internal readonly ImmutableArray<AssemblyAttributeFactoryRow> AssemblyAttributeFactoryRows;
     internal readonly LiteralReflectionNames? LiteralNames;
+    internal readonly FrozenDictionary<MethodDesc, GuardCandidateSource> GuardSources;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan, LiteralReflectionNames? literalNames = null)
@@ -171,6 +173,8 @@ internal sealed class ScanReachInputs
         foreach (var (_, to, _, origin) in scan.LiveEdgesWithOrigins)
             if (to is MethodNode method && origin == DependencyOrigin.ExternalObligation)
                 _external.Add(method.Method);
+        GuardSources = scan.Set(MethodSource.GuardCandidates).OfType<MethodSource.GuardCandidateFact>()
+            .Where(row => scan.IsLive(new MethodNode(row.Method))).ToFrozenDictionary(row => row.Method, row => row.Source);
         Methods = methods.AsReadOnly();
         Constructed = types.AsReadOnly();
         AssemblyAttributeRows = scan.IsLive(AssemblyAttributeRowsNode.Factories);

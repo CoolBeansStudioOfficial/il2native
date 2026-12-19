@@ -105,6 +105,8 @@ public sealed class MethodSource : IDependencySource
     }
 
     TypeDesc StringType => _host.TypeSystem.GetWellKnownType(WellKnownType.String);
+    internal static readonly Cell GuardCandidates = new('z', "guard candidate source shapes");
+    internal readonly record struct GuardCandidateFact(MethodDesc Method, GuardCandidateSource Source);
 
     /// <summary>A method reached other than by a call the import saw (a root, a dispatch, a function pointer, a finalizer):
     /// its arguments are not known, and its 'u' cell is Bottom.</summary>
@@ -277,6 +279,8 @@ public sealed class MethodSource : IDependencySource
         var observations = imported?.TakeObservations();
         // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        if (u.GuardSource is { } guard)
+            sink.Add(GuardCandidates, new GuardCandidateFact(m, guard));
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
         // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
         foreach (var (x, slot) in observations?.Replaced ?? Array.Empty<(MethodDesc, bool)>())

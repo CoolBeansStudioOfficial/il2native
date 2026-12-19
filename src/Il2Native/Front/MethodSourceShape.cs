@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Internal.IL;
+using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Types;
@@ -23,6 +24,9 @@ internal readonly record struct VariableUse(int Offset, ushort Index, VariableUs
 
 internal enum FinallyTailKind : byte { Other, EndFinally, CallThenEndFinally }
 internal readonly record struct FinallyTail(FinallyTailKind Kind, bool HasConstraint, int ConstraintToken, int CallToken);
+
+// Lexical cost and storage shape only. The planner owns guard and inlining decisions.
+internal readonly record struct GuardCandidateSource(int ByteCount, bool AggressiveInlining, bool ReadsReadonlyStatic);
 internal enum SimpleBodyKind : byte { Missing, WithRegions, ReturnOnly, Other }
 
 /// <summary>Lexical control transfers, exception regions and storage-use facts decoded without build or reach facts.
@@ -52,6 +56,24 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
         if (bytes.Length == 3 && bytes[0] == (byte)ILOpcode.ldc_i4_s && bytes[2] == (byte)ILOpcode.ret)
             return (sbyte)bytes[1];
         return null;
+    }
+
+    internal GuardCandidateSource? GuardCandidate(MethodIL body)
+    {
+        var source = body is InstantiatedMethodIL bound ? bound.GetMethodILDefinition() : body;
+        if (source is not EcmaMethodIL definition) return null;
+
+        var bytes = Bytes.Span;
+        bool readsReadonlyStatic = false;
+        if (definition.OwningMethod.Signature.IsStatic &&
+            definition.OwningMethod.GetName().StartsWith("get_", StringComparison.Ordinal) &&
+            ExceptionRegions.IsEmpty &&
+            bytes is [(byte)ILOpcode.ldsfld, _, _, _, _, (byte)ILOpcode.ret])
+        {
+            var token = BinaryPrimitives.ReadInt32LittleEndian(bytes[1..]);
+            readsReadonlyStatic = definition.GetObject(token) is FieldDesc { IsInitOnly: true, IsThreadStatic: false };
+        }
+        return new(bytes.Length, definition.OwningMethod.IsAggressiveInlining, readsReadonlyStatic);
     }
 
     internal static MethodSourceShape Read(MethodIL method) => Read(method.GetILBytes(), [.. method.GetExceptionRegions()]);

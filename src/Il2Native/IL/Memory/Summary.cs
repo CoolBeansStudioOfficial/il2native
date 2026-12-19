@@ -33,6 +33,7 @@ public sealed class ImportedMethod
     /// IL they give the same body again (import is deterministic), so the reach phase can let a body go and lowering
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
     public Il2Native.IL.Ir.ImportFacts? Facts;
+    internal GuardCandidateSource? GuardSource;
     internal ResourceStrings? Resources;
     internal DefinitionSources? Sources;
     internal ImportObservations? Observations;
