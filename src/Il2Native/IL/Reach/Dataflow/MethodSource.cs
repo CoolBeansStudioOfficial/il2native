@@ -168,6 +168,8 @@ public sealed class MethodSource : IDependencySource
                     if (!md.IsStaticConstructor && (md.Signature.IsStatic || md.IsConstructor || md.OwningType.IsValueType) && md.OwningType is MetadataType { IsBeforeFieldInit: false } it) inits.Add(it);
                     var ops = new Val[n.A.Length];
                     for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
+                    if (!md.Signature.IsStatic && ops.Length != 0)
+                        ops[0] = ReceiverValue(body.Method, n.A[0], ops[0], facts);
                     if (ops.Length == 2 && ops[0].Obj is TypeDesc && Il2Native.IL.Lower.IlCompiler.KnownVectorConstruction(md, ops[0], ops[1]) is { } vector)
                         sink.Replacement(new ConstructedNode(vector), "call with a known reflective vector element");
                     meets.Add((md, ops));
@@ -184,12 +186,17 @@ public sealed class MethodSource : IDependencySource
         return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
     }
 
-    // SCCP may see Top when the receiver's constructed-class inventory is
-    // empty. A live caller's argument still declares the dispatch as possible.
-    // This keeps the slot, not a fictitious constructed class or exact target.
+    // SCCP can see Top while a constructed-class inventory is empty. A
+    // receiver already supplied to this precise formal is still a possible
+    // call argument. Use the original fact, not a guessed constructed class
+    // or target, for both dispatch eligibility and direct argument transfer.
+    internal static Val ReceiverValue(MethodDesc owner, Node operand, Val refined, IFactView facts) =>
+        refined.State == Val.S.Top && operand is { Op: Opc.Arg, I: var index }
+            ? facts.Value(new Cell('a', owner, (int)index))
+            : refined;
+
     internal static bool HasReceiver(MethodDesc owner, Node operand, Val refined, IFactView facts) =>
-        refined.State != Val.S.Top ||
-        operand is { Op: Opc.Arg, I: var index } && facts.Value(new Cell('a', owner, (int)index)).State != Val.S.Top;
+        ReceiverValue(owner, operand, refined, facts).State != Val.S.Top;
 
 
 

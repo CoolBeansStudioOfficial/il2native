@@ -317,6 +317,9 @@ static class TypeSystemChecks
             MethodSource.HasReceiver(method, arg, Val.Top, view));
         c.True("the incoming fact is not attributed to an unrelated value",
             !MethodSource.HasReceiver(method, phi, Val.Top, view));
+        c.True("the direct call transfers the original formal receiver fact, without inventing a type",
+            MethodSource.ReceiverValue(method, arg, Val.Top, view).State == Val.S.Bottom &&
+            MethodSource.ReceiverValue(method, phi, Val.Top, view).State == Val.S.Top);
         c.True("an independently known receiver still declares its slot",
             MethodSource.HasReceiver(method, phi, Val.Bottom, view));
 
