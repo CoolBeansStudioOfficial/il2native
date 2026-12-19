@@ -825,7 +825,7 @@ public sealed partial class IlCompiler
     int _pointerOfCount;
     /// <summary>IL2NATIVE_NO_MADE_POINTERS=1: MakePointerType of a type whose pointer type the program does not name throws NotSupportedException, as before
     /// (TypeInfo.PointerOf answers -2; no __Canon* template).</summary>
-    internal static readonly bool s_noMadePointers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MADE_POINTERS") == "1";
+    internal static bool s_noMadePointers => ArrayTypeNameFacts.MadePointersDisabled;
     Dictionary<TypeDesc, TypeDesc>? _arrayOf;
     int _arrayOfCount;
 

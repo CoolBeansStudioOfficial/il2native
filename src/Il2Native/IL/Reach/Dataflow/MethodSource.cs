@@ -211,7 +211,14 @@ public sealed class MethodSource : IDependencySource
                     if (ops.Length == 2 && ArrayTypeNameFacts.OpenVectorAllocation(md, ops) is { } vectorContext)
                     {
                         if (ArrayTypeNameFacts.CanonicalVectorFamilyEnabled)
+                        {
                             InstantiationSource.MadeArrayFamily(vectorContext, sink, "canonical vector for a reachable reflective allocation");
+                            // Its unknown represented element can be a runtime-made pointer.
+                            // This is an allocation alternative, not a reflection-table use.
+                            if (!ArrayTypeNameFacts.MadePointersDisabled)
+                                sink.Replacement(new ConstructedNode(vectorContext.CanonType.MakePointerType().MakeArrayType()),
+                                    "canonical pointer vector for a reachable reflective allocation");
+                        }
                         if (!ArrayTypeNameFacts.UniversalArraysDisabled && IlContext.UniversalActive)
                             sink.Replacement(new ConstructedNode(vectorContext.UniversalCanonType.MakeArrayType()),
                                 "universal vector for a reachable reflective allocation");

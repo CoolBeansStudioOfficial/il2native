@@ -45,6 +45,7 @@ internal static class ArrayTypeNameFacts
 
     internal static readonly bool MdTemplatesDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
     internal static readonly bool OpenGenericsDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_GENERICS") == "1";
+    internal static readonly bool MadePointersDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MADE_POINTERS") == "1";
 
     internal static bool CanonicalVectorFamilyEnabled => Il2Native.IL.Types.IlContext.CanonEnabled &&
         !ScanDynamicTypesDisabled && !ReflectedArraysDisabled && !MdTemplatesDisabled && !OpenGenericsDisabled;

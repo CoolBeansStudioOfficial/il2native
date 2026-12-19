@@ -187,7 +187,16 @@ public sealed partial class IlCompiler
         {
             _canonPointerType = _ctx.CanonType.MakePointerType();
             TypeId(_canonPointerType); Reflectable(_canonPointerType);
-            NoteCanonStructArray((ArrayType)_canonPointerType.MakeArrayType());
+            var pointerVector = (ArrayType)_canonPointerType.MakeArrayType();
+            if (_scanReachInputs == null || _scanReachInputs.Constructed.Contains(pointerVector))
+                NoteCanonStructArray(pointerVector);
+            else
+            {
+                // Pointer-type queries can name a vector without allocating one.
+                // Keep its table record without making a new constructed receiver.
+                TypeId(pointerVector);
+                Reflectable(pointerVector);
+            }
             any = true;
         }
         // (the static constructors the generated parts call: a template's, and those of the instances of its definition the program makes)
