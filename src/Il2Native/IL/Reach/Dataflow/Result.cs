@@ -41,6 +41,12 @@ internal sealed record AssemblyAttributeRecipeNode(AssemblyAttributeFactoryRow R
 {
     public override string ToString() => $"assembly attribute recipe: {Row.Constructor.OwningType}";
 }
+internal enum ReflectiveArrayRankUse : byte { Metadata, Allocation }
+internal sealed record ReflectiveArrayRankDemandNode(MethodDesc Source, ReflectiveArrayRankUse Use) : DepNode
+{
+    public override string ToString() => $"unknown array rank ({Use}): {Source}";
+}
+
 internal sealed record AssemblyAttributeDataDefinitionNode(
     AttributeDefinition Definition, MethodDesc Constructor, AttributeSource? Source, string? DecodeError) : DepNode
 {
@@ -88,6 +94,7 @@ internal sealed class ScanReachInputs
     internal readonly IReadOnlyList<MethodDesc> Methods;
     internal readonly IReadOnlyList<TypeDesc> Constructed;
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation, AssemblyAttributeInstantiation;
+    internal readonly bool UnknownReflectedArrayMetadataRank, UnknownReflectedArrayAllocationRank;
     internal readonly ImmutableArray<AssemblyAttributeMetadataRow> AssemblyAttributeDefinitions;
     internal readonly ImmutableArray<AssemblyAttributeMemberDemand> AssemblyAttributeMemberDemands;
     internal readonly ImmutableArray<AssemblyAttributePresence> AssemblyAttributePresenceRows;
@@ -104,6 +111,7 @@ internal sealed class ScanReachInputs
         var attributeMembers = ImmutableArray.CreateBuilder<AssemblyAttributeMemberDemand>();
         var attributePresence = ImmutableArray.CreateBuilder<AssemblyAttributePresence>();
         var attributeFactories = ImmutableArray.CreateBuilder<AssemblyAttributeFactoryRow>();
+        bool metadataRank = false, allocationRank = false;
         foreach (var n in scan.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
@@ -115,6 +123,13 @@ internal sealed class ScanReachInputs
                 attributePresence.Add(new(presence.Key, presence.Type));
             else if (n is AssemblyAttributeRecipeNode factory)
                 attributeFactories.Add(factory.Row);
+            else if (n is ReflectiveArrayRankDemandNode rank)
+            {
+                metadataRank |= rank.Use == ReflectiveArrayRankUse.Metadata;
+                allocationRank |= rank.Use == ReflectiveArrayRankUse.Allocation;
+            }
+        UnknownReflectedArrayMetadataRank = metadataRank;
+        UnknownReflectedArrayAllocationRank = allocationRank;
         AssemblyAttributeDefinitions = [.. attributes.OrderBy(a => a.Key.Module.Assembly.GetName().Name, StringComparer.Ordinal)
             .ThenBy(a => a.Key.Row)];
         AssemblyAttributeMemberDemands = [.. attributeMembers.Distinct()];

@@ -173,9 +173,18 @@ public sealed partial class IlCompiler
     (SortedSet<int> Ranks, bool Any) ReflectedArrayRanks()
     {
         var ranks = new SortedSet<int>();
-        bool any = false;
-        foreach (var m in ArrayCreators())
-            if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
+        // Keep the two inputs separate at Freeze. This legacy template
+        // consumer still needs both ranks; it no longer asks emitted thunks
+        // to decide what reflection can reach.
+        bool any;
+        if (_scanReachInputs is { } scan)
+            any = scan.UnknownReflectedArrayMetadataRank || scan.UnknownReflectedArrayAllocationRank;
+        else
+        {
+            any = false;
+            foreach (var m in ArrayCreators())
+                if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
+        }
         var methods = new List<MethodDesc>(_functions.Keys);
         methods.AddRange(_why.Keys);
         foreach (var m in methods)

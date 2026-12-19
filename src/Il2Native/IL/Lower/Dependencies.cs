@@ -55,7 +55,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode or LiteralMemberTypeNode or AssemblyAttributeFactoryCandidateNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode or LiteralMemberTypeNode or AssemblyAttributeFactoryCandidateNode or ReflectedInvocationNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -211,6 +211,12 @@ public sealed partial class IlCompiler
         }
         switch (n)
         {
+            case ReflectedInvocationNode { Method: var creator }
+                when creator.OwningType is MetadataType creatorOwner && creatorOwner.Module == _ctx.SystemModule && RankTaking(creator):
+                var rankUse = creator.OwningType.IsWellKnownType(WellKnownType.Array)
+                    ? ReflectiveArrayRankUse.Allocation : ReflectiveArrayRankUse.Metadata;
+                sink.Static(new ReflectiveArrayRankDemandNode(creator, rankUse), "invocation with an unknown array rank");
+                break;
             case AssemblyAttributeRowsNode { MetadataOnly: false }:
                 var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
                 var attributeTypes = facts.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().ToHashSet();
