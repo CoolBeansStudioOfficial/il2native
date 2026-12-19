@@ -357,11 +357,13 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    LiteralScope? LiteralNames(IEnumerable<MethodDesc>? sinks = null)
+    LiteralScope? LiteralNames() => LiteralNames(Facts.Flow.UnknownUnnamedSinks, _ctx.Modules);
+
+    LiteralScope? LiteralNames(IEnumerable<MethodDesc> sinks, IEnumerable<EcmaModule> programModules)
     {
         if (s_noLiteralMembers) return null;
         var mods = new HashSet<EcmaModule>();
-        foreach (var m in sinks ?? Facts.Flow.UnknownUnnamedSinks)
+        foreach (var m in sinks)
         {
             var d = m.GetTypicalMethodDefinition();
             bool ruc = d is EcmaMethod em && em.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
@@ -370,12 +372,14 @@ public sealed partial class IlCompiler
             if (ruc && d.OwningType is MetadataType { Module: EcmaModule sm }) mods.Add(sm);
         }
         if (mods.Count == 0) return null;
-        var programs = _ctx.Modules.OfType<EcmaModule>().Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? "")).ToList();
-        var key = string.Join(",", mods.Select(x => x.Assembly.GetName().Name).Order(StringComparer.Ordinal));
-        if (_literalScope != null && _literalScopeKey == key) return _literalScope;
+        var programs = programModules.Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? ""))
+            .Distinct().OrderBy(pm => pm.Assembly.GetName().Name, StringComparer.Ordinal).ToList();
+        var libraries = mods.OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal).ToArray();
+        if (_literalScope != null && _literalScopePrograms.SequenceEqual(programs) &&
+            _literalScopeLibraries.SequenceEqual(libraries)) return _literalScope;
         var scope = new LiteralScope();
         foreach (var pm in programs) Literals(pm, scope.Program);
-        foreach (var lm in mods)
+        foreach (var lm in libraries)
         {
             if (programs.Contains(lm)) continue;
             var names = new HashSet<string>(StringComparer.Ordinal);
@@ -385,7 +389,9 @@ public sealed partial class IlCompiler
             // refers to, which for System.Linq.Expressions is most of the framework)
             scope.Libraries.Add((_attempt.Sources.ReadModule(lm).ExternalTypeTokens, names));
         }
-        _literalScopeKey = key;
+        _literalScopePrograms = [.. programs];
+        _literalScopeLibraries = libraries;
+        var key = string.Join(",", libraries.Select(x => x.Assembly.GetName().Name));
         if (s_traceMembers) Console.Error.WriteLine($"literal member names: program {scope.Program.Count}, {string.Join(", ", scope.Libraries.Select(l => l.Names.Count + " over " + l.Refs.Count + " types"))} from {key}");
         return _literalScope = scope;
     }
@@ -417,7 +423,8 @@ public sealed partial class IlCompiler
         }
     }
     LiteralScope? _literalScope;
-    string? _literalScopeKey;
+    EcmaModule[] _literalScopePrograms = [];
+    EcmaModule[] _literalScopeLibraries = [];
     static readonly bool s_noLiteralMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LITERAL_MEMBERS") == "1";
     readonly Dictionary<TypeDesc, string[]> _memberNames = new();
 

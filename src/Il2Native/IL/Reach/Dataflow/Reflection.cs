@@ -102,6 +102,10 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>The sources to give the engine beside MethodSource (MethodSource.Probe's sources); this object is also the facet.</summary>
     public IEnumerable<IDependencySource> Sources => [this, Generics];
 
+    // Observers declare dependencies from a positive unresolved-query witness,
+    // before any ownership or lowering decision.
+    internal Action<FlowSink, IDepSink>? DeclareUnresolvedQuery { get; init; }
+
     public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or UninitializedNode or ConstructedNode;
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
@@ -367,6 +371,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 {
                     Warn(sk.Site + ": the Type it asks of cannot be followed; the members of the types the program constructs are kept");
                     sink.Static(new ReflectedNode(Object, members | AnyType, sk.Name), sk.Site);
+                    DeclareUnresolvedQuery?.Invoke(sk, sink);
                 }
             }
             foreach (var mk in ff.Makes) Make(mk, f, sink);
