@@ -39,6 +39,21 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
     internal FinallyTail FinallyAt(int region) => finallyTails.IsDefaultOrEmpty ? default : finallyTails[region];
     internal ReadOnlySpan<int> Targets(ControlTransfer row) => targets.AsSpan(row.TargetStart, row.TargetCount);
 
+    // This describes the exact lexical body only; a call may still
+    // require type initialization or have other semantic obligations.
+    internal static int? ReadSimpleIntReturn(EcmaMethod method) =>
+        EcmaMethodIL.Create(method) is { } body ? ReadSimpleIntReturn(body.GetILBytes()) : null;
+
+    internal static int? ReadSimpleIntReturn(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length == 2 && bytes[1] == (byte)ILOpcode.ret &&
+            bytes[0] is >= (byte)ILOpcode.ldc_i4_m1 and <= (byte)ILOpcode.ldc_i4_8)
+            return bytes[0] - (byte)ILOpcode.ldc_i4_0;
+        if (bytes.Length == 3 && bytes[0] == (byte)ILOpcode.ldc_i4_s && bytes[2] == (byte)ILOpcode.ret)
+            return (sbyte)bytes[1];
+        return null;
+    }
+
     internal static MethodSourceShape Read(MethodIL method) => Read(method.GetILBytes(), [.. method.GetExceptionRegions()]);
 
     internal static MethodSourceShape Read(ReadOnlyMemory<byte> bytes, ImmutableArray<ILExceptionRegion> regions = default)
