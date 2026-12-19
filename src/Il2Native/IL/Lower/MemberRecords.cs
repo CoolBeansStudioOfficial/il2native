@@ -281,9 +281,9 @@ public sealed partial class IlCompiler
             {
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
                 {
-                    var indexer = DefaultMemberName(mt);
-                    foreach (var nm in MemberNamesOf(mt))
-                        if ((literalNames.Has(mt, nm) || nm == indexer) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                    var source = _attempt.Sources.ReadTypeMembers(mt);
+                    foreach (var nm in source.Names)
+                        if ((literalNames.Has(mt, nm) || nm == source.DefaultMember) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -357,25 +357,21 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    LiteralScope? LiteralNames(IEnumerable<MethodDesc>? sinks = null)
+    LiteralScope? LiteralNames() => LiteralNames(
+        Facts.Flow.UnknownUnnamedSinks.Select(_attempt.Sources.ReadUnreferencedCodeSource).OfType<EcmaModule>(), _ctx.Modules);
+
+    LiteralScope? LiteralNames(IEnumerable<EcmaModule> annotationModules, IEnumerable<EcmaModule> programModules)
     {
         if (s_noLiteralMembers) return null;
-        var mods = new HashSet<EcmaModule>();
-        foreach (var m in sinks ?? Facts.Flow.UnknownUnnamedSinks)
-        {
-            var d = m.GetTypicalMethodDefinition();
-            bool ruc = d is EcmaMethod em && em.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
-            for (var ot = d.OwningType as MetadataType; !ruc && ot != null; ot = ot.ContainingType)
-                ruc = ot.GetTypeDefinition() is EcmaType et && et.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
-            if (ruc && d.OwningType is MetadataType { Module: EcmaModule sm }) mods.Add(sm);
-        }
-        if (mods.Count == 0) return null;
-        var programs = _ctx.Modules.OfType<EcmaModule>().Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? "")).ToList();
-        var key = string.Join(",", mods.Select(x => x.Assembly.GetName().Name).Order(StringComparer.Ordinal));
-        if (_literalScope != null && _literalScopeKey == key) return _literalScope;
+        var libraries = annotationModules.Distinct().OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal).ToArray();
+        if (libraries.Length == 0) return null;
+        var programs = programModules.Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? ""))
+            .Distinct().OrderBy(pm => pm.Assembly.GetName().Name, StringComparer.Ordinal).ToList();
+        if (_literalScope != null && _literalScopePrograms.SequenceEqual(programs) &&
+            _literalScopeLibraries.SequenceEqual(libraries)) return _literalScope;
         var scope = new LiteralScope();
         foreach (var pm in programs) Literals(pm, scope.Program);
-        foreach (var lm in mods)
+        foreach (var lm in libraries)
         {
             if (programs.Contains(lm)) continue;
             var names = new HashSet<string>(StringComparer.Ordinal);
@@ -385,7 +381,9 @@ public sealed partial class IlCompiler
             // refers to, which for System.Linq.Expressions is most of the framework)
             scope.Libraries.Add((_attempt.Sources.ReadModule(lm).ExternalTypeTokens, names));
         }
-        _literalScopeKey = key;
+        _literalScopePrograms = [.. programs];
+        _literalScopeLibraries = libraries;
+        var key = string.Join(",", libraries.Select(x => x.Assembly.GetName().Name));
         if (s_traceMembers) Console.Error.WriteLine($"literal member names: program {scope.Program.Count}, {string.Join(", ", scope.Libraries.Select(l => l.Names.Count + " over " + l.Refs.Count + " types"))} from {key}");
         return _literalScope = scope;
     }
@@ -417,42 +415,9 @@ public sealed partial class IlCompiler
         }
     }
     LiteralScope? _literalScope;
-    string? _literalScopeKey;
+    EcmaModule[] _literalScopePrograms = [];
+    EcmaModule[] _literalScopeLibraries = [];
     static readonly bool s_noLiteralMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LITERAL_MEMBERS") == "1";
-    readonly Dictionary<TypeDesc, string[]> _memberNames = new();
-
-    /// <summary>The names of a type's members (fields, methods, properties, events, nested types), its base types' included.</summary>
-    string[] MemberNamesOf(MetadataType t)
-    {
-        if (_memberNames.TryGetValue(t, out var r)) return r;
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        for (var b = t; b != null; b = b.BaseType as MetadataType)
-        {
-            foreach (var f in b.GetFields()) set.Add(f.GetName());
-            foreach (var m in b.GetMethods()) set.Add(m.GetName());
-            foreach (var n in b.GetNestedTypes()) set.Add(n.GetName());
-            if (b.GetTypeDefinition() is EcmaType et)
-            {
-                var md = et.MetadataReader;
-                var td = md.GetTypeDefinition(et.Handle);
-                foreach (var ph in td.GetProperties()) set.Add(md.GetString(md.GetPropertyDefinition(ph).Name));
-                foreach (var eh in td.GetEvents()) set.Add(md.GetString(md.GetEventDefinition(eh).Name));
-            }
-        }
-        return _memberNames[t] = [.. set];
-    }
-
-    /// <summary>The member name a type's [DefaultMember] gives (its own or a base's: an indexer's name, "Item" unless renamed), which the
-    /// binder reads from the attribute to find the type's indexer (RuntimeBinderExtensions.GetTypeIndexerName), not from a literal. Null: none.</summary>
-    static string? DefaultMemberName(MetadataType t)
-    {
-        for (var b = t; b != null; b = b.BaseType as MetadataType)
-            if (b.GetTypeDefinition() is EcmaType et && et.GetDecodedCustomAttribute("System.Reflection", "DefaultMemberAttribute") is { } v
-                && v.FixedArguments.Length == 1 && v.FixedArguments[0].Value is string name)
-                return name;
-        return null;
-    }
-
     static bool IsFrameworkModule(MetadataType t)
     {
         if (t.Module == t.Context.SystemModule) return true;

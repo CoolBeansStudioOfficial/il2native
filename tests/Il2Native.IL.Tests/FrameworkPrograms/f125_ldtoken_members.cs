@@ -1,6 +1,7 @@
 // ldtoken of a field, a method and a constructor (what the C# compiler emits for an expression tree over members:
 // MethodBase.GetMethodFromHandle, FieldInfo.GetFieldFromHandle): the handle is the member's reflection record, so the trees can be
 // read and compiled.
+// expect-literal-scan
 using System;
 using System.Linq.Expressions;
 using System.Reflection;

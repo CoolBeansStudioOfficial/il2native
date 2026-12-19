@@ -210,6 +210,8 @@ static class EndToEnd
             if (comp.ScanReentriesInAttempt != 0)
                 throw new InvalidOperationException($"f110 reopened scan {comp.ScanReentriesInAttempt} times.");
         }
+        if (source.Contains("// expect-literal-scan", StringComparison.Ordinal) && comp.InitialScanLiteralMemberEdges == 0)
+            throw new InvalidOperationException("The initial Scan declared no literal-reflection edges for this program.");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape, comp.ScanImports);
         output.CopyNativeLibraries(Build.Dir); // The emitted artifact includes its side-module file list.

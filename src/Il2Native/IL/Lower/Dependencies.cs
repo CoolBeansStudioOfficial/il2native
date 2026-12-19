@@ -55,13 +55,19 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode or LiteralMemberTypeNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
 /// <summary>The runtime helpers an import's IR shape makes lowering call:
 /// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
+/// <summary>A positively named or constructed candidate for a literal-expanded reflection query.</summary>
+internal sealed record LiteralMemberTypeNode(MetadataType Type) : DepNode
+{
+    public override string ToString() => "literal reflection of " + Type;
+}
+
 /// <summary>A marked instance method's receiver is unknown (ScanRoots): no way in passed one, yet lowering lowers its body.</summary>
 public sealed record ReceiverUnknownNode(MethodDesc Method) : DepNode { public override string ToString() => "receiver unknown " + Method; }
 
@@ -92,6 +98,8 @@ public sealed partial class IlCompiler
     public int DataflowResumes { get; private set; }
     /// <summary>Every reentry into the scanner within the published attempt, including discovery-only runs.</summary>
     public int ScanReentriesInAttempt { get; private set; }
+    /// <summary>Literal-expanded reflection edges in the initial Scan result, before Solve.</summary>
+    internal int InitialScanLiteralMemberEdges { get; private set; }
     public int DataflowMisses { get; private set; }
     public int DataflowPrimaryMisses { get; private set; }
     /// <summary>After a Dataflow compile: the primary misses of every lowering, the ones the engine resumed from included (761).</summary>
@@ -139,12 +147,38 @@ public sealed partial class IlCompiler
 
     /// <summary>What lowering of a node will ask for that the IR does not show. The node's
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
-    static readonly Cell AssemblyMetadataModules = new('x', "modules with reachable assembly metadata");
+    static readonly Cell ReachableModules = new('x', "reachable modules");
 
     static EcmaModule? DefinitionModule(TypeDesc type)
     {
         while (type is ParameterizedType parameterized) type = parameterized.ParameterType;
         return (type.GetTypeDefinition() as MetadataType)?.Module as EcmaModule;
+    }
+
+    const string LiteralMemberTargets = "literal reflection targets";
+    static readonly Cell LiteralQueryModules = new('x', "unresolved queries' annotated lexical sources");
+    static readonly Cell LiteralQueryKinds = new('x', "unresolved literal reflection kinds");
+
+    void DeclareUnresolvedLiteralQuery(FlowSink query, IDepSink sink)
+    {
+        if (s_noScanLiterals || s_noLiteralMembers || query.Name != null) return;
+        if (query.Kind is not (QKind.Ctor or QKind.Array))
+            sink.Add(LiteralQueryKinds, ReflectionSource.Members(query.Kind, query.Scope, query.Arity));
+        if (query.At is not { } site || _attempt.Sources.ReadUnreferencedCodeSource(site) is not { } module) return;
+        sink.Add(LiteralQueryModules, module);
+        sink.Static(new KeyNode(LiteralMemberTargets), "annotated unresolved reflection may consume literal names");
+    }
+
+    static bool LiteralTarget(object candidate, out MetadataType type)
+    {
+        if (candidate is MetadataType mt && !mt.IsGenericDefinition &&
+            !mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(mt) && IsFrameworkModule(mt))
+        {
+            type = mt;
+            return true;
+        }
+        type = null!;
+        return false;
     }
 
     internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
@@ -153,11 +187,11 @@ public sealed partial class IlCompiler
         // Positive sources of observable assembly identities. A metadata-read
         // declaration subscribes to this cell rather than to the loader's cache.
         if (n is MethodNode { Method.OwningType: var owner } && DefinitionModule(owner) is { } methodModule)
-            sink.Add(AssemblyMetadataModules, methodModule);
+            sink.Add(ReachableModules, methodModule);
         if (n is ConstructedNode { Type: var constructedType } && DefinitionModule(constructedType) is { } typeModule)
-            sink.Add(AssemblyMetadataModules, typeModule);
+            sink.Add(ReachableModules, typeModule);
         if (n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc reflected } && DefinitionModule(reflected) is { } reflectionModule)
-            sink.Add(AssemblyMetadataModules, reflectionModule);
+            sink.Add(ReachableModules, reflectionModule);
         // (a constructed type's finalizer: the generated destroy runs it on a dying object, through no recorded call
         // (RequestFinalizers, Finalizers.cs), so its argument is unknown)
         if (n is ConstructedNode { Type: var ft } && FinalizerOf(ft) is { } fin)
@@ -171,7 +205,7 @@ public sealed partial class IlCompiler
         switch (n)
         {
             case AssemblyAttributeRowsNode { MetadataOnly: true }:
-                foreach (var module in facts.Set(AssemblyMetadataModules).OfType<EcmaModule>()
+                foreach (var module in facts.Set(ReachableModules).OfType<EcmaModule>()
                     .OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal))
                     foreach (var definition in _attempt.Sources.ReadModule(module).AssemblyAttributes)
                     {
@@ -207,10 +241,34 @@ public sealed partial class IlCompiler
                     new ReflectedNode(annotatedDemand.Type, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name),
                     "members required by an annotated assembly attribute argument"));
                 break;
+            case KeyNode { Key: LiteralMemberTargets }:
+                if (facts.Set(LiteralQueryModules).Count == 0 || facts.Set(LiteralQueryKinds).Count == 0) break;
+                // Construction and explicit type-object uses may arrive in either
+                // order relative to the unresolved query. A declaration creates
+                // no new construction witness just by naming a type.
+                foreach (var item in facts.Set(MethodSource.AllConstructed))
+                    if (LiteralTarget(item, out var constructed))
+                        sink.Conditional(new ConstructedNode(constructed), new LiteralMemberTypeNode(constructed), "constructed literal reflection target");
+                foreach (var item in facts.Set(ReflectionSource.TypeObjects))
+                    if (LiteralTarget(item, out var named))
+                        sink.Static(new LiteralMemberTypeNode(named), "named literal reflection target");
+                break;
+            case LiteralMemberTypeNode target:
+                var kinds = facts.Set(LiteralQueryKinds);
+                if (kinds.Count == 0 || LiteralNames(facts.Set(LiteralQueryModules).OfType<EcmaModule>(),
+                    facts.Set(ReachableModules).OfType<EcmaModule>()) is not { } names) break;
+                var memberSource = _attempt.Sources.ReadTypeMembers(target.Type);
+                foreach (var name in memberSource.Names)
+                    if (names.Has(target.Type, name) || name == memberSource.DefaultMember)
+                        foreach (var kind in kinds)
+                            if (kind is int members)
+                                sink.Static(new ReflectedNode(target.Type, members | ReflectionSource.FromAny, name),
+                                    "literal reflection of an unresolved member");
+                break;
             case RootNode:
-                if (_programModule != null) sink.Add(AssemblyMetadataModules, _programModule);
-                if (_ctx.SystemModule is EcmaModule coreModule) sink.Add(AssemblyMetadataModules, coreModule);
-                foreach (var module in ExportModules) sink.Add(AssemblyMetadataModules, module);
+                if (_programModule != null) sink.Add(ReachableModules, _programModule);
+                if (_ctx.SystemModule is EcmaModule coreModule) sink.Add(ReachableModules, coreModule);
+                foreach (var module in ExportModules) sink.Add(ReachableModules, module);
                 // A planned build can use this family regardless of what ownership proves.
                 // Declare it in scan, not by returning from solve to add it as a root.
                 if (Il2Native.IL.Memory.Pipeline.Planned)
@@ -589,7 +647,7 @@ public sealed partial class IlCompiler
         // IL2NATIVE_NO_DATAFLOW_REFLECTION=1: not)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATAFLOW_REFLECTION") != "1")
         {
-            var rf = new ReflectionSource(h, h.TypeSystem);
+            var rf = new ReflectionSource(h, h.TypeSystem) { DeclareUnresolvedQuery = x.DeclareUnresolvedLiteralQuery };
             src.Facets.Add(rf);
             sources.AddRange(rf.Sources);
         }
@@ -602,6 +660,8 @@ public sealed partial class IlCompiler
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
+        int initialLiteralMemberEdges = r.IsLive(new KeyNode(LiteralMemberTargets)) ?
+            r.LiveEdgesWithOrigins.Count(edge => edge.Item1 is LiteralMemberTypeNode && edge.Item2 is ReflectedNode) : 0;
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
@@ -665,7 +725,12 @@ public sealed partial class IlCompiler
                     foreach (var k in keys) e.Root(k, "the memory plan");
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
+                    if (trace)
+                    {
+                        Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
+                        foreach (var group in scanRoots.GroupBy(root => root.Item2).OrderBy(group => group.Key, StringComparer.Ordinal))
+                            Console.Error.WriteLine($"dataflow:   scan reentry declaration: {group.Count()} {group.Key}");
+                    }
                     // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
                     if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
                     if (e.NodeCount != marked) continue;
@@ -783,6 +848,7 @@ public sealed partial class IlCompiler
                 var lowered = c.SealLowProgram();
                 DataflowResumes = resume - discCount;
                 ScanReentriesInAttempt = e.Resumes;
+                InitialScanLiteralMemberEdges = initialLiteralMemberEdges;
                 ReportMisses(c, entry, earlierPrimaryMisses);
                 c.ReportRequiresWarnings(diagnosticInputs, r);
                 Diagnostics.AddRange(c.Diagnostics);
@@ -842,13 +908,11 @@ public sealed partial class IlCompiler
         // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
         List<MemberQuery>? queries = null;
         if (!s_noScanDynTypes && Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
-        // (the members a library that needs unreferenced code finds by a name it or the program holds as a string literal, on the framework
-        // types the program constructs or names (MemberRecords.LiteralNames, the record's rule): reflected by name, so the engine marks their
-        // bodies and thunks as it does any named query's. IL2NATIVE_NO_SCAN_LITERALS=1: lowering's records ask for them)
-        // (lowering's own flow facts grow as it merges the methods it lowers: the scan resolves the flows of every method the reach imported)
+        // The legacy query reconciliation still needs the lowered flow's types;
+        // literal member dependencies are declared by Scan, not this resumption.
         FlowSolver? scanFlow = null;
         List<MemberQuery>? scanQueries = null;
-        if (!s_noScanLiterals && queries != null && _solver != null)
+        if (!s_noScanQueries && queries != null && _solver != null)
         {
             scanFlow = new FlowSolver();
             var indirect = new HashSet<MethodDesc>();
@@ -864,33 +928,14 @@ public sealed partial class IlCompiler
             }
             scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
             // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
-            if (!s_noScanQueries)
-                foreach (var q in scanQueries.Distinct())
-                {
-                    if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
-                    int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
-                    Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
-                }
-        }
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries?.Count} sinks {scanFlow?.UnknownUnnamedSinks.Count}");
-        if (scanFlow != null && scanQueries != null && LiteralNames(scanFlow.UnknownUnnamedSinks) is { } lit)
-        {
-            var unnamed = scanQueries.Where(q => q.Target == null && q.Name == null && q.Kind is not (QKind.Ctor or QKind.Array)).Distinct().ToList();
-            if (unnamed.Count > 0)
+            foreach (var q in scanQueries.Distinct())
             {
-                var targets = new HashSet<TypeDesc>();
-                foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) targets.Add(cn.Type);
-                targets.UnionWith(Facts.TypeObjects);
-                foreach (var t in targets.OrderBy(t => t.ToString(), StringComparer.Ordinal))
-                {
-                    if (t is not MetadataType mt || mt.IsGenericDefinition || mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(mt) || !IsFrameworkModule(mt)) continue;
-                    var indexer = DefaultMemberName(mt);
-                    foreach (var nm in MemberNamesOf(mt))
-                        if (lit.Has(mt, nm) || nm == indexer)
-                            foreach (var q in unnamed) Add(new ReflectedNode(mt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity) | ReflectionSource.FromAny, nm), "scanner: a member a literal names");
-                }
+                if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
+                int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
+                Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
             }
         }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries?.Count} sinks {scanFlow?.UnknownUnnamedSinks.Count}");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} enabled {Il2Native.IL.Types.IlContext.CanonEnabled} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
         if (!s_noScanDynTypes && CanonActive)
         {

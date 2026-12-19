@@ -14,6 +14,8 @@ internal sealed class DefinitionSources(TypeSystemContext context)
 {
     readonly ConcurrentDictionary<EcmaMethod, Lazy<MethodSourceShape>> _sources = new();
     readonly ConcurrentDictionary<EcmaModule, ModuleSourceFacts> _modules = new();
+    readonly ConcurrentDictionary<MetadataType, Lazy<TypeMemberSource>> _typeMembers = new();
+    readonly ConcurrentDictionary<EcmaMethod, Lazy<EcmaModule?>> _unreferencedCodeSources = new();
     readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceMemberUse>>> _memberUses = new();
     readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceOperandHint>>> _operandHints = new();
 
@@ -33,6 +35,31 @@ internal sealed class DefinitionSources(TypeSystemContext context)
         if (!ReferenceEquals(method.Context, context))
             throw new InvalidOperationException("A definition came from another compilation's type context.");
         return _memberUses.GetOrAdd(method, static m => new(() => SourceMemberUse.Read(m))).Value;
+    }
+
+    // Lexical annotation fact only. The scanner decides whether a reachable,
+    // unresolved query can consume this assembly's literal inventory.
+    internal EcmaModule? ReadUnreferencedCodeSource(MethodDesc method)
+    {
+        if (method.GetTypicalMethodDefinition() is not EcmaMethod definition) return null;
+        if (!ReferenceEquals(definition.Context, context))
+            throw new InvalidOperationException("A reflection query came from another compilation's type context.");
+        return _unreferencedCodeSources.GetOrAdd(definition, static m => new(() =>
+        {
+            const string ns = "System.Diagnostics.CodeAnalysis", attr = "RequiresUnreferencedCodeAttribute";
+            if (m.HasCustomAttribute(ns, attr)) return m.Module;
+            for (var owner = m.OwningType as MetadataType; owner != null; owner = owner.ContainingType)
+                if (owner.GetTypeDefinition() is EcmaType ecma && ecma.HasCustomAttribute(ns, attr))
+                    return m.Module;
+            return null;
+        })).Value;
+    }
+
+    internal TypeMemberSource ReadTypeMembers(MetadataType type)
+    {
+        if (!ReferenceEquals(type.Context, context))
+            throw new InvalidOperationException("A reflection type came from another compilation's type context.");
+        return _typeMembers.GetOrAdd(type, static t => new(() => TypeMemberSource.Read(t))).Value;
     }
 
     internal ModuleSourceFacts ReadModule(EcmaModule module)
@@ -66,6 +93,8 @@ internal sealed class DefinitionSources(TypeSystemContext context)
     {
         _sources.Clear();
         _modules.Clear();
+        _typeMembers.Clear();
+        _unreferencedCodeSources.Clear();
         _memberUses.Clear();
         _operandHints.Clear();
     }
