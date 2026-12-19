@@ -124,8 +124,6 @@ public sealed partial class IlCompiler
         return made;
     }
 
-    static readonly bool s_noOpenUnknownMethods = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_UNKNOWN_METHODS") == "1";
-
     /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
     /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
     List<MethodDesc> OpenGenericMethodInstances()
@@ -134,33 +132,13 @@ public sealed partial class IlCompiler
         if (!CanonActive || Facts.Flow.OpenMethodDefs.Count == 0 && !Facts.Flow.OpenUnknownMethod) return made;
         var defs = new HashSet<MethodDesc>(Facts.Flow.OpenMethodDefs);
         // (a MethodInfo the flow cannot follow comes from a record: the generic methods the records list)
-        if (Facts.Flow.OpenUnknownMethod && !s_noOpenUnknownMethods)
-            foreach (var members in _typeMembers.Values) foreach (var r in members.Methods) if (r.Method.IsGenericMethodDefinition && CanonConstraintsOk(r.Method)) defs.Add(r.Method);
+        if (Facts.Flow.OpenUnknownMethod && !InstantiationSource.OpenUnknownMethodsDisabled)
+            foreach (var members in _typeMembers.Values) foreach (var r in members.Methods) if (r.Method.IsGenericMethodDefinition && InstantiationSource.CanonConstraintsOk(r.Method)) defs.Add(r.Method);
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
-            if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
-            try
-            {
-                var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(Enumerable.Repeat<TypeDesc>(def.Context.CanonType, def.Instantiation.Length).ToArray()));
-                if (inst.IsCanonicalMethod(CanonicalFormKind.Any)) made.Add(inst);
-            }
-            catch (TypeSystemException) { }
+            if (InstantiationSource.BindOpenReflectedMethod(def) is { } inst) made.Add(inst);
         }
         return made;
-    }
-
-    /// <summary>Whether __Canon can stand for the method's type arguments: none is constrained to a value type or to an interface with static abstract members (generic math), which
-    /// code shared over reference types cannot call.</summary>
-    static bool CanonConstraintsOk(MethodDesc def)
-    {
-        foreach (var p in def.Instantiation)
-        {
-            if (p is not GenericParameterDesc gp) continue;
-            if (gp.HasNotNullableValueTypeConstraint) return false;
-            foreach (var c in gp.TypeConstraints)
-                if (HasStaticAbstract(c) || c.RuntimeInterfaces.Any(HasStaticAbstract)) return false;
-        }
-        return true;
     }
 
     /// <summary>Whether __UniversalCanon can stand for every parameter of the definition: none is constrained to reference types (__Canon serves those) or to an
@@ -176,14 +154,12 @@ public sealed partial class IlCompiler
             if (gp.HasReferenceTypeConstraint) return false;
             foreach (var c in gp.TypeConstraints)
             {
-                if (HasStaticAbstract(c)) return false;
-                foreach (var ri in c.RuntimeInterfaces) if (HasStaticAbstract(ri)) return false;
+                if (InstantiationSource.HasStaticAbstract(c)) return false;
+                foreach (var ri in c.RuntimeInterfaces) if (InstantiationSource.HasStaticAbstract(ri)) return false;
             }
         }
         return true;
     }
-
-    static bool HasStaticAbstract(TypeDesc t) => t.IsInterface && t.GetMethods().Any(m => m.Signature.IsStatic && m.IsVirtual);
 
     /// <summary>The Enumerable methods a reached Queryable method stands for: EnumerableRewriter maps the Queryable.ThenBy&lt;Person, int&gt; of a query's expression tree to the Enumerable method of
     /// the same name with the same generic arguments (found by name, generic arity and parameter count at run time: every overload that has them is made over the arguments, matching or not, before the parameter types are compared) and

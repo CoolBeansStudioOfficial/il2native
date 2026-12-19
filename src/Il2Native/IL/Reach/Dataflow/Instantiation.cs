@@ -313,13 +313,38 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         if (def == null || !IlContext.CanonEnabled) return;
         // (the arguments of a generic method made over __Canon name __Canon: CanonicalSpecs' RequestDynTypes)
         sink.Static(Record(def.Context.CanonType), "open method definition " + def);
-        if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
+        if (BindOpenReflectedMethod(def) is { } inst) sink.Static(new MethodNode(inst), "open method definition " + def);
+    }
+
+    internal static readonly bool OpenUnknownMethodsDisabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_UNKNOWN_METHODS") == "1";
+
+    /// <summary>Whether __Canon can stand for the method's type arguments: none is constrained to a value type or to an interface with static abstract members (generic math), which
+    /// code shared over reference types cannot call.</summary>
+    internal static bool CanonConstraintsOk(MethodDesc def)
+    {
+        foreach (var p in def.Instantiation)
+        {
+            if (p is not GenericParameterDesc gp) continue;
+            if (gp.HasNotNullableValueTypeConstraint) return false;
+            foreach (var c in gp.TypeConstraints)
+                if (HasStaticAbstract(c) || c.RuntimeInterfaces.Any(HasStaticAbstract)) return false;
+        }
+        return true;
+    }
+
+    internal static bool HasStaticAbstract(TypeDesc t) => t.IsInterface && t.GetMethods().Any(m => m.Signature.IsStatic && m.IsVirtual);
+
+    // Binding is independent of whether the method is only represented in metadata
+    // or the runtime can invoke its body. The producer declares that separately.
+    internal static MethodDesc? BindOpenReflectedMethod(MethodDesc def)
+    {
+        if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
         try
         {
             var inst = def.Context.GetInstantiatedMethod(def, new Instantiation(CanonArgs(def.Context, def.Instantiation.Length)));
-            if (inst.IsCanonicalMethod(CanonicalFormKind.Any)) sink.Static(new MethodNode(inst), "open method definition " + def);
+            return inst.IsCanonicalMethod(CanonicalFormKind.Any) ? inst : null;
         }
-        catch (TypeSystemException) { }
+        catch (TypeSystemException) { return null; }
     }
 
     /// <summary>The template of a definition (Lower/OpenGenerics.cs: a class of one or two parameters, over __Canon), or null.</summary>

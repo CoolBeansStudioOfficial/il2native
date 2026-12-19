@@ -245,6 +245,38 @@ static class ReflectChecks
             mine.AddRange(Mine(x));
         }
 
+        // A shared generic method discovered via MakeGenericMethod is not executable
+        // until the runtime invoker is reached. The retained body then declares its cast.
+        if (IlContext.CanonEnabled)
+        {
+            const string prefix = """
+                using System;
+                static class OpenCall
+                {
+                    public static object Cast<T>(object input) where T : class => (T)input;
+                    static int Main(string[] args)
+                    {
+                        var arg = Type.GetType(args.Length == 0 ? "System.String" : args[0])!;
+                        var method = typeof(OpenCall).GetMethod(nameof(Cast))!.MakeGenericMethod(new Type[] { arg });
+                """;
+            const string suffix = """
+                    }
+                }
+                """;
+            var metadata = ReachText(fw, prefix + "\nreturn method.GetGenericArguments().Length;\n" + suffix, "reflectOpenMetadata");
+            var invoked = ReachText(fw, prefix + "\nreturn method.Invoke(null, new object[] { \"x\" }) is string ? 0 : 1;\n" + suffix, "reflectOpenInvoked");
+            MethodDesc Shared(Reached x) => InstantiationSource.BindOpenReflectedMethod(M(T(x, "OpenCall"), "Cast"))!;
+            var metaBody = Shared(metadata);
+            var executableBody = Shared(invoked);
+            c.True("open MakeGenericMethod metadata does not root a shared body",
+                metadata.R.IsMarked(new OpenGenericNode(M(T(metadata, "OpenCall"), "Cast"))) && !metadata.R.IsLive(new MethodNode(metaBody)));
+            c.True("reflection invocation marks its shared body and its cast failure helper in Scan",
+                invoked.R.IsLive(new ReflectedInvocationNode(executableBody)) && invoked.R.IsLive(new MethodNode(executableBody)) &&
+                invoked.R.LiveEdges.Any(e => e.From is MethodNode from && from.Method == executableBody &&
+                    e.To is RuntimeHelperNode { Helper: var helper } &&
+                    helper.OwningType == T(invoked, "DynTypes", "Il2Native.Runtime") && helper.GetName() == "CastFailed"));
+        }
+
         // 797: MakeGenericType
         string graph1;
         {

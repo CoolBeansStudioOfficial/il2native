@@ -442,7 +442,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 foreach (var def in GenericMethodsOf(t, name, scope))
                 {
                     if ((unknown || args == null) && name != null && def.Instantiation.Length == (mk.Args?.Length ?? def.Instantiation.Length))
-                        sink.Static(new OpenGenericNode(def), "MakeGenericMethod of arguments not followed");
+                        OpenReflectedMethod(def, sink, "MakeGenericMethod of arguments not followed");
                     if (args == null || def.Instantiation.Length != args.Count) continue;
                     foreach (var combo in Combos(args))
                         if (MakeMethod(def, combo) is { } made) Invocable(made, "MakeGenericMethod", sink);
@@ -450,8 +450,33 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         }
         // (a MethodInfo not followed: any generic method reflection can find)
         if ((mk.Method.Unknown || mk.Method.Sources.Count == 0) && !mk.Lib)
-            foreach (MethodDesc d in f.Set(ReflectedGenericMethods)) sink.Static(new OpenGenericNode(d), "MakeGenericMethod on a MethodInfo not followed");
+            foreach (MethodDesc d in f.Set(ReflectedGenericMethods))
+            {
+                const string reason = "MakeGenericMethod on a MethodInfo not followed";
+                // Keep the declaration of the open metadata even when its body
+                // cannot serve arbitrary reference-type arguments.
+                sink.Static(new OpenGenericNode(d), reason);
+                if (!InstantiationSource.OpenUnknownMethodsDisabled)
+                    DeclareOpenReflectedInvocation(d, sink, reason);
+            }
         if (unknown && !mk.Lib) Warn(mk.Site + ": the generic method or its arguments cannot be followed; only the instances the program makes exist");
+    }
+
+    void OpenReflectedMethod(MethodDesc definition, IDepSink sink, string reason)
+    {
+        sink.Static(new OpenGenericNode(definition), reason);
+        DeclareOpenReflectedInvocation(definition, sink, reason);
+    }
+
+    void DeclareOpenReflectedInvocation(MethodDesc definition, IDepSink sink, string reason)
+    {
+        if (!IlContext.CanonEnabled || !InstantiationSource.CanonConstraintsOk(definition) || InstantiationSource.BindOpenReflectedMethod(definition) is not { IsAbstract: false } method)
+            return;
+        // A MakeGenericMethod record needs no callable implementation on its own.
+        // Reflection and runtime-created delegates both invoke through InternalInvoke.
+        // An unbound raw method pointer cannot call this shared body.
+        if (InvokerOf(ctor: false) is { } invoker)
+            sink.Conditional(invoker, new ReflectedInvocationNode(method), reason + " (shared invocation)");
     }
 
     static IEnumerable<MethodDesc> GenericMethodsOf(TypeDesc t, string? name, int scope)
