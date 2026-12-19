@@ -33,8 +33,6 @@ public sealed partial class IlCompiler
     internal readonly LowGlobal StackPointer = new("stack_pointer", VK.I32, true, 0) { Role = LowGlobalRole.StackPointer };
     /// <summary>The shadow stack's size (the operation-tree front end's default).</summary>
     public int StackSize = 1 << 20;
-    /// <summary>The module's largest memory in pages (0: the default, 1 GiB); a compiler that compiles large programs asks for up to 65536 (4 GiB).</summary>
-    public int MaxPages;
     readonly Dictionary<MethodDesc, LowFunction> _functions = new();
     readonly Queue<(MethodDesc, LowFunction)> _queue = new();
     /// <summary>Set once the last compile of what was reached is done (Emit): a method asked for after it would be made and queued but never compiled, its call left to a function with no body, so it is a build error (LateRequest).</summary>
@@ -302,7 +300,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
+        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
@@ -539,7 +537,6 @@ public sealed partial class IlCompiler
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIds = _finalIds;
         Module.ValidateAlways = true;
-        if (MaxPages > 0) Module.MemoryMaxPages = MaxPages;
         Module.TracePositionCount = _positions.Count; // The program's own positions (DebugInfo.cs).
         // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
         Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREAD_PASSES") == "1";
@@ -2166,8 +2163,7 @@ public sealed partial class IlCompiler
             e.I32(dataBase); e.I32(0); e.I32(data.Count); e.Emit(LOp.MemoryInit, 0, 0, seg);
             e.Emit(LOp.DataDrop, 0, 0, seg);
         }
-        long need = (long)_heapBase + Math.Max(1 << 20, packed?.Length ?? 0);
-        if (need > (long)Module.MemoryMinPages * 65536) Module.MemoryMinPages = (int)((need + 65535) / 65536);
+        Module.RequiredMemoryBytes = (long)_heapBase + Math.Max(1 << 20, packed?.Length ?? 0);
     }
 
     internal sealed class RtFns(IlCompiler c)

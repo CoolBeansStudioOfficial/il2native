@@ -33,7 +33,9 @@ const probes = active ? [
     ['ActiveFront', 'WasmArtifactSections', 'CS0234', type('global::Il2Native.Wasm.WasmArtifactSections'), 'Wasm'],
     ['ActiveDriver', 'WasmTarget', 'CS0234', type('global::Il2Native.Wasm.WasmTarget'), 'Wasm'],
     ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types'],
-    ['ActiveWasm', 'ILReader', 'CS0122', type('global::Internal.IL.ILReader')]
+    ['ActiveWasm', 'ILReader', 'CS0122', type('global::Internal.IL.ILReader')],
+    ['ActiveWasm', 'RequiredMemoryBytes', 'CS0200',
+        'internal static void Write(LowModule source) => source.RequiredMemoryBytes = 0;']
 ] : [
     ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
     ['Front', 'FeaturePolicy', 'CS0246', type('FeaturePolicy')],

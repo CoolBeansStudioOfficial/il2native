@@ -11,7 +11,7 @@ internal sealed class WasmModule
     public readonly List<CustomSection> CustomSections = [];
     public readonly List<WasmFunction> Table = [];
     public string MemoryModule = "env", MemoryName = "memory";
-    public int MemoryMinPages = 256, MemoryMaxPages = 16384;
+    public int MemoryMinPages = WasmMemoryLimits.DefaultMinimum, MemoryMaxPages = WasmMemoryLimits.DefaultMaximum;
     public bool MemoryShared = true;
     /// <summary>When set, the function table is exported under this name and has no greatest size: a host that embeds the
     /// module calls the program's function pointers through it and puts its own functions in it (an engine's callback

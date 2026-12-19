@@ -54,16 +54,29 @@ static class ModuleSectionChecks
             new(logicalName, () => new MemoryStream(content, writable: false), isPublic: true);
         var dll = Build.Compile("sections", [Program], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray(), dir: dir,
             resources: [Resource("il2native.section:my.payload", payload), Resource("il2native.section:il2native.version", [9])]);
-        var incompatible = Il2NativeCompiler.Compile(new CompileOptions
+        var absentInput = new CompileOptions
         {
             MainAssembly = Path.Combine(dir, "does-not-exist.dll"), Framework = fw, Assemblies = []
-        }, new Il2Native.Wasm.WasmTarget("invalid-host-abi"));
+        };
+        var incompatible = Il2NativeCompiler.Compile(absentInput, new Il2Native.Wasm.WasmTarget("invalid-host-abi"));
         c.True("the selected backend rejects incompatible configuration before the front end opens input",
             !incompatible.Success && incompatible.Diagnostics.Single().Id == "IL2N0005");
-        var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked, SourceMapUrl = "sections.wasm.map" }, TestConfiguration.NewBackEnd());
+        var invalidMemory = Il2NativeCompiler.Compile(absentInput, new Il2Native.Wasm.WasmTarget(maxMemoryPages: 65537));
+        c.True("the selected WASM writer owns physical memory limits and rejects invalid limits before import",
+            !invalidMemory.Success && invalidMemory.Diagnostics.Single().Id == "IL2N0006");
+        var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked, SourceMapUrl = "sections.wasm.map" },
+            new Il2Native.Wasm.WasmTarget(maxMemoryPages: 32768));
         if (!result.Success) { c.True("the program compiles: " + string.Join("; ", result.Diagnostics), false); return; }
         var wasm = result.Module;
         var mod = Parse(wasm);
+        c.True("the writer applies its configured maximum to the binary import", mod.Memory is (256, 32768));
+        var oversized = new Il2Native.Wasm.WasmTarget(maxMemoryPages: 256).Compile(
+            new Il2Native.IL.Ir.LowModule { RequiredMemoryBytes = 256L * 65536 + 1 },
+            new Il2Native.IL.Ir.BackEndOptions { SourceMapUrl = "must-not-be-published" });
+        c.True("the writer rejects a layout one byte above the maximum without publishing bytes",
+            oversized.Bytes.Length == 0 && oversized.SourceMap == null && oversized.Files.Count == 0 &&
+            oversized.Diagnostics.Single().Id == "IL2N0006" &&
+            oversized.Diagnostics.Single().Message.Contains("257 memory pages"));
         c.True("an authored section preserves binary payload bytes",
             mod.Custom.TryGetValue("my.payload", out var bytes) && bytes.AsSpan().SequenceEqual(payload));
         c.True("the WASM writer reports a reserved section at its originating assembly",
@@ -151,6 +164,7 @@ static class ModuleSectionChecks
         public readonly Dictionary<int, string> Names = [];
         public readonly List<(int Index, int Start, int Size)> Functions = [];
         public readonly Dictionary<string, byte[]> Custom = [];
+        public (uint Minimum, uint? Maximum)? Memory;
     }
 
     static Module Parse(byte[] b)
@@ -191,7 +205,13 @@ static class ModuleSectionChecks
                         {
                             case 0: U32(ref p); imported++; break;                                        // function: type index
                             case 1: p++; { byte fl = b[p++]; U32(ref p); if ((fl & 1) != 0) U32(ref p); } break; // table
-                            case 2: { byte fl = b[p++]; U32(ref p); if ((fl & 1) != 0) U32(ref p); } break;      // memory
+                            case 2:
+                            {
+                                byte fl = b[p++];
+                                uint minimum = U32(ref p);
+                                mod.Memory = (minimum, (fl & 1) != 0 ? U32(ref p) : null);
+                                break;
+                            }
                             case 3: p += 2; break;                                                             // global
                             case 4: p++; U32(ref p); break;                                                    // tag
                         }

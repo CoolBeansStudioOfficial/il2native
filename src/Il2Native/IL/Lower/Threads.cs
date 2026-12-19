@@ -273,7 +273,7 @@ public sealed partial class IlCompiler
     /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
     IlCompiler NewRestart(bool restarted)
     {
-        var again = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
+        var again = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
         // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
         again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
         again.Plugins.AddRange(Plugins);

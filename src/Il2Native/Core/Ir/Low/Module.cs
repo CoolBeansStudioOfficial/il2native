@@ -172,9 +172,8 @@ public sealed class LowModule
     public LinkagePlan Linkage { get; internal set; } = LinkagePlan.Empty;
     /// <summary>The function table: the targets of indirect calls, by index.</summary>
     public readonly List<LowFunction> Table = [];
-    /// <summary>The linear memory: imported from MemoryModule.MemoryName, in pages of 64 KiB, shared between threads.</summary>
-    public string MemoryModule = "env", MemoryName = "memory";
-    public int MemoryMinPages = 256, MemoryMaxPages = 16384;
+    /// <summary>Minimum addressable storage for the compiled program layout, including start-up scratch.</summary>
+    public long RequiredMemoryBytes { get; internal set; }
     public bool MemoryShared = true;
     /// <summary>When set, the function table is exported under this name and has no greatest size.</summary>
     /// <summary>The host gets the function table (a module embedded by a host: the function pointers it is handed

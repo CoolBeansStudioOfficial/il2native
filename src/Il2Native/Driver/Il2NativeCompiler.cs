@@ -25,8 +25,6 @@ public sealed class CompileOptions
     public IReadOnlyList<string> ExtraAssemblies { get; init; } = [];
     /// <summary>The checked build: freed memory poisoned and never reused, counts verified.</summary>
     public bool Checked { get; init; }
-    /// <summary>The module's largest memory in 64 KiB pages (0: the default, 1 GiB).</summary>
-    public int MaxPages { get; init; }
     /// <summary>Export what a host needs to save and restore an instance.</summary>
     public bool StateExports { get; init; }
     /// <summary>Assemblies (simple names) or types (full names) whose metadata is kept whole (SPEC 4.3).</summary>
@@ -77,7 +75,7 @@ public static class Il2NativeCompiler
         var assets = PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
             appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!));
         var assemblies = AssemblyImport.Load(target.Layout, mainPath, appFiles, frameworkFiles);
-        var c = new IlCompiler(assemblies, target.Capabilities, features) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var c = new IlCompiler(assemblies, target.Capabilities, features) { Checked = o.Checked };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
 
         if (o.StateExports) c.StateExports = true;

@@ -15,6 +15,8 @@ public sealed class WasmOptions
     /// <summary>Check every body: the low module against the low stage's rules before it is translated, and the WASM
     /// functions as an engine would before and after the passes (a checked build, IL2NATIVE_VALIDATE=1).</summary>
     public bool ValidateAlways;
+    /// <summary>Largest wasm32 linear memory, in 64 KiB pages. Zero leaves the profile default.</summary>
+    public int MaxMemoryPages;
 }
 
 /// <summary>The WASM back end's output: the module's bytes (with its debug sections), its source map and the problems
@@ -37,6 +39,18 @@ public static class WasmBackEnd
     public static WasmOutput Compile(LowModule m, WasmOptions o)
     {
         var output = new WasmOutput();
+        if (WasmMemoryLimits.CheckMaximum(o.MaxMemoryPages) is { } invalid)
+        {
+            output.Diagnostics.Add(invalid);
+            return output;
+        }
+        var (minimum, maximum) = WasmMemoryLimits.Resolve(m.RequiredMemoryBytes, o.MaxMemoryPages);
+        if (minimum > maximum)
+        {
+            output.Diagnostics.Add(new(DiagnosticSeverity.Error, WasmMemoryLimits.DiagnosticId,
+                FormattableString.Invariant($"program layout needs {minimum} memory pages, exceeding the selected maximum of {maximum}")));
+            return output;
+        }
         bool validate = o.ValidateAlways || m.ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         if (validate)
         {
@@ -50,6 +64,8 @@ public static class WasmBackEnd
         }
         var t = LowTranslation.Run(m);
         var w = t.Wasm;
+        w.MemoryMinPages = checked((int)minimum);
+        w.MemoryMaxPages = maximum;
         WasmArtifactSections.Write(w, m, output.Diagnostics);
         w.ValidateAlways = validate;
         var enc = w.Encode(o.Optimize);
@@ -116,8 +132,7 @@ internal sealed class LowTranslation
     {
         var t = new LowTranslation(m);
         var w = t.Wasm;
-        w.MemoryModule = m.MemoryModule; w.MemoryName = m.MemoryName;
-        w.MemoryMinPages = m.MemoryMinPages; w.MemoryMaxPages = m.MemoryMaxPages; w.MemoryShared = m.MemoryShared;
+        w.MemoryShared = m.MemoryShared;
         // (the function table and the stack pointer under the names WASM's dynamic-linking ABI gives them, as a side
         // module and a host look for them)
         w.TableExport = m.ExportTable ? "__indirect_function_table" : null;
@@ -206,8 +221,26 @@ internal sealed class LowTranslation
     }
 }
 
+// These are binary-format and profile choices, not requirements of the program's storage model.
+internal static class WasmMemoryLimits
+{
+    internal const string DiagnosticId = "IL2N0006";
+    internal const int DefaultMinimum = 256, DefaultMaximum = 16384;
+    const int PageBytes = 65536, Wasm32Maximum = 65536;
+
+    internal static Diagnostic? CheckMaximum(int maximum) => maximum == 0 || maximum is >= DefaultMinimum and <= Wasm32Maximum ? null :
+        new(DiagnosticSeverity.Error, DiagnosticId, FormattableString.Invariant(
+            $"wasm32 maximum memory must be between {DefaultMinimum} and {Wasm32Maximum} pages for this profile (got {maximum})"));
+
+    internal static (long Minimum, int Maximum) Resolve(long requiredBytes, int maximum)
+    {
+        long pages = requiredBytes / PageBytes + (requiredBytes % PageBytes == 0 ? 0 : 1);
+        return (Math.Max(DefaultMinimum, pages), maximum == 0 ? DefaultMaximum : maximum);
+    }
+}
+
 /// <summary>The WASM back end as the compiler's target (wasm32: pointers of 4 bytes).</summary>
-public sealed class WasmTarget(string hostAbi = "js") : IBackEnd
+public sealed class WasmTarget(string hostAbi = "js", int maxMemoryPages = 0) : IBackEnd
 {
     static IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
 
@@ -217,12 +250,15 @@ public sealed class WasmTarget(string hostAbi = "js") : IBackEnd
         var glue = HostGlue(hostAbi);
         // V8's kV8MaxWasmFunctionBrTableSize bounds the branch-table capability.
         return new(layout, new(layout.PointerSize, 65520, glue?.Description),
-            glue == null ? new(DiagnosticSeverity.Error, "IL2N0005", $"no web binding backend '{hostAbi}' (there is: js)") : null);
+            glue == null ? new(DiagnosticSeverity.Error, "IL2N0005", $"no web binding backend '{hostAbi}' (there is: js)") :
+            WasmMemoryLimits.CheckMaximum(maxMemoryPages));
     }
     public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
-        var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });
+        var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize, MaxMemoryPages = maxMemoryPages });
+        if (o.Bytes.Length == 0)
+            return new() { Problems = o.ValidationProblems, Diagnostics = o.Diagnostics };
         var bytes = options.SourceMapUrl is { } location && o.ValidationProblems.Count == 0 ?
             WithCustomSection(o.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(location)) : o.Bytes;
         var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems, Diagnostics = o.Diagnostics, Files = module.Linkage.Assets };

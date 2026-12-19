@@ -95,9 +95,9 @@ try
     keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
     var result = Il2Native.IL.Il2NativeCompiler.Compile(new Il2Native.IL.CompileOptions
     {
-        MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
+        MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked,
         StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl,
-    }, new Il2Native.Wasm.WasmTarget(webBinding!));
+    }, new Il2Native.Wasm.WasmTarget(webBinding!, maxPages));
     foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
     if (!result.Success) return 1;
     var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;

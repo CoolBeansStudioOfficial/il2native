@@ -487,7 +487,7 @@ public sealed partial class IlCompiler
     {
         var sw = Stopwatch.StartNew();
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
-        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounterRoot, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounterRoot, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;

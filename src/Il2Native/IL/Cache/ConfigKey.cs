@@ -17,7 +17,7 @@ namespace Il2Native.IL.Cache;
 /// <param name="FrameworkHash">The framework tier's content hash (<see cref="HashFiles"/> of framework.txt's assemblies).</param>
 /// <param name="ProgramHash">The program tier's content hash (its assemblies' hashes, in order).</param>
 /// <param name="Switches">Every input that is no fact and no assembly (<see cref="SwitchesFromEnvironment"/> plus the
-/// compile's own options: ImportConfig, CountObjects, MaxPages).</param>
+/// compile's own options: ImportConfig, CountObjects).</param>
 public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string ProgramHash, string Switches)
 {
     /// <summary>The store's directory for this configuration: the compiler and the switches (the tiers' hashes name the
