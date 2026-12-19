@@ -197,15 +197,25 @@ public sealed partial class IlCompiler
         throw new InvalidOperationException($"{f}: not a laid-out static of a universal definition");
     }
 
-    /// <summary>A value type a universal argument or element can be: its descriptor is in the table.</summary>
-    void NoteUniversalValue(TypeDesc t)
+    /// <summary>Declare the descriptor of a concrete value type. An inline field needs its layout,
+    /// not a new reflectable Type object. The caller identifies a type the runtime can use by ID.</summary>
+    void NoteUniversalValue(TypeDesc t, bool runtimeTypeObject = true)
     {
         if (!t.IsValueType || t is not DefType dt || t.IsGenericDefinition || t.IsCanonicalSubtype(CanonicalFormKind.Any)
-            || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt is MetadataType { IsByRefLike: true } || !_univValueSet.Add(t)) return;
-        _univValueTypes.Add(t);
-        TypeId(t); Reflectable(t);
+            || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt is MetadataType { IsByRefLike: true }) return;
+        bool first = _univValueSet.Add(t);
+        if (first)
+        {
+            _univValueTypes.Add(t);
+            TypeId(t);
+        }
+        // A later actual Type-object producer may expose an existing descriptor.
+        if (runtimeTypeObject && !_reflectable.Contains(t)) Reflectable(t);
+        if (!first) return;
+        // Nullable's descriptor can box its underlying value, unlike an ordinary inline field.
         if (t.IsNullable) NoteUniversalValue(t.Instantiation[0]);
-        foreach (var f in dt.GetFields()) if (!f.IsStatic && f.FieldType.IsValueType) NoteUniversalValue(f.FieldType);
+        foreach (var f in dt.GetFields())
+            if (!f.IsStatic && f.FieldType.IsValueType) NoteUniversalValue(f.FieldType, runtimeTypeObject: false);
     }
 
     /// <summary>The offsets of the references in a value of the type (nested structs flattened, inline arrays expanded).</summary>
