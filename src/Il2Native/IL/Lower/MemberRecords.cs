@@ -357,11 +357,13 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    LiteralScope? LiteralNames(IEnumerable<MethodDesc>? sinks = null)
+    LiteralScope? LiteralNames() => LiteralNames(Facts.Flow.UnknownUnnamedSinks, _ctx.Modules);
+
+    LiteralScope? LiteralNames(IEnumerable<MethodDesc> sinks, IEnumerable<EcmaModule> programModules)
     {
         if (s_noLiteralMembers) return null;
         var mods = new HashSet<EcmaModule>();
-        foreach (var m in sinks ?? Facts.Flow.UnknownUnnamedSinks)
+        foreach (var m in sinks)
         {
             var d = m.GetTypicalMethodDefinition();
             bool ruc = d is EcmaMethod em && em.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");
@@ -370,8 +372,10 @@ public sealed partial class IlCompiler
             if (ruc && d.OwningType is MetadataType { Module: EcmaModule sm }) mods.Add(sm);
         }
         if (mods.Count == 0) return null;
-        var programs = _ctx.Modules.OfType<EcmaModule>().Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? "")).ToList();
-        var key = string.Join(",", mods.Select(x => x.Assembly.GetName().Name).Order(StringComparer.Ordinal));
+        var programs = programModules.Where(pm => pm != pm.Context.SystemModule && !IsFrameworkName(pm.Assembly.GetName().Name ?? ""))
+            .Distinct().OrderBy(pm => pm.Assembly.GetName().Name, StringComparer.Ordinal).ToList();
+        var key = string.Join(",", mods.Select(x => x.Assembly.GetName().Name).Order(StringComparer.Ordinal))
+            + "|" + string.Join(",", programs.Select(x => x.Assembly.GetName().Name));
         if (_literalScope != null && _literalScopeKey == key) return _literalScope;
         var scope = new LiteralScope();
         foreach (var pm in programs) Literals(pm, scope.Program);
