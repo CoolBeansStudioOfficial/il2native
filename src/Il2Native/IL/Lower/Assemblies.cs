@@ -275,32 +275,39 @@ public sealed partial class IlCompiler
         // Older boundary assemblies use their name table for the factory rows too.
         bool wantFactories = _scanReachInputs is not { AssemblyAttributeRows: false } ||
             HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyAttributeRows") == null;
-        if (!wantFactories && !_assemblyMetadataWanted) return false;
+        if (_assemblyMetadataWanted)
+        {
+            var shapes = _scanReachInputs?.AssemblyAttributeDefinitions ??
+                throw new InvalidOperationException("Assembly attribute metadata requires a published scan declaration.");
+            foreach (var row in shapes)
+            {
+                var (definition, ctor, sourceRow, decodeError) = row;
+                if (!_assemblyAttributeDataDone.Add(definition)) continue;
+                var m = definition.Module;
+                if (sourceRow is not { } source)
+                {
+                    Warn(DiagnosticIds.AttributeNotKept, $"the attribute {ctor.OwningType} of {m.Assembly.GetName().Name} cannot be decoded ({decodeError}): not kept");
+                    continue;
+                }
+                AssemblyIndex(m);
+                if (!_assemblyAttributeData.TryGetValue(m, out var records)) _assemblyAttributeData[m] = records = [];
+                records.Add(source);
+                NeedAttributeSource(source);
+                AnnotatedAttributeArguments(m, ctor, (DefType)ctor.OwningType, source.Arguments);
+                any = true;
+            }
+        }
+        if (!wantFactories) return any;
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType) || Il2Native.IL.Reach.ProgramFacts.Off;
         foreach (var m in _assemblyList.ToList())
         {
             foreach (var definition in _attempt.Sources.ReadModule(m).AssemblyAttributes)
             {
-                bool factory = wantFactories && !_attributesDone.Contains(definition);
-                bool metadata = _assemblyMetadataWanted && !_assemblyAttributeDataDone.Contains(definition);
-                if ((!factory && !metadata) || definition.Constructor is not { } ctor) continue;
+                if (_attributesDone.Contains(definition) || definition.Constructor is not { } ctor) continue;
                 var at = ctor.OwningType;
-                // The metadata API enumerates its assembly's rows without a type filter.
-                // Only an invocation lookup applies the existing attribute factory filter.
-                factory &= all || Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
-                if (metadata && _assemblyAttributeDataDone.Add(definition))
-                {
-                    if (ReadAttributeSource(m, ctor, definition.Read) is { } source)
-                    {
-                        if (!_assemblyAttributeData.TryGetValue(m, out var records)) _assemblyAttributeData[m] = records = [];
-                        records.Add(source);
-                        NeedAttributeSource(source);
-                        AnnotatedAttributeArguments(m, ctor, (DefType)at, source.Arguments);
-                        any = true;
-                    }
-                }
-                if (factory && _attributesDone.Add(definition) && PrepareAttributeFactory(m, ctor, definition.Read) is { } f)
+                if (!all && !Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType)) continue;
+                if (_attributesDone.Add(definition) && PrepareAttributeFactory(m, ctor, definition.Read) is { } f)
                 {
                     if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];
                     list.Add((at, f));

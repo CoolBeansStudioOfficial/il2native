@@ -52,13 +52,29 @@ public sealed partial class IlCompiler
         return any;
     }
 
+    static IEnumerable<TypeDesc> AttributeMetadataTypes(AttributeSource source)
+    {
+        static IEnumerable<TypeDesc> ValueTypes(TypeDesc type, object? value)
+        {
+            yield return type;
+            if (value is TypeDesc named) yield return named;
+            if (value is ImmutableArray<CustomAttributeTypedArgument<TypeDesc>> items)
+                foreach (var item in items)
+                    foreach (var t in ValueTypes(item.Type, item.Value)) yield return t;
+        }
+
+        var (_, ctor, v) = source;
+        yield return ctor.OwningType;
+        foreach (var p in ctor.Signature) yield return p;
+        foreach (var a in v.FixedArguments)
+            foreach (var t in ValueTypes(a.Type, a.Value)) yield return t;
+        foreach (var a in v.NamedArguments)
+            foreach (var t in ValueTypes(a.Type, a.Value)) yield return t;
+    }
+
     void NeedAttributeSource(AttributeSource source)
     {
-        var (_, ctor, v) = source;
-        NeedAttributeType(ctor.OwningType);
-        foreach (var p in ctor.Signature) NeedAttributeType(p);
-        foreach (var a in v.FixedArguments) NeedAttributeValue(a);
-        foreach (var a in v.NamedArguments) NeedAttributeValue(new CustomAttributeTypedArgument<TypeDesc>(a.Type, a.Value));
+        foreach (var t in AttributeMetadataTypes(source)) NeedAttributeType(t);
     }
 
     void EmitAssemblyAttributeDataTable(Func<TypeDesc, int> final)

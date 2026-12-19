@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
+using Il2Native.IL.Types;
 using System.IO;
 using Internal.TypeSystem;
 
@@ -19,6 +21,11 @@ internal sealed record AssemblyAttributeRowsNode(bool MetadataOnly) : DepNode
     internal static readonly AssemblyAttributeRowsNode Factories = new(false);
     internal static readonly AssemblyAttributeRowsNode Metadata = new(true);
     public override string ToString() => MetadataOnly ? "assembly attribute metadata rows" : "assembly attribute factory rows";
+}
+internal sealed record AssemblyAttributeDataDefinitionNode(
+    AttributeDefinition Definition, MethodDesc Constructor, AttributeSource? Source, string? DecodeError) : DepNode
+{
+    public override string ToString() => $"assembly attribute metadata: {Definition}";
 }
 internal readonly struct ScanDependency
 {
@@ -49,15 +56,19 @@ internal sealed class ScanReachInputs
     internal readonly IReadOnlyList<MethodDesc> Methods;
     internal readonly IReadOnlyList<TypeDesc> Constructed;
     internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
+    internal readonly ImmutableArray<AssemblyAttributeDataDefinitionNode> AssemblyAttributeDefinitions;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan)
     {
         var methods = new List<MethodDesc>();
         var types = new List<TypeDesc>();
+        var attributes = ImmutableArray.CreateBuilder<AssemblyAttributeDataDefinitionNode>();
         foreach (var n in scan.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
+            else if (n is AssemblyAttributeDataDefinitionNode an) attributes.Add(an);
+        AssemblyAttributeDefinitions = attributes.ToImmutable();
         foreach (var (_, to, _, origin) in scan.LiveEdgesWithOrigins)
             if (to is MethodNode method && origin == DependencyOrigin.ExternalObligation)
                 _external.Add(method.Method);
