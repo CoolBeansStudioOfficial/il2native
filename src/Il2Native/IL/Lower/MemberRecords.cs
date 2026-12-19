@@ -1,11 +1,13 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Reach;
+using Il2Native.IL.Reach.Dataflow;
 using Il2Native.IL.Types;
 using Internal.IL.Stubs;
 using Internal.TypeSystem;
@@ -236,7 +238,8 @@ public sealed partial class IlCompiler
             foreach (var kt in _types.ToList())
                 if (kt is MetadataType { HasInstantiation: true, IsGenericDefinition: false } ki && _keptDefs.Contains(ki.GetTypeDefinition()) && !ki.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
                 { Reflectable(ki); NoteTypeOf(ki); queries.Add(new MemberQuery(ki, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
-        var literalNames = LiteralNames();
+        var literalNames = _scanReachInputs is { } published
+            ? published.LiteralNames : LegacyLiteralNames();
         // (the data of the attributes the program reads (Lower/AttributeData.cs): the attribute types' constructors and named members, which
         // CustomAttributeData.Constructor and NamedArguments find by name)
         if (_attributeData != null)
@@ -357,10 +360,10 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    LiteralScope? LiteralNames() => LiteralNames(
+    LiteralReflectionNames? LegacyLiteralNames() => LiteralNames(
         Facts.Flow.UnknownUnnamedSinks.Select(_attempt.Sources.ReadUnreferencedCodeSource).OfType<EcmaModule>(), _ctx.Modules);
 
-    LiteralScope? LiteralNames(IEnumerable<EcmaModule> annotationModules, IEnumerable<EcmaModule> programModules)
+    LiteralReflectionNames? LiteralNames(IEnumerable<EcmaModule> annotationModules, IEnumerable<EcmaModule> programModules)
     {
         if (s_noLiteralMembers) return null;
         var libraries = annotationModules.Distinct().OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal).ToArray();
@@ -369,18 +372,20 @@ public sealed partial class IlCompiler
             .Distinct().OrderBy(pm => pm.Assembly.GetName().Name, StringComparer.Ordinal).ToList();
         if (_literalScope != null && _literalScopePrograms.SequenceEqual(programs) &&
             _literalScopeLibraries.SequenceEqual(libraries)) return _literalScope;
-        var scope = new LiteralScope();
-        foreach (var pm in programs) Literals(pm, scope.Program);
+        var programNames = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
+        var libraryNames = ImmutableArray.CreateBuilder<LiteralLibraryNames>();
+        foreach (var pm in programs) Literals(pm, programNames);
         foreach (var lm in libraries)
         {
             if (programs.Contains(lm)) continue;
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            var names = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
             Literals(lm, names);
             // (the types of other assemblies the library takes typeof of (ldtoken): its names are looked up on those, as the binder's predefined types (its
             // own types it calls, and Expression's factory names over Expression doubled f196's compile); not every type it
             // refers to, which for System.Linq.Expressions is most of the framework)
-            scope.Libraries.Add((_attempt.Sources.ReadModule(lm).ExternalTypeTokens, names));
+            libraryNames.Add(new(_attempt.Sources.ReadModule(lm).ExternalTypeTokens, names.ToImmutable()));
         }
+        var scope = new LiteralReflectionNames(programNames.ToImmutable(), libraryNames.ToImmutable());
         _literalScopePrograms = [.. programs];
         _literalScopeLibraries = libraries;
         var key = string.Join(",", libraries.Select(x => x.Assembly.GetName().Name));
@@ -388,33 +393,13 @@ public sealed partial class IlCompiler
         return _literalScope = scope;
     }
 
-    void Literals(EcmaModule m, HashSet<string> into)
+    void Literals(EcmaModule m, ImmutableHashSet<string>.Builder into)
     {
         foreach (var text in _attempt.Sources.ReadModule(m).UserStrings)
             if (text.Length is > 0 and < 128) into.Add(text);
     }
 
-    /// <summary>The literal names a type's members are kept by: the program's, and those of each library that takes typeof of the type (not of a
-    /// base: Expression's factory names over each of its hundred subclasses made a compile of System.Linq.Expressions not end).</summary>
-    sealed class LiteralScope
-    {
-        public readonly HashSet<string> Program = new(StringComparer.Ordinal);
-        public readonly List<(IReadOnlySet<TypeDesc> Refs, HashSet<string> Names)> Libraries = [];
-        public bool Has(MetadataType t, string name)
-        {
-            if (Program.Contains(name)) return true;
-            // (a library's names keep the members of the types it names, not of each instance of a generic one: Func`2's twenty over every
-            // instance the program has)
-            if (t.HasInstantiation && !t.IsGenericDefinition) return false;
-            foreach (var (refs, names) in Libraries)
-            {
-                if (!names.Contains(name)) continue;
-                if (refs.Contains(t.GetTypeDefinition())) return true;
-            }
-            return false;
-        }
-    }
-    LiteralScope? _literalScope;
+    LiteralReflectionNames? _literalScope;
     EcmaModule[] _literalScopePrograms = [];
     EcmaModule[] _literalScopeLibraries = [];
     static readonly bool s_noLiteralMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LITERAL_MEMBERS") == "1";
