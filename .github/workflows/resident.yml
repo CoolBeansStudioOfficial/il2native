@@ -64,6 +64,7 @@ jobs:
         run: |
           dotnet restore src/Il2Native/IL/Il2Native.IL.csproj
           dotnet restore src/Il2Native/Wasm/Il2Native.Wasm.csproj
+          dotnet restore src/Il2Native/Driver/Il2Native.Driver.csproj
           node tools/check-resident-boundaries.mjs --active
       - uses: actions/upload-artifact@v4
         with:
