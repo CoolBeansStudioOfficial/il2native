@@ -45,6 +45,7 @@ static class Limits
         Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => ("read each row and write each result once", "a total of the sizes, and then every row in its place", Standing.Proven),
         Divide or GroupTotal or RunningTotal => (EachRow, "a total, combined up a tree", Standing.Proven),
         Gather => (EachRow, "a count for each key, a total of the counts, and every row in its place", Standing.Proven),
+        Prefer => ("go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores. How few rounds could do without more work is an open problem", Standing.BestKnown),
         Chain or Merge => (EachRow, "a look in a hash table for each row, which takes a constant number of steps on average", Standing.Proven),
         Climb => (EachRow, "each row is solved once. Several cores gain nothing on one long chain", Standing.Proven),
         Rise => (EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter", Standing.Proven),

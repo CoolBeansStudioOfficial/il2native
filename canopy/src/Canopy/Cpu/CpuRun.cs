@@ -81,6 +81,7 @@ sealed class CpuRun
                 break;
         foreach (var column in loop.Own) Release(column);
         columns.Grown.Clear();
+        columns.Choice = null;
         columns.Chained.Clear();
     }
 
@@ -264,6 +265,10 @@ sealed class CpuRun
                 if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new(merge, columns, counts, workers, arrays, Replace));
                 table.Add(merge);
                 break;
+            case Prefer prefer when counts[prefer.Improving] == 0:
+                (columns.Choice ??= new([.. prefer.Facts.Select(f => columns.Grown[f])], prefer.IsLargest, workers)).Choose();
+                break;
+            case Prefer: break;
             case Cover cover: columns.Grown[cover.Fact].Cover(); break;
             case Collapse collapse:
                 Components.Find(

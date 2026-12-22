@@ -233,6 +233,14 @@ public sealed record Merge(
 /// <summary>Lets a growing fact have places for rows that were added to the table its keys refer to.</summary>
 public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;
 
+/// <summary>
+/// Lets the next round be about the best of the facts that are new or still wait, where no value can lead to a better one.
+/// </summary>
+/// <param name="Facts">The numbers of all growing tables of the repeat.</param>
+/// <param name="Lists">The columns that say which facts are new, and which rows they are about.</param>
+/// <param name="Improving">The row count that is not zero if some value can lead to a better one after all.</param>
+public sealed record Prefer(int[] Facts, bool IsLargest, int Improving, int[] Lists) : Command;
+
 // Commands of the WebGPU back end's own division.
 
 /// <summary>Changes columns in place. Rows may see what others change meanwhile.</summary>

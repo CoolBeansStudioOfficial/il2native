@@ -63,11 +63,13 @@ sealed partial class Divider
             fact.Parts.Clear();
         }
 
+        var preferred = isGpu ? null : PreferenceOf(repeat, growing);
         var drives = repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r]));
         List<int> from = [], to = [], countsFrom = [], countsTo = [];
         Loop(0, "Waits", () =>
         {
             Merge();
+            if (preferred is var (isLargest, improving)) Command("Prefer", growing.Values.Select(f => layouts.Tables[f.Fact.Name].Grown), isLargest, improving, growing.Values.SelectMany(f => IsAboutRow(f.Fact) ? new[] { f.New.Place, f.Changed.Row } : [f.New.Place]));
             Command("Break", growing.Values.Select(f => f.New.Rows));
             foreach (var step in repeat.Rules)
             {

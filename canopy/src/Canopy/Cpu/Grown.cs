@@ -349,6 +349,26 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         counts[merge.ChangedRows] = listedRows;
     }
 
+    /// <summary>How many facts there are.</summary>
+    public int Count => counts[merge.KnownRows];
+
+    /// <summary>The places of what the last round added or made better.</summary>
+    public int[] New => columns.Narrow(merge.New)[..counts[merge.NewRows]];
+
+    /// <summary>The word that orders a fact's value, if that has one word.</summary>
+    public uint ValueAt(int place) => (uint)words[merge.KeyWords][place];
+
+    /// <summary>Says that the next round is about these facts and not about all that are new.</summary>
+    public void GoOnWith(int[] places)
+    {
+        counts[merge.NewRows] = places.Length;
+        places.CopyTo(Make(merge.New, places.Length), 0);
+        if (!isDirect) return;
+        var (about, changed) = (columns.Narrow(merge.Known[0]), Make(merge.Changed, places.Length));
+        for (var i = 0; i < places.Length; i++) changed[i] = about[places[i]];
+        counts[merge.ChangedRows] = places.Length;
+    }
+
     /// <summary>Puts new members before the others of their set, and lists the sets that have some.</summary>
     void Link(int before, int after)
     {

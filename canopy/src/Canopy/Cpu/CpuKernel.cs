@@ -90,6 +90,9 @@ public sealed class CpuColumns
     /// <summary>The facts that the current repeat produces, by number.</summary>
     internal Dictionary<int, Grown> Grown { get; } = [];
 
+    /// <summary>What decides which facts of the current repeat are next, if anything does.</summary>
+    internal BestFirst? Choice { get; set; }
+
     /// <summary>How many rows each <see cref="Parallel.Chain"/> has, by its heads.</summary>
     internal Dictionary<int, int> Chained { get; } = [];
 
