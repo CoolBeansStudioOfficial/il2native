@@ -116,6 +116,21 @@ public sealed record Collapse(int From, int To, int Links, int Rows, int Group) 
 /// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
 public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members) : Command;
 
+/// <summary>
+/// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.
+/// </summary>
+/// <param name="Kernel">The first of the three.</param>
+/// <param name="GroupRows">How many rows a workgroup takes.</param>
+/// <param name="MapWords">How many words the map of a block has.</param>
+/// <param name="StartWords">How many words say what is carried to a block.</param>
+public sealed record Fold(int Kernel, int Rows, int[] Reads, int[] Counts, int GroupRows, int MapWords, int StartWords, FoldResult[] Results) : Command;
+
+/// <summary>What one rule makes in <see cref="Fold"/>.</summary>
+/// <param name="Counted">Which word of what is carried counts its rows, or -1 if the row count is known already.</param>
+/// <param name="Flags">A column that says which rows have a result, or -1.</param>
+/// <param name="Scale">How many entries each row has.</param>
+public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags, int Scale);
+
 // Commands of the CPU back end's own division.
 
 /// <summary>Runs a merged kernel: a whole chain of steps over rows, which makes any number of rows from each.</summary>

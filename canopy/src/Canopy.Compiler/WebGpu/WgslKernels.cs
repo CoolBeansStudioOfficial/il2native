@@ -9,7 +9,7 @@ namespace Canopy.Compiler.WebGpu;
 /// counts, and where each column is and how many words it has.
 /// </summary>
 /// <param name="storage">How each column is stored.</param>
-sealed class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
+sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
 {
     /// <summary>Where row counts begin in the state. <c>Canopy.WebGpu.State</c> has the same number.</summary>
     const int FirstCount = 16;

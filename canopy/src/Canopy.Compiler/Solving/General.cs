@@ -25,6 +25,34 @@ sealed class General(Relation rows)
 
     public bool Carries => Parts.Any(p => p is not Named);
 
+    /// <summary>
+    /// Whether what a row does to what is carried is the same whatever the totals before it are. Only then do two rows
+    /// together do the same kind of thing as one, so that rows can be combined in any grouping.
+    /// </summary>
+    public bool IsClosed => Parts.All(p => p switch
+    {
+        CarriedState state => !DependsOnTotal(Parts, state.Next) && !DependsOnTotal(Parts, state.Start),
+        CarriedTotal total => !DependsOnTotal(Parts, total.Amount),
+        _ => true,
+    });
+
+    public static bool DependsOnTotal(IReadOnlyList<Part> parts, Expr expr)
+    {
+        var from = new Dictionary<int, Part>();
+        foreach (var part in parts)
+            foreach (var variable in Defined(part)) from[variable.Id] = part;
+        var (seen, waiting) = (new HashSet<Part>(), new Stack<object>([expr]));
+        while (waiting.Count > 0)
+            foreach (var local in Nodes.All(waiting.Pop()).OfType<Local>())
+            {
+                if (!from.TryGetValue(local.Id, out var part) || !seen.Add(part)) continue;
+                if (part is CarriedTotal) return true;
+                waiting.Push(part);
+            }
+
+        return false;
+    }
+
     /// <summary>The variables of the rows, the outer one first.</summary>
     public IReadOnlyList<Local> RowVariables => VariablesOf(Rows);
 
@@ -40,7 +68,7 @@ sealed class General(Relation rows)
     {
         var numbers = new Numbers(rule);
         if (From(rule.Rows, numbers) is not { } general) return null;
-        if (rule.Output is WriteBytes write && !general.IsNatural(write.Order)) return null;
+        if ((rule.Output is WriteBytes write && !general.IsNatural(write.Order)) || !general.IsClosed) return null;
         (general.Output, general.Rule) = (rule.Output, rule.Name);
         return general;
     }

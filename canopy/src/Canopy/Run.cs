@@ -28,6 +28,9 @@ public abstract class Device
     /// <summary>Whether it runs solved programs. Otherwise it runs rules one by one.</summary>
     internal virtual bool RunsSolutions => false;
 
+    /// <summary>Whether it has everything that a program needs.</summary>
+    internal virtual bool Has(ParallelProgram program) => true;
+
     /// <summary>Some of the processor's cores.</summary>
     public static Device OnCores(int count)
     {

@@ -89,7 +89,8 @@ sealed partial class Divider
             }
             else if (step is Solved solved)
             {
-                Run(solved);
+                if (isGpu) Fold(solved);
+                else Run(solved);
             }
             else
             {
@@ -118,7 +119,8 @@ sealed partial class Divider
 
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
-        isGpu && facts.Any(f => f.Nesting > 0) ? "rows that refer to rows of the same repeat"
+        isGpu && !CanFold(plan, layouts) ? "maps with so many states"
+        : isGpu && facts.Any(f => f.Nesting > 0) ? "rows that refer to rows of the same repeat"
         : isGpu && Nodes.All(plan.Contents).Any(n => n is Collapse) ? "collapsing groups"
         : null;
 
@@ -248,28 +250,45 @@ sealed partial class Divider
         var write = (WriteBytes)step.Output;
         var needed = VariablesOf(write.Pieces);
         var sorted = InOrder(Rows(step.Rows, With(needed, [.. write.Order])), write.Order, needed);
-        var pieces = Flatten(write.Pieces, []).ToList();
-        if (pieces.Count == 0) pieces.Add(([], null));
+        var pieces = PiecesOf(write);
         var parts = Enumerable.Range(0, 4).Select(_ => Column()).ToList();
         Apply(sorted, parts, w =>
         {
             for (var i = 0; i < pieces.Count; i++)
             {
-                var (conditions, piece) = pieces[i];
-                var leaves = piece is null ? [w.Int(0), w.Int(0), w.Int(0), w.Int(0)] : w.Piece(piece);
-                var length = conditions.Aggregate(leaves[0], (size, c) =>
-                {
-                    var holds = w.Evaluate(c.Condition).Only;
-                    return w.If(holds, c.Holds ? size : w.Int(0), c.Holds ? w.Int(0) : size);
-                });
-                w.Store(parts[0], length, pieces.Count, i);
-                for (var j = 1; j < 4; j++) w.Store(parts[j], leaves[j], pieces.Count, i);
+                var leaves = LeavesOf(w, pieces[i]);
+                for (var j = 0; j < 4; j++) w.Store(parts[j], leaves[j], pieces.Count, i);
             }
         }, pieces.Count);
+        WritePieces(step.Name, sorted.Rows, pieces, parts);
+    }
+
+    /// <summary>The pieces that a row may write, at least one.</summary>
+    static IReadOnlyList<(IReadOnlyList<(Expr Condition, bool Holds)> Conditions, Piece? Piece)> PiecesOf(WriteBytes write)
+    {
+        var pieces = Flatten(write.Pieces, []).ToList();
+        if (pieces.Count == 0) pieces.Add(([], null));
+        return pieces;
+    }
+
+    /// <summary>A piece's length and its three words. One that is not written has no length.</summary>
+    static IReadOnlyList<Leaf> LeavesOf(KernelWriter w, (IReadOnlyList<(Expr Condition, bool Holds)> Conditions, Piece? Piece) written)
+    {
+        IReadOnlyList<Leaf> leaves = written.Piece is null ? [w.Int(0), w.Int(0), w.Int(0), w.Int(0)] : w.Piece(written.Piece);
+        var length = written.Conditions.Aggregate(leaves[0], (size, c) =>
+        {
+            var holds = w.Evaluate(c.Condition).Only;
+            return w.If(holds, c.Holds ? size : w.Int(0), c.Holds ? w.Int(0) : size);
+        });
+        return [length, .. leaves.Skip(1)];
+    }
+
+    void WritePieces(string name, int rows, IReadOnlyList<(IReadOnlyList<(Expr, bool)> Conditions, Piece? Piece)> pieces, IReadOnlyList<int> parts)
+    {
         var (bytes, output) = (Count(), Column('b'));
         var input = pieces.Any(p => p.Piece is RangePiece) ? layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0] : RowNumber;
-        Command("WriteBytes", sorted.Rows, pieces.Count, parts[0], parts[1], parts[2], parts[3], input, bytes, output);
-        rules.Add((step.Name, bytes, output, One));
+        Command("WriteBytes", rows, pieces.Count, parts[0], parts[1], parts[2], parts[3], input, bytes, output);
+        rules.Add((name, bytes, output, One));
     }
 
     /// <summary>The facts a rule produces, before they are combined.</summary>

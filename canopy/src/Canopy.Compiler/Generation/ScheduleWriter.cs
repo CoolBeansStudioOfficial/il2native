@@ -14,9 +14,7 @@ static class ScheduleWriter
     public static string Write(CodeWriter code, Pipeline plan, Func<string, string> typeName, bool isMerged, string name)
     {
         var cpu = Divider.Divide(plan, isGpu: false, isMerged);
-
-        // The WebGPU back end does not run the general form yet.
-        var webGpu = plan.Contents.Stages.SelectMany(s => s.Steps).Any(s => s is Solved) ? cpu with { WebGpu = [], Commands = [$"new {Parallel}.Unsupported(\"the general form\")"] } : Divider.Divide(plan, isGpu: true, isMerged);
+        var webGpu = Divider.Divide(plan, isGpu: true, isMerged);
         code.Line();
         code.Open($"static class {name}");
         code.Line($"public static {Parallel}.ParallelProgram Program {{ get; }} = new(");

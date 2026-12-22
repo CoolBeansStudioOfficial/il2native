@@ -115,7 +115,7 @@ sealed class Solver
             if (producers.Any(p => p.General is null)) continue;
             var definitions = producers.ConvertAll(p => p.General!);
             foreach (var step in steps)
-                if (step.General is { } general && !producers.Contains(step)) step.General = WithoutScan(general, fact, definitions) ?? general;
+                if (step.General is { } general && !producers.Contains(step) && WithoutScan(general, fact, definitions) is { IsClosed: true } direct) step.General = direct;
 
             var isStored = plan.Outputs.Contains(fact.Name) || steps.Any(s => !producers.Contains(s) && !CanReplaceAll(s, fact, definitions));
             foreach (var step in steps)
@@ -162,6 +162,15 @@ sealed class Solver
 
         // A state cannot use what is computed from itself before it is there.
         if (carrier is not null && Nodes.All(read.Row).Contains(carrier.Before)) return false;
+
+        // What is carried must not depend on a total, so a fact that does can only be used by results.
+        if (definitions.Any(d => d.Output is Emit emit && emit.Columns.Append(d.Condition).Any(c => General.DependsOnTotal(d.Parts, c)))
+            && reader.Parts.Any(p => p switch
+            {
+                CarriedState state => Uses(reader.Parts, state.Next, read),
+                CarriedTotal total => Uses(reader.Parts, total.Amount, read),
+                _ => false,
+            })) return false;
         var size = definitions.Sum(d => d.Parts.Concat<object>([d.Condition, d.Output]).Sum(p => Nodes.All(p).Count(n => n is Expr) + Nodes.All(p).Count(n => n is Call) * Small));
         if (IsOwn(reader, read) && definitions.All(d => HaveSameRows(d, reader))) return true;
 
@@ -169,6 +178,14 @@ sealed class Solver
         return endsStorage && definitions.All(d => d.Rows is Scan || !d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All).Contains(d.RowVariables[0]))
             && definitions.All(d => !d.Carries) && size <= Small
             && definitions.SelectMany(d => d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All)).Where(n => n is ColumnOf or FactOf).Distinct().Count() <= FewColumns;
+    }
+
+    /// <summary>Whether an expression reads a fact, itself or through what is named before it.</summary>
+    static bool Uses(IReadOnlyList<Part> parts, Expr expr, FactOf read)
+    {
+        var nodes = Nodes.All(expr).ToList();
+        return nodes.Contains(read)
+            || nodes.OfType<Local>().Any(l => parts.OfType<Named>().FirstOrDefault(n => n.Variable.Id == l.Id) is { } named && Uses(parts, named.Value, read));
     }
 
     /// <summary>Whether a rule reads a fact of the row it is at.</summary>

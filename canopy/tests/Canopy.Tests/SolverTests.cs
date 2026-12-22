@@ -127,7 +127,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             }
 
             var expected = Agreement.Run(typeof(Encoded), input, Device.Scalar);
-            foreach (var device in Devices.On(null)) Agreement.SameSolved(typeof(Encoded), input, expected, device, $"{size} rows, {device.Name}");
+            foreach (var device in Devices.Parallel) Agreement.SameSolved(typeof(Encoded), input, expected, device, $"{size} rows, {device.Name}");
         }
 
         static Canopy.Range<Op> Part(Canopy.Range<Op> all, int start, int count) => new(all.Store, all.Start + start, count);

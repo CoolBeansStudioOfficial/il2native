@@ -72,7 +72,7 @@ public static class PipelineRun
 
         var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
         // Looking at every table needs the form that has all of them.
-        if (solution is not null && !options.Capture && !options.Unsolved && device.RunsSolutions && solution.Assumes.All(a => a.Holds(columns))) program = solution;
+        if (solution is not null && !options.Capture && !options.Unsolved && device.RunsSolutions && device.Has(solution) && solution.Assumes.All(a => a.Holds(columns))) program = solution;
         var result = device.Run(program, columns, options);
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);

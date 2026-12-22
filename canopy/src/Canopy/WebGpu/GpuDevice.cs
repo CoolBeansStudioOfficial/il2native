@@ -28,6 +28,10 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     /// <summary>For tests: takes the device away.</summary>
     internal void Lose() => session!.Destroy();
 
+    internal override bool RunsSolutions => true;
+
+    internal override bool Has(ParallelProgram program) => program.WebGpuSchedule.Commands is not [Unsupported];
+
     internal override DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options)
     {
         lock (turn)

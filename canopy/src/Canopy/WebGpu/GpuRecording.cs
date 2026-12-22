@@ -507,6 +507,29 @@ sealed class GpuRecording
                 break;
             }
 
+            case Fold fold:
+            {
+                var (rows, blocks) = (Rows(fold.Rows), NewCount());
+                var (maps, starts) = (NewSlot(), NewSlot());
+                Add(Step.Divide, blocks, rows, fold.GroupRows);
+                Place(maps, blocks, fold.MapWords);
+                Place(starts, blocks, fold.StartWords, fold.StartWords);
+                Run(null, rows, [maps, starts], fold.Kernel, group: fold.GroupRows);
+                Run(null, Rows(Schedule.One), [maps, starts], fold.Kernel + 1, group: 1);
+                yield return default;
+                foreach (var result in fold.Results)
+                {
+                    if (result.Counted >= 0) Add(Step.Read, Rows(result.Rows), starts, Scaled(blocks, fold.StartWords, result.Counted));
+                    var entries = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                    foreach (var column in result.Columns) PlaceColumn(column, entries);
+                    if (result.Flags >= 0) PlaceColumn(result.Flags, rows);
+                }
+
+                Run(null, rows, [maps, starts], fold.Kernel + 2, group: fold.GroupRows);
+                finished.AddRange([maps, starts]);
+                break;
+            }
+
             case Count count:
             {
                 PlaceColumn(count.Numbers, Rows(Schedule.One), more: count.Results.Length - 1);
