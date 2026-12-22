@@ -439,7 +439,7 @@ sealed unsafe class GpuSession : IDisposable
             state[GpuRecording.Rows(table.Rows)] = (uint)rows;
             foreach (var column in table.Columns)
             {
-                var size = isBytes ? (rows + 3L) / 4 : schedule.Columns[column] == 'w' ? 2L * rows : rows;
+                var size = isBytes || schedule.Columns[column] == 's' ? (rows + 3L) / 4 : schedule.Columns[column] == 'w' ? 2L * rows : rows;
                 if (size == 0) continue;
                 state[recording.Slot(column)] = (uint)next;
                 state[recording.Slot(column) + 1] = (uint)size;
@@ -453,24 +453,16 @@ sealed unsafe class GpuSession : IDisposable
     }
 
     static long WordsOf(Schedule schedule, InputColumns input) =>
-        input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t.Rows)) + ((input.Bytes?.Length ?? 0) + 3L) / 4;
+        input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows)) + ((input.Bytes?.Length ?? 0) + 3L) / 4;
 
     void WriteInputs(Schedule schedule, GpuRecording recording, InputColumns input, uint[] state)
     {
         var position = 0;
-        Span<byte> rest = stackalloc byte[4];
         foreach (var table in schedule.Inputs)
         {
             if (schedule.Columns[table.Columns[0]] == 'b')
             {
-                var bytes = input.Bytes!;
-                var whole = bytes.Length / 4 * 4;
-                var place = (long)state[recording.Slot(table.Columns[0])];
-                if (whole > 0) Write<byte>(heap.Handle, place, bytes.AsSpan(0, whole));
-                if (whole == bytes.Length) continue;
-                rest.Clear();
-                bytes.AsSpan(whole).CopyTo(rest);
-                Write<byte>(heap.Handle, place + whole / 4, rest);
+                WriteBytes(state[recording.Slot(table.Columns[0])], input.Bytes!);
                 continue;
             }
 
@@ -479,10 +471,23 @@ sealed unsafe class GpuSession : IDisposable
             for (var i = 0; i < table.Columns.Length; i++)
             {
                 var place = (long)state[recording.Slot(table.Columns[i])];
-                if (rows[i] is long[] wide) Write<long>(heap.Handle, place, wide.AsSpan(0, rows.Rows));
+                if (rows[i] is byte[] small) WriteBytes(place, small.AsSpan(0, rows.Rows));
+                else if (rows[i] is long[] wide) Write<long>(heap.Handle, place, wide.AsSpan(0, rows.Rows));
                 else Write<int>(heap.Handle, place, ((int[])rows[i]).AsSpan(0, rows.Rows));
             }
         }
+    }
+
+    /// <summary>Writes bytes to whole words of the heap.</summary>
+    void WriteBytes(long place, ReadOnlySpan<byte> bytes)
+    {
+        var whole = bytes.Length / 4 * 4;
+        if (whole > 0) Write(heap.Handle, place, bytes[..whole]);
+        if (whole == bytes.Length) return;
+        Span<byte> rest = stackalloc byte[4];
+        rest.Clear();
+        bytes[whole..].CopyTo(rest);
+        Write<byte>(heap.Handle, place + whole / 4, rest);
     }
 
     nint Group(nint layout, ReadOnlySpan<(nint Buffer, ulong Size)> buffers)

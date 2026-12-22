@@ -1,5 +1,8 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Canopy.Parallel;
 
 namespace Canopy.Cpu;
@@ -101,6 +104,21 @@ public sealed class CpuColumns
     /// <summary>The bucket of a hash among any number of them.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Bucket(uint hash, int buckets) => (int)((hash ^ (hash >> 15)) % (uint)Math.Max(buckets, 1));
+
+    /// <summary>As many numbers as a vector has, from bytes.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector<int> Widen(byte[] column, int row)
+    {
+        if (Vector<int>.Count == 8)
+        {
+            var words = Vector128.WidenLower(Vector128.CreateScalarUnsafe(BinaryPrimitives.ReadUInt64LittleEndian(column.AsSpan(row, 8))).AsByte());
+            return Vector256.Create(Vector128.WidenLower(words), Vector128.WidenUpper(words)).AsInt32().AsVector();
+        }
+
+        Span<int> all = stackalloc int[Vector<int>.Count];
+        for (var i = 0; i < all.Length; i++) all[i] = column[row + i];
+        return new(all);
+    }
 
     /// <summary>Makes a word at least as large as another.</summary>
     public static void Raise(ref int place, uint word, bool isShared)

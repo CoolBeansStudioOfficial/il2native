@@ -9,6 +9,7 @@ public sealed class ColumnSet
 {
     readonly int[]?[] narrow;
     readonly long[]?[] wide;
+    readonly byte[]?[] small;
     readonly Store store;
 
     /// <summary>Makes room for rows. A store is where references come from, or lead to.</summary>
@@ -17,6 +18,7 @@ public sealed class ColumnSet
         (Rows, this.store) = (rows, store);
         narrow = [.. kinds.Select(kind => kind == 'n' ? new int[rows] : null)];
         wide = [.. kinds.Select(kind => kind == 'w' ? new long[rows] : null)];
+        small = [.. kinds.Select(kind => kind == 's' ? new byte[rows] : null)];
     }
 
     /// <summary>Takes columns that are filled already. The last ones may be missing, and then hold nothing with a meaning.</summary>
@@ -25,21 +27,27 @@ public sealed class ColumnSet
         (Rows, this.store) = (rows, store);
         narrow = [.. kinds.Select((kind, i) => kind != 'n' ? null : i < columns.Length ? (int[])columns[i] : new int[rows])];
         wide = [.. kinds.Select((kind, i) => kind != 'w' ? null : i < columns.Length ? (long[])columns[i] : new long[rows])];
+        small = [.. kinds.Select((kind, i) => kind != 's' ? null : i < columns.Length ? (byte[])columns[i] : new byte[rows])];
     }
 
     public int Rows { get; }
 
     internal int Count => narrow.Length;
 
-    internal Array this[int column] => (Array?)narrow[column] ?? wide[column]!;
+    internal Array this[int column] => (Array?)narrow[column] ?? (Array?)wide[column] ?? small[column]!;
 
     internal void Replace(int column, Array values)
     {
-        if (values is int[] small) narrow[column] = small;
+        if (values is int[] numbers) narrow[column] = numbers;
+        else if (values is byte[] bytes) small[column] = bytes;
         else wide[column] = (long[])values;
     }
 
     public void Set(int column, int row, int value) => narrow[column]![row] = value;
+
+    /// <summary>Sets a truth value, a byte or an enum whose declared values all fit in one.</summary>
+    public void SetSmall(int column, int row, int value) =>
+        small[column]![row] = (uint)value <= byte.MaxValue ? (byte)value : throw new ArgumentException($"A row holds {value} for an enum that declares no such value.");
 
     public void Set(int column, int row, long value) => wide[column]![row] = value;
 
@@ -64,6 +72,8 @@ public sealed class ColumnSet
     }
 
     public int Narrow(int column, int row) => narrow[column]![row];
+
+    public int Small(int column, int row) => small[column]![row];
 
     public long Wide(int column, int row) => wide[column]![row];
 

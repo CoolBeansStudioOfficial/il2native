@@ -106,5 +106,23 @@ sealed class Layouts(Library contents)
     public string Storage(TableDeclaration table, int column) =>
         table is FactTable { Combine: Combining.Sum } fact && column == fact.Keys ? "w"
         : table.Name == Reading.Model.Bytes.Name ? "b"
+        : table is InputTable ? SmallStorage(table.Columns[column].Type)
         : Storage(table.Columns[column].Type);
+
+    /// <summary>
+    /// The same with a byte for each value that fits in one. Only the host writes these columns, so it does not matter that
+    /// threads of a graphics card cannot write parts of a word.
+    /// </summary>
+    string SmallStorage(PlanType type) => type switch
+    {
+        PrimitiveType { Kind: var kind } when IsSmall(kind, null) => "s",
+        NamedType named when Structure(type) is null => IsSmall(Enumeration(named).Underlying, Enumeration(named)) ? "s" : Storage(type),
+        NamedType => string.Concat(Structure(type)!.Fields.Select(f => SmallStorage(f.Type))),
+        OptionalType { Of: not RefType } optional => "s" + SmallStorage(optional.Of),
+        _ => Storage(type),
+    };
+
+    /// <summary>Whether a byte without a sign holds every value.</summary>
+    public static bool IsSmall(Primitive kind, EnumDeclaration? values) =>
+        values is null ? kind is Primitive.Bool or Primitive.U8 : values.Values.All(v => byte.TryParse(v.Number, out _));
 }

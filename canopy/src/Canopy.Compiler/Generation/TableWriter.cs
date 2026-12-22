@@ -149,7 +149,8 @@ static class TableWriter
             var cast = columnType is NamedType name ? $"(global::{name.Name})" : "";
             var kind = columnType is NamedType e ? ((EnumDeclaration)model.Declaration(e)).Underlying : ((PrimitiveType)columnType).Kind;
             var wide = isWide || kind is Primitive.I64 or Primitive.U64 or Primitive.F64;
-            kinds += wide ? "w" : "n";
+            var isSmall = table is InputTable && Division.Layouts.IsSmall(kind, columnType is NamedType declared ? (EnumDeclaration)model.Declaration(declared) : null);
+            kinds += wide ? "w" : isSmall ? "s" : "n";
             var stored = kind switch
             {
                 Primitive.Bool => $"{path} ? 1 : 0",
@@ -157,8 +158,8 @@ static class TableWriter
                 Primitive.F64 => $"global::System.BitConverter.DoubleToInt64Bits({path})",
                 _ => $"unchecked(({(wide ? "long" : "int")}){path})",
             };
-            saves.Add($"to.Set({at}, at, {stored});");
-            var value = $"from.{(wide ? "Wide" : "Narrow")}({at}, at)";
+            saves.Add($"to.{(isSmall ? "SetSmall" : "Set")}({at}, at, {stored});");
+            var value = $"from.{(wide ? "Wide" : isSmall ? "Small" : "Narrow")}({at}, at)";
             return kind switch
             {
                 Primitive.Bool => $"{value} != 0",

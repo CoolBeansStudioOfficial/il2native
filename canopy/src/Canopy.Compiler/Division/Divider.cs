@@ -488,7 +488,7 @@ sealed partial class Divider
         {
             var table = layouts.Tables[column.Table];
             var stored = table.Columns[table.Position(column.Name)];
-            if (storage[stored[0]] != 'b') return new(value.Type, stored);
+            if (stored.All(c => storage[c] is not ('b' or 's'))) return new(value.Type, stored);
         }
 
         return Store();

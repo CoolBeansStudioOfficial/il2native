@@ -408,13 +408,7 @@ sealed class CpuRun
         foreach (var column in climb.Writes) New(column, rows);
         Array.Clear(NewNarrow(climb.Done, rows));
         var kernel = program.Cpu[climb.Kernel];
-        if (DirectionOf(climb.Link, rows) is var direction and not 0)
-        {
-            kernel(columns, 0, rows, new("") { Direction = -direction });
-            counts[climb.Loops] = 0;
-            if (climb.Left >= 0) counts[climb.Left] = 0;
-            return;
-        }
+        if (workers.PartsOf(rows) == 1 && Sweep()) return;
 
         var isLeft = workers.PartsOf(rows) == 1;
         if (!isLeft)
@@ -427,6 +421,7 @@ sealed class CpuRun
                 kernel(columns, from, to, result);
                 if (result.IsLeft) Volatile.Write(ref isLeft, true);
             });
+            if (isLeft && Sweep()) return;
             if (climb.Left >= 0)
             {
                 (counts[climb.Loops], counts[climb.Left]) = (0, isLeft ? 1 : 0);
@@ -438,6 +433,18 @@ sealed class CpuRun
         if (isLeft) kernel(columns, 0, rows, last);
         counts[climb.Loops] = last.Count;
         if (climb.Left >= 0) counts[climb.Left] = 0;
+
+        // If every row comes after its parent, or every one before it, one core that goes over them in order is faster than
+        // all of them on a long chain.
+        bool Sweep()
+        {
+            var direction = DirectionOf(climb.Link, rows);
+            if (direction == 0) return false;
+            kernel(columns, 0, rows, new("") { Direction = -direction });
+            counts[climb.Loops] = 0;
+            if (climb.Left >= 0) counts[climb.Left] = 0;
+            return true;
+        }
     }
 
     /// <summary>
@@ -446,12 +453,10 @@ sealed class CpuRun
     int FurthestOf(int rows) => Math.Max(1 << 10, rows / (4 * workers.Count));
 
     /// <summary>
-    /// Which way to go over rows once to see children before their parents, or zero if there is no such way. Where many cores
-    /// are of more use than going over the rows in order, there is none either.
+    /// Which way to go over rows once to see children before their parents, or zero if there is no such way.
     /// </summary>
     int DirectionOf(int links, int rows)
     {
-        if (workers.PartsOf(rows) > 1) return 0;
         var link = columns.Narrow(links);
         var (areBefore, areAfter) = (true, true);
         for (var i = 0; i < rows && (areBefore || areAfter); i++)
@@ -471,7 +476,7 @@ sealed class CpuRun
         var kernel = program.Cpu[rise.Kernel];
         workers.For(rows, (_, from, to) => Array.Fill(words, rise.Start, from, to - from));
         counts[rise.Loops] = 0;
-        if (DirectionOf(rise.Link, rows) is var direction and not 0)
+        if (workers.PartsOf(rows) == 1 && DirectionOf(rise.Link, rows) is var direction and not 0)
         {
             kernel(columns, 0, rows, new("") { Direction = direction });
             return;

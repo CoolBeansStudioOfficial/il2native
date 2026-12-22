@@ -34,8 +34,8 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     protected override Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing)
     {
-        if (storage[column] != 'n' || row != "rows" || mayBeMissing) throw new NoVectorForm();
-        var value = $"new {Ints}(c{column}, i)";
+        if (storage[column] is not ('n' or 's') || row != "rows" || mayBeMissing) throw new NoVectorForm();
+        var value = storage[column] == 's' ? $"global::Canopy.Cpu.CpuColumns.Widen(c{column}, i)" : $"new {Ints}(c{column}, i)";
         return new(Held(kind) == Primitive.Bool ? $"~{Vector}.Equals({value}, {Ints}.Zero)" : value, kind);
     }
 

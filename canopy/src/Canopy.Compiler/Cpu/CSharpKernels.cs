@@ -24,7 +24,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         body(writer);
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
         foreach (var column in writer.OwnReads.Concat(writes).Distinct())
-            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" })}({column});\n");
+            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" })}({column});\n");
         foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
         text.Append("        var i = from;\n");
         if (!isUpdate && Vectors(body) is { } lines)
@@ -55,7 +55,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         }).ToList();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
         foreach (var column in writers.SelectMany(w => w.OwnReads).Concat(marks).Distinct())
-            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" })}({column});\n");
+            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" })}({column});\n");
         text.Append("        var before = 0;\n        int end;\n");
         if (isCount) text.Append("        var number = 0;\n");
         for (var i = 0; i < parts.Count; i++)
@@ -404,7 +404,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         return (writer.Reads, writer.Counts);
     }
 
-    string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" };
+    string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" };
 
     /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
     IReadOnlyList<string>? Vectors(Action<KernelWriter> body)
@@ -567,7 +567,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             string array;
             if (inFunction)
             {
-                array = $"c.{(storage switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" })}({column})";
+                array = $"c.{(storage switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" })}({column})";
             }
             else
             {

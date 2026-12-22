@@ -502,6 +502,11 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
                 if (resultType is null) Checked.Add(column);
                 value = $"byte_at({place}, {size}, {row})";
             }
+            else if (stored == 's')
+            {
+                if (resultType is null && mayBeMissing) Checked.Add(column);
+                value = mayBeMissing || resultType is not null ? $"byte_at({place}, {size}, {row})" : $"((heap[{place} + bitcast<u32>({row}) / 4u] >> (8u * (bitcast<u32>({row}) & 3u))) & 255u)";
+            }
             else if (mayBeMissing || resultType is not null)
             {
                 value = $"{(isWide ? "wide_at" : "narrow_at")}({place}, {size}, {row})";
