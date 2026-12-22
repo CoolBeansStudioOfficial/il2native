@@ -1,0 +1,38 @@
+== lowering's dependencies declared to the dataflow engine
+   ok   scan declares concrete group helper identities without making them live
+   ok   legacy activation uses precisely the declared identities and leaves the predecessor unchanged
+   ok   759 the configured keeper family needs no return from solve to scan
+mem 131
+mem 165
+   ok   760 every helper the IR's shape asks for is declared (0 misses)
+   ok   760 the program prints what .NET prints
+mem 216
+mem 223
+   ok   761 with no lowering needs declared the check finds the requests (34 by marked code or generated parts, in any lowering: the engine resumes from some)
+mem 259
+   ok   762 the plan's helpers are roots after the solve: the engine resumed (1) and nothing was missed
+   ok   762 the program prints what .NET prints
+mem 268
+   ok   763 a callee that never returns: the code a branch on its return guards is not lowered ([n763]P.Fail(string), [n763]P.Main(), [n763]P.Run())
+   ok   763 the program prints what .NET prints
+mem 320
+mem 276
+mem 324
+mem 353
+mem 412
+mem 498
+mem 520
+mem 533
+   ok   764 f794 lowered from the fixed point compiles
+mem 559
+   ok   764 f794 lowered from the fixed point prints what .NET prints
+   ok   765 a method returning null or a delegate's return compiles with the check
+   ok   765 the delegate's return is not folded to null
+mem 553
+mem 366
+   FAIL 766 dynamic delegate conversion makes no late lowering requests, including abandoned rounds   [lowering's dependencies declared to the dataflow engine]
+   ok   766 dynamic invocation and nullable conversion match .NET
+mem 398
+   FAIL 767 asking only for delegate arity needs no conversion or invocation thunk   [lowering's dependencies declared to the dataflow engine]
+   ok   767 the arity table still reports the signature's arity
+end 16 2 37007 581
