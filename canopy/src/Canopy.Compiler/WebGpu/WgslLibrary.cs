@@ -134,11 +134,12 @@ static class WgslLibrary
         }
 
         fn ltu64(a: vec2<u32>, b: vec2<u32>) -> bool {
-            return a.y < b.y || (a.y == b.y && a.x < b.x);
+            // Written with || and &&, NVIDIA's compiler (driver 596.49) can get the second of two such comparisons wrong.
+            return select(a.x < b.x, a.y < b.y, a.y != b.y);
         }
 
         fn lts64(a: vec2<u32>, b: vec2<u32>) -> bool {
-            return bitcast<i32>(a.y) < bitcast<i32>(b.y) || (a.y == b.y && a.x < b.x);
+            return select(a.x < b.x, bitcast<i32>(a.y) < bitcast<i32>(b.y), a.y != b.y);
         }
 
         fn clz64(a: vec2<u32>) -> u32 {

@@ -547,7 +547,7 @@ abstract class KernelWriter(Layouts layouts)
         var (a, b) = (Words(left), Words(right));
         var result = Op(BinaryKind.Less, a[a.Count - 1], b[b.Count - 1]);
         for (var i = a.Count - 2; i >= 0; i--)
-            result = Op(BinaryKind.Or, Op(BinaryKind.Less, a[i], b[i]), Op(BinaryKind.And, Op(BinaryKind.Equal, a[i], b[i]), result));
+            result = If(Op(BinaryKind.Equal, a[i], b[i]), result, Op(BinaryKind.Less, a[i], b[i]));
         return result;
     }
 
