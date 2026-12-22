@@ -87,14 +87,15 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// <param name="writes">The columns with one entry for each row, which are zero unless the body stores something.</param>
     /// <param name="made">If the body counts what it makes: the column for that.</param>
     /// <param name="changes">Columns that exist already, in which the body changes something.</param>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows, IReadOnlyList<int>? changes = null)
+    /// <param name="isShared">Whether threads work with what others change, so that all they do with the heap is atomic.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows, IReadOnlyList<int>? changes = null, bool isShared = false)
     {
         var writer = Stage(body, [.. writes, .. changes ?? []]);
         called.Append(Main(rows));
         foreach (var column in writes) called.Append($"    heap[{Place(column)} + row] = 0u;\n");
         called.Append("    each(bitcast<i32>(row));\n");
         if (made >= 0) called.Append($"    heap[{Place(made)} + row] = made;\n");
-        kernels.Add((called.Append("}\n").ToString(), rows));
+        kernels.Add(((isShared ? Shared : "") + called.Append("}\n"), rows));
         return (writer.Reads, writer.Counts);
     }
 
@@ -582,6 +583,24 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
             var name = NewName();
             Line($"var {name}: array<i32, {count}>;");
             return name;
+        }
+
+        public override void StopRow() => Line("return;");
+
+        public override Leaf Await(int column, Leaf row)
+        {
+            Reads.Add(column);
+            OwnReads.Add(column);
+            var name = Variable("-1i", Primitive.I32);
+            Line($"for (var i_ = 0u; i_ < 65536u && {row.Text} >= 0i && {name} < 0i; i_++) {{ {name} = bitcast<i32>(heap[c{column} + bitcast<u32>({row.Text})]); }}");
+            return new(name, Primitive.I32);
+        }
+
+        public override Leaf TakeOne(int column, Leaf row)
+        {
+            Reads.Add(column);
+            OwnReads.Add(column);
+            return new(Let($"bitcast<i32>(atomicSub(&heap[c{column} + bitcast<u32>({row.Text})], 1u))", Primitive.I32), Primitive.I32);
         }
 
         public override Leaf IsSampled(Leaf row) => new(Let($"is_sampled({row.Text})", Primitive.Bool), Primitive.Bool);

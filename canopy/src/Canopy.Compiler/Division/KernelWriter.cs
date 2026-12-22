@@ -215,6 +215,15 @@ abstract class KernelWriter(Layouts layouts)
 
     public void StoreArray(string array, Leaf place, Leaf value) => Line($"{array}[{place.Text}] = {value.Text};");
 
+    /// <summary>Ends what the kernel does for its row.</summary>
+    public virtual void StopRow() => throw new NotSupportedException();
+
+    /// <summary>A number that is negative until another thread has written it, or if that takes too long, or without a row.</summary>
+    public virtual Leaf Await(int column, Leaf row) => throw new NotSupportedException();
+
+    /// <summary>Takes one from a number that other threads change too, and gives what it was.</summary>
+    public virtual Leaf TakeOne(int column, Leaf row) => throw new NotSupportedException();
+
     /// <summary>Whether a row is one of the few that are picked as if at random. It always is, or never.</summary>
     public virtual Leaf IsSampled(Leaf row) => throw new NotSupportedException();
 

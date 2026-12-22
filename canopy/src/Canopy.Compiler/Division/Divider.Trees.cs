@@ -317,25 +317,28 @@ sealed partial class Divider
 
     Frame Divide(Visit visit, HashSet<int> needed) => isGpu ? DivideInParts(visit, needed) : DivideOnce(visit, needed);
 
-    Frame Divide(SolveUp up, HashSet<int> needed)
+    Frame Divide(SolveUp up, HashSet<int> needed) => isGpu ? DivideInParts(up, needed) : DivideOnce(up, needed);
+
+    Frame DivideInParts(SolveUp up, HashSet<int> needed)
     {
-        if (!isGpu) return DivideOnce(up, needed);
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
-        var left = Follow(up.Table, rows.Rows, link, [], 1, (_, _, _, _) => { });
-        RequireNoLoop(up.Table, rows.Rows, w => IsRow(w, w.Column(left)));
+        var (end, _, _) = Ends(up.Table, rows.Rows, link);
+        RequireNoLoop(up.Table, rows.Rows, w => w.Op(BinaryKind.Less, w.Column(end), w.Int(0)));
         var states = new States(layouts, up.Start.Type);
         Leaf Start(KernelWriter w) => states.NumberOf(w, w.Evaluate(up.Start));
-        Value After(KernelWriter w, Leaf below) => w.Assume([(up.Step.State.Id, states.ValueOf(w, below))], up.Step.Result);
-        var (child, known) = Upwards(rows, link, states.Count, Start, (w, before, below) =>
+        Value After(KernelWriter w, Leaf row, Leaf below) =>
+            w.Assume([(up.Step.Row.Id, new(up.Step.Row.Type, [row])), (up.Step.State.Id, states.ValueOf(w, below))], up.Step.Result);
+        var family = FamilyOf(rows.Rows, link);
+        var known = Upwards(rows, family, states.Count, Start, (w, row, before, below) =>
         {
-            var after = After(w, below);
+            var after = After(w, row, below);
             return states.NumberOf(w, w.Assume([(up.SoFar.Id, states.ValueOf(w, before)), (up.Child.Id, after)], up.Combined));
         });
         Give(rows, needed, states, up.Before, up.After, w =>
         {
-            var below = Below(w, child, known, Start(w));
-            return (below, states.NumberOf(w, After(w, below)));
+            var below = Below(w, family.Child, known, Start(w));
+            return (below, states.NumberOf(w, After(w, w.Here, below)));
         });
         return rows;
     }
@@ -345,94 +348,5 @@ sealed partial class Divider
     {
         var last = w.Column(child);
         return w.If(IsRow(w, last), w.ColumnAtOrNothing(known, last), start);
-    }
-
-    /// <summary>
-    /// Finds for each row the state of its siblings up to and with itself. That needs two others: the sibling before it,
-    /// and its own last child. In each round, a row that knows both is finished, a row that knows one becomes a map
-    /// from the other, and a map from a map becomes one map. So both wide and deep trees shrink fast.
-    /// </summary>
-    /// <param name="node">The state from the one of the siblings before and the one of the children.</param>
-    /// <returns>The last child of each row or -1, and the state of each row.</returns>
-    (int Child, int Known) Upwards(Frame rows, int link, int states, Func<KernelWriter, Leaf> start, Func<KernelWriter, Leaf, Leaf, Leaf> node)
-    {
-        var plain = new Frame(rows.Rows, NoVariables);
-        var hasParent = Column();
-        Apply(plain, [hasParent], w => w.Store(hasParent, IsRow(w, w.Column(link))));
-        var (kept, index) = Keep(hasParent, rows.Rows);
-        var parents = Take(index, kept, [link]);
-        var order = Sort(parents, kept);
-        var (families, first) = Groups(parents, order, kept);
-        var last = Pick(order, first, families, last: true);
-        var (child, sibling, before) = (Column(), Column(), Column());
-        Command("Scatter", Take(last, families, parents)[0], Take(last, families, [index])[0], families, rows.Rows, child, -1);
-        var sorted = Take(order, kept, [index, parents[0]]);
-        Apply(new(kept, NoVariables), [before], w =>
-        {
-            var place = w.Op(BinaryKind.Subtract, w.Here, w.Int(1));
-            var isSame = w.Op(BinaryKind.And, IsRow(w, place), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(sorted[1], place), w.Column(sorted[1])));
-            w.Store(before, w.If(isSame, w.ColumnAtOrNothing(sorted[0], place), w.Int(-1)));
-        });
-        Command("Scatter", sorted[0], before, kept, rows.Rows, sibling, -1);
-
-        // The state if it is known, the row that a map is from if there is one, and the map.
-        var (known, from, map) = (Column(), Column(), Column());
-        Apply(plain, [known, from], w =>
-        {
-            w.Store(known, w.Int(-1));
-            w.Store(from, w.Int(-1));
-        });
-        Apply(plain, [map], w =>
-        {
-            for (var s = 0; s < states; s++) w.Store(map, w.Int(0), states, s);
-        }, states);
-        Loop(0, false, () =>
-        {
-            Command("Break", new List<int> { CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))) });
-            var (nextKnown, nextFrom, nextMap) = (Column(), Column(), Column());
-            Apply(rows, [nextMap], w =>
-            {
-                var (isMap, isFromMap) = (IsRow(w, w.Column(from)), IsRow(w, FromOf(w)));
-                var (a, b) = Inputs(w);
-                for (var s = 0; s < states; s++)
-                {
-                    var number = w.Int(s);
-                    var made = node(w, w.If(IsRow(w, a), a, number), w.If(IsRow(w, b), b, number));
-                    var through = w.If(isFromMap, w.ColumnAtOrNothing(map, Entry(w, w.Column(from), states, number)), number);
-                    w.Store(nextMap, w.If(isMap, w.ColumnAtOrNothing(map, Entry(w, w.Here, states, through)), made), states, s);
-                }
-            }, states);
-            Apply(rows, [nextKnown, nextFrom], w =>
-            {
-                var (isKnown, isMap) = (IsRow(w, w.Column(known)), IsRow(w, w.Column(from)));
-                var (a, b) = Inputs(w);
-                var (hasA, hasB) = (IsRow(w, a), IsRow(w, b));
-
-                // With both, every state the map is asked for gives the same.
-                var made = w.If(w.Op(BinaryKind.And, hasA, hasB), w.ColumnAt(nextMap, Entry(w, w.Here, states, w.Int(0))), w.Int(-1));
-                var given = w.ColumnAtOrNothing(known, w.Column(from));
-                var mapped = w.If(IsRow(w, given), w.ColumnAtOrNothing(map, Entry(w, w.Here, states, given)), w.Int(-1));
-                w.Store(nextKnown, w.If(isKnown, w.Column(known), w.If(isMap, mapped, made)));
-                var one = w.If(hasA, w.If(hasB, w.Int(-1), w.Column(child)), w.If(hasB, w.Column(sibling), w.Int(-1)));
-                w.Store(nextFrom, w.If(isMap, w.If(IsRow(w, FromOf(w)), FromOf(w), w.Column(from)), one));
-            });
-            Command("Carry", new List<int> { nextKnown, nextFrom, nextMap }, new List<int> { known, from, map }, new List<int>(), new List<int>());
-        });
-        return (child, known);
-
-        // The row that the map of the row this one is a map from is from. A finished row is from none.
-        Leaf FromOf(KernelWriter w)
-        {
-            var to = w.Column(from);
-            var isOpen = w.Op(BinaryKind.And, IsRow(w, to), w.Op(BinaryKind.Less, w.ColumnAtOrNothing(known, to), w.Int(0)));
-            return w.If(isOpen, w.ColumnAtOrNothing(from, to), w.Int(-1));
-        }
-
-        (Leaf Sibling, Leaf Child) Inputs(KernelWriter w)
-        {
-            var begin = start(w);
-            var (left, below) = (w.Column(sibling), w.Column(child));
-            return (w.If(IsRow(w, left), w.ColumnAtOrNothing(known, left), begin), w.If(IsRow(w, below), w.ColumnAtOrNothing(known, below), begin));
-        }
     }
 }

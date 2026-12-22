@@ -346,4 +346,270 @@ sealed partial class Divider
         var (kept, index) = Keep(marks, rows.Rows);
         return Gather(rows, index, kept, needed);
     }
+
+    // Trees from the bottom. The state of a row needs two others: that of the sibling before it, which has all siblings
+    // before it in it, and that of its last child. And each row is needed by one: its next sibling, or its parent after the
+    // last. So all together are one tree where a row has at most two below it.
+
+    /// <summary>What the state of each row is made of.</summary>
+    /// <param name="Sibling">The sibling before it, or -1.</param>
+    /// <param name="Child">Its last child, or -1.</param>
+    /// <param name="Next">The one row that needs it, or -1.</param>
+    sealed record Family(int Sibling, int Child, int Next);
+
+    Family FamilyOf(int rows, int link)
+    {
+        var plain = new Frame(rows, NoVariables);
+        var hasParent = Column();
+        Apply(plain, [hasParent], w => w.Store(hasParent, IsRow(w, w.Column(link))));
+        var (kept, index) = Keep(hasParent, rows);
+        var parents = Take(index, kept, [link]);
+        var order = Sort(parents, kept);
+        var sorted = Take(order, kept, [index, parents[0]]);
+        var (before, after, isLast) = (Column(), Column(), Column());
+        Leaf Other(KernelWriter w, int by, Leaf otherwise)
+        {
+            var place = w.Op(BinaryKind.Add, w.Here, w.Int(by));
+            var isSame = w.Op(BinaryKind.And, w.Op(BinaryKind.And, IsRow(w, place), w.Op(BinaryKind.Less, place, w.RowCount(kept))), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(sorted[1], place), w.Column(sorted[1])));
+            return w.If(isSame, w.ColumnAtOrNothing(sorted[0], place), otherwise);
+        }
+
+        Apply(new(kept, NoVariables), [before, after, isLast], w =>
+        {
+            w.Store(before, Other(w, -1, w.Int(-1)));
+            w.Store(after, Other(w, 1, w.Column(sorted[1])));
+            w.Store(isLast, w.Op(BinaryKind.Less, Other(w, 1, w.Int(-1)), w.Int(0)));
+        });
+        var (sibling, child, next) = (Column(), Column(), Column());
+        Command("Scatter", sorted[0], before, kept, rows, sibling, -1);
+        Command("Scatter", sorted[0], after, kept, rows, next, -1);
+        var (families, last) = Keep(isLast, kept);
+        var pairs = Take(last, families, [sorted[1], sorted[0]]);
+        Command("Scatter", pairs[0], pairs[1], families, rows, child, -1);
+        return new(sibling, child, next);
+    }
+
+    /// <summary>
+    /// Finds the state of each row up to and with itself. Rows that need nothing climb, and take along each row that they are
+    /// the last to be needed by. So every row that is not above a long way is solved once. What is left has few forks: one
+    /// for each climb that gave up. Between them, picked rows each make one step of the way up to the next, and only those
+    /// steps and the forks are solved in rounds that look at all of them.
+    /// </summary>
+    /// <param name="node">The state of a row from the one of the siblings before and the one of the children.</param>
+    int Upwards(Frame rows, Family family, int states, Func<KernelWriter, Leaf> start, Func<KernelWriter, Leaf, Leaf, Leaf, Leaf> node)
+    {
+        const int Turn = 64;
+        var plain = new Frame(rows.Rows, NoVariables);
+        var (known, waits, ready) = (Column(), Column(), Column());
+        Apply(plain, [known, waits, ready], w =>
+        {
+            Leaf One(int column) => w.If(IsRow(w, w.Column(column)), w.Int(1), w.Int(0));
+            var count = w.Op(BinaryKind.Add, One(family.Sibling), One(family.Child));
+            w.Store(known, w.Int(-1));
+            w.Store(waits, count);
+            w.Store(ready, w.Op(BinaryKind.Equal, count, w.Int(0)));
+        });
+        var (reads, looked) = webGpu.AddStage(w =>
+        {
+            w.Bind(rows.Variables);
+            w.Require(w.Column(ready, Primitive.Bool));
+            var (at, number) = (w.Declare(w.Here), w.Declare(w.Int(0)));
+            w.Repeat(() => w.Op(BinaryKind.And, IsRow(w, at), w.Op(BinaryKind.Less, number, w.Int(Turn))), () =>
+            {
+                var row = w.Keep(at);
+                var begin = start(w);
+
+                // What another thread solved may be seen a little later than that it did. If that takes too long, the row is
+                // left for later.
+                Leaf Of(int column)
+                {
+                    var from = w.ColumnAt(column, row);
+                    var state = w.Await(known, from);
+                    w.When(w.Op(BinaryKind.And, IsRow(w, from), w.Op(BinaryKind.Less, state, w.Int(0))), w.StopRow);
+                    return w.If(IsRow(w, from), state, begin);
+                }
+
+                w.StoreAt([known], [node(w, row, Of(family.Sibling), Of(family.Child))], row);
+                w.Assign(at, w.ColumnAt(family.Next, row));
+                w.When(IsRow(w, at), () => w.When(w.Op(BinaryKind.NotEqual, w.TakeOne(waits, w.Keep(at)), w.Int(1)), () => w.Assign(at, w.Int(-1))));
+                w.Assign(number, w.Op(BinaryKind.Add, number, w.Int(1)));
+            });
+        }, [], -1, rows.Rows, [known, waits], isShared: true);
+        Command("Update", kernels++, rows.Rows, reads, looked, new List<int> { known, waits });
+
+        // A row on a way needs one row that is still open. Everything it does is a map from the state of that one.
+        Leaf IsOpen(KernelWriter w, Leaf row) => w.Op(BinaryKind.And, IsRow(w, row), w.Op(BinaryKind.Less, w.ColumnAtOrNothing(known, row), w.Int(0)));
+        Leaf Through(KernelWriter w, Leaf row, Leaf state)
+        {
+            var begin = start(w);
+            Leaf Of(int column)
+            {
+                var from = w.ColumnAt(column, row);
+                var held = w.ColumnAtOrNothing(known, from);
+                return w.If(IsRow(w, from), w.If(IsRow(w, held), held, state), begin);
+            }
+
+            return node(w, row, Of(family.Sibling), Of(family.Child));
+        }
+
+        var open = RowsIf(rows.Rows, CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))));
+        var (onWay, active) = (Column(), Column());
+        Apply(new(open, NoVariables), [onWay, active], w =>
+        {
+            var isOpen = IsOpen(w, w.Here);
+            var isMap = w.Op(BinaryKind.NotEqual, IsOpen(w, w.Column(family.Sibling)), IsOpen(w, w.Column(family.Child)));
+            var isWay = w.Op(BinaryKind.And, isOpen, w.Op(BinaryKind.And, isMap, w.Not(w.IsSampled(w.Here))));
+            w.Store(onWay, isWay);
+            w.Store(active, w.Op(BinaryKind.And, isOpen, w.Not(isWay)));
+        });
+        var (few, picked) = Keep(active, open);
+
+        void Way(KernelWriter w, Leaf from, Action<Leaf> visit, Action? begin = null)
+        {
+            var (at, number) = (w.Declare(w.ColumnAt(family.Next, from)), w.Declare(w.Int(0)));
+            begin?.Invoke();
+            w.Repeat(() => w.Op(BinaryKind.And, IsRow(w, at), w.Op(BinaryKind.And, w.Op(BinaryKind.Less, number, w.Int(Furthest)), w.Op(BinaryKind.NotEqual, w.ColumnAtOrNothing(onWay, at), w.Int(0)))), () =>
+            {
+                visit(w.Keep(at));
+                w.Assign(at, w.ColumnAt(family.Next, w.Keep(at)));
+                w.Assign(number, w.Op(BinaryKind.Add, number, w.Int(1)));
+            });
+        }
+
+        // The last row of each way stands for all of it.
+        var (end, maps) = (Column(), Column());
+        Apply(new(few, rows.Variables), [end, maps], w =>
+        {
+            var map = w.NewArray(states);
+            for (var s = 0; s < states; s++) w.StoreArray(map, w.Int(s), w.Int(s));
+            var last = w.Declare(w.Int(-1));
+            Way(w, w.Column(picked), row =>
+            {
+                for (var s = 0; s < states; s++) w.StoreArray(map, w.Int(s), Through(w, row, w.LoadArray(map, w.Int(s))));
+                w.Assign(last, row);
+            });
+            w.StoreAt([end], [last], w.Current);
+            for (var s = 0; s < states; s++) w.Store(maps, w.LoadArray(map, w.Int(s)), states, s);
+        }, states);
+        var hasWay = Column();
+        Apply(new(few, NoVariables), [hasWay], w => w.Store(hasWay, IsRow(w, w.Column(end))));
+        var (ways, wayIndex) = Keep(hasWay, few);
+        var ends = Take(wayIndex, ways, [end])[0];
+
+        // Both together, numbered anew: the picked rows first.
+        var (all, ids) = (Count(), Column());
+        Command("Concat", new List<int> { few, ways }, new List<IReadOnlyList<int>> { new[] { picked }, new[] { ends } }, all, new List<int> { ids });
+        var places = Column();
+        Command("Scatter", ids, RowNumber, all, open, places, -1);
+        var frame = new Frame(all, rows.Variables.ToDictionary(v => v.Key, v => v.Value with { Columns = [ids] }));
+        var (first, fromSibling, fromChild, sibling, child) = (Column(), Column(), Column(), Column(), Column());
+        Apply(frame, [first, fromSibling, fromChild, sibling, child], w =>
+        {
+            // A row for a way is a map from the picked row it begins at.
+            var way = w.Op(BinaryKind.Subtract, w.Current, w.RowCount(few));
+            w.Store(first, w.If(IsRow(w, way), w.ColumnAtOrNothing(wayIndex, way), w.Int(-1)));
+            var begin = start(w);
+            void Of(int column, int place, int state)
+            {
+                var from = w.ColumnAt(column, w.Column(ids));
+                var isOpen = IsOpen(w, from);
+                w.Store(place, w.If(isOpen, w.ColumnAtOrNothing(places, from), w.Int(-1)));
+                w.Store(state, w.If(w.Op(BinaryKind.And, IsRow(w, from), w.Not(isOpen)), w.ColumnAtOrNothing(known, from), begin));
+            }
+
+            Of(family.Sibling, sibling, fromSibling);
+            Of(family.Child, child, fromChild);
+        });
+        var solved = InRounds(frame, new(sibling, child, -1), states, first, maps, w => (w.Column(fromSibling), w.Column(fromChild)), (w, before, below) => node(w, w.Column(ids), before, below));
+        Command("Update", AddUpdate(new(all, NoVariables), [known], w => w.StoreAt([known], [w.Column(solved)], w.Column(ids))));
+        Command("Update", AddUpdate(new(few, rows.Variables), [known], w =>
+        {
+            var state = w.Declare(w.ColumnAt(known, w.Column(picked)));
+            Way(w, w.Column(picked), row =>
+            {
+                // A row that stands for its way is solved already, and to the same state.
+                w.Assign(state, Through(w, row, w.Keep(state)));
+                w.StoreAt([known], [state], row);
+            });
+        }));
+
+        // Only a way that is too long leaves something open.
+        var rest = RowsIf(rows.Rows, CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))));
+        var slow = InRounds(new(rest, rows.Variables), family, states, RowNumber, RowNumber, w => (start(w), start(w)), (w, before, below) => node(w, w.Here, before, below));
+        Command("Update", AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.Column(slow)], w.Current)));
+        return known;
+    }
+
+    /// <summary>
+    /// The same in rounds. A row that knows both others is finished, a row that knows one becomes a map from the other, and a
+    /// map from a map becomes one map. So both wide and deep trees shrink fast.
+    /// </summary>
+    /// <param name="first">For rows that are maps from the start: the row that they are from, or -1. If there are none, no column.</param>
+    /// <param name="maps">The maps of the rows they are from, with an entry for each state.</param>
+    /// <param name="given">The states in place of a sibling and of a child that a row does not have.</param>
+    int InRounds(Frame rows, Family family, int states, int first, int maps, Func<KernelWriter, (Leaf Sibling, Leaf Child)> given, Func<KernelWriter, Leaf, Leaf, Leaf> node)
+    {
+        var plain = new Frame(rows.Rows, NoVariables);
+
+        // The state if it is known, the row that a map is from if there is one, and the map.
+        var (known, from, map) = (Column(), Column(), Column());
+        Apply(plain, [known, from], w =>
+        {
+            w.Store(known, w.Int(-1));
+            w.Store(from, first < 0 ? w.Int(-1) : w.Column(first));
+        });
+        Apply(plain, [map], w =>
+        {
+            var row = first < 0 ? w.Int(-1) : w.Column(first);
+            for (var s = 0; s < states; s++) w.Store(map, first < 0 ? w.Int(0) : w.If(IsRow(w, row), w.ColumnAtOrNothing(maps, Entry(w, row, states, w.Int(s))), w.Int(0)), states, s);
+        }, states);
+        Loop(0, false, () =>
+        {
+            Command("Break", new List<int> { CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))) });
+            var (nextKnown, nextFrom, nextMap) = (Column(), Column(), Column());
+            Apply(rows, [nextMap], w =>
+            {
+                var (isMap, isFromMap) = (IsRow(w, w.Column(from)), IsRow(w, FromOf(w)));
+                var (a, b) = Inputs(w);
+                for (var s = 0; s < states; s++)
+                {
+                    var number = w.Int(s);
+                    var made = node(w, w.If(IsRow(w, a), a, number), w.If(IsRow(w, b), b, number));
+                    var through = w.If(isFromMap, w.ColumnAtOrNothing(map, Entry(w, w.Column(from), states, number)), number);
+                    w.Store(nextMap, w.If(isMap, w.ColumnAtOrNothing(map, Entry(w, w.Here, states, through)), made), states, s);
+                }
+            }, states);
+            Apply(rows, [nextKnown, nextFrom], w =>
+            {
+                var (isKnown, isMap) = (IsRow(w, w.Column(known)), IsRow(w, w.Column(from)));
+                var (a, b) = Inputs(w);
+                var (hasA, hasB) = (IsRow(w, a), IsRow(w, b));
+
+                // With both, every state the map is asked for gives the same.
+                var made = w.If(w.Op(BinaryKind.And, hasA, hasB), w.ColumnAt(nextMap, Entry(w, w.Here, states, w.Int(0))), w.Int(-1));
+                var given = w.ColumnAtOrNothing(known, w.Column(from));
+                var mapped = w.If(IsRow(w, given), w.ColumnAtOrNothing(map, Entry(w, w.Here, states, given)), w.Int(-1));
+                w.Store(nextKnown, w.If(isKnown, w.Column(known), w.If(isMap, mapped, made)));
+                var one = w.If(hasA, w.If(hasB, w.Int(-1), w.Column(family.Child)), w.If(hasB, w.Column(family.Sibling), w.Int(-1)));
+                w.Store(nextFrom, w.If(isMap, w.If(IsRow(w, FromOf(w)), FromOf(w), w.Column(from)), one));
+            });
+            Command("Carry", new List<int> { nextKnown, nextFrom, nextMap }, new List<int> { known, from, map }, new List<int>(), new List<int>());
+        });
+        return known;
+
+        // The row that the map of the row this one is a map from is from. A finished row is from none.
+        Leaf FromOf(KernelWriter w)
+        {
+            var to = w.Column(from);
+            var isOpen = w.Op(BinaryKind.And, IsRow(w, to), w.Op(BinaryKind.Less, w.ColumnAtOrNothing(known, to), w.Int(0)));
+            return w.If(isOpen, w.ColumnAtOrNothing(from, to), w.Int(-1));
+        }
+
+        (Leaf Sibling, Leaf Child) Inputs(KernelWriter w)
+        {
+            var (begin, none) = given(w);
+            var (left, below) = (w.Column(family.Sibling), w.Column(family.Child));
+            return (w.If(IsRow(w, left), w.ColumnAtOrNothing(known, left), begin), w.If(IsRow(w, below), w.ColumnAtOrNothing(known, below), none));
+        }
+    }
 }
