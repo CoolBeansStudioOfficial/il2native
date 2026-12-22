@@ -1,0 +1,35 @@
+dataflow: fixed point: 358 methods (353 live), 33 constructed types, 4 slots; 773 imports, 457 redone, 54 batches; at 455 ms
+plan new kind: KeyNode 1
+plan new kind: MethodNode 12
+plan new kind: RuntimeHelperNode 5
+plan new edge: plan: parts <- , ExternalObligation, the memory plan
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartDetach(int32,int32,int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartDetach(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartDetach(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListHold(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListUnhold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListFirst(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListHold(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListHold(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhTake(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListUnhold(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhSlot(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhTake(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhGrow() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhSlot(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhGrow(), ManagedFlow, call
+dataflow: resume 1 (plan: plan: parts; scanner: 0 nodes): 370 methods (365 live), 33 constructed types, 4 slots; 797 imports, 469 redone, 64 batches; at 751 ms
+mem 134
+reflectable: 35 of 35 types; tables name
+dataflow: lowered after 1 resumes, 257 functions: 370 methods (365 live), 33 constructed types, 4 slots; 797 imports, 469 redone, 64 batches; at 1613 ms
+   ok   c204_part_pairs: every live object is reachable from the statics at exit
+   c204_part_pairs: 51608 bytes, 0 objects live at the end
+   ok   c204_part_pairs: objects of the program's types live at the end (no leak)
+   ok   c204_part_pairs
+time 707 2046 93
+end 3 0 2873 152

@@ -1,0 +1,10 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+dataflow: fixed point: 464 methods (461 live), 36 constructed types, 5 slots; 978 imports, 588 redone, 104 batches; at 551 ms
+dataflow:   lowering miss: method [f9905_receiver_effect_missing]Landing.Side() <- [f9905_receiver_effect_missing]Landing.Size() function: 464 methods (461 live), 36 constructed types, 5 slots; 978 imports, 588 redone, 104 batches; at 1229 ms
+reflectable: 38 of 38 types; tables name,cor,rank,element,flags,size,array_of,flags2,pointer_of,generic_args
+dataflow: lowering asked for 1 nodes the fixed point did not mark, 1 by marked code or generated parts
+dataflow: lowered after 0 resumes, 330 functions: 464 methods (461 live), 36 constructed types, 5 slots; 978 imports, 588 redone, 104 batches; at 1722 ms
+   ok   f9905_receiver_effect_missing: every live object is reachable from the statics at exit
+   f9905_receiver_effect_missing: 66171 bytes
+   ok   f9905_receiver_effect_missing
+2 passed, 0 failed

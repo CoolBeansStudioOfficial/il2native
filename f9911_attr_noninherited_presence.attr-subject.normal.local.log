@@ -1,0 +1,420 @@
+mem 129
+dataflow: fixed point: 1378 methods (1370 live), 90 constructed types, 56 slots; 2918 imports, 2397 redone, 294 batches; at 1512 ms
+plan new kind: ConstructedNode 3
+plan new kind: GeneratedNode 1
+plan new kind: InitNode 1
+plan new kind: KeyNode 1
+plan new kind: MethodNode 133
+plan new kind: ReceiverUnknownNode 2
+plan new kind: ReflectedNode 1
+plan new kind: RuntimeHelperNode 22
+plan new kind: SlotUseNode 2
+plan new edge: plan: groups <- , ExternalObligation, the memory plan
+plan new edge: receiver unknown [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.GetDllImportAttribute() <- , ExternalObligation, scanner: lowered with no receiver
+plan new edge: receiver unknown [S.P.CoreLib]System.Reflection.ParameterInfo.get_IsIn() <- , ExternalObligation, scanner: lowered with no receiver
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.GetHashCode(), ExternalObligation, [S.P.CoreLib]System.Attribute.GetHashCode() calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.Equals(object), ExternalObligation, [S.P.CoreLib]System.Attribute.Equals(object) calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.Equals(object), ExternalObligation, [S.P.CoreLib]System.Attribute.Equals(object) calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.Equals(object), ExternalObligation, [S.P.CoreLib]System.Attribute.Equals(object) calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340 <- flow [S.P.CoreLib]System.Attribute.Equals(object), ExternalObligation, [S.P.CoreLib]System.Attribute.Equals(object) calls [S.P.CoreLib]System.Type.GetFields
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FixPush(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TkPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteCut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteCut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueCheck(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.GetPInvoke(PInvokeAttributes&,string&,string&) <- method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.GetDllImportAttribute(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute..ctor(string) <- method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.GetDllImportAttribute(), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute <- method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.GetDllImportAttribute(), ExternalObligation, new
+plan new edge: slot [S.P.CoreLib]System.Reflection.MethodBase.GetMethodImplementationFlags() <- method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.GetDllImportAttribute(), ExternalObligation, callvirt
+plan new edge: slot [S.P.CoreLib]System.Reflection.ParameterInfo.get_Attributes() <- method [S.P.CoreLib]System.Reflection.ParameterInfo.get_IsIn(), ExternalObligation, callvirt
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.AllocObjectArena(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisitElement(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPin(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPinElements(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.LinkSite(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AllocObjectArena(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.AllocObjectArena(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPin(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPin(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPinElements(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPinElements(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkSite(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.LinkSite(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HeldMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HeldMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DropCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CanLink(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AddNode(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReplaceArray(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MoveOne(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueRelease(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Unqueue(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFreeList(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedWay(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Unqueue(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaEmpty(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DropCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.EarlyGiveBack(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GiveBackLater(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChainOwned(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRecord(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NewArena() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoin(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMerge(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CanLink(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Handover(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DropCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LeaveCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RecipInit() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.KeyStripe(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeMine(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeLock(int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReleaseTo(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReleaseTo(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterLocks() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFreeList(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsBack(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinVisit(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinDone() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChainOwned(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedWay(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedWay(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Unqueue(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaEmpty(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoinOnly(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoin(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MsMerge(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMerge(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HashStripe(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.KeyStripe(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LkPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeLock(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeUnlock(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReleaseTo(int32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold(), ExternalObligation, static written
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static written
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static written
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsBack(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsBack(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinVisit(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MemberWordsFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsOut(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsOut(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MemberWordsFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteN(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueCheck(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeInTop(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrTruncate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MsDropNote(int32,int32,bool,bool,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MoveOne(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MoveOne(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteN(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateLater(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoin(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainUp(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMerge(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.EarlyGiveBack(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GiveBackLater(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.<Value>k__BackingField <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.EntryPoint <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.CharSet <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.SetLastError <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.ExactSpelling <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.CallingConvention <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.BestFitMapping <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.PreserveSig <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.ThrowOnUnmappableChar <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected field (its thunk)
+plan new edge: gen ReflectionRecord [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute <- reflected [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute 340, ExternalObligation, reflected
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HeldMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteN(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotEmpty(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NewArena() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MemberWordsFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaEmpty(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateWaiting(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WaitingTop(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Runtime.InteropServices.CharSet <- method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.CharSet, ExternalObligation, new
+plan new edge: constructed [S.P.CoreLib]System.Runtime.InteropServices.CallingConvention <- method reflect [S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute.CallingConvention, ExternalObligation, new
+dataflow: resume 1 (plan: plan: groups; scanner: 2 nodes): 1511 methods (1503 live), 93 constructed types, 58 slots; 3193 imports, 2658 redone, 312 batches; at 2816 ms
+dataflow:   scan reentry declaration: 2 scanner: lowered with no receiver
+mem 181
+dataflow: resume 2 (plan: ; scanner: 1 nodes): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 3319 ms
+dataflow:   scan reentry declaration: 1 scanner: lowered with no receiver
+scratch-attribute: type subject=[f9911_attr_noninherited_presence]MarkerAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=6 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.AttributeUsageAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=500 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.PreserveSigAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2938 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.NonSerializedAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=962 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.FieldOffsetAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2787 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.SerializableAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=1086 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.ComImportAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2708 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2771 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.ExtensionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3675 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.CompilationRelaxationsAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3569 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3925 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Diagnostics.DebuggableAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=5917 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3658 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyTitleAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4327 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.CLSCompliantAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=540 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.ComVisibleAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2720 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2753 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyMetadataAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4293 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Resources.NeutralResourcesLanguageAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4164 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyFileVersionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4266 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyInformationalVersionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4277 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyCompanyAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4219 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyProductAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4313 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyCopyrightAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4238 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyDescriptionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4260 usage=True instance=True
+scratch-attribute: type subject=[f9911_attr_noninherited_presence]Base attribute=[f9911_attr_noninherited_presence]MarkerAttribute row=7 usage=False instance=True
+mem: late [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <- generated
+mem: late [S.P.CoreLib]System.AttributeUsageAttribute.set_Inherited(bool) <- generated
+mem: late [S.P.CoreLib]System.AttributeUsageAttribute.set_AllowMultiple(bool) <- generated
+mem: late [f9911_attr_noninherited_presence]MarkerAttribute..ctor() <- generated
+mem: late [f9911_attr_noninherited_presence]MarkerAttribute.set_Value(int32) <- generated
+mem: late [System.Console]System.Console.WriteLine(string) <- [f9911_attr_noninherited_presence]MarkerAttribute..ctor()
+mem: late [System.Console]System.EngineTextWriter.WriteLine(string) <- dispatch [S.P.CoreLib]System.IO.TextWriter.WriteLine(string)
+mem: late [S.P.CoreLib]System.IO.TextWriter+SyncTextWriter.WriteLine(string) <- dispatch [S.P.CoreLib]System.IO.TextWriter.WriteLine(string)
+mem: late [S.P.CoreLib]System.IO.TextWriter+NullTextWriter.WriteLine(string) <- dispatch [S.P.CoreLib]System.IO.TextWriter.WriteLine(string)
+mem: late [System.Console]System.EngineTextWriter.WriteLine(ReadOnlySpan`1<char>) <- [System.Console]System.EngineTextWriter.WriteLine(string)
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.MethodAttrs(int32) <- [S.P.CoreLib]System.Reflection.MonoMethodInfo.get_method_info(native int,MonoMethodInfo&) function: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5066 ms
+dataflow:   lowering miss: constructed [f9911_attr_noninherited_presence]MarkerAttribute[] <-  constructed (gen IlCompiler.RequestArrayTypes < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5066 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <-  core method called with the generated code's arguments (gen IlCompiler.CoreCalled < IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5066 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5066 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.AttributeUsageAttribute.set_Inherited(bool) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5067 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.AttributeUsageAttribute.set_AllowMultiple(bool) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5067 ms
+dataflow:   lowering miss: constructed [f9911_attr_noninherited_presence]MarkerAttribute <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5067 ms
+dataflow:   lowering miss: method [f9911_attr_noninherited_presence]MarkerAttribute..ctor() <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5067 ms
+dataflow:   lowering miss: method [f9911_attr_noninherited_presence]MarkerAttribute.set_Value(int32) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5067 ms
+dataflow:   lowering miss: method [System.Console]System.Console.WriteLine(string) <- [f9911_attr_noninherited_presence]MarkerAttribute..ctor() function: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5068 ms
+dataflow:   lowering miss: slot [S.P.CoreLib]System.IO.TextWriter.WriteLine(string) <- [System.Console]System.Console.WriteLine(string) dispatch: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5068 ms
+dataflow:   lowering miss: method [System.Console]System.EngineTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5068 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.IO.TextWriter+SyncTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5068 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.IO.TextWriter+NullTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5068 ms
+dataflow:   lowering miss: method [System.Console]System.EngineTextWriter.WriteLine(ReadOnlySpan`1<char>) <- [System.Console]System.EngineTextWriter.WriteLine(string) function: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5069 ms
+dataflow: resume 3 (boxes from type ids: 0 types, lowered constructions: 2): 1521 methods (1513 live), 95 constructed types, 59 slots; 3200 imports, 2724 redone, 320 batches; at 5073 ms
+mem 227
+dataflow: resume 4 (plan: ; scanner: 4 nodes): 1521 methods (1513 live), 95 constructed types, 59 slots; 3209 imports, 2734 redone, 326 batches; at 5448 ms
+dataflow:   scan reentry declaration: 4 scanner: lowered with no receiver
+scratch-attribute: type subject=[f9911_attr_noninherited_presence]MarkerAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=6 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.AttributeUsageAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=500 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.PreserveSigAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2938 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.NonSerializedAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=962 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.FieldOffsetAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2787 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.SerializableAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=1086 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.ComImportAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2708 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.DllImportAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2771 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.ExtensionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3675 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.CompilationRelaxationsAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3569 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3925 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Diagnostics.DebuggableAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=5917 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=3658 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyTitleAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4327 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.CLSCompliantAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=540 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.ComVisibleAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2720 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=2753 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyMetadataAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4293 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Resources.NeutralResourcesLanguageAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4164 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyFileVersionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4266 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyInformationalVersionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4277 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyCompanyAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4219 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyProductAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4313 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyCopyrightAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4238 usage=True instance=True
+scratch-attribute: type subject=[S.P.CoreLib]System.Reflection.AssemblyDescriptionAttribute attribute=[S.P.CoreLib]System.AttributeUsageAttribute row=4260 usage=True instance=True
+scratch-attribute: type subject=[f9911_attr_noninherited_presence]Base attribute=[f9911_attr_noninherited_presence]MarkerAttribute row=7 usage=False instance=True
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.MethodAttrs(int32) <- [S.P.CoreLib]System.Reflection.MonoMethodInfo.get_method_info(native int,MonoMethodInfo&) function: 1521 methods (1513 live), 95 constructed types, 59 slots; 3209 imports, 2734 redone, 326 batches; at 6804 ms
+reflectable: 883 of 893 types; tables attrs,flags,name,meta,element,variance,base,interfaces,flags2,generic_args,rank,cor,enum_info,size,nullable_info,box_offset,array_of,short_name,namespace,pointer_of,declaring,assembly,generic_param,generic_param_method,array_decl
+mem 247
+dataflow: lowering asked for 1 nodes the fixed point did not mark, 1 by marked code or generated parts
+dataflow: lowered after 4 resumes, 1073 functions: 1521 methods (1513 live), 95 constructed types, 59 slots; 3209 imports, 2734 redone, 326 batches; at 8276 ms
+   ok   f9911_attr_noninherited_presence: every live object is reachable from the statics at exit
+   f9911_attr_noninherited_presence: 311520 bytes
+   ok   f9911_attr_noninherited_presence
+time 649 9182 92
+mem 194
+end 2 0 10017 270

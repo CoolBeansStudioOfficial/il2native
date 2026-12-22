@@ -1,0 +1,8 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+dataflow: fixed point: 466 methods (463 live), 37 constructed types, 5 slots; 988 imports, 596 redone, 98 batches; at 535 ms
+reflectable: 39 of 39 types; tables name,cor,rank,element,flags,size,array_of,flags2,pointer_of,generic_args
+dataflow: lowered after 0 resumes, 330 functions: 466 methods (463 live), 37 constructed types, 5 slots; 988 imports, 596 redone, 98 batches; at 1702 ms
+   ok   f9904_receiver_field_live: every live object is reachable from the statics at exit
+   f9904_receiver_field_live: 62211 bytes
+   ok   f9904_receiver_field_live
+2 passed, 0 failed

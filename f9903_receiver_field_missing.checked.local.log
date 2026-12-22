@@ -1,0 +1,12 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+dataflow: fixed point: 465 methods (462 live), 36 constructed types, 5 slots; 982 imports, 591 redone, 98 batches; at 524 ms
+dataflow why: receiver unknown [f9903_receiver_field_missing]Landing.Size()
+  <- root  (scanner: lowered with no receiver)
+dataflow: resume 1 (plan: ; scanner: 1 nodes): 465 methods (462 live), 36 constructed types, 5 slots; 983 imports, 592 redone, 100 batches; at 821 ms
+dataflow:   scan reentry declaration: 1 scanner: lowered with no receiver
+reflectable: 38 of 38 types; tables name,cor,rank,element,flags,size,array_of,flags2,pointer_of,generic_args
+dataflow: lowered after 1 resumes, 331 functions: 465 methods (462 live), 36 constructed types, 5 slots; 983 imports, 592 redone, 100 batches; at 1770 ms
+   ok   f9903_receiver_field_missing: every live object is reachable from the statics at exit
+   f9903_receiver_field_missing: 61945 bytes
+   ok   f9903_receiver_field_missing
+2 passed, 0 failed

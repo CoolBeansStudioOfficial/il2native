@@ -1,0 +1,20 @@
+   FAIL prog FrameworkPrograms f9903_receiver_field_missing: ran without an exception (FileNotFoundException: Could not find file 'C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-operands-4703ea5a\tests\Il2Native.IL.Tests\bin\Release\net11.0\FrameworkPrograms\f9903_receiver_field_missing.cs'.)   []
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.CreateFile(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options)
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.Open(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.OSFileStreamStrategy..ctor(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.FileStreamHelpers.ChooseStrategyCore(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.StreamReader.ValidateArgsAndOpenPath(String path, Int32 bufferSize)
+   at System.IO.File.ReadAllText(String path, Encoding encoding)
+   at Il2Native.IL.Tests.EndToEnd.RunProgram(Checks c, String fw, String file, Boolean programTypes) in C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-operands-4703ea5a\tests\Il2Native.IL.Tests\EndToEnd.cs:line 274
+   at Worker.Loop(TextReader jobs) in C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-operands-4703ea5a\tests\Il2Native.IL.Tests\Program.cs:line 157
+end 0 1 16 32
+   FAIL prog FrameworkPrograms f9904_receiver_field_live: ran without an exception (FileNotFoundException: Could not find file 'C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-operands-4703ea5a\tests\Il2Native.IL.Tests\bin\Release\net11.0\FrameworkPrograms\f9904_receiver_field_live.cs'.)   []
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.CreateFile(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options)
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.Open(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.OSFileStreamStrategy..ctor(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.FileStreamHelpers.ChooseStrategyCore(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.StreamReader.ValidateArgsAndOpenPath(String path, Int32 bufferSize)
+   at System.IO.File.ReadAllText(String path, Encoding encoding)
+   at Il2Native.IL.Tests.EndToEnd.RunProgram(Checks c, String fw, String file, Boolean programTypes) in C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-operands-4703ea5a\tests\Il2Native.IL.Tests\EndToEnd.cs:line 274
+   at Worker.Loop(TextReader jobs) in C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-operands-4703ea5a\tests\Il2Native.IL.Tests\Program.cs:line 157
+end 0 1 0 32

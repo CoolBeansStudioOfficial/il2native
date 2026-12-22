@@ -223,6 +223,34 @@ public sealed class MethodSource : IDependencySource
                             sink.Replacement(new ConstructedNode(vectorContext.UniversalCanonType.MakeArrayType()),
                                 "universal vector for a reachable reflective allocation");
                     }
+                    if (!md.Signature.IsStatic && ops.Length > 0 && body.Method.OwningType is MetadataType lt && lt.GetName() == "LightCompiler" &&
+                        (body.Method.GetName(), md.GetName()) is
+                            ("TryPushLabelBlock", "GetEnumerator") or ("CompileDebugInfoExpression", "get_FileName") or
+                            ("CompileLoopExpression", "GetLabel") or ("CompileListInit", "get_Count") or
+                            ("CompileMemberInit", "GetEnumerator") or ("ReferenceLabel", "Reference") || !md.Signature.IsStatic && ops.Length > 1 && md.OwningType is MetadataType dst && dst.GetName() == "LightCompiler" && md.GetName() is "CompileListInit" or "CompileMemberInit" or "ReferenceLabel")
+                    {
+                        string Describe(Node? node, int depth)
+                        {
+                            if (node == null) return "-";
+                            var v = sccp.ValueOf(node);
+                            string desc = $"{node.Id}:{node.Op}({node.X ?? node.I})={v.State}:{v}";
+                            if (node.Op == Opc.Arg)
+                            {
+                                var formal = sccp.ValueOf(node); // no extra Scan subscription
+                                // var formal = facts.Value(new Cell('a', body.Method, (int)node.I));
+                                desc += $"[formal={formal.State}:{formal}]";
+                            }
+                            if (node.Op == Opc.Call && node.X is MethodDesc producer)
+                            {
+                                var ret = sccp.ValueOf(node); // no extra Scan subscription
+                                // var ret = facts.Value(new Cell('r', producer));
+                                desc += $"[kind={(CallKind)node.Sub}]";
+                            }
+                            return depth == 0 || node.A.Length == 0 ? desc :
+                                desc + "<" + string.Join(",", node.A.Take(4).Select(n => Describe(n, depth - 1))) + ">";
+                        }
+                        Console.Error.WriteLine($"receiver witness {body.Method} -> {md} at {n.Id}: {ops[0].State}:{ops[0]} {string.Join(" | ", n.A.Take(2).Select(x => Describe(x, 3)))}");
+                    }
                     meets.Add((md, ops));
                 }
                 else if (n.Op == Opc.NewObj)

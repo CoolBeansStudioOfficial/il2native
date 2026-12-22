@@ -1,0 +1,6 @@
+dataflow: batch 50 at 1.2 s: 6 nodes (6 imports, 951 in all), 610 marked, 50 queued
+dataflow: batch 100 at 1.4 s: 1 nodes (1 imports, 1206 in all), 709 marked, 6 queued
+dataflow: run 1: 709 nodes marked, 712 in all; 106 batches, 1427 processed, 715 redone, 0 cut off; 1445 ms
+dataflow: fixed point: 568 methods (565 live), 36 constructed types, 5 slots; 1210 imports, 715 redone, 106 batches; at 1460 ms
+reflectable: 37 of 37 types; tables name,cor,rank,element,flags,size,array_of,flags2,pointer_of,generic_args
+dataflow: lowered after 0 resumes, 280 functions: 568 methods (565 live), 36 constructed types, 5 slots; 1210 imports, 715 redone, 106 batches; at 2649 ms

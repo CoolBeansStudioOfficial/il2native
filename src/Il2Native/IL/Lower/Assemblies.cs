@@ -207,6 +207,7 @@ public sealed partial class IlCompiler
                 wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
                 if (!wanted && attributeClass && at is MetadataType { Name: var _ } um && um.GetName() == "AttributeUsageAttribute" && um.GetNamespace() == "System") wanted = true;
                 if (!wanted) continue;
+                if (s_lateTrace) Console.Error.WriteLine($"scratch-attribute: type subject={t} attribute={at} row={System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(h)} usage={attributeClass} instance={_scanReachInputs?.AttributeInstantiation}");
                 var f = PrepareAttributeFactory(m, ca, ctor);
                 if (f == null) continue;
                 list.Add((at, f));

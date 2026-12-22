@@ -1,0 +1,995 @@
+dataflow: fixed point: 491 methods (487 live), 45 constructed types, 8 slots; 1092 imports, 683 redone, 104 batches; at 713 ms
+mem 136
+plan new kind: ConstructedNode 13
+plan new kind: FlowNode 1
+plan new kind: InitNode 8
+plan new kind: KeyNode 2
+plan new kind: MethodNode 416
+plan new kind: RuntimeHelperNode 30
+plan new edge: plan: groups <- , ExternalObligation, the memory plan
+plan new edge: plan: parts <- , ExternalObligation, the memory plan
+plan new edge: method [S.P.CoreLib]System.ValueType.Equals(object) <- slot object.Equals(object), ManagedFlow, implementation on [S.P.CoreLib]System.Buffers.SharedArrayPoolThreadLocalArray
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.AllocObjectArena(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisitElement(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPin(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPinElements(int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.LinkSite(int32) <- plan: groups, ExternalObligation, the plan's groups
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartDetach(int32,int32,int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32) <- plan: parts, ExternalObligation, the plan's parts
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AllocObjectArena(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.AllocObjectArena(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisitElement(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisitElement(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPin(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPin(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPinElements(int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaPinElements(int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkSite(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.LinkSite(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartDetach(int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartDetach(int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32) <- helper [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HeldMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HeldMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DropCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FreeObjectArena(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FixPush(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TkPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotBits(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteCut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisit(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaVisitElement(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayCopy(int32,int32,int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaArrayClear(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CanLink(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotBits(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AddNode(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReplaceArray(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MoveOne(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMove(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkDependent(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlink(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkDependent(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetain(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueRelease(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListHold(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartRetainSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListUnhold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartReleaseSlow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartAttach(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpStore(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Unqueue(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFreeList(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedWay(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Unqueue(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ChkOwner(bool,string,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaEmpty(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DropCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotBits(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteCut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingPath(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OwnerLetGo(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.VisitDying(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CanLink(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OwnerLetGo(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Handover(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedHolds(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DropCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LeaveCandidate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkOld(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaRelease(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RecipInit() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.KeyStripe(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeMine(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeLock(int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReleaseTo(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LockGroupOf(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReleaseTo(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterLocks() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.GroupUnlock(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListFirst(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListHold(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListHold(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhTake(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListUnhold(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsBack(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinVisit(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinDone() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinPhase(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChainOwned(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedWay(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ShedWay(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Unqueue(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingPath(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WeakDyingAll(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaEmpty(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyPlain(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32), ManagedFlow, call
+plan new edge: method int32.ToString(string) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ChkOwner(bool,string,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ChkOwner(bool,string,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.KillPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ChkOwner(bool,string,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.OwnerLetGo(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChainLive(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueCheck(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HashStripe(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.KeyStripe(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LkPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeLock(int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.StripeUnlock(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReleaseTo(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhSlot(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhTake(int32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Hold(), ExternalObligation, static written
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static written
+plan new edge: init [S.P.CoreLib]Il2Native.Runtime.WeakSlots <- method [S.P.CoreLib]Il2Native.Runtime.WeakSlots.Release(), ExternalObligation, static written
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideOf(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsBack(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsBack(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinVisit(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinNext(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MemberWordsFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRevive(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsOut(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.CutsOut(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OwnerLetGo(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Adopt(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingSurvivor(int32,int32,int32), ManagedFlow, call
+plan new edge: method int32.ToString(string,IFormatProvider) <- method int32.ToString(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideOf(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChain(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Reevaluate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SideFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MemberWordsFree(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.DrainKills() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AfterStore() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkContents(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatInt32(int32,int32,string,IFormatProvider) <- method int32.ToString(string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkJoined(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.GetInstance(IFormatProvider) <- method [S.P.CoreLib]System.Number.FormatInt32(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider) <- method [S.P.CoreLib]System.Number.FormatInt32(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.ParseFormatSpecifier(ReadOnlySpan`1<char>,int32&) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.GetInstance(IFormatProvider) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.UInt32ToDecStr(uint32,int32) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.GetHexBase(char) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.Int32ToHexStr(int32,char,int32) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.UInt32ToBinaryStr(uint32,int32) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer..ctor(NumberBufferKind,uint8*,int32) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.Int32ToNumber(int32,NumberBuffer&) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>..ctor(void*,int32) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>..ctor(Span`1<char>) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo) <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AsSpan() <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<char>.ToString() <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Dispose() <- method [S.P.CoreLib]System.Number.<FormatInt32>g__FormatInt32Slow|419_0(int32,int32,string,IFormatProvider), ManagedFlow, call
+plan new edge: method char.IsAsciiLetter(char) <- method [S.P.CoreLib]System.Number.ParseFormatSpecifier(ReadOnlySpan`1<char>,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ThrowHelper.ThrowFormatException_BadFormatSpecifier() <- method [S.P.CoreLib]System.Number.ParseFormatSpecifier(ReadOnlySpan`1<char>,int32&), ManagedFlow, call
+plan new edge: method char.IsAsciiDigit(char) <- method [S.P.CoreLib]System.Number.ParseFormatSpecifier(ReadOnlySpan`1<char>,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeInTop(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrTruncate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MsDropNote(int32,int32,bool,bool,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaDestroyFrom(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Dropped(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotBits(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptVisit(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Reevaluate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AddNode(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AddNode(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AddNode(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.EarlyGiveBack(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GiveBackLater(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChainOwned(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LastGiveBack(int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Kill(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinFresh(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.FinRecord(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NewArena() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoin(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMerge(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkMembers(int32,int32,int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkCore(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaLinkAt(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MoveOne(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaUnlinkAt(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MoveOne(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Under(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteN(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOutside(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OutsideMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.KillPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.DyingNote(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Handover(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhGrow() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhSlot(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.KillPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueCheck(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.AdPush(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteN(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.QueueCheck(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.AdoptedUnderNote(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Reevaluate(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer..ctor(NumberBufferKind,Span`1<uint8>) <- method [S.P.CoreLib]System.Number+NumberBuffer..ctor(NumberBufferKind,uint8*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr() <- method [S.P.CoreLib]System.Number.Int32ToNumber(int32,NumberBuffer&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.UInt32ToDecChars<uint8>(uint8*,uint32,int32) <- method [S.P.CoreLib]System.Number.Int32ToNumber(int32,NumberBuffer&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_CurrencyDecimalDigits() <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.RoundNumber(NumberBuffer&,int32,bool) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_NumberDecimalDigits() <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_PercentDecimalDigits() <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo) <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ThrowHelper.ThrowFormatException_BadFormatSpecifier() <- method [S.P.CoreLib]System.Number.NumberToString<char>(ValueListBuilder`1<char>&,NumberBuffer&,char,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32,int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AsSpan(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.op_Implicit(Span`1<char>) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AsSpan(), ManagedFlow, call
+plan new edge: method string.Ctor(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.ReadOnlySpan`1<char>.ToString(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.ArrayPool`1<char>.get_Shared() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Dispose(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Dispose(), ManagedFlow, call the facts introduced
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TrVisit(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoin(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOwned(int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChain(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.EarlyGiveBack(int32,int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateLater(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.Waiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotOwner(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotBits(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainUp(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkJoinedSlot(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PlainParents(int32,int32,int32,int32,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMerge(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.EarlyGiveBack(int32,int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.GiveBackLater(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HoldSettled(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.NodeUp(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoinOnly(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaJoin(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MsMerge(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaMerge(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhPut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.PhGrow(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotBits(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChainLive(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.LastGiveBack(int32,int32,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpPath(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.UpdateHold(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Number+NumberBuffer..ctor(NumberBufferKind,Span`1<uint8>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.GetReference<uint8>(Span`1<uint8>) <- method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.WriteTwoDigits<uint8>(uint32,uint8*) <- method [S.P.CoreLib]System.Number.UInt32ToDecChars<uint8>(uint8*,uint32,int32), ManagedFlow, call
+plan new edge: method uint8.System.IUtfChar<System.Byte>.CastFrom(uint32) <- method [S.P.CoreLib]System.Number.UInt32ToDecChars<uint8>(uint8*,uint32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<uint8>(uint8&,native int) <- method [S.P.CoreLib]System.Span`1<uint8>.get_Item(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr() <- method [S.P.CoreLib]System.Number.RoundNumber(NumberBuffer&,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.<RoundNumber>g__ShouldRoundUp|574_0(uint8*,int32,NumberBufferKind,bool) <- method [S.P.CoreLib]System.Number.RoundNumber(NumberBuffer&,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Item(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendMultiChar(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr() <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(char) <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(uint8) <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool) <- method [S.P.CoreLib]System.Number.FormatGeneral<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>..ctor(char&,int32) <- method [S.P.CoreLib]System.Span`1<char>.Slice(int32,int32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPool`1<char> <- method [S.P.CoreLib]System.Buffers.ArrayPool`1<char>.get_Shared(), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Math.Min(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.MsMerge(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<ReadOnlySpan`1<char>>(uint8&) <- method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendMultiChar(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendMultiChar(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendMultiChar(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<char>.CopyTo(Span`1<char>) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendMultiChar(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Item(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AddWithResize(char) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberDecimalSeparatorTChar<char>(), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(char) <- method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>() <- method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PositiveSignTChar<char>() <- method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<char>..ctor(void*,int32) <- method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char> <- init [S.P.CoreLib]System.Buffers.ArrayPool`1<char>, ExternalObligation, preinitialized by [S.P.CoreLib]System.Buffers.ArrayPool`1<char>
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions[] <- init [S.P.CoreLib]System.Buffers.ArrayPool`1<char>, ExternalObligation, preinitialized by [S.P.CoreLib]System.Buffers.ArrayPool`1<char>
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.ArrayPool`1<char>.get_Shared() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32), ManagedFlow, call the facts introduced
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.op_Implicit(char[]) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.CopyTo(Span`1<char>) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32), ManagedFlow, call the facts introduced
+plan new edge: method [S.P.CoreLib]System.Span`1<char>..ctor(char&,int32) <- method [S.P.CoreLib]System.Span`1<char>.Slice(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.ReadOnlySpan`1<char>.CopyTo(Span`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AddWithResize(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Item(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AddWithResize(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PositiveSignTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.Utilities.SelectBucketIndex(int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource.IsEnabled() <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPop() <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.Utilities.GetMaxSizeForBucket(int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Array.Empty<char>() <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.GC.AllocateUninitializedArray<char>(int32,bool) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char> <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Rent(int32), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Span`1<char>..ctor(char[]) <- method [S.P.CoreLib]System.Span`1<char>.op_Implicit(char[]), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Span`1<char>.CopyTo(Span`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.Utilities.SelectBucketIndex(int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.InitializeTlsBucketsAndTrimming() <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.Utilities.GetMaxSizeForBucket(int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolThreadLocalArray..ctor(Array) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.CreatePerCorePartitions(int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPush(Array) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource.IsEnabled() <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char> <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.Return(char[],bool), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..cctor() <- init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource, ManagedFlow, cctor
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.Exchange<bool>(bool&,bool) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.InitializeTlsBucketsAndTrimming(), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char> <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.InitializeTlsBucketsAndTrimming(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char> <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.InitializeTlsBucketsAndTrimming(), ExternalObligation, static written
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolThreadLocalArray[] <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.InitializeTlsBucketsAndTrimming(), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..ctor() <- method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..cctor(), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..cctor(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..cctor(), ExternalObligation, static written
+plan new edge: constructed [S.P.CoreLib]System.Buffers.ArrayPoolEventSource <- method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..cctor(), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<bool,uint8>(bool) <- method [S.P.CoreLib]System.Threading.Interlocked.Exchange<bool>(bool&,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<uint8,bool>(uint8) <- method [S.P.CoreLib]System.Threading.Interlocked.Exchange<bool>(bool&,bool), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolThreadLocalArray <- constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolThreadLocalArray[], ExternalObligation, element box
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource..ctor() <- method [S.P.CoreLib]System.Buffers.ArrayPoolEventSource..ctor(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource.Finalize() <- constructed [S.P.CoreLib]System.Buffers.ArrayPoolEventSource, ManagedFlow, type edge
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource.Finalize() <- constructed [S.P.CoreLib]System.Buffers.ArrayPoolEventSource, ExternalObligation, finalizer
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Enter() <- constructed [S.P.CoreLib]System.Buffers.ArrayPoolEventSource, ExternalObligation, the finalizer thread
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Leave() <- constructed [S.P.CoreLib]System.Buffers.ArrayPoolEventSource, ExternalObligation, the finalizer thread
+plan new edge: helper [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Escaped(object) <- constructed [S.P.CoreLib]System.Buffers.ArrayPoolEventSource, ExternalObligation, the finalizer thread
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint8>(uint8&) <- method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<bool,uint8>(bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<bool>(uint8&) <- method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<uint8,bool>(uint8), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource..ctor(EventSourceSettings) <- method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource..ctor(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Enter() <- helper [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Enter(), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Leave() <- helper [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Leave(), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Escaped(object) <- helper [S.P.CoreLib]Il2Native.Runtime.FinalizerThread.Escaped(object), ExternalObligation, helper
+plan new edge: method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object) <- method [S.P.CoreLib]System.ValueType.Equals(object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.HeldMarked(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Top(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteN(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NoteOf(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSM(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TopHeld(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartHolder(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotEmpty(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.NewArena() <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.RingAdd(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinOne(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SetSlotBits(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.JoinPair(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ClearMark(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaTakeOut(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.MemberWordsFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaEmpty(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ArenaFree(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.TryLeave(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateWaiting(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChain(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.WaitingTop(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.LinkWaiting(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.Text.FormattingHelpers.CountHexDigits(uint64) <- method [S.P.CoreLib]System.Number.Int32ToHexStr(int32,char,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.Int32ToHexChars<char>(char*,uint32,int32,int32) <- method [S.P.CoreLib]System.Number.Int32ToHexStr(int32,char,int32), ManagedFlow, call
+plan new edge: method uint32.LeadingZeroCount(uint32) <- method [S.P.CoreLib]System.Number.UInt32ToBinaryStr(uint32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.UInt32ToBinaryChars<char>(char*,uint32,int32) <- method [S.P.CoreLib]System.Number.UInt32ToBinaryStr(uint32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FindSection(ReadOnlySpan`1<char>,int32) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.RoundNumber(NumberBuffer&,int32,bool) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]<PrivateImplementationDetails>.InlineArrayElementRef<InlineArray4`1<int32>,int32>(InlineArray4`1<int32>&,int32) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]<PrivateImplementationDetails>.InlineArrayAsSpan<InlineArray4`1<int32>,int32>(InlineArray4`1<int32>&,int32) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_NumberGroupSeparator() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.NumberGroupSizes(NumberFormatInfo) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>.get_Length() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>.op_Implicit(int32[]) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>.CopyTo(Span`1<int32>) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>.get_Item(int32) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.HasNegativeSection(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(char) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberGroupSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PerMilleSymbolTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentSymbolTChar<char>() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.AppendUnknownChar<char>(ValueListBuilder`1<char>&,char) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.get_Length() <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.NumberToStringFormat<char>(ValueListBuilder`1<char>&,NumberBuffer&,ReadOnlySpan`1<char>,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.FormatException..ctor(string) <- method [S.P.CoreLib]System.ThrowHelper.ThrowFormatException_BadFormatSpecifier(), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.FormatException <- method [S.P.CoreLib]System.ThrowHelper.ThrowFormatException_BadFormatSpecifier(), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Threading.Thread.GetCurrentProcessorId() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPop(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition.TryPop() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPop(), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPop(), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPop(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Array+EmptyArray`1<char> <- method [S.P.CoreLib]System.Array.Empty<char>(), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Array+EmptyArray`1<char> <- method [S.P.CoreLib]System.Array.Empty<char>(), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.GC.AllocateArray<char>(int32,bool) <- method [S.P.CoreLib]System.GC.AllocateUninitializedArray<char>(int32,bool), ManagedFlow, call
+plan new edge: flow [S.P.CoreLib]System.ValueType.DefaultEquals(object,object) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ExternalObligation, type flow
+plan new edge: method [S.P.CoreLib]System.RuntimeType.op_Inequality(RuntimeType,RuntimeType) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.PlanOf(int32) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.SameBytes(int32,int32,int32) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method object.Equals(object,object) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.FloatEquals(float32,float32) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.DoubleEquals(float64,float64) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.BoxField(int32,int32,int32) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.BoxNullable(int32,int32,int32) <- method [S.P.CoreLib]System.ValueType.DefaultEquals(object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.SlotIndex(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateWaiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateSlot(int32,int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateWaiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.Reevaluate(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.ReevaluateWaiting(int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.PSW(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WaitingTop(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.TakeOwnership(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WaitingTop(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.OnChain(int32,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Rt.WaitingTop(int32,int32,int32), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(int32) <- method [S.P.CoreLib]System.Number.UInt32ToBinaryChars<char>(char*,uint32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Rt.CurrentProcessorId() <- method [S.P.CoreLib]System.Threading.Thread.GetCurrentProcessorId(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Threading.Monitor.Enter(object) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition.TryPop(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor() <- init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics, ManagedFlow, cctor
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.GetPartitionCount() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.GetMaxArraysPerPartition() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor(), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor(), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor(), ExternalObligation, static written
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics..cctor(), ExternalObligation, static written
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.TryGetInt32EnvironmentVariable(string,int32&) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.GetPartitionCount(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Environment.get_ProcessorCount() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.GetPartitionCount(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Math.Min(int32,int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.GetPartitionCount(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.TryGetInt32EnvironmentVariable(string,int32&) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.GetMaxArraysPerPartition(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Environment.GetEnvironmentVariableCore_NoArrayPool(string) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.TryGetInt32EnvironmentVariable(string,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.MemoryExtensions.Trim(ReadOnlySpan`1<char>,char) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.TryGetInt32EnvironmentVariable(string,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<char>.get_IsEmpty() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics.TryGetInt32EnvironmentVariable(string,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Environment.GetEnvironmentVariableCore(string) <- method [S.P.CoreLib]System.Environment.GetEnvironmentVariableCore_NoArrayPool(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Interop+Sys.GetEnv(string) <- method [S.P.CoreLib]System.Environment.GetEnvironmentVariableCore(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.Marshalling.Utf8StringMarshaller.ConvertToManaged(uint8*) <- method [S.P.CoreLib]System.Environment.GetEnvironmentVariableCore(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Platform+Env.Block(uint8*,int32) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.NativeMemory.Alloc(native uint) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.CompareExchange(native int&,native int,native int) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.NativeMemory.Free(void*) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method string.IndexOf(char) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.MemoryExtensions.AsSpan(string,int32,int32) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.MemoryExtensions.Contains<char>(ReadOnlySpan`1<char>,char) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Interop+Sys.MatchName(uint8*,string,int32) <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]Interop+Sys <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Interop+Sys <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]Interop+Sys <- method [S.P.CoreLib]Interop+Sys.GetEnv(string), ExternalObligation, static written
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.Marshal.PtrToStringUTF8(native int) <- method [S.P.CoreLib]System.Runtime.InteropServices.Marshalling.Utf8StringMarshaller.ConvertToManaged(uint8*), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Interop+Sys.Malloc(native uint) <- method [S.P.CoreLib]System.Runtime.InteropServices.NativeMemory.Alloc(native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ThrowHelper.ThrowOutOfMemoryException() <- method [S.P.CoreLib]System.Runtime.InteropServices.NativeMemory.Alloc(native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.CompareExchange(int32&,int32,int32) <- method [S.P.CoreLib]System.Threading.Interlocked.CompareExchange(native int&,native int,native int), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Collections.Generic.Dictionary`2<native int,Interop+Sys+Dir> <- init [S.P.CoreLib]Interop+Sys, ExternalObligation, preinitialized by [S.P.CoreLib]Interop+Sys
+plan new edge: constructed [S.P.CoreLib]System.Collections.Generic.Dictionary`2<native int,System.ValueTuple`3<uint64,int32,int64>> <- init [S.P.CoreLib]Interop+Sys, ExternalObligation, preinitialized by [S.P.CoreLib]Interop+Sys
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.Marshal.IsNullOrWin32Atom(native int) <- method [S.P.CoreLib]System.Runtime.InteropServices.Marshal.PtrToStringUTF8(native int), ManagedFlow, call
+plan new edge: method string.strlen(uint8*) <- method [S.P.CoreLib]System.Runtime.InteropServices.Marshal.PtrToStringUTF8(native int), ManagedFlow, call
+plan new edge: method string.CreateStringFromEncoding(uint8*,int32,Encoding) <- method [S.P.CoreLib]System.Runtime.InteropServices.Marshal.PtrToStringUTF8(native int), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Interop+Sys.Take(native uint,native uint) <- method [S.P.CoreLib]Interop+Sys.Malloc(native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.CheckLocation<int32>(int32&) <- method [S.P.CoreLib]System.Threading.Interlocked.CompareExchange(int32&,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_CurrencyPositivePattern() <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_CurrencyNegativePattern() <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.GetCurrencyFormat(bool,int32) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.CurrencyGroupSizes(NumberFormatInfo) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.CurrencyDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.CurrencyGroupSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>() <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.CurrencySymbolTChar<char>() <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(uint8) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatCurrency<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr() <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpan(int32) <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.GetReference<char>(Span`1<char>) <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(char) <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Math.Min(int32,int32) <- method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_NumberNegativePattern() <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.GetNumberFormat(bool,int32) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.NumberGroupSizes(NumberFormatInfo) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberGroupSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>() <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(uint8) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatNumber<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number+NumberBuffer.get_DigitsPtr() <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(char) <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatExponent<char>(ValueListBuilder`1<char>&,NumberFormatInfo,int32,char,int32,bool) <- method [S.P.CoreLib]System.Number.FormatScientific<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_PercentPositivePattern() <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.get_PercentNegativePattern() <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.GetPercentFormat(bool,int32) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.PercentGroupSizes(NumberFormatInfo) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentDecimalSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentGroupSeparatorTChar<char>() <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FormatFixed<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,int32[],ReadOnlySpan`1<char>,ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NegativeSignTChar<char>() <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentSymbolTChar<char>() <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(uint8) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.FormatPercent<char>(ValueListBuilder`1<char>&,NumberBuffer&,int32,NumberFormatInfo), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions..ctor() <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.CreatePerCorePartitions(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.CompareExchange<SharedArrayPoolPartitions>(SharedArrayPoolPartitions&,SharedArrayPoolPartitions,SharedArrayPoolPartitions) <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.CreatePerCorePartitions(int32), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions <- method [S.P.CoreLib]System.Buffers.SharedArrayPool`1<char>.CreatePerCorePartitions(int32), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Threading.Thread.GetCurrentProcessorId() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPush(Array), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition.TryPush(Array) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPush(Array), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPush(Array), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions.TryPush(Array), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource..ctor(EventSourceSettings,string[]) <- method [S.P.CoreLib]System.Diagnostics.Tracing.EventSource..ctor(EventSourceSettings), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(int32) <- method [S.P.CoreLib]System.Number.Int32ToHexChars<char>(char*,uint32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<int32>(int32&,int32) <- method [S.P.CoreLib]<PrivateImplementationDetails>.InlineArrayElementRef<InlineArray4`1<int32>,int32>(InlineArray4`1<int32>&,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.CreateSpan<int32>(int32&,int32) <- method [S.P.CoreLib]<PrivateImplementationDetails>.InlineArrayAsSpan<InlineArray4`1<int32>,int32>(InlineArray4`1<int32>&,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Number.FindSection(ReadOnlySpan`1<char>,int32) <- method [S.P.CoreLib]System.Number.HasNegativeSection(ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PerMilleSymbolTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentSymbolTChar<char>(), ManagedFlow, call
+plan new edge: method char.System.IUtfChar<System.Char>.CastFrom(char) <- method [S.P.CoreLib]System.Number.AppendUnknownChar<char>(ValueListBuilder`1<char>&,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Append(char) <- method [S.P.CoreLib]System.Number.AppendUnknownChar<char>(ValueListBuilder`1<char>&,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.SpanHelpers.IndexOfChar(char&,char,int32) <- method string.IndexOf(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.UnreachableException..ctor() <- method [S.P.CoreLib]System.Number.GetCurrencyFormat(bool,int32), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Diagnostics.UnreachableException <- method [S.P.CoreLib]System.Number.GetCurrencyFormat(bool,int32), ExternalObligation, new
+plan new edge: constructed [S.P.CoreLib]System.Diagnostics.UnreachableException <- method [S.P.CoreLib]System.Number.GetCurrencyFormat(bool,int32), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<uint8>(uint8&,native int) <- method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.get_Item(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.CurrencyDecimalSeparatorTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.CurrencyGroupSeparatorTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.CurrencySymbolTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.UnreachableException..ctor() <- method [S.P.CoreLib]System.Number.GetNumberFormat(bool,int32), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Diagnostics.UnreachableException <- method [S.P.CoreLib]System.Number.GetNumberFormat(bool,int32), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.NumberGroupSeparatorTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Diagnostics.UnreachableException..ctor() <- method [S.P.CoreLib]System.Number.GetPercentFormat(bool,int32), ManagedFlow, call
+plan new edge: constructed [S.P.CoreLib]System.Diagnostics.UnreachableException <- method [S.P.CoreLib]System.Number.GetPercentFormat(bool,int32), ExternalObligation, new
+plan new edge: constructed [S.P.CoreLib]System.Diagnostics.UnreachableException <- method [S.P.CoreLib]System.Number.GetPercentFormat(bool,int32), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentDecimalSeparatorTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<ReadOnlySpan`1<char>,ReadOnlySpan`1<char>>(ReadOnlySpan`1<char>) <- method [S.P.CoreLib]System.Globalization.NumberFormatInfo.PercentGroupSeparatorTChar<char>(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition..ctor() <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions..ctor(), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions..ctor(), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions..ctor(), ExternalObligation, static read
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition[] <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions..ctor(), ExternalObligation, new
+plan new edge: constructed [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions..ctor(), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.CompareExchangeRef<SharedArrayPoolPartitions>(SharedArrayPoolPartitions&,object,object) <- method [S.P.CoreLib]System.Threading.Interlocked.CompareExchange<SharedArrayPoolPartitions>(SharedArrayPoolPartitions&,SharedArrayPoolPartitions,SharedArrayPoolPartitions), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Threading.Monitor.Enter(object) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition.TryPush(Array), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference<Array>(Array[]) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition.TryPush(Array), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<Array>(Array&,int32) <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition.TryPush(Array), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>..ctor(int32&,int32) <- method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.CreateSpan<int32>(int32&,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.TextScan.IndexOfChar(char&,char,int32) <- method [S.P.CoreLib]System.SpanHelpers.IndexOfChar(char&,char,int32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition..ctor(), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.Buffers.SharedArrayPoolStatics <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition..ctor(), ExternalObligation, static read
+plan new edge: constructed [S.P.CoreLib]System.Array[] <- method [S.P.CoreLib]System.Buffers.SharedArrayPoolPartitions+Partition..ctor(), ExternalObligation, new
+plan new edge: method [S.P.CoreLib]System.Threading.Interlocked.CheckLocation<SharedArrayPoolPartitions>(SharedArrayPoolPartitions&) <- method [S.P.CoreLib]System.Threading.Interlocked.CompareExchangeRef<SharedArrayPoolPartitions>(SharedArrayPoolPartitions&,object,object), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>..ctor(int32[]) <- method [S.P.CoreLib]System.Span`1<int32>.op_Implicit(int32[]), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<int32>.get_Length() <- method [S.P.CoreLib]System.Span`1<int32>.CopyTo(Span`1<int32>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Buffer.Memmove<int32>(int32&,int32&,native uint) <- method [S.P.CoreLib]System.Span`1<int32>.CopyTo(Span`1<int32>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<int32>(int32&,native int) <- method [S.P.CoreLib]System.Span`1<int32>.get_Item(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32,int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.CopyTo(Span`1<char>) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<char>.CopyTo(Span`1<char>) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Insert(int32,ReadOnlySpan`1<char>), ManagedFlow, call
+plan new edge: method float32.IsNaN(float32) <- method [S.P.CoreLib]System.ValueType.FloatEquals(float32,float32), ManagedFlow, call
+plan new edge: method float64.IsNaN(float64) <- method [S.P.CoreLib]System.ValueType.DoubleEquals(float64,float64), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ValueType.BoxField(int32,int32,int32) <- method [S.P.CoreLib]System.ValueType.BoxNullable(int32,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference<int32>(int32[]) <- method [S.P.CoreLib]System.Span`1<int32>..ctor(int32[]), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Interop+Sys.Free(void*) <- method [S.P.CoreLib]System.Runtime.InteropServices.NativeMemory.Free(void*), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpan(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32,int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpan(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpanWithGrow(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpan(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpanWithGrow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32,int32) <- method [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.AppendSpanWithGrow(int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ThrowHelper.ThrowArgumentOutOfRangeException(ExceptionArgument) <- method [S.P.CoreLib]System.MemoryExtensions.AsSpan(string,int32,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<char,int16>(char) <- method [S.P.CoreLib]System.MemoryExtensions.Contains<char>(ReadOnlySpan`1<char>,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.SpanHelpers.ContainsValueType<int16>(int16&,int16,int32) <- method [S.P.CoreLib]System.MemoryExtensions.Contains<char>(ReadOnlySpan`1<char>,char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ArgumentOutOfRangeException..ctor(string) <- method [S.P.CoreLib]System.ThrowHelper.ThrowArgumentOutOfRangeException(ExceptionArgument), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<int16>(uint8&) <- method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.BitCast<char,int16>(char), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.SpanHelpers.NonPackedContainsValueType<int16>(int16&,int16,int32) <- method [S.P.CoreLib]System.SpanHelpers.ContainsValueType<int16>(int16&,int16,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<int16>(int16&,native uint) <- method [S.P.CoreLib]System.SpanHelpers.NonPackedContainsValueType<int16>(int16&,int16,int32), ManagedFlow, call
+plan new edge: method int16.System.Numerics.IEqualityOperators<System.Int16,System.Int16,System.Boolean>.op_Equality(int16,int16) <- method [S.P.CoreLib]System.SpanHelpers.NonPackedContainsValueType<int16>(int16&,int16,int32), ManagedFlow, call
+plan new edge: method char.IsSurrogate(char) <- method [S.P.CoreLib]Interop+Sys.MatchName(uint8*,string,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.SpanHelpers.IndexOfNullByte(uint8*) <- method string.strlen(uint8*), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.UTF8Encoding.GetCharCount(uint8*,int32) <- method string.CreateStringFromEncoding(uint8*,int32,Encoding), ManagedFlow, call the facts introduced
+plan new edge: method [S.P.CoreLib]System.Text.UTF8Encoding.GetChars(uint8*,int32,char*,int32) <- method string.CreateStringFromEncoding(uint8*,int32,Encoding), ManagedFlow, call the facts introduced
+plan new edge: method [S.P.CoreLib]System.SpanHelpers.ThrowMustBeNullTerminatedString() <- method [S.P.CoreLib]System.SpanHelpers.IndexOfNullByte(uint8*), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetCharCount(UTF8Encoding,uint8*,int32) <- method [S.P.CoreLib]System.Text.UTF8Encoding.GetCharCount(uint8*,int32), ExternalObligation, fact-guarded replacement
+plan new edge: method [S.P.CoreLib]System.ThrowHelper.ThrowArgumentNullException(ExceptionArgument,ExceptionResource) <- method [S.P.CoreLib]System.Text.UTF8Encoding.GetCharCount(uint8*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ArgumentNullException..ctor(string,string) <- method [S.P.CoreLib]System.ThrowHelper.ThrowArgumentNullException(ExceptionArgument,ExceptionResource), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&) <- method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetCharCount(UTF8Encoding,uint8*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&) <- method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetCharCount(UTF8Encoding,uint8*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Rune.get_Utf16SequenceLength() <- method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetCharCount(UTF8Encoding,uint8*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.Slice(int32) <- method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetCharCount(UTF8Encoding,uint8*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte(uint8*,native uint) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint32>(void*) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.AllBytesInUInt32AreAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.CountNumberOfLeadingAsciiBytesFromUInt32WithSomeNonAsciiData(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32ThirdByteIsAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FourthByteIsAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8ThreeByteMask(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.IsInRangeInclusive(uint32,uint32,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.IsLowByteUtf8ContinuationByte(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.IsUtf8ContinuationByte(uint8&) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.GetPointerToFirstInvalidByte(uint8*,int32,int32&,int32&), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.get_Item(int32) <- method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.IsAsciiCodePoint(uint32) <- method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Rune.UnsafeCreate(uint32) <- method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.IsInRangeInclusive(uint32,uint32,uint32) <- method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Rune.get_ReplacementChar() <- method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint) <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte(uint8*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Rune.UnsafeCreate(uint32) <- method [S.P.CoreLib]System.Text.Rune.get_ReplacementChar(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint32>(void*) <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.AllBytesInUInt32AreAscii(uint32) <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint16>(void*) <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.CountNumberOfLeadingAsciiBytesFromUInt32WithSomeNonAsciiData(uint32) <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.GetIndexOfFirstNonAsciiByte_Vector(uint8*,native uint), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Text.Rune..ctor(uint32,bool) <- method [S.P.CoreLib]System.Text.Rune.UnsafeCreate(uint32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<uint8>(uint8&,native int) <- method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.Slice(int32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.CountNumberOfLeadingAsciiBytesFromUInt32WithSomeNonAsciiData(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.CountNumberOfLeadingAsciiBytesFromUInt32WithSomeNonAsciiData(uint32), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.GetUtf16SequenceLength(uint32) <- method [S.P.CoreLib]System.Text.Rune.get_Utf16SequenceLength(), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.IsInRangeInclusive(uint32,uint32,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8ThreeByteMask(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8ThreeByteMask(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8ThreeByteMask(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8ThreeByteMask(uint32), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.IsInRangeInclusive(uint32,uint32,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32ThirdByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32ThirdByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32ThirdByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32ThirdByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FourthByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FourthByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FourthByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FourthByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetChars(UTF8Encoding,uint8*,int32,char*,int32,bool) <- method [S.P.CoreLib]System.Text.UTF8Encoding.GetChars(uint8*,int32,char*,int32), ExternalObligation, fact-guarded replacement
+plan new edge: method [S.P.CoreLib]System.ThrowHelper.ThrowArgumentNullException(ExceptionArgument,ExceptionResource) <- method [S.P.CoreLib]System.Text.UTF8Encoding.GetChars(uint8*,int32,char*,int32), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>..ctor(void*,int32) <- method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetChars(UTF8Encoding,uint8*,int32,char*,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool) <- method [S.P.CoreLib]Il2Native.Runtime.Utf8Decoder.GetChars(UTF8Encoding,uint8*,int32,char*,int32,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.GetReference<uint8>(ReadOnlySpan`1<uint8>) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.InteropServices.MemoryMarshal.GetReference<char>(Span`1<char>) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Length() <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.Slice(int32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_IsEmpty() <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Span`1<char>.get_Item(int32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<uint8>.Slice(int32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Rune.DecodeFromUtf8(ReadOnlySpan`1<uint8>,Rune&,int32&) <- method [S.P.CoreLib]System.Text.Unicode.Utf8.ToUtf16(ReadOnlySpan`1<uint8>,Span`1<char>,int32&,int32&,bool,bool), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Math.Min(int32,int32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint32>(void*) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.AllBytesInUInt32AreAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.WidenFourAsciiBytesToUtf16AndWriteToBuffer(char&,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Math.Min(uint32,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FirstByteIsAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ToLittleEndian(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32SecondByteIsAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32ThirdByteIsAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8TwoByteMask(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithOverlongUtf8TwoByteSequence(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32EndsWithValidUtf8TwoByteSequenceLittleEndian(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractTwoCharsPackedFromTwoAdjacentTwoByteSequences(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.WriteUnaligned<uint32>(void*,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithValidUtf8TwoByteSequenceLittleEndian(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharFromFirstTwoByteSequence(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FourthByteIsAscii(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8ThreeByteMask(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharFromFirstThreeByteSequence(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8FourByteMask(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.UnicodeUtility.IsInRangeInclusive(uint32,uint32,uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharsFromFourByteSequence(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.IsLowByteUtf8ContinuationByte(uint32) <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.TranscodeToUtf16(uint8*,int32,char*,int32,uint8*&,char*&), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint32>(void*) <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.AllBytesInUInt32AreAscii(uint32) <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Text.Ascii.WidenFourAsciiBytesToUtf16AndWriteToBuffer(char&,uint32) <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ManagedFlow, call
+plan new edge: method [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.ReadUnaligned<uint16>(void*) <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenAsciiToUtf16(uint8*,char*,native uint), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenFourAsciiBytesToUtf16AndWriteToBuffer(char&,uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Ascii.WidenFourAsciiBytesToUtf16AndWriteToBuffer(char&,uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FirstByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FirstByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FirstByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32FirstByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ToLittleEndian(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ToLittleEndian(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32SecondByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32SecondByteIsAscii(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32SecondByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32SecondByteIsAscii(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8TwoByteMask(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8TwoByteMask(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8TwoByteMask(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8TwoByteMask(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithOverlongUtf8TwoByteSequence(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithOverlongUtf8TwoByteSequence(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithOverlongUtf8TwoByteSequence(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithOverlongUtf8TwoByteSequence(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharFromFirstThreeByteSequence(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharFromFirstThreeByteSequence(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8FourByteMask(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8FourByteMask(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8FourByteMask(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.UInt32BeginsWithUtf8FourByteMask(uint32), ExternalObligation, static read
+plan new edge: method [S.P.CoreLib]System.ReadOnlySpan`1<char>.Slice(int32,int32) <- method [S.P.CoreLib]System.MemoryExtensions.Trim(ReadOnlySpan`1<char>,char), ManagedFlow, call
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractTwoCharsPackedFromTwoAdjacentTwoByteSequences(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractTwoCharsPackedFromTwoAdjacentTwoByteSequences(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharFromFirstTwoByteSequence(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharFromFirstTwoByteSequence(uint32), ExternalObligation, static read
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharsFromFourByteSequence(uint32), ExternalObligation, static use
+plan new edge: init [S.P.CoreLib]System.BitConverter <- method [S.P.CoreLib]System.Text.Unicode.Utf8Utility.ExtractCharsFromFourByteSequence(uint32), ExternalObligation, static read
+dataflow: resume 1 (plan: plan: groups, plan: parts; scanner: 0 nodes): 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 2014 ms
+mem 178
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachItem(int32,int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() core method called with the generated code's arguments: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3299 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachItem(int32,int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3300 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartListAttach(int32,int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() core method called with the generated code's arguments: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3300 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListAttach(int32,int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3300 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachAt(int32,int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() core method called with the generated code's arguments: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3300 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachAt(int32,int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3301 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachAll(int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() core method called with the generated code's arguments: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3301 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachAll(int32,int32,int32,int32,int32,int32) <- [c016_cycles]Program.Main() function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3301 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartToDetached(int32,int32,int32,bool) <- [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachItem(int32,int32,int32,int32,int32,int32,int32) function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3301 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.ListElement(int32,int32,int32,int32) <- [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachItem(int32,int32,int32,int32,int32,int32,int32) function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3301 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListFixTo(int32,int32,bool) <- [S.P.CoreLib]Il2Native.Runtime.Rt.PartListDetachItem(int32,int32,int32,int32,int32,int32,int32) function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3301 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PhHas(int32) <- [S.P.CoreLib]Il2Native.Runtime.Rt.PartListFixTo(int32,int32,bool) function: 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3302 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Rt.PartListSlotDetach(int32,int32) <-  core method called with the generated code's arguments (gen IlCompiler.CoreCalled < IlCompiler.PartRt < IlCompiler.get_PartListSlotDetachFn): 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3302 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Rt.PartListSlotDetach(int32,int32) <-  function (gen IlCompiler.PartRt < IlCompiler.get_PartListSlotDetachFn < IlCompiler.Finish): 908 methods (903 live), 58 constructed types, 8 slots; 1893 imports, 1106 redone, 209 batches; at 3302 ms
+dataflow: resume 2 (boxes from type ids: 0 types, lowered constructions: 0): 917 methods (912 live), 58 constructed types, 8 slots; 1907 imports, 1111 redone, 211 batches; at 3311 ms
+reflectable: 347 of 347 types; tables name,element,rank,flags,size,box_offset,flags2,variance,base,interfaces,cor,generic_args,enum_info,nullable_info,array_of,short_name,namespace
+mem 203
+dataflow: lowered after 2 resumes, 646 functions: 917 methods (912 live), 58 constructed types, 8 slots; 1907 imports, 1111 redone, 211 batches; at 5789 ms
+   ok   c016_cycles: every live object is reachable from the statics at exit
+   c016_cycles: 182533 bytes
+   ok   c016_cycles
+time 659 6640 135
+end 2 0 7498 214

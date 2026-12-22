@@ -1,0 +1,14 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+dataflow why: method [f9906_receiver_effect_live]Landing.Side()
+  <- method [f9906_receiver_effect_live]Landing.Size()  (call)
+  <- method [f9906_receiver_effect_live]P.Probe(object)  (call)
+  <- method [f9906_receiver_effect_live]P.Main(string[])  (call)
+  <- root program  (root)
+  <- root  (roots)
+dataflow: fixed point: 466 methods (463 live), 37 constructed types, 5 slots; 992 imports, 600 redone, 104 batches; at 535 ms
+reflectable: 39 of 39 types; tables name,cor,rank,element,flags,size,array_of,flags2,pointer_of,generic_args
+dataflow: lowered after 0 resumes, 329 functions: 466 methods (463 live), 37 constructed types, 5 slots; 992 imports, 600 redone, 104 batches; at 1755 ms
+   ok   f9906_receiver_effect_live: every live object is reachable from the statics at exit
+   f9906_receiver_effect_live: 66130 bytes
+   ok   f9906_receiver_effect_live
+2 passed, 0 failed

@@ -1,0 +1,42 @@
+dataflow: fixed point: 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 556 ms
+mem 137
+mem: late [f9909_attr_local_presence]MarkerAttribute..ctor() <- generated
+mem: late [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <- generated
+mem: late [f9909_attr_local_presence]MarkerAttribute.set_Value(int32) <- generated
+mem: late [S.P.CoreLib]System.AttributeUsageAttribute..ctor(AttributeTargets) <- generated
+mem: late [S.P.CoreLib]System.AttributeUsageAttribute.set_Inherited(bool) <- generated
+mem: late [S.P.CoreLib]System.AttributeUsageAttribute.set_AllowMultiple(bool) <- generated
+mem: late [System.Console]System.Console.WriteLine(string) <- [f9909_attr_local_presence]MarkerAttribute..ctor()
+mem: late [System.Console]System.EngineTextWriter.WriteLine(string) <- dispatch [S.P.CoreLib]System.IO.TextWriter.WriteLine(string)
+mem: late [S.P.CoreLib]System.IO.TextWriter+SyncTextWriter.WriteLine(string) <- dispatch [S.P.CoreLib]System.IO.TextWriter.WriteLine(string)
+mem: late [S.P.CoreLib]System.IO.TextWriter+NullTextWriter.WriteLine(string) <- dispatch [S.P.CoreLib]System.IO.TextWriter.WriteLine(string)
+mem: late [System.Console]System.EngineTextWriter.WriteLine(ReadOnlySpan`1<char>) <- [System.Console]System.EngineTextWriter.WriteLine(string)
+dataflow:   lowering miss: constructed [f9909_attr_local_presence]MarkerAttribute <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1408 ms
+dataflow:   lowering miss: constructed [f9909_attr_local_presence]MarkerAttribute[] <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1408 ms
+dataflow:   lowering miss: constructed [S.P.CoreLib]System.Attribute[] <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1408 ms
+dataflow:   lowering miss: constructed [S.P.CoreLib]System.AttributeUsageAttribute[] <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1408 ms
+dataflow:   lowering miss: method [f9909_attr_local_presence]MarkerAttribute..ctor() <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1408 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <-  core method called with the generated code's arguments (gen IlCompiler.CoreCalled < IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1408 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: method [f9909_attr_local_presence]MarkerAttribute.set_Value(int32) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: constructed [S.P.CoreLib]System.AttributeUsageAttribute <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.AttributeUsageAttribute..ctor(AttributeTargets) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.AttributeUsageAttribute.set_Inherited(bool) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.AttributeUsageAttribute.set_AllowMultiple(bool) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: method [System.Console]System.Console.WriteLine(string) <- [f9909_attr_local_presence]MarkerAttribute..ctor() function: 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: slot [S.P.CoreLib]System.IO.TextWriter.WriteLine(string) <- [System.Console]System.Console.WriteLine(string) dispatch: 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1409 ms
+dataflow:   lowering miss: method [System.Console]System.EngineTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1410 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.IO.TextWriter+SyncTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1410 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.IO.TextWriter+NullTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1410 ms
+dataflow:   lowering miss: method [System.Console]System.EngineTextWriter.WriteLine(ReadOnlySpan`1<char>) <- [System.Console]System.EngineTextWriter.WriteLine(string) function: 605 methods (599 live), 49 constructed types, 23 slots; 1283 imports, 1003 redone, 166 batches; at 1410 ms
+dataflow: resume 1 (boxes from type ids: 0 types, lowered constructions: 5): 616 methods (610 live), 54 constructed types, 24 slots; 1289 imports, 1030 redone, 170 batches; at 1413 ms
+dataflow: resume 2 (plan: ; scanner: 5 nodes): 616 methods (610 live), 54 constructed types, 24 slots; 1299 imports, 1041 redone, 176 batches; at 1511 ms
+dataflow:   scan reentry declaration: 5 scanner: lowered with no receiver
+reflectable: 362 of 362 types; tables name,attrs,flags,meta,element,variance,base,interfaces,flags2,generic_args,rank,cor,enum_info,generic_param,assembly,short_name
+dataflow: lowered after 2 resumes, 419 functions: 616 methods (610 live), 54 constructed types, 24 slots; 1299 imports, 1041 redone, 176 batches; at 2702 ms
+mem 178
+   ok   f9909_attr_local_presence: every live object is reachable from the statics at exit
+   f9909_attr_local_presence: 100265 bytes
+   ok   f9909_attr_local_presence
+time 651 3277 85
+end 2 0 4053 179

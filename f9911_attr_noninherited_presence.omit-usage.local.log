@@ -1,0 +1,42 @@
+mem 123
+dataflow: fixed point: 1378 methods (1370 live), 90 constructed types, 56 slots; 2918 imports, 2397 redone, 294 batches; at 1781 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 2 nodes): 1511 methods (1503 live), 93 constructed types, 58 slots; 3193 imports, 2658 redone, 312 batches; at 3100 ms
+dataflow:   scan reentry declaration: 2 scanner: lowered with no receiver
+mem 166
+dataflow: resume 2 (plan: ; scanner: 1 nodes): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 3621 ms
+dataflow:   scan reentry declaration: 1 scanner: lowered with no receiver
+mem 208
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.MethodAttrs(int32) <- [S.P.CoreLib]System.Reflection.MonoMethodInfo.get_method_info(native int,MonoMethodInfo&) function: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5386 ms
+dataflow:   lowering miss: constructed [f9911_attr_noninherited_presence]MarkerAttribute[] <-  constructed (gen IlCompiler.RequestArrayTypes < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5386 ms
+dataflow:   lowering miss: constructed [f9911_attr_noninherited_presence]MarkerAttribute <-  constructed (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5386 ms
+dataflow:   lowering miss: method [f9911_attr_noninherited_presence]MarkerAttribute..ctor() <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5386 ms
+dataflow:   lowering miss: helper [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <-  core method called with the generated code's arguments (gen IlCompiler.CoreCalled < IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5387 ms
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.AttributeSetter(string) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5387 ms
+dataflow:   lowering miss: method [f9911_attr_noninherited_presence]MarkerAttribute.set_Value(int32) <-  function (gen IlCompiler.AttributeFactory < IlCompiler.PrepareAttributeFactory < IlCompiler.PrepareAttributeFactory): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5387 ms
+dataflow:   lowering miss: method [System.Console]System.Console.WriteLine(string) <- [f9911_attr_noninherited_presence]MarkerAttribute..ctor() function: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5387 ms
+dataflow:   lowering miss: slot [S.P.CoreLib]System.IO.TextWriter.WriteLine(string) <- [System.Console]System.Console.WriteLine(string) dispatch: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5388 ms
+dataflow:   lowering miss: method [System.Console]System.EngineTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5388 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.IO.TextWriter+SyncTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5388 ms
+dataflow:   lowering miss: method [S.P.CoreLib]System.IO.TextWriter+NullTextWriter.WriteLine(string) <-  function (gen IlCompiler.ResolveDispatch < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5388 ms
+dataflow:   lowering miss: method [System.Console]System.EngineTextWriter.WriteLine(ReadOnlySpan`1<char>) <- [System.Console]System.EngineTextWriter.WriteLine(string) function: 1511 methods (1503 live), 93 constructed types, 58 slots; 3194 imports, 2659 redone, 314 batches; at 5389 ms
+dataflow: resume 3 (boxes from type ids: 0 types, lowered constructions: 2): 1519 methods (1511 live), 95 constructed types, 59 slots; 3200 imports, 2724 redone, 320 batches; at 5393 ms
+dataflow: resume 4 (plan: ; scanner: 2 nodes): 1519 methods (1511 live), 95 constructed types, 59 slots; 3207 imports, 2732 redone, 326 batches; at 5797 ms
+dataflow:   scan reentry declaration: 2 scanner: lowered with no receiver
+mem 250
+dataflow:   lowering miss: method [S.P.CoreLib]Il2Native.Runtime.Meta.MethodAttrs(int32) <- [S.P.CoreLib]System.Reflection.MonoMethodInfo.get_method_info(native int,MonoMethodInfo&) function: 1519 methods (1511 live), 95 constructed types, 59 slots; 3207 imports, 2732 redone, 326 batches; at 7192 ms
+reflectable: 883 of 893 types; tables attrs,flags,name,meta,element,variance,base,interfaces,flags2,generic_args,rank,cor,enum_info,size,nullable_info,box_offset,array_of,short_name,namespace,pointer_of,declaring,assembly,generic_param,generic_param_method,array_decl
+dataflow: lowering asked for 1 nodes the fixed point did not mark, 1 by marked code or generated parts
+dataflow: lowered after 4 resumes, 1071 functions: 1519 methods (1511 live), 95 constructed types, 59 slots; 3207 imports, 2732 redone, 326 batches; at 8666 ms
+mem 263
+   ok   f9911_attr_noninherited_presence: every live object is reachable from the statics at exit
+   f9911_attr_noninherited_presence: 310435 bytes
+   FAIL f9911_attr_noninherited_presence   []
+     expected:
+       | False
+       | 
+     actual:
+       | True
+       | 
+
+time 651 9509 91
+end 1 1 10346 279

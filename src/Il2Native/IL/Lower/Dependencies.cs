@@ -754,7 +754,24 @@ public sealed partial class IlCompiler
         o.Executor = EngineExecutor();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
+        // scratch-early-group-roots: diagnostic experiment only.
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCRATCH_EARLY_GROUP_ROOTS") == "1")
+        {
+            e.Root(new KeyNode(PlanGroups), "diagnostic eager group family");
+            e.Root(new KeyNode(PlanParts), "diagnostic eager part family");
+        }
         var r = e.Run();
+        foreach (var obj in r.Nodes)
+        {
+            if (obj is not MethodNode { Method: var method } || method.OwningType is not MetadataType owner ||
+                (owner.GetName(), method.GetName()) is not (
+                    ("DebugInfoExpression", "get_Document") or ("SwitchExpression", "get_Cases") or
+                    ("LoopExpression", "get_ContinueLabel" or "get_BreakLabel") or
+                    ("LightCompiler", "CompileListInit" or "CompileMemberInit" or "DefineLabel" or "EnsureLabel" or "ReferenceLabel")))
+                continue;
+            Val a0 = r.Value(new Cell('a', method, 0)), a1 = r.Value(new Cell('a', method, 1)), ret = r.Value(new Cell('r', method));
+            Console.Error.WriteLine($"initial receiver producer {method}: live {r.IsLive(obj)} this={a0.State}:{a0} arg1={a1.State}:{a1} result={ret.State}:{ret} made={r.Set(new Cell('c', owner)).Count} impls={r.Set(new Cell('i', method)).Count}");
+        }
         int initialLiteralMemberEdges = r.IsLive(new KeyNode(LiteralMemberTargets)) ?
             r.LiveEdgesWithOrigins.Count(edge => edge.Item1 is LiteralMemberTypeNode && edge.Item2 is ReflectedNode) : 0;
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
@@ -816,10 +833,20 @@ public sealed partial class IlCompiler
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
                 if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
+                    var planBefore = trace && keys.Count > 0 ? r : null;
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
+                    if (planBefore != null)
+                    {
+                        var planAddedNodes = r.LiveNodes.Where(n => !planBefore.IsLive(n)).ToHashSet();
+                        foreach (var group in planAddedNodes.GroupBy(n => n.GetType().Name).OrderBy(g => g.Key))
+                            Console.Error.WriteLine($"plan new kind: {group.Key} {group.Count()}");
+                        foreach (var (from, to, reason, origin) in r.LiveEdgesWithOrigins)
+                            if (planAddedNodes.Contains(to))
+                                Console.Error.WriteLine($"plan new edge: {to} <- {from}, {origin}, {reason}");
+                    }
                     if (trace)
                     {
                         Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
