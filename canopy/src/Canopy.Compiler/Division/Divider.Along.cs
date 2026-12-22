@@ -13,9 +13,9 @@ sealed partial class Divider
         var rows = Rows(owner, VariablesOf([solved.Rows, .. solved.Parts, .. solved.Results]));
 
         // Where rows are gone over range by range, what trees gave them is looked up by row.
-        var climbed = Climb(solved);
+        var given = Climb(solved);
         if (along is null)
-            foreach (var value in climbed) rows.Variables[value.Key] = value.Value;
+            foreach (var value in given) rows.Variables[value.Key] = value.Value;
 
         // A state that begins again with each range is never carried from one block of rows to another.
         var states = solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts).ToList();
@@ -77,7 +77,7 @@ sealed partial class Divider
                     foreach (var state in solved.Parts.OfType<CarriedState>().Where(s => s.Restarts))
                         restarting.Add(state, [.. w.Evaluate(state.Start).Leaves.Select(w.Declare)]);
                     w.Define(along.Row.Id, new(along.Row.Type, [w.Over(range.Leaves[0], range.Leaves[1])]));
-                    w.Attach(climbed, w.Evaluate(along.Row).Only);
+                    w.Attach(given, w.Evaluate(along.Row).Only);
                 }
 
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
@@ -89,27 +89,41 @@ sealed partial class Divider
             results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!)]);
     }
 
+    /// <summary>What each tree or graph gave the rows of its table. Several steps may use one.</summary>
+    readonly Dictionary<Relation, IReadOnlyDictionary<int, Source>> climbed = [];
+
     /// <summary>What the trees and graphs of a solved step give each row.</summary>
     Dictionary<int, Source> Climb(Solved solved)
     {
-        var used = VariablesOf([.. solved.Parts.Where(p => p is not Climbed), .. solved.Results]);
         var known = new Dictionary<int, Source>();
         foreach (var part in solved.Parts.OfType<Climbed>())
         {
-            if (part.From is Visit visit)
-            {
-                known.Add(part.Values[0].Id, new(part.Values[0].Type, [Marks(visit, Table(visit.Table, visit.From, visit.Row))]));
-                continue;
-            }
-
+            var isVisit = part.From is Visit;
             var values = General.ValuesOf(part.From);
-            var rows = Rows(part.From, [.. values.Where((_, i) => used.Contains(part.Values[i].Id)).Select(v => v.Id)]);
-            for (var i = 0; i < values.Count; i++)
-                if (rows.Variables.TryGetValue(values[i].Id, out var source))
+            if (!climbed.TryGetValue(part.From, out var given)) climbed.Add(part.From, given = isVisit ? Visited((Visit)part.From) : Rows(part.From, NeededOf(part.From)).Variables);
+            for (var i = 0; i < part.Values.Count; i++)
+                if (given.TryGetValue(isVisit ? 0 : values[i].Id, out var source))
                     known.Add(part.Values[i].Id, source);
         }
 
         return known;
+
+        Dictionary<int, Source> Visited(Visit visit) => new() { [0] = new(new PrimitiveType(Primitive.Bool), [Marks(visit, Table(visit.Table, visit.From, visit.Row))]) };
+
+        // What any step needs of it.
+        HashSet<int> NeededOf(Relation from)
+        {
+            var values = General.ValuesOf(from);
+            var needed = new HashSet<int>();
+            foreach (var step in plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>())
+            {
+                var used = VariablesOf([.. step.Parts.Where(p => p is not Climbed), .. step.Results]);
+                foreach (var part in step.Parts.OfType<Climbed>().Where(p => p.From.Equals(from)))
+                    needed.UnionWith(values.Where((_, i) => used.Contains(part.Values[i].Id)).Select(v => v.Id));
+            }
+
+            return needed;
+        }
     }
 
     /// <summary>The variable that goes through each row of a table once and in order, if there is one.</summary>

@@ -584,6 +584,12 @@ sealed partial class Divider
     /// <summary>Combines everything the rules produced for one fact into its final, sorted table.</summary>
     void Finish(FactTable fact)
     {
+        if (IsReducible(fact))
+        {
+            FinishByPlace(fact);
+            return;
+        }
+
         var parts = produced[fact.Name];
         var columns = ColumnsFor(fact);
         var flat = columns.SelectMany(c => c).ToList();

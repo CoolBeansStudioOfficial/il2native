@@ -603,6 +603,19 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
             return new(Let($"bitcast<i32>(atomicSub(&heap[c{column} + bitcast<u32>({row.Text})], 1u))", Primitive.I32), Primitive.I32);
         }
 
+        public override void Mark(int column, Leaf row) => Line($"heap[c{column} + bitcast<u32>({row.Text})] = 1u;");
+
+        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest) =>
+            Line($"{(isSmallest ? "atomicMin" : "atomicMax")}(&heap[c{column} + bitcast<u32>({row.Text})], {WordOf(word)});");
+
+        public override void AddTo(int column, Leaf row, Leaf amount)
+        {
+            // Whoever makes the low word wrap also adds what that carries, and the order does not matter.
+            var (wide, place) = (WideOf(amount), Let($"c{column} + 2u * bitcast<u32>({row.Text})", Primitive.U32));
+            var before = Let($"atomicAdd(&heap[{place}], {wide}.x)", Primitive.U32);
+            Line($"atomicAdd(&heap[{place} + 1u], {wide}.y + select(0u, 1u, {before} + {wide}.x < {wide}.x));");
+        }
+
         public override Leaf IsSampled(Leaf row) => new(Let($"is_sampled({row.Text})", Primitive.Bool), Primitive.Bool);
 
         public override void CountMade() => Line("made += 1u;");

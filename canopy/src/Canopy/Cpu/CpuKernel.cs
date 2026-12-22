@@ -38,7 +38,7 @@ public sealed class CpuRows
     /// <summary>For climbing a tree: whether rows were left.</summary>
     public bool IsLeft { get; set; }
 
-    /// <summary>For solving a tree from the bottom: whether other cores do the same.</summary>
+    /// <summary>Whether other cores change the same places.</summary>
     public bool IsShared { get; internal init; }
 
     /// <summary>For the general form: the rows of each result, and the bytes of each that writes some.</summary>
@@ -101,6 +101,20 @@ public sealed class CpuColumns
     /// <summary>The bucket of a hash among any number of them.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Bucket(uint hash, int buckets) => (int)((hash ^ (hash >> 15)) % (uint)Math.Max(buckets, 1));
+
+    /// <summary>Makes a word at least as large as another.</summary>
+    public static void Raise(ref int place, uint word, bool isShared)
+    {
+        if (!isShared) place = (int)word;
+        else for (var held = Volatile.Read(ref place); word > (uint)held && Interlocked.CompareExchange(ref place, (int)word, held) is var now && now != held;) held = now;
+    }
+
+    /// <summary>Makes a word at most as large as another.</summary>
+    public static void Lower(ref int place, uint word, bool isShared)
+    {
+        if (!isShared) place = (int)word;
+        else for (var held = Volatile.Read(ref place); word < (uint)held && Interlocked.CompareExchange(ref place, (int)word, held) is var now && now != held;) held = now;
+    }
 
     /// <summary>Whether a row is one of the few that are picked as if at random.</summary>
     public static bool IsSampled(int row)

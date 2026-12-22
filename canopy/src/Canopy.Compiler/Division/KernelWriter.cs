@@ -224,6 +224,15 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>Takes one from a number that other threads change too, and gives what it was.</summary>
     public virtual Leaf TakeOne(int column, Leaf row) => throw new NotSupportedException();
 
+    /// <summary>Says that a row has something, which others may say too.</summary>
+    public virtual void Mark(int column, Leaf row) => throw new NotSupportedException();
+
+    /// <summary>Puts a word at a place if it is larger or, if that is asked for, smaller than what is there.</summary>
+    public virtual void Raise(int column, Leaf row, Leaf word, bool isSmallest) => throw new NotSupportedException();
+
+    /// <summary>Adds to the 64-bit sum at a place.</summary>
+    public virtual void AddTo(int column, Leaf row, Leaf amount) => throw new NotSupportedException();
+
     /// <summary>Whether a row is one of the few that are picked as if at random. It always is, or never.</summary>
     public virtual Leaf IsSampled(Leaf row) => throw new NotSupportedException();
 

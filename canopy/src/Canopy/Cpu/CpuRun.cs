@@ -290,7 +290,8 @@ sealed class CpuRun
             case Either either: counts[either.Result] = counts[either.Condition] == 0 ? 0 : counts[either.Rows]; break;
             case Update update:
                 var changing = program.Cpu[update.Kernel];
-                workers.For(counts[update.Rows], (_, from, to) => changing(columns, from, to, null!));
+                var isShared = workers.PartsOf(counts[update.Rows]) > 1;
+                workers.For(counts[update.Rows], (_, from, to) => changing(columns, from, to, new("") { IsShared = isShared }));
                 break;
             case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows], int.MaxValue); break;
             case MustEqual equal:

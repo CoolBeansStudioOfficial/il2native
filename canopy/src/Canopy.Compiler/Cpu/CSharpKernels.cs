@@ -37,7 +37,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         text.Append("        for (; i < to; i++)\n        {\n");
         foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
         if (writer.CanStop) text.Append("            Next:;\n");
-        text.Append("        }\n    }\n}\n");
+        text.Append("        }\n");
+        foreach (var line in writer.Endings) text.Append("        ").Append(line).Append('\n');
+        text.Append("    }\n}\n");
         return (writer.Reads, writer.Counts);
     }
 
@@ -460,6 +462,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
         readonly List<string> arrays = [];
 
+        /// <summary>What a core does after its last row.</summary>
+        public List<string> Endings { get; } = [];
+
         /// <summary>Whether the kernel can leave a row from within a loop.</summary>
         public bool CanStop { get; private set; }
 
@@ -470,6 +475,24 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             var name = NewName();
             arrays.Add($"var {name} = new int[{count}];");
             return name;
+        }
+
+        // Reading what is there first keeps cores from taking a place from each other for nothing.
+
+        public override void Mark(int column, Leaf row) => Line($"if (c{column}[{row.Text}] == 0) c{column}[{row.Text}] = 1;");
+
+        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest)
+        {
+            var given = Let(word.Text, Primitive.U32);
+            Line($"if ({given} {(isSmallest ? "<" : ">")} (uint)c{column}[{row.Text}]) {Access}.{(isSmallest ? "Lower" : "Raise")}(ref c{column}[{row.Text}], {given}, o.IsShared);");
+        }
+
+        public override void AddTo(int column, Leaf row, Leaf amount)
+        {
+            var name = NewName();
+            arrays.Add($"var {name} = new global::Canopy.Cpu.Sums(c{column}, o.IsShared);");
+            Line($"{name}.Add({row.Text}, {amount.Text});");
+            Endings.Add($"{name}.Finish();");
         }
 
         public override Leaf IsSampled(Leaf row) => new(Let($"{Access}.IsSampled({row.Text})", Primitive.Bool), Primitive.Bool);
