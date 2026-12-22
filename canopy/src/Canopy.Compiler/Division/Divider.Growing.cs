@@ -1,0 +1,288 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Division;
+
+/// <summary>
+/// The CPU back end's form of repeats. Each fact is a table that only gets longer, so a row keeps its number. Each round
+/// first adds what is new among the last one's candidates. Then each rule runs once for each place where it reads a
+/// growing fact, with only what is new there. When nothing was new, the repeat is finished.
+/// </summary>
+sealed partial class Divider
+{
+    int grownFacts;
+
+    /// <summary>For finished facts that state a nesting: the column of how deep each row is.</summary>
+    readonly Dictionary<string, int> nestings = [];
+
+    void Grow(Repeat repeat)
+    {
+        var growing = repeating = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
+
+        // What does not depend on the repeat is computed once.
+        var leaves = new Dictionary<Rule, List<Relation>>();
+        foreach (var step in repeat.Rules) leaves.Add(step, [.. Finished(step.Rows, growing)]);
+        foreach (var step in repeat.Rules)
+            foreach (var leaf in leaves[step])
+                ready.Add(leaf, Rows(leaf, VariablesOf([step])));
+        foreach (var fact in growing.Values)
+        {
+            var columns = ColumnsFor(fact.Fact);
+            var isSet = fact.Fact.Combine == Combining.Union;
+            fact.Known = (Count(), [.. columns.SelectMany(c => c), .. fact.Fact.Nesting > 0 ? [Column()] : new int[0]]);
+            fact.New = (Count(), Column());
+            if (IsAboutRow(fact.Fact)) fact.Changed = (Count(), Column());
+            layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, fact.Known.Rows, columns)
+            {
+                Grown = grownFacts++,
+                Index = IsAboutRow(fact.Fact) && !isSet ? Column() : -1,
+                First = IsAboutRow(fact.Fact) && isSet ? Column() : -1,
+                Count = IsAboutRow(fact.Fact) && isSet ? Column() : -1,
+                Members = IsAboutRow(fact.Fact) && isSet ? [.. columns[fact.Fact.Keys].Select(c => Column(storage[c]))] : null,
+                Owners = IsAboutRow(fact.Fact) && isSet ? Column() : -1,
+                Nesting = fact.Fact.Nesting > 0 ? fact.Known.Columns[fact.Known.Columns.Count - 1] : -1,
+            });
+        }
+
+        // Nothing is known yet, so only rules that do not wait for a fact give anything.
+        foreach (var fact in growing.Values)
+        {
+            fact.Candidates = (never, [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
+            Command("Concat", new List<int>(), new List<IReadOnlyList<int>>(), Count(), fact.Candidates.Columns);
+        }
+
+        Merge();
+        var numbers = new Dictionary<Rule, int>();
+        foreach (var step in repeat.Rules)
+        {
+            numbers.Add(step, rule = rules.Count);
+            rules.Add((step.Name, Count(), RowNumber, Count()));
+            if (!NeedsFacts(step, growing)) Produce(step, growing);
+            rule = -1;
+        }
+
+        foreach (var fact in growing.Values)
+        {
+            // Rules outside the repeat may have produced some too.
+            fact.Parts.AddRange(produced[fact.Fact.Name]);
+            fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
+            Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
+            fact.Parts.Clear();
+        }
+
+        var cached = new Dictionary<(Relation, Expr, string), Referrers>();
+        var uses = isMerged ? [] : repeat.Rules.ToDictionary(r => r, r => Uses(r, growing, leaves[r], cached));
+        var drives = isMerged ? repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r])) : [];
+        List<int> from = [], to = [], countsFrom = [], countsTo = [];
+        Loop(0, false, () =>
+        {
+            Merge();
+            Command("Break", growing.Values.Select(f => f.New.Rows));
+            foreach (var step in repeat.Rules)
+            {
+                rule = numbers[step];
+                if ((isMerged ? drives[step].Count : uses[step].Count) > 0) Command("Tally", rules[rule].Rounds, One);
+                if (isMerged)
+                {
+                    foreach (var begin in drives[step])
+                    {
+                        drive = begin.Leaf is null ? null : begin;
+                        Produce(step, growing);
+                        drive = null;
+                    }
+
+                    rule = -1;
+                    continue;
+                }
+
+                foreach (var use in uses[step])
+                {
+                    var before = use.Leaf is { } leaf && ready.TryGetValue(leaf, out var all) ? all : null;
+                    if (use.Leaf is not null) ready[use.Leaf] = Seed(use, growing);
+                    Produce(step, growing);
+                    if (before is not null) ready[use.Leaf!] = before;
+                    else if (use.Leaf is not null) ready.Remove(use.Leaf);
+                }
+
+                rule = -1;
+            }
+
+            foreach (var fact in growing.Values)
+            {
+                var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
+                Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), rows, columns);
+                from.AddRange(columns);
+                to.AddRange(fact.Candidates.Columns);
+                countsFrom.Add(rows);
+                countsTo.Add(fact.Candidates.Rows);
+                fact.Parts.Clear();
+            }
+
+            Command("Carry", from, to, countsFrom, countsTo);
+        });
+        foreach (var leaf in leaves.Values.SelectMany(l => l)) ready.Remove(leaf);
+
+        if (growing.Values.Any(f => f.Fact.Nesting > 0))
+        {
+            Settle(growing);
+        }
+        else
+        {
+            // A growing table has room for more rows than there are.
+            foreach (var fact in growing.Values)
+            {
+                var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
+                Command("Concat", new List<int> { fact.Known.Rows }, new List<IReadOnlyList<int>> { fact.Known.Columns }, rows, columns);
+                produced[fact.Fact.Name] = [(rows, columns)];
+            }
+        }
+
+        foreach (var fact in growing.Values) layouts.Tables.Remove(fact.Fact.Name);
+        repeating = [];
+        sides.Clear();
+        concerned.Clear();
+        concernedGrowing.Clear();
+
+        void Merge()
+        {
+            foreach (var fact in growing.Values) this.Merge(fact);
+
+            // Merging may have added rows that facts merged before can be about.
+            foreach (var fact in growing.Values)
+                if (IsAboutRow(fact.Fact) && growing.ContainsKey(((RefType)fact.Fact.Columns[0].Type).Table))
+                    Command("Cover", layouts.Tables[fact.Fact.Name].Grown, KeyRows(fact.Fact), PlacesOf(fact.Fact));
+        }
+    }
+
+    static bool IsAboutRow(FactTable fact) => fact.Keys == 1 && fact.Columns[0].Type is RefType;
+
+    /// <summary>The columns that find a fact by the row it is about.</summary>
+    IReadOnlyList<int> PlacesOf(FactTable fact) =>
+        layouts.Tables[fact.Name] is var layout && fact.Combine == Combining.Union ? [layout.First, layout.Count] : [layout.Index];
+
+    void Merge(Growing growing)
+    {
+        var fact = growing.Fact;
+        var (rows, flat) = growing.Candidates;
+        var sources = SourcesOf(fact, flat);
+        var layout = layouts.Tables[fact.Name];
+        var from = flat.ToList();
+        if (fact.Nesting > 0)
+        {
+            var depth = Column();
+            Apply(new(rows, NoVariables), [depth], w => w.Store(depth, Nesting(w, fact, [.. sources.Select(w.Read)])));
+            from.Add(depth);
+        }
+
+        var words = Words(new(rows, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type)));
+        var keyWords = sources.Take(fact.Keys).Sum(s => WordCount(s.Type));
+        var combine = fact.Combine switch
+        {
+            Combining.Union => "Union",
+            Combining.Only => "Only",
+            _ when !fact.HasValue => "None",
+            Combining.Any or Combining.Max => "Largest",
+            _ => "Smallest",
+        };
+        var isAboutRow = IsAboutRow(fact);
+        Command(
+            "Merge", layout.Grown, keyWords, words.Count - keyWords, $"global::Canopy.Parallel.GrownCombine.{combine}", fact.Limit, fact.Nesting,
+            isAboutRow ? KeyRows(fact) : RowNumber, rows, words, from, growing.Known.Rows, growing.Known.Columns,
+            layout.Index, layout.First, layout.Count, fact.Columns.Take(fact.Keys).Sum(c => layouts.Storage(c.Type).Length), layout.Members ?? [], layout.Owners,
+            growing.New.Rows, growing.New.Place, isAboutRow ? growing.Changed.Rows : 0, isAboutRow ? growing.Changed.Row : RowNumber,
+            $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"",
+            $"\"A row of {Reading.ProgramReader.LastName(fact.Name)} is nested deeper than {fact.Nesting}, which is the nesting that the fact states.\"");
+    }
+
+    /// <summary>How deep a row is nested, from the values of its columns.</summary>
+    Leaf Nesting(KernelWriter w, FactTable fact, IReadOnlyList<Value> values)
+    {
+        var deepest = w.Int(0);
+        for (var i = 0; i < fact.Columns.Count; i++)
+        {
+            if (RefOf(fact.Columns[i].Type) is not { } table || layouts.Tables[table] is not { Table: FactTable { Nesting: > 0 }, Nesting: var depths }) continue;
+            var leaves = values[i].Leaves;
+            var inside = w.Op(BinaryKind.Add, w.ColumnAtOrNothing(depths, leaves[leaves.Count - 1]), w.Int(1));
+            deepest = w.Op(BinaryKind.Max, deepest, leaves.Count == 1 ? inside : w.If(leaves[0], inside, w.Int(0)));
+        }
+
+        return deepest;
+    }
+
+    static string? RefOf(PlanType type) => (type is OptionalType optional ? optional.Of : type) is RefType { Table: var table } ? table : null;
+
+    /// <summary>
+    /// Gives the rows of nested facts their final places: by how deep they are nested, and then by their columns. Rows of
+    /// one depth refer only to rows that are nested less deep, whose places are known by then.
+    /// </summary>
+    void Settle(Dictionary<string, Growing> growing)
+    {
+        var nested = growing.Values.Where(f => f.Fact.Nesting > 0).ToList();
+        var places = nested.ToDictionary(f => f.Fact.Name, _ => Column());
+        var next = nested.ToDictionary(f => f.Fact.Name, _ => Count());
+        foreach (var fact in nested) Fill(places[fact.Fact.Name], fact.Known.Rows, -1);
+        var depth = Count();
+        Loop(nested.Max(f => f.Fact.Nesting) + 1, false, () =>
+        {
+            foreach (var fact in nested)
+            {
+                var (rows, known) = fact.Known;
+                var flags = Column();
+                Apply(new(rows, NoVariables), [flags], w => w.Store(flags, w.Op(BinaryKind.Equal, w.Column(known[known.Count - 1]), w.RowCount(depth))));
+                var (kept, index) = Keep(flags, rows);
+                var columns = Final(fact.Fact, kept, Take(index, kept, [.. known.Take(known.Count - 1)]), places);
+                var sources = SourcesOf(fact.Fact, columns);
+                var order = Sort(Words(new(kept, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type))), kept);
+                var sorted = Take(order, kept, [index])[0];
+                var place = Column();
+                Apply(new(kept, NoVariables), [place], w => w.Store(place, w.Op(BinaryKind.Add, w.RowCount(next[fact.Fact.Name]), w.Here)));
+                Command("Scatter", sorted, place, kept, rows, places[fact.Fact.Name], "null");
+                Command("Tally", next[fact.Fact.Name], kept);
+            }
+
+            Command("Tally", depth, One);
+        });
+        foreach (var fact in growing.Values)
+        {
+            var (rows, known) = fact.Known;
+            if (!places.TryGetValue(fact.Fact.Name, out var place))
+            {
+                var all = Count();
+                var copied = ColumnsFor(fact.Fact).SelectMany(c => c).ToList();
+                Command("Concat", new List<int> { rows }, new List<IReadOnlyList<int>> { known }, all, copied);
+                produced[fact.Fact.Name] = [(all, Final(fact.Fact, all, copied, places))];
+                continue;
+            }
+
+            var inOrder = Column();
+            Command("Scatter", place, RowNumber, rows, rows, inOrder, 0);
+            var moved = Take(inOrder, rows, known);
+            produced[fact.Fact.Name] = [(rows, Final(fact.Fact, rows, [.. moved.Take(moved.Count - 1)], places))];
+            nestings[fact.Fact.Name] = moved[moved.Count - 1];
+            finished.Add(fact.Fact.Name);
+        }
+    }
+
+    /// <summary>A fact's columns, with references to nested rows changed to the rows' final places.</summary>
+    IReadOnlyList<int> Final(FactTable fact, int rows, IReadOnlyList<int> flat, Dictionary<string, int> places)
+    {
+        var result = flat.ToList();
+        var at = 0;
+        foreach (var column in fact.Columns)
+        {
+            if (RefOf(column.Type) is { } table && places.TryGetValue(table, out var place))
+            {
+                var (from, to) = (flat[at], Column());
+                Apply(new(rows, NoVariables), [to], w =>
+                {
+                    var row = w.Column(from);
+                    w.Store(to, w.If(IsRow(w, row), w.ColumnAtOrNothing(place, row), w.Int(-1)));
+                });
+                result[at] = to;
+            }
+
+            at += layouts.Storage(column.Type).Length;
+        }
+
+        return result;
+    }
+}

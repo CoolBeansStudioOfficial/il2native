@@ -1,0 +1,372 @@
+using System.Text;
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Cpu;
+
+/// <summary>The CPU back end's kernels and row functions, as C# over columns.</summary>
+/// <param name="storage">How each column is stored.</param>
+sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
+{
+    readonly IReadOnlyList<char> storage = storage;
+    readonly Dictionary<(string, string), CSharpFunction> functions = [];
+    readonly StringBuilder text = new();
+    int count;
+
+    /// <summary>The methods, named K0, K1 and so on.</summary>
+    public string Text => text.ToString();
+
+    /// <summary>Adds a kernel, and returns the columns and the row counts it reads.</summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) Add(Action<KernelWriter> body, IReadOnlyList<int> writes)
+    {
+        var writer = new CSharpWriter(layouts, this);
+        body(writer);
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in writer.OwnReads.Concat(writes).Distinct())
+            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" })}({column});\n");
+        text.Append("        var i = from;\n");
+        if (Vectors(body) is { } lines)
+        {
+            text.Append("        for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)\n        {\n");
+            foreach (var line in lines) text.Append("            ").Append(line).Append('\n');
+            text.Append("        }\n\n");
+        }
+
+        text.Append("        for (; i < to; i++)\n        {\n");
+        foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
+        text.Append("        }\n    }\n}\n");
+        return (writer.Reads, writer.Counts);
+    }
+
+    /// <summary>Adds a kernel that goes over the rows of several parts, one part after another.</summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddSweep(
+        IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<int> marks, bool isCount)
+    {
+        var writers = parts.Select(p =>
+        {
+            var writer = new CSharpWriter(layouts, this);
+            p.Body(writer);
+            return writer;
+        }).ToList();
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in writers.SelectMany(w => w.OwnReads).Concat(marks).Distinct())
+            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" })}({column});\n");
+        text.Append("        var before = 0;\n        int end;\n");
+        if (isCount) text.Append("        var number = 0;\n");
+        for (var i = 0; i < parts.Count; i++)
+        {
+            text.Append($"        end = global::System.Math.Min(to - before, c.Rows({parts[i].Rows}));\n");
+            text.Append("        for (var i = global::System.Math.Max(from - before, 0); i < end; i++)\n        {\n");
+            foreach (var line in writers[i].Body) text.Append("            ").Append(line).Append('\n');
+            text.Append("        }\n\n");
+            if (isCount) text.Append($"        if (number != 0) global::System.Threading.Interlocked.Add(ref c{marks[0]}[{i}], number);\n        number = 0;\n");
+            text.Append($"        before += c.Rows({parts[i].Rows});\n");
+        }
+
+        text.Append("    }\n}\n");
+        return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
+    }
+
+    /// <summary>
+    /// Adds a merged kernel. Its body makes rows by giving a list of values for the columns that are written, inside
+    /// whatever loops it began.
+    /// </summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes)
+    {
+        var writer = new CSharpWriter(layouts, this);
+        writer.Make(body(writer), writes);
+        writer.CloseLoops();
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in writer.OwnReads) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        for (var i = 0; i < writes.Count; i++) text.Append($"        var o{i} = o.{Accessor(writes[i])}({i});\n");
+        text.Append("        var made = 0;\n        for (var i = from; i < to; i++)\n        {\n");
+        foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
+        text.Append("        }\n\n        o.Count = made;\n    }\n}\n");
+        return (writer.Reads, writer.Counts);
+    }
+
+    string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" };
+
+    /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
+    IReadOnlyList<string>? Vectors(Action<KernelWriter> body)
+    {
+        var writer = new VectorWriter(layouts, storage);
+        try
+        {
+            body(writer);
+        }
+        catch (VectorWriter.NoVectorForm)
+        {
+            return null;
+        }
+
+        // Rows that are written from their own number need it as a vector.
+        const string Numbers = "var rows = new global::System.Numerics.Vector<int>(i) + global::System.Numerics.Vector<int>.Indices;";
+        return writer.Body.Any(l => l.Contains("rows")) ? [Numbers, .. writer.Body] : writer.Body;
+    }
+
+    const string Columns = "global::Canopy.Cpu.CpuColumns";
+
+    /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
+    CSharpFunction Function(Function function, IReadOnlyList<Value> arguments)
+    {
+        var key = (function.Name, string.Join(",", arguments.Select(a => a.Set)));
+        if (functions.TryGetValue(key, out var known)) return known;
+        var writer = new CSharpWriter(layouts, this);
+        var parameters = arguments.Select((a, i) => new Value(
+            function.Parameters[i].Type,
+            [.. layouts.Leaves(function.Parameters[i].Type).Select((kind, j) => new Leaf($"p{i}_{j}", kind))], a.Set)).ToList();
+        writer.Write(function, parameters);
+        var name = $"F{functions.Count}";
+        functions.Add(key, known = new(name, writer.Reads));
+        var result = layouts.Leaves(function.Result);
+        var type = result.Count == 1 ? CSharpWriter.Type(result[0]) : $"({string.Join(", ", result.Select(CSharpWriter.Type))})";
+        var list = string.Concat(parameters.SelectMany(p => p.Leaves).Select(l => $", {CSharpWriter.Type(l.Kind)} {l.Text}"));
+        text.Append($"static {type} {name}({Columns} c{list})\n{{\n    unchecked\n    {{\n");
+        foreach (var line in writer.Body) text.Append("        ").Append(line).Append('\n');
+        text.Append("    }\n}\n");
+        return known;
+    }
+
+    sealed record CSharpFunction(string Name, IReadOnlyCollection<int> Reads);
+
+    sealed class CSharpWriter(Layouts layouts, CSharpKernels kernels) : KernelWriter(layouts)
+    {
+        const string Access = "global::Canopy.Cpu.CpuColumns";
+        const string Bits = "global::System.BitConverter";
+        const string Numerics = "global::System.Numerics.BitOperations";
+
+        bool inFunction;
+
+        public IReadOnlyList<string> Body => Lines;
+
+        /// <summary>The columns this kernel reads itself.</summary>
+        public SortedSet<int> OwnReads { get; } = [];
+
+        protected override Leaf Row => new("i", Primitive.I32);
+
+        public void Write(Function function, IReadOnlyList<Value> parameters)
+        {
+            inFunction = true;
+            WriteFunction(function, parameters);
+        }
+
+        public static string Type(Primitive kind) => kind switch
+        {
+            Primitive.Bool => "bool",
+            Primitive.I8 => "sbyte",
+            Primitive.U8 => "byte",
+            Primitive.I16 => "short",
+            Primitive.U16 => "ushort",
+            Primitive.I32 => "int",
+            Primitive.U32 => "uint",
+            Primitive.I64 => "long",
+            Primitive.U64 => "ulong",
+            Primitive.F32 => "float",
+            _ => "double",
+        };
+
+        protected override string TypeName(Primitive kind) => Type(kind);
+
+        protected override Leaf Literal(Primitive kind, string value) => new(kind switch
+        {
+            Primitive.Bool => value == "0" ? "false" : value,
+            Primitive.F32 => value == "0" ? "0f" : $"{Bits}.UInt32BitsToSingle({value}u)",
+            Primitive.F64 => value == "0" ? "0d" : $"{Bits}.UInt64BitsToDouble({value}ul)",
+            Primitive.I32 => value == "-2147483648" ? "int.MinValue" : Signed(value),
+            Primitive.U32 => value + "u",
+            Primitive.I64 => value == "-9223372036854775808" ? "long.MinValue" : Signed(value + "L"),
+            Primitive.U64 => value + "ul",
+            _ => $"({Type(kind)}){Signed(value)}",
+        }, kind);
+
+        static string Signed(string value) => value.StartsWith("-", StringComparison.Ordinal) ? $"({value})" : value;
+
+        protected override Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing)
+        {
+            var storage = StorageOf(column);
+            string array;
+            if (inFunction)
+            {
+                array = $"c.{(storage switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" })}({column})";
+            }
+            else
+            {
+                OwnReads.Add(column);
+                array = $"c{column}";
+            }
+
+            var stored = mayBeMissing || inFunction ? $"{Access}.At({array}, {row})" : $"{array}[{row}]";
+            return new(kind switch
+            {
+                Primitive.Bool => $"{stored} != 0",
+                Primitive.F32 => $"{Bits}.Int32BitsToSingle({stored})",
+                Primitive.F64 => $"{Bits}.Int64BitsToDouble({stored})",
+                Primitive.I32 when storage == 'n' => stored,
+                Primitive.I64 => stored,
+                _ => $"({Type(kind)}){stored}",
+            }, kind);
+        }
+
+        char StorageOf(int column) => kernels.storage[column];
+
+        protected override Leaf LoadRowCount(int rows) => new($"c.Rows({rows})", Primitive.I32);
+
+        protected override void StoreColumn(int column, string place, Leaf value)
+        {
+            Line($"c{column}[{place}] = {Stored(value, StorageOf(column) == 'w')};");
+        }
+
+        static string Stored(Leaf value, bool isWide) => value.Kind switch
+        {
+            Primitive.Bool => isWide ? $"{value.Text} ? 1L : 0L" : $"{value.Text} ? 1 : 0",
+            Primitive.F32 => $"{Bits}.SingleToInt32Bits({value.Text})",
+            Primitive.F64 => $"{Bits}.DoubleToInt64Bits({value.Text})",
+            _ => $"({(isWide ? "long" : "int")}){value.Text}",
+        };
+
+        protected override Leaf Has(int grown, IReadOnlyList<Leaf> words) =>
+            new($"c.Has({grown}, {string.Join(", ", words.Select(w => $"(int){w.Text}"))})", Primitive.Bool);
+
+        protected override Leaf LoadBit(int column, Leaf row) => throw new NotSupportedException();
+
+        public override void SetBit(Leaf condition, int column, Leaf row) => throw new NotSupportedException();
+
+        public void Make(IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+        {
+            Line($"if (made == o.Size) {{ o.Grow(); {string.Concat(writes.Select((w, i) => $"o{i} = o.{kernels.Accessor(w)}({i}); "))}}}");
+            for (var i = 0; i < writes.Count; i++) Line($"o{i}[made] = {Stored(values[i], StorageOf(writes[i]) == 'w')};");
+            Line("made++;");
+        }
+
+        protected override string HeadOf(int heads, IReadOnlyList<Leaf> words)
+        {
+            OwnReads.Add(heads);
+            return $"c{heads}[{Access}.Slot({words.Aggregate("0u", (hash, word) => $"{Access}.Hash({hash}, (int){word.Text})")}, c{heads}.Length)]";
+        }
+
+        protected override string NextOf(int next, string row)
+        {
+            OwnReads.Add(next);
+            return $"c{next}[{row}]";
+        }
+
+        public override void CountRow(Leaf condition, int column, int part) => Line($"if ({condition.Text}) number++;");
+
+        protected override void MarkRow(Leaf condition, int column, Leaf row, int changed) =>
+            Line($"if ({condition.Text}) {{ c{column}[{row.Text}] = 0; c{changed}[0] = 1; }}");
+
+        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>
+            new($"({condition.Text} ? {ifTrue.Text} : {ifFalse.Text})", ifTrue.Kind);
+
+        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) => new(kind switch
+        {
+            UnaryKind.Not => $"!{value.Text}",
+            UnaryKind.Negate when result == Primitive.U64 => $"0ul - {value.Text}",
+            UnaryKind.Negate => $"({Type(result)})(-{value.Text})",
+            UnaryKind.Complement => $"({Type(result)})(~{value.Text})",
+            UnaryKind.PopCount => $"{Numerics}.PopCount({Unsigned(value)})",
+            UnaryKind.LeadingZeros => $"{Numerics}.LeadingZeroCount({Unsigned(value)})",
+            _ => $"{Numerics}.TrailingZeroCount({Unsigned(value)})",
+        }, result);
+
+        static string Unsigned(Leaf value) => $"({(Layouts.IsWide(value.Kind) ? "ulong" : "uint")}){value.Text}";
+
+        protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result)
+        {
+            var (a, b) = (left.Text, right.Text);
+            var isBool = left.Kind == Primitive.Bool;
+            var text = kind switch
+            {
+                BinaryKind.Equal => $"{a} == {b}",
+                BinaryKind.NotEqual => $"{a} != {b}",
+                BinaryKind.Less => $"{a} < {b}",
+                BinaryKind.LessOrEqual => $"{a} <= {b}",
+                BinaryKind.Greater => $"{a} > {b}",
+                BinaryKind.GreaterOrEqual => $"{a} >= {b}",
+                BinaryKind.And => $"{a} & {b}",
+                BinaryKind.Or => $"{a} | {b}",
+                BinaryKind.Xor => $"{a} ^ {b}",
+                BinaryKind.Add => $"{a} + {b}",
+                BinaryKind.Subtract => $"{a} - {b}",
+                BinaryKind.Multiply => $"{a} * {b}",
+                BinaryKind.Divide => $"{a} / {b}",
+                BinaryKind.Remainder => $"{a} % {b}",
+                BinaryKind.ShiftLeft => $"{a} << (int){b}",
+                BinaryKind.ShiftRight => $"{a} >> (int){b}",
+                BinaryKind.ShiftRightUnsigned => $"{a} >>> (int){b}",
+                BinaryKind.RotateLeft => $"{Numerics}.RotateLeft({a}, (int){b})",
+                BinaryKind.RotateRight => $"{Numerics}.RotateRight({a}, (int){b})",
+                BinaryKind.Min => $"global::System.Math.Min({a}, {b})",
+                BinaryKind.Max => $"global::System.Math.Max({a}, {b})",
+                BinaryKind.AddSaturating => $"{Type(result)}.CreateSaturating((global::System.Int128){a} + {b})",
+                _ => $"{Type(result)}.CreateSaturating((global::System.Int128){a} - {b})",
+            };
+            var isExact = isBool || result is Primitive.Bool or Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64 or Primitive.F64;
+            return new(isExact ? text : $"({Type(result)})({text})", result);
+        }
+
+        protected override Leaf Convert(Leaf value, Primitive to) => new(
+            value.Kind == Primitive.Bool ? $"({Type(to)})({value.Text} ? 1 : 0)"
+            : to == Primitive.Bool ? $"{value.Text} != 0"
+            : $"({Type(to)}){value.Text}", to);
+
+        protected override IReadOnlyList<Leaf> WordsOf(Leaf value)
+        {
+            var (text, kind) = (value.Text, value.Kind);
+            if (kind is Primitive.F32) (text, kind) = ($"{Bits}.SingleToInt32Bits({text})", Primitive.I32);
+            if (kind is Primitive.F64) (text, kind) = ($"{Bits}.DoubleToInt64Bits({text})", Primitive.I64);
+            IReadOnlyList<string> words = kind switch
+            {
+                Primitive.Bool => [$"{text} ? 1u : 0u"],
+                Primitive.U8 or Primitive.U16 or Primitive.U32 => [$"(uint){text}"],
+                Primitive.U64 => [$"(uint)({text} >> 32)", $"(uint){text}"],
+                Primitive.I64 => [$"(uint)({text} >> 32) ^ 0x80000000u", $"(uint)({text})"],
+                _ => [$"(uint)({text}) ^ 0x80000000u"],
+            };
+            return [.. words.Select(w => new Leaf(Let(w, Primitive.U32), Primitive.U32))];
+        }
+
+        protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned)
+        {
+            var name = NewName();
+            Line($"var {name} = global::Canopy.Cpu.Leb128.{(isSigned ? "Signed" : "Unsigned")}({value.Text});");
+            return
+            [
+                new($"{name}.Length", Primitive.I32), new($"{name}.First", Primitive.I32), new($"{name}.Second", Primitive.I32),
+                new($"{name}.Third", Primitive.I32),
+            ];
+        }
+
+        protected override string Let(string value, Primitive kind)
+        {
+            var name = NewName();
+            Line($"{Type(kind)} {name} = {value};");
+            return name;
+        }
+
+        protected override string Variable(string? value, Primitive kind)
+        {
+            var name = NewName();
+            Line(value is null ? $"{Type(kind)} {name};" : $"{Type(kind)} {name} = {value};");
+            return name;
+        }
+
+        protected override void While(string condition) => Line($"while ({condition}) {{");
+
+        protected override string For(string counter, int count) => $"for (var {counter} = 0; {counter} < {count}; {counter}++) {{";
+
+        protected override Value Call(Function function, IReadOnlyList<Value> arguments)
+        {
+            var called = kernels.Function(function, arguments);
+            foreach (var column in called.Reads) Reads.Add(column);
+            var result = Layouts.Leaves(function.Result);
+            var name = NewName();
+            Line($"var {name} = {called.Name}(c{string.Concat(arguments.SelectMany(a => a.Leaves).Select(l => $", {l.Text}"))});");
+            return new(function.Result, [.. result.Select((kind, i) => new Leaf(result.Count == 1 ? name : $"{name}.Item{i + 1}", kind))]);
+        }
+
+        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves) =>
+            Line($"return {(leaves.Count == 1 ? leaves[0].Text : $"({string.Join(", ", leaves.Select(l => l.Text))})")};");
+    }
+}

@@ -1,0 +1,107 @@
+namespace Canopy.Parallel;
+
+/// <summary>Where each column is used last, which the schedule already says. Its room is free after that.</summary>
+sealed class Liveness
+{
+    readonly List<int>[] ends;
+
+    /// <param name="keepsFacts">Whether every fact is wanted at the end, and not only the outputs.</param>
+    /// <param name="commands">The schedule's commands in the order in which they are run.</param>
+    public Liveness(Schedule schedule, bool keepsFacts, IReadOnlyList<Command> commands)
+        : this(commands, KeptBy(schedule, keepsFacts))
+    {
+    }
+
+    /// <summary>One round of a loop, which ends nothing but what it began.</summary>
+    /// <param name="commands">Its commands in the order in which they are run.</param>
+    public Liveness(Loop loop, IReadOnlyList<Command> commands)
+        : this(commands, column => !loop.Own.Contains(column))
+    {
+    }
+
+    Liveness(IReadOnlyList<Command> commands, Func<int, bool> isKept)
+    {
+        ends = new List<int>[commands.Count];
+        for (var i = 0; i < ends.Length; i++) ends[i] = [];
+        var seen = new HashSet<int>();
+        for (var i = ends.Length - 1; i >= 0; i--)
+            foreach (var column in ColumnsOf(commands[i]))
+                if (column >= 0 && !isKept(column) && seen.Add(column))
+                    ends[i].Add(column);
+    }
+
+    static Func<int, bool> KeptBy(Schedule schedule, bool keepsFacts) =>
+        schedule.Facts.Where(f => f.IsOutput || keepsFacts).SelectMany(f => f.Columns.Concat(f.Unknown))
+            .Concat(schedule.Rules.Select(r => r.Bytes)).ToHashSet().Contains;
+
+    /// <summary>The columns no later command needs.</summary>
+    public IReadOnlyList<int> LastUsedBy(int command) => ends[command];
+
+    /// <summary>The columns a command writes.</summary>
+    public static IEnumerable<int> WrittenBy(Command command) => command switch
+    {
+        Apply c => c.Writes,
+        Keep c => [c.Index],
+        Expand c => [c.Owner, c.Row],
+        Match c => [c.LeftIndex, c.RightIndex],
+        Sort c => [c.Order],
+        Divide c => [c.Start],
+        Pick c => [c.Row],
+        GroupTotal c => [c.Total],
+        RunningTotal c => [c.Before],
+        Take c => c.To,
+        Concat c => c.To,
+        Scatter c => [c.Result],
+        Claim c => [c.Result],
+        Sweep c => [.. c.Marks, c.Changed],
+        Push c => [.. c.Marks, c.Changed],
+        Collapse c => [c.Group],
+        Merge c => [.. c.Known, c.Index, c.First, c.Count, .. c.Members, c.Owners, c.New, c.Changed],
+        Cover c => c.Columns,
+        Produce c => c.Writes,
+        Chain c => [.. c.Words, c.Heads, c.Next],
+        Quotient => [],
+        Gather c => [c.Start, c.Members],
+        Unpack c => [c.Index],
+        Count c => [c.Numbers],
+        Loop c => c.Body.SelectMany(WrittenBy),
+        WriteBytes c => [c.Output],
+        Carry c => c.To,
+        Break or Tally or MustEqual or Unsupported => [],
+        _ => throw new NotSupportedException(command.GetType().Name),
+    };
+
+    /// <summary>Every column a command reads or writes.</summary>
+    public static IEnumerable<int> ColumnsOf(Command command) => command switch
+    {
+        Apply c => [.. c.Reads, .. c.Writes],
+        Keep c => [c.Flags, c.Index],
+        Expand c => [c.Start, c.Count, c.Owner, c.Row],
+        Match c => [.. c.Left, .. c.Right, c.LeftIndex, c.RightIndex],
+        Sort c => [.. c.Words, c.Order],
+        Divide c => [.. c.Words, c.Order, c.Start],
+        Pick c => [c.Order, c.Start, c.Row],
+        GroupTotal c => [c.Value, c.Order, c.Start, c.Total],
+        RunningTotal c => [c.Amount, c.Before],
+        Take c => [c.Index, .. c.From, .. c.To],
+        Concat c => [.. c.From.SelectMany(f => f), .. c.To],
+        Scatter c => [c.At, c.Value, c.Result],
+        Claim c => [c.At, c.Result],
+        Sweep c => [.. c.Reads, .. c.Marks, c.Changed],
+        Push c => [.. c.Reads, .. c.Marks, c.Changed],
+        Collapse c => [c.From, c.To, c.Group],
+        Merge c => [.. c.Words, .. c.From, .. WrittenBy(c)],
+        Cover c => c.Columns,
+        Produce c => [.. c.Reads, .. c.Writes],
+        Chain c => [.. c.Reads, .. WrittenBy(c)],
+        Quotient => [],
+        Gather c => [c.Key, c.Value, c.Start, c.Members],
+        Unpack c => [c.Bits, c.Index],
+        Count c => [.. c.Reads, c.Numbers],
+        Loop c => c.Body.SelectMany(ColumnsOf),
+        Carry c => [.. c.From, .. c.To],
+        Break or Tally or MustEqual or Unsupported => [],
+        WriteBytes c => [c.Length, c.First, c.Second, c.Third, c.Input, c.Output],
+        _ => throw new NotSupportedException(command.GetType().Name),
+    };
+}

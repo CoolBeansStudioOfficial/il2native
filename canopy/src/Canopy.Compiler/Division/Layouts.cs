@@ -1,0 +1,101 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Division;
+
+/// <summary>One number, bool or reference inside a kernel.</summary>
+readonly record struct Leaf(string Text, Primitive Kind);
+
+/// <summary>A value inside a kernel, as the leaves of its type.</summary>
+/// <param name="Set">For a set, the fact that holds its members.</param>
+sealed record Value(PlanType Type, IReadOnlyList<Leaf> Leaves, string? Set = null)
+{
+    public Leaf Only => Leaves.Count == 1 ? Leaves[0] : throw new InvalidOperationException($"{Type} is not one leaf.");
+
+    public Value Part(int start, PlanType type, int count) => new(type, [.. Leaves.Skip(start).Take(count)]);
+}
+
+/// <summary>Where the rows of a relation keep a variable.</summary>
+/// <param name="Columns">Its columns, or none if it is the number of the row.</param>
+/// <param name="IsInverted">Whether the column counts what makes a bool false.</param>
+sealed record Source(PlanType Type, IReadOnlyList<int> Columns, string? Set = null, bool IsInverted = false);
+
+/// <summary>Where a table is.</summary>
+sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOnlyList<int>> columns)
+{
+    public TableDeclaration Table => table;
+
+    public int Rows => rows;
+
+    /// <summary>The stored columns of each column of the table.</summary>
+    public IReadOnlyList<IReadOnlyList<int>> Columns => columns;
+
+    /// <summary>For facts read through a row: the place of the row's fact, or -1.</summary>
+    public int Index { get; set; } = -1;
+
+    /// <summary>For facts that state a nesting: how deep each row is nested.</summary>
+    public int Nesting { get; set; } = -1;
+
+    /// <summary>For facts that the CPU's current repeat produces: the number of the growing table, or -1.</summary>
+    public int Grown { get; init; } = -1;
+
+    /// <summary>For growing sets read through a row: the members, those of each set together, and whose they are.</summary>
+    public IReadOnlyList<int>? Members { get; init; }
+
+    public int Owners { get; init; } = -1;
+
+    /// <summary>For facts that are still spreading on a graphics card: a bit for each row, or -1.</summary>
+    public int Bits { get; init; } = -1;
+
+    /// <summary>For sets read through a row: the place of its first member.</summary>
+    public int First { get; set; } = -1;
+
+    /// <summary>For sets read through a row: how many members there are, or -1 if the set is unknown.</summary>
+    public int Count { get; set; } = -1;
+
+    public int UnknownRows { get; set; }
+
+    public IReadOnlyList<int> Unknown { get; set; } = [];
+
+    public int Position(string column) => table.Columns.ToList().FindIndex(c => c.Name == column);
+}
+
+/// <summary>How the types of a plan are stored and taken apart.</summary>
+sealed class Layouts(Library contents)
+{
+    readonly Dictionary<string, TypeDeclaration> types = contents.Types.ToDictionary(t => t.Name);
+    readonly Dictionary<string, Function> functions = contents.Functions.ToDictionary(f => f.Name);
+
+    public Dictionary<string, TableLayout> Tables { get; } = [];
+
+    public Function Function(string name) => functions[name];
+
+    public EnumDeclaration Enumeration(NamedType type) => (EnumDeclaration)types[type.Name];
+
+    public StructDeclaration? Structure(PlanType type) => type is NamedType named ? types[named.Name] as StructDeclaration : null;
+
+    /// <summary>
+    /// The leaves of a value. An optional begins with whether there is one. A range is its start and count, and a set
+    /// is its first member's place and its count, or -1 if it is unknown.
+    /// </summary>
+    public IReadOnlyList<Primitive> Leaves(PlanType type) => type switch
+    {
+        PrimitiveType primitive => [primitive.Kind],
+        RefType => [Primitive.I32],
+        RangeType or SetType => [Primitive.I32, Primitive.I32],
+        OptionalType optional => [Primitive.Bool, .. Leaves(optional.Of)],
+        NamedType named when types[named.Name] is EnumDeclaration e => [e.Underlying],
+        _ => [.. Structure(type)!.Fields.SelectMany(f => Leaves(f.Type))],
+    };
+
+    /// <summary>How a value is stored. A missing reference is -1, so it needs no column of its own.</summary>
+    public string Storage(PlanType type) =>
+        type is OptionalType { Of: RefType } ? "n" : string.Concat(Leaves(type).Select(k => IsWide(k) ? 'w' : 'n'));
+
+    public static bool IsWide(Primitive kind) => kind is Primitive.I64 or Primitive.U64 or Primitive.F64;
+
+    /// <summary>How a column of a table is stored. Totals keep 64 bits, and are narrowed when they are read.</summary>
+    public string Storage(TableDeclaration table, int column) =>
+        table is FactTable { Combine: Combining.Sum } fact && column == fact.Keys ? "w"
+        : table.Name == Reading.Model.Bytes.Name ? "b"
+        : Storage(table.Columns[column].Type);
+}

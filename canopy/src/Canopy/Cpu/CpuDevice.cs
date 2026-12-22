@@ -1,0 +1,12 @@
+using Canopy.Parallel;
+
+namespace Canopy.Cpu;
+
+/// <summary>The processor, running generated C# over columns.</summary>
+sealed class CpuDevice(Workers workers) : Device
+{
+    public override string Name => workers.Count == 1 ? "single core" : $"{workers.Count} cores";
+
+    internal override DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options) =>
+        new CpuRun(program, workers, options).Execute(input);
+}

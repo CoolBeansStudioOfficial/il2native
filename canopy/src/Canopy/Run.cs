@@ -1,0 +1,202 @@
+using System.Text;
+using Canopy.Cpu;
+using Canopy.Parallel;
+using Canopy.Scalar;
+
+namespace Canopy;
+
+/// <summary>What a pipeline runs on.</summary>
+public abstract class Device
+{
+    private protected Device()
+    {
+    }
+
+    /// <summary>One processor core, running the rules as the C# they are written in.</summary>
+    public static Device Scalar { get; } = new ScalarDevice();
+
+    /// <summary>Every processor core, running generated C# over whole columns.</summary>
+    public static Device Cores { get; } = OnCores(Environment.ProcessorCount);
+
+    /// <summary>One processor core, running the same generated C#.</summary>
+    public static Device SingleCore { get; } = OnCores(1);
+
+    public abstract string Name { get; }
+
+    internal virtual bool IsScalar => false;
+
+    /// <summary>Some of the processor's cores.</summary>
+    public static Device OnCores(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+        return new CpuDevice(new(count, Grain: 4096));
+    }
+
+    internal abstract DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options);
+
+    sealed class ScalarDevice : Device
+    {
+        public override string Name => "scalar";
+
+        internal override bool IsScalar => true;
+
+        internal override DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options) =>
+            throw new InvalidOperationException("Scalar runs rules, not schedules.");
+    }
+}
+
+/// <summary>How a pipeline is run. Nothing here changes a result.</summary>
+public sealed record RunOptions
+{
+    /// <summary>
+    /// The most memory, in bytes, that the run's tables and outputs may take together. If it is not given, processors have
+    /// no limit, and a graphics card takes at most 128 MiB, which is what every browser provides.
+    /// </summary>
+    public long? Memory { get; init; }
+
+    /// <summary>Keeps every table, so that <see cref="RunResult{O}.Table{T}"/> can show it.</summary>
+    public bool Capture { get; init; }
+
+    /// <summary>Records which rule and rows produced each fact, for <see cref="RunResult{O}.Why{T}"/>.</summary>
+    public bool Why { get; init; }
+}
+
+/// <summary>The ways a run can finish. Only <see cref="Done"/> gives outputs.</summary>
+public enum RunStatus
+{
+    Done,
+
+    /// <summary>Memory ran out.</summary>
+    NeedsMoreRoom,
+
+    /// <summary>A repeat was still producing facts when its recorded rounds ran out.</summary>
+    NeedsMoreRounds,
+
+    /// <summary>The device failed or was taken away.</summary>
+    DeviceLost,
+
+    /// <summary>The rules broke a promise.</summary>
+    Defect,
+}
+
+/// <summary>What one rule cost.</summary>
+/// <param name="Rule">The rule's name.</param>
+/// <param name="Rows">The rows it produced, over every round.</param>
+/// <param name="Rounds">How many times it ran.</param>
+/// <param name="Time">The time it took, over every round.</param>
+public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time);
+
+/// <summary>A finished run.</summary>
+public sealed class RunResult<O> where O : class
+{
+    readonly Store? store;
+    readonly RunOptions options;
+
+    internal RunResult(
+        RunStatus status, O? output, string? problem, long memory, IReadOnlyList<RuleCost> costs, Store? store,
+        RunOptions options)
+    {
+        (Status, Output, Problem, MemoryNeeded, Costs) = (status, output, problem, memory, costs);
+        (this.store, this.options) = (store, options);
+    }
+
+    /// <summary>The store that knows why facts hold.</summary>
+    internal Store? Reasons { get => field ?? store; init; }
+
+    public RunStatus Status { get; }
+
+    /// <summary>The outputs, when the run is <see cref="RunStatus.Done"/>.</summary>
+    public O? Output { get; }
+
+    /// <summary>What went wrong, when something did.</summary>
+    public string? Problem { get; }
+
+    /// <summary>The memory the run needs, as far as it is known.</summary>
+    public long MemoryNeeded { get; }
+
+    /// <summary>
+    /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell.
+    /// </summary>
+    public TimeSpan Computation { get; internal init; }
+
+    public IReadOnlyList<RuleCost> Costs { get; }
+
+    /// <summary>The rows of any table of the run. Needs <see cref="RunOptions.Capture"/>.</summary>
+    public IReadOnlyList<T> Table<T>() where T : struct =>
+        options.Capture && store is not null
+            ? store.Rows<T>().List
+            : throw new InvalidOperationException("The run finished without capturing its tables.");
+
+    /// <summary>Why a fact holds, or null if it does not. Needs <see cref="RunOptions.Why"/>.</summary>
+    public Reason? Why<T>(T fact) where T : struct, ITable<T>
+    {
+        if (!options.Why || Reasons is null)
+            throw new InvalidOperationException("The run finished without recording why its facts hold.");
+        var facts = Reasons.Facts<T>();
+        if (ReferenceEquals(Reasons, store)) return facts.IndexOf(fact) is >= 0 and var known ? new Reason(facts, known) : null;
+
+        // Another run holds the reasons. The same fact has the same place in every run.
+        var index = store!.Facts<T>().IndexOf(fact);
+        return index >= 0 ? new Reason(facts, index) : null;
+    }
+}
+
+/// <summary>A row, the rule that produced it, and the rows that rule used.</summary>
+public sealed class Reason
+{
+    readonly StoredRows rows;
+    readonly int index;
+
+    internal Reason(StoredRows rows, int index) => (this.rows, this.index) = (rows, index);
+
+    public string Row => rows.Text(index);
+
+    /// <summary>The rule, or null for a row of the input.</summary>
+    public string? Rule => rows.Producer(index)?.Rule;
+
+    public IReadOnlyList<Reason> From =>
+        rows.Producer(index)?.Evidence is { } evidence ? [.. evidence.Rows().Select(row => new Reason(row.Rows, row.Index))] : [];
+
+    /// <summary>The whole explanation, one row to a line. Each row is explained once.</summary>
+    public override string ToString()
+    {
+        var text = new StringBuilder();
+        var explained = new HashSet<(StoredRows, int)>();
+        var waiting = new Stack<(Reason, int)>([(this, 0)]);
+        while (waiting.TryPop(out var next))
+        {
+            var (reason, depth) = next;
+            text.Append(' ', depth * 2).Append(reason.Row);
+            if (reason.Rule is { } rule) text.Append(" by ").Append(rule);
+            text.Append('\n');
+            if (!explained.Add((reason.rows, reason.index))) continue;
+            foreach (var from in reason.From.Reverse()) waiting.Push((from, depth + 1));
+        }
+
+        return text.ToString();
+    }
+}
+
+/// <summary>A table of facts that a pipeline produced, in the order of its columns.</summary>
+public sealed class ResultTable<T> : IReadOnlyList<T> where T : struct, ITable<T>
+{
+    readonly FactRows<T> facts;
+
+    internal ResultTable(FactRows<T> facts) => this.facts = facts;
+
+    public int Count => facts.Count;
+
+    public T this[int index] => facts[index];
+
+    /// <summary>
+    /// For sets: one row for each set that is unknown. Its key says which, and its last column has no meaning.
+    /// </summary>
+    public IReadOnlyList<T> Unknown => facts.Unknown;
+
+    public IEnumerator<T> GetEnumerator()
+    {
+        for (var i = 0; i < facts.Count; i++) yield return facts[i];
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}

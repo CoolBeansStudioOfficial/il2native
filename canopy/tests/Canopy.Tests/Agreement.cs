@@ -1,0 +1,111 @@
+using Canopy;
+using System.Reflection;
+using Canopy.Compiler.Plan;
+
+namespace CanopyTests;
+
+/// <summary>Compares a scalar run with its plan, table by table.</summary>
+static class Agreement
+{
+    /// <summary>Runs the plan of a pipeline on the inputs of a finished scalar run, and requires the same tables and bytes.</summary>
+    public static void Check(Type pipeline, object result, int seed)
+    {
+        var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+        var inputs = plan.Contents.Tables.OfType<InputTable>().ToDictionary(t => t.Name, t => Captured(result, pipeline.Assembly, t.Name));
+        var runner = new PlanRunner(plan, inputs, seed);
+        runner.Run();
+        foreach (var fact in plan.Contents.Tables.OfType<FactTable>())
+        {
+            var actual = Captured(result, pipeline.Assembly, fact.Name);
+            Assert.True(
+                runner.Facts(fact.Name).SequenceEqual(actual),
+                $"{fact.Name} differs.\nplan:   {string.Join(" ", runner.Facts(fact.Name))}\nscalar: {string.Join(" ", actual)}");
+        }
+
+        var output = result.GetType().GetProperty("Output")!.GetValue(result)!;
+        foreach (var fact in plan.Outputs)
+        {
+            var table = output.GetType().GetProperty(fact[(fact.LastIndexOf('.') + 1)..])!.GetValue(output)!;
+            var unknown = ((System.Collections.IEnumerable)table.GetType().GetProperty("Unknown")!.GetValue(table)!)
+                .Cast<object>().Select(Cell).Cast<Cells>().Select(c => new Cells(c.Items[..^1]));
+            Assert.Equal(runner.Unknown(fact), unknown);
+        }
+
+        foreach (var (rule, bytes) in runner.Written)
+            Assert.Equal(bytes, ((ReadOnlyMemory<byte>)output.GetType().GetProperty(rule[(rule.LastIndexOf('.') + 1)..])!.GetValue(output)!).ToArray());
+    }
+
+    /// <summary>Runs a pipeline that must finish, keeping every table.</summary>
+    public static object Run(Type pipeline, object input, Device device)
+    {
+        var (result, status, problem) = TryRun(pipeline, input, device);
+        Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
+        return result;
+    }
+
+    /// <summary>Runs a pipeline with as many rounds as it needs, keeping every table.</summary>
+    public static (object Result, RunStatus Status, string? Problem) TryRun(Type pipeline, object input, Device device)
+    {
+        object result;
+        object? status;
+        do
+        {
+            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true }])!;
+            status = result.GetType().GetProperty("Status")!.GetValue(result);
+        }
+        while (RunStatus.NeedsMoreRounds.Equals(status));
+
+        return (result, (RunStatus)status!, (string?)result.GetType().GetProperty("Problem")!.GetValue(result));
+    }
+
+    /// <summary>Requires that two devices gave the same tables, sets and bytes.</summary>
+    public static void Same(Type pipeline, object expected, object actual, string where)
+    {
+        var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+        foreach (var table in plan.Contents.Tables)
+        {
+            var (first, second) = (Captured(expected, pipeline.Assembly, table.Name), Captured(actual, pipeline.Assembly, table.Name));
+            Assert.True(first.SequenceEqual(second), $"{where}: {table.Name} differs.\nexpected: {string.Join(" ", first)}\nactual:   {string.Join(" ", second)}");
+        }
+
+        var (left, right) = (Output(expected), Output(actual));
+        foreach (var property in left.GetType().GetProperties())
+        {
+            var (a, b) = (property.GetValue(left)!, property.GetValue(right)!);
+            if (a is ReadOnlyMemory<byte> bytes) Assert.True(bytes.Span.SequenceEqual(((ReadOnlyMemory<byte>)b).Span), $"{where}: the bytes of {property.Name} differ.");
+            else Assert.True(Unknown(a).SequenceEqual(Unknown(b)), $"{where}: the unknown sets of {property.Name} differ.");
+        }
+
+        static object Output(object result) => result.GetType().GetProperty("Output")!.GetValue(result)!;
+        static IEnumerable<Cells> Unknown(object table) =>
+            ((System.Collections.IEnumerable)table.GetType().GetProperty("Unknown")!.GetValue(table)!)
+            .Cast<object>().Select(Cell).Cast<Cells>().Select(c => new Cells(c.Items[..^1]));
+    }
+
+    static List<Cells> Captured(object result, Assembly assembly, string table)
+    {
+        var type = table == "byte" ? typeof(byte) : assembly.GetType(table) ?? throw new InvalidOperationException(table);
+        var rows = (System.Collections.IEnumerable)result.GetType().GetMethod("Table")!.MakeGenericMethod(type).Invoke(result, null)!;
+        return [.. rows.Cast<object>().Select(row => Cell(row) as Cells ?? new Cells([Cell(row)]))];
+    }
+
+    /// <summary>A scalar value as the plan runner holds it.</summary>
+    static object? Cell(object? value)
+    {
+        switch (value)
+        {
+            case null or bool or float or double: return value;
+            case ulong u: return (long)u;
+            case Enum e: return Cell(System.Convert.ChangeType(e, Enum.GetUnderlyingType(e.GetType())));
+            case IConvertible n: return n.ToInt64(null);
+        }
+
+        var type = value.GetType();
+        const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        if (type.Name == "Ref`1") return System.Convert.ToInt64(type.GetProperty("Index", Any)!.GetValue(value));
+        if (type.Name == "Range`1")
+            return new Span(System.Convert.ToInt64(type.GetProperty("Start", Any)!.GetValue(value)), System.Convert.ToInt64(type.GetProperty("Count", Any)!.GetValue(value)));
+        var constructor = type.GetConstructors().MaxBy(c => c.GetParameters().Length)!;
+        return new Cells([.. constructor.GetParameters().Select(p => Cell(type.GetProperty(p.Name!)!.GetValue(value)))]);
+    }
+}

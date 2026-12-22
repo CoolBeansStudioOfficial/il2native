@@ -1,0 +1,208 @@
+using Canopy.Compiler.Plan;
+using Canopy.Compiler.WebGpu;
+
+namespace Canopy.Compiler.Division;
+
+/// <summary>
+/// The WebGPU back end's form of repeats. A fact is one bit for each row that could have it. Before the first round
+/// every rule's rows are put together by the fact they wait for. Then a round visits only what waits for something new,
+/// so all rounds together look at each row about once, however many rounds there are.
+/// </summary>
+sealed partial class Divider
+{
+    /// <summary>One place where a rule reads a growing fact.</summary>
+    /// <param name="Read">How it reads it, or null if it goes through the facts themselves.</param>
+    sealed record Wait(string Fact, FactOf? Read);
+
+    /// <summary>What each rule waits for, or null if a rule must know one growing fact to find out which other it needs.</summary>
+    Dictionary<Rule, IReadOnlyList<Wait>>? WaitsOf(Repeat repeat, Dictionary<string, Growing> growing)
+    {
+        var all = new Dictionary<Rule, IReadOnlyList<Wait>>();
+        foreach (var step in repeat.Rules)
+        {
+            if (Reads(step.Output, growing)) return null;
+            var (from, steps) = StepsOf(step.Rows, growing)!.Value;
+            List<Wait> waits = from is Scan scan && growing.ContainsKey(scan.Table) ? [new(scan.Table, null)] : [];
+            var open = OpenVariables(steps, growing);
+            foreach (var read in Nodes.All(step.Rows).OfType<FactOf>().Where(f => growing.ContainsKey(f.Fact)).Distinct())
+            {
+                if (IsOpen(read.Row, open, growing)) return null;
+                waits.Add(new(read.Fact, read));
+            }
+
+            all.Add(step, waits);
+        }
+
+        return all;
+    }
+
+    static bool IsOpen(object part, HashSet<int> open, Dictionary<string, Growing> growing) => Reads(part, growing) || VariablesOf([part]).Overlaps(open);
+
+    /// <summary>The variables whose value depends on growing facts.</summary>
+    static HashSet<int> OpenVariables(IReadOnlyList<Relation> steps, Dictionary<string, Growing> growing)
+    {
+        var open = new HashSet<int>();
+        foreach (var part in steps)
+        {
+            if (part is Let let && IsOpen(let.Value, open, growing)) open.Add(let.Variable.Id);
+            if (part is Present present && IsOpen(present.Optional, open, growing)) open.Add(present.Value.Id);
+        }
+
+        return open;
+    }
+
+    /// <summary>Whether a condition is false as long as nothing is known.</summary>
+    static bool NeedsAny(Expr condition, Dictionary<string, Growing> growing) => condition switch
+    {
+        FactOf fact => growing.ContainsKey(fact.Fact),
+        Binary { Kind: BinaryKind.And } both => NeedsAny(both.Left, growing) || NeedsAny(both.Right, growing),
+        _ => false,
+    };
+
+    void Push(Repeat repeat, Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Wait>> waits)
+    {
+        // The rows of rules that begin with the facts themselves are the rows that could have them.
+        var frames = repeat.Rules.ToDictionary(r => r, r =>
+        {
+            var from = StepsOf(r.Rows, growing)!.Value.From;
+            return Reads(from, growing) && from is Scan scan
+                ? new(KeyRows(growing[scan.Table].Fact), new() { [scan.Row.Id] = new(scan.Row.Type, []) })
+                : Rows(from, VariablesOf([r]));
+        });
+        var (news, rounds, changed) = (Count(), Count(), Column());
+        Fill(changed, One, 0);
+        var bits = new Dictionary<string, (int Rows, int Words, int Known, List<int> Next, List<WgslKernels.Waiting> Uses)>();
+        foreach (var fact in growing.Values)
+        {
+            var (rows, words) = (KeyRows(fact.Fact), Count());
+            Command("Quotient", rows, 32, words);
+            bits.Add(fact.Fact.Name, (rows, words, Column(), [], []));
+            Fill(bits[fact.Fact.Name].Known, words, 0);
+            var columns = ColumnsFor(fact.Fact);
+            if (Nodes.All(repeat).OfType<Scan>().Any(s => s.Table == fact.Fact.Name)) Command("Scatter", RowNumber, RowNumber, rows, rows, columns[0][0], 0);
+            layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, rows, columns) { Bits = bits[fact.Fact.Name].Known });
+        }
+
+        foreach (var step in repeat.Rules)
+            foreach (var wait in waits[step])
+                bits[wait.Fact].Uses.Add(Prepare(step, wait));
+        foreach (var fact in bits.Values.Where(f => f.Uses.Count > 0))
+            for (var i = 0; i < 2; i++)
+            {
+                fact.Next.Add(Column());
+                Fill(fact.Next[i], fact.Words, 0);
+            }
+
+        List<WgslKernels.Spreading> spreading = [.. bits.Values.Select(f => new WgslKernels.Spreading(f.Rows, f.Known, f.Next, f.Uses))];
+        int[] marks = [.. spreading.SelectMany(f => f.Next.Prepend(f.Known))];
+
+        // What is so from the start: what other rules found, and what these find without knowing anything.
+        var first = growing.Values.SelectMany(f => produced[f.Fact.Name].Select(p =>
+            (p.Rows, (Action<KernelWriter>)(w => w.SetBit(w.Bool(true), bits[f.Fact.Name].Known, w.Column(p.Columns[0])))))).ToList();
+        foreach (var step in repeat.Rules)
+        {
+            var (from, steps) = StepsOf(step.Rows, growing)!.Value;
+            if (Reads(from, growing) || steps.OfType<Filter>().Any(f => NeedsAny(f.Condition, growing))) continue;
+            first.Add((frames[step].Rows, w =>
+            {
+                w.Bind(frames[step].Variables);
+                Mark(w, step, null);
+            }));
+        }
+
+        if (first.Count > 0)
+        {
+            var all = Count();
+            foreach (var part in first) Command("Tally", all, part.Rows);
+            var (reads, looked) = webGpu.AddFirst(first, spreading, changed, all);
+            Command("Sweep", kernels++, all, reads, looked, marks, changed, Count(), Count(), 1);
+        }
+
+        if (spreading.Any(f => f.Uses.Count > 0))
+            Loop(0, false, () =>
+            {
+                var (reads, looked) = webGpu.AddPush(spreading, changed);
+                Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4);
+                Command("Break", new List<int> { news });
+            });
+
+        // At the end every row that ever marked something still would.
+        var counted = CountOf([.. repeat.Rules.Select(step => (frames[step].Rows, (Func<KernelWriter, Leaf>)(w =>
+        {
+            w.Bind(frames[step].Variables);
+            return Walk(w, step, null, false);
+        })))]);
+        for (var i = 0; i < repeat.Rules.Count; i++)
+            rules.Add((repeat.Rules[i].Name, counted[i], RowNumber, waits[repeat.Rules[i]].Count > 0 ? rounds : One));
+        foreach (var fact in growing.Values)
+        {
+            var (kept, index) = (Count(), Column());
+            Command("Unpack", bits[fact.Fact.Name].Known, bits[fact.Fact.Name].Words, kept, index);
+            produced[fact.Fact.Name] = [(kept, [index])];
+            finished.Add(fact.Fact.Name);
+            layouts.Tables.Remove(fact.Fact.Name);
+        }
+
+        // Whether a rule's row gives something. It may take what it waits for as known, or leave out all that is still open.
+        Leaf Walk(KernelWriter w, Rule step, Wait? known, bool onlyFinished)
+        {
+            var (from, steps) = StepsOf(step.Rows, growing)!.Value;
+            var open = OpenVariables(steps, growing);
+            if (known?.Read is { } read) w.Suppose(read);
+            var holds = from is Scan scan && growing.ContainsKey(scan.Table) && known is not { Read: null } && !onlyFinished
+                ? w.Bit(bits[scan.Table].Known, w.Here)
+                : w.Bool(true);
+            foreach (var part in steps)
+            {
+                switch (part)
+                {
+                    case Filter filter when !onlyFinished || !IsOpen(filter.Condition, open, growing):
+                        holds = w.Op(BinaryKind.And, holds, w.Evaluate(filter.Condition).Only);
+                        break;
+                    case Let let when !onlyFinished || !open.Contains(let.Variable.Id): w.Define(let.Variable.Id, w.Evaluate(let.Value)); break;
+                    case Present present when !onlyFinished || !open.Contains(present.Value.Id):
+                        var optional = w.Evaluate(present.Optional);
+                        holds = w.Op(BinaryKind.And, holds, optional.Leaves[0]);
+                        w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
+                        break;
+                }
+            }
+
+            return holds;
+        }
+
+        void Mark(KernelWriter w, Rule step, Wait? known)
+        {
+            var holds = Walk(w, step, known, false);
+            var emit = (Emit)step.Output;
+            w.SetBit(holds, bits[emit.Fact].Known, w.Evaluate(emit.Columns[0]).Only);
+        }
+
+        // Puts a rule's rows together by what they wait for. If that is all they wait for, what they mark is known now.
+        WgslKernels.Waiting Prepare(Rule step, Wait wait)
+        {
+            var frame = frames[step];
+            var emit = (Emit)step.Output;
+            var isLast = waits[step].Count == 1;
+            var isOwn = wait.Read is null || (wait.Read.Row is Local row && frame.Variables.TryGetValue(row.Id, out var source) && source.Columns.Count == 0);
+            var target = isLast ? bits[emit.Fact].Known : -1;
+            Action<KernelWriter>? body = isLast ? null : w =>
+            {
+                w.Bind(frame.Variables);
+                Mark(w, step, null);
+            };
+            if (isOwn && !isLast) return new(-1, -1, target, body);
+            var (key, value) = (isOwn ? -1 : Column(), isLast ? Column() : RowNumber);
+            Apply(frame, [.. new[] { key, value }.Where(c => c >= 0)], w =>
+            {
+                var holds = Walk(w, step, isLast ? wait : null, onlyFinished: !isLast);
+                if (key >= 0) w.Store(key, w.If(holds, w.Evaluate(wait.Read!.Row).Only, w.Int(-1)));
+                if (value >= 0) w.Store(value, w.If(holds, w.Evaluate(emit.Columns[0]).Only, w.Int(-1)));
+            });
+            if (isOwn) return new(-1, value, target, body);
+            var (start, members) = (Column(), Column());
+            Command("Gather", key, value, frame.Rows, layouts.Tables[((RefType)growing[wait.Fact].Fact.Columns[0].Type).Table].Rows, start, members);
+            return new(start, members, target, body);
+        }
+    }
+}

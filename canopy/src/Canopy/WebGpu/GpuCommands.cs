@@ -1,0 +1,585 @@
+namespace Canopy.WebGpu;
+
+/// <summary>
+/// The commands of the WebGPU back end. Each kernel finds the numbers it works with in its part of the script: most
+/// are places in the state, which hold a row count, or where a column begins in the heap.
+/// </summary>
+static class GpuCommands
+{
+    /// <summary>How many rows one workgroup of a running total handles.</summary>
+    public const int RowsInTotal = 4096;
+
+    /// <summary>How many rows one workgroup sorts, or merges, in its own memory.</summary>
+    public const int RowsInRun = 1024;
+
+    const string Common = """
+        @group(0) @binding(0) var<storage, read_write> heap: array<u32>;
+        @group(0) @binding(1) var<storage, read_write> state: array<u32>;
+        @group(0) @binding(2) var<storage, read> script: array<u32>;
+        fn at(parameter: u32) -> u32 { return state[script[parameter]]; }
+
+        """;
+
+    /// <summary>A kernel that handles each row by itself. The first number of its script is where the row count is.</summary>
+    static string ForEach(string body, string helpers = "", string rows = "at(0u)") => Common + helpers + $$"""
+        @compute @workgroup_size(64)
+        fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let row = (group.y * 32768u + group.x) * 64u + member;
+            if (row >= {{rows}}) { return; }
+            {{body}}
+        }
+        """;
+
+    /// <summary>
+    /// Carries out the small steps between commands: frees and places columns, and works out how much there is to do.
+    /// It is one thread, and everything it needs is in the state. After a failure it gives every kernel nothing to do.
+    /// </summary>
+    public const string Prepare = Common + """
+        @group(1) @binding(0) var<storage, read_write> arguments: array<u32>;
+
+        fn add(a: u32, b: u32) -> u32 { return select(a + b, 0xffffffffu, a + b < a); }
+        // By less than 65536. Comparing with a quotient instead makes NVIDIA's compiler crash (driver 596.49).
+        fn multiply(a: u32, b: u32) -> u32 {
+            let high = (a >> 16u) * b + (((a & 0xffffu) * b) >> 16u);
+            return select(a * b, 0xffffffffu, high > 0xffffu);
+        }
+
+        fn release(slot: u32) {
+            let size = state[slot + 1u];
+            if (size == 0u) { return; }
+            let first = state[8];
+            var i = 0u;
+            while (state[first + i] != slot) { i++; }
+            state[5] -= 1u;
+            for (; i < state[5]; i++) { state[first + i] = state[first + i + 1u]; }
+            state[2] -= size;
+            state[slot + 1u] = 0u;
+        }
+
+        // Gives a slot what another one has.
+        fn hand(to_: u32, from_: u32) {
+            release(to_);
+            state[to_] = state[from_];
+            let size = state[from_ + 1u];
+            if (size == 0u) { return; }
+            state[to_ + 1u] = size;
+            state[from_ + 1u] = 0u;
+            var i = state[8];
+            while (state[i] != from_) { i++; }
+            state[i] = to_;
+        }
+
+        fn place(slot: u32, size: u32) {
+            state[slot] = 0u;
+            state[slot + 1u] = 0u;
+            if (size == 0u) { return; }
+            let first = state[8];
+            let count = state[5];
+            var start = 0u;
+            var i = 0u;
+            for (; i < count; i++) {
+                let next = state[first + i];
+                if (state[next] - start >= size) { break; }
+                start = state[next] + state[next + 1u];
+            }
+            let used = add(state[2], size);
+            state[3] = max(state[3], used);
+            if (i == count && state[4] - start < size) {
+                state[0] = 1u;
+                state[6] = select(used, add(state[4], size), used <= state[4]);
+                return;
+            }
+            for (var j = count; j > i; j--) { state[first + j] = state[first + j - 1u]; }
+            state[first + i] = slot;
+            state[slot] = start;
+            state[slot + 1u] = size;
+            state[5] = count + 1u;
+            state[2] = used;
+        }
+
+        @compute @workgroup_size(1)
+        fn main() {
+            var next = 0u;
+            var isIdle = false;
+            loop {
+                let step = script[next];
+                if (step == 0u) { break; }
+                let a = script[next + 1u];
+                let b = script[next + 2u];
+                let c = script[next + 3u];
+                let d = script[next + 4u];
+                let e = script[next + 5u];
+                next += 6u;
+                if (step == 1u) {
+                    let count = state[b];
+                    var groups = max(select(0u, (count - 1u) / c + 1u, count != 0u), e);
+                    if (state[0] != 0u || state[1] != 0u || isIdle || (d != 0u && count <= d)) { groups = 0u; }
+                    arguments[3u * a] = min(groups, 32768u);
+                    arguments[3u * a + 1u] = select(1u, (groups - 1u) / 32768u + 1u, groups > 32768u);
+                    arguments[3u * a + 2u] = 1u;
+                    continue;
+                }
+                if (step == 12u) {
+                    // The rounds of a loop are over.
+                    if (state[0] == 0u && state[1] == 0u && a != 0u) { state[0] = 3u; }
+                    state[1] = 0u;
+                    continue;
+                }
+                if (state[0] != 0u || state[1] != 0u) { continue; }
+                switch (step) {
+                    case 2u: { release(a); }
+                    case 3u: { state[a] = add(multiply(state[b], c), d); }
+                    case 4u: { state[a] = add(state[b], state[c]); }
+                    case 5u: { state[a] = select(0u, (state[b] - 1u) / c + 1u, state[b] != 0u); }
+                    case 6u: { state[a] = heap[state[b] + state[c]]; }
+                    case 7u: { place(a, add(multiply(state[b], c), d)); }
+                    case 8u: {
+                        if (state[a] != state[b]) {
+                            state[0] = 2u;
+                            state[6] = c;
+                        }
+                    }
+                    case 9u: {
+                        isIdle = state[a] > b;
+                        state[7] = select(1u, 0u, isIdle);
+                    }
+                    case 10u: { hand(a, b); }
+                    case 11u: { state[1] = select(0u, 1u, state[a] == 0u); }
+                    case 13u: {
+                        state[a] = heap[state[b] + c];
+                        heap[state[b] + c] = 0u;
+                    }
+                    default: { }
+                }
+            }
+        }
+        """;
+
+    const string Narrow = """
+        alias T = u32;
+        fn plus(a: T, b: T) -> T { return select(a + b, 0xffffffffu, a + b < a); }
+        fn load(place: u32, row: u32) -> T { return heap[place + row]; }
+        fn store(place: u32, row: u32, value: T) { heap[place + row] = value; }
+
+        """;
+
+    const string Wide = """
+        alias T = vec2<u32>;
+        fn plus(a: T, b: T) -> T { return vec2<u32>(a.x + b.x, a.y + b.y + select(0u, 1u, a.x + b.x < a.x)); }
+        fn load(place: u32, row: u32) -> T { return vec2<u32>(heap[place + 2u * row], heap[place + 2u * row + 1u]); }
+        fn store(place: u32, row: u32, value: T) {
+            heap[place + 2u * row] = value.x;
+            heap[place + 2u * row + 1u] = value.y;
+        }
+
+        """;
+
+    // Rows, input, order, result, totals of whole groups, whether to write the total after the last row.
+    static string Total(string type, bool isReduce) => Common + type + $$"""
+        var<workgroup> sums: array<T, 256>;
+
+        @compute @workgroup_size(256)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let group = id.y * 32768u + id.x;
+            let rows = at(0u);
+            let source = at(1u);
+            let first = group * 4096u + member * 16u;
+            var own: array<T, 16>;
+            var sum = T();
+            for (var i = 0u; i < 16u; i++) {
+                let row = first + i;
+                if (row >= rows) { break; }
+                if (script[2] == 0u) { own[i] = load(source, row); } else { own[i] = load(source, heap[at(2u) + row]); }
+                sum = plus(sum, own[i]);
+            }
+            sums[member] = sum;
+            workgroupBarrier();
+            for (var bit = 0u; bit < 8u; bit++) {
+                if (((member >> bit) & 1u) != 0u) { sums[member] = plus(sums[((member >> bit) << bit) - 1u], sums[member]); }
+                workgroupBarrier();
+            }
+            {{(isReduce
+                ? "if (member == 255u) { store(at(3u), group, sums[255]); }"
+                : """
+                  var base = T();
+                  if (rows > 4096u) { base = load(at(4u), group); }
+                  if (member == 255u && script[5] != 0u && group == (max(rows, 1u) - 1u) / 4096u) { store(at(3u), rows, plus(base, sums[255])); }
+                  if (member != 0u) { base = plus(base, sums[member - 1u]); }
+                  let target_ = at(3u);
+                  for (var i = 0u; i < 16u; i++) {
+                      let row = first + i;
+                      if (row >= rows) { break; }
+                      store(target_, row, base);
+                      base = plus(base, own[i]);
+                  }
+                  """)}}
+        }
+        """;
+
+    public static readonly string ReduceNarrow = Total(Narrow, true);
+    public static readonly string ReduceWide = Total(Wide, true);
+    public static readonly string TotalNarrow = Total(Narrow, false);
+    public static readonly string TotalWide = Total(Wide, false);
+
+    /// <summary>Compares two rows word by word. The words are the last numbers of the script.</summary>
+    const string Compare = """
+        fn compare(first: u32, a: u32, b: u32) -> i32 { return compareFrom(1u, first, a, b); }
+
+        fn compareFrom(start: u32, first: u32, a: u32, b: u32) -> i32 {
+            let words = script[first];
+            for (var i = start; i <= words; i++) {
+                let word = at(first + i);
+                let x = heap[word + a];
+                let y = heap[word + b];
+                if (x != y) { return select(1i, -1i, x < y); }
+            }
+            return 0i;
+        }
+
+        // How many times runs are merged. Which column to begin in depends on it, so that the result ends in the first.
+        fn merges(rows: u32) -> u32 {
+            if (rows <= 1024u) { return 0u; }
+            return 32u - countLeadingZeros((rows - 1u) / 1024u);
+        }
+
+        """;
+
+    // Memory far from the kernel is the slow part of a sort. So 1024 rows at a time are brought near, with their first
+    // word, and each of 256 threads finds the 4 of them that it writes.
+
+    // Rows, order, spare, words.
+    public static readonly string SortRuns = Common + Compare + """
+        var<workgroup> words: array<u32, 1024>;
+        var<workgroup> runs: array<u32, 2048>;
+
+        fn isInOrder(first: u32, a: u32, b: u32) -> bool {
+            if (words[a] != words[b]) { return words[a] < words[b]; }
+            return compareFrom(2u, 3u, first + a, first + b) <= 0i;
+        }
+
+        @compute @workgroup_size(256)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let rows = at(0u);
+            let first = (id.y * 32768u + id.x) * 1024u;
+            let count = select(0u, min(1024u, rows - first), first < rows);
+            let start = member * 4u;
+            var own: array<u32, 4>;
+            for (var i = 0u; i < 4u; i++) {
+                let row = start + i;
+                if (row >= count) { break; }
+                if (script[3] != 0u) { words[row] = heap[at(4u) + first + row]; } else { words[row] = 0u; }
+                var j = i;
+                while (j > 0u) {
+                    if (isInOrder(first, own[j - 1u], row)) { break; }
+                    own[j] = own[j - 1u];
+                    j--;
+                }
+                own[j] = row;
+            }
+            for (var i = 0u; i < 4u; i++) { runs[start + i] = own[i]; }
+            workgroupBarrier();
+
+            for (var round = 0u; round < 8u; round++) {
+                let run = 4u << round;
+                let source = (round & 1u) * 1024u;
+                let result = 1024u - source;
+                if (start < count) {
+                    let left = start / run / 2u * run * 2u;
+                    let right = min(left + run, count);
+                    let end = min(right + run, count);
+                    let done = start - left;
+                    var low = select(0u, done - (end - right), done > end - right);
+                    var high = min(done, right - left);
+                    while (low < high) {
+                        let middle = (low + high) / 2u;
+                        if (isInOrder(first, runs[source + left + middle], runs[source + right + done - 1u - middle])) { low = middle + 1u; } else { high = middle; }
+                    }
+                    var a = left + low;
+                    var b = right + done - low;
+                    for (var i = start; i < min(start + 4u, end); i++) {
+                        var takesLeft = a < right;
+                        if (takesLeft && b < end) { takesLeft = isInOrder(first, runs[source + a], runs[source + b]); }
+                        if (takesLeft) {
+                            runs[result + i] = runs[source + a];
+                            a++;
+                        } else {
+                            runs[result + i] = runs[source + b];
+                            b++;
+                        }
+                    }
+                }
+                workgroupBarrier();
+            }
+
+            let order = select(at(1u), at(2u), (merges(rows) & 1u) != 0u);
+            for (var i = start; i < min(start + 4u, count); i++) { heap[order + first + i] = first + runs[i]; }
+        }
+        """;
+
+    // Rows, order, spare, which merge this is, words.
+    public static readonly string SortMerge = Common + Compare + """
+        var<workgroup> ends: array<u32, 2>;
+        var<workgroup> words: array<u32, 1024>;
+        var<workgroup> order: array<u32, 1024>;
+
+        fn isInOrder(a: u32, b: u32) -> bool {
+            if (words[a] != words[b]) { return words[a] < words[b]; }
+            return compareFrom(2u, 4u, order[a], order[b]) <= 0i;
+        }
+
+        @compute @workgroup_size(256)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let rows = at(0u);
+            let first = (id.y * 32768u + id.x) * 1024u;
+            let isUsed = first < rows;
+            let run = 1024u << script[3];
+            let isLastInOrder = ((merges(rows) - script[3]) & 1u) != 0u;
+            let source = select(at(1u), at(2u), isLastInOrder);
+            let result = select(at(2u), at(1u), isLastInOrder);
+            let left = first / run / 2u * run * 2u;
+            let right = min(left + run, rows);
+            let end = min(right + run, rows);
+
+            // How many of the rows before this block, and before the next one, came from the left.
+            if (isUsed && member < 2u) {
+                let done = min(first + member * 1024u, end) - left;
+                var low = select(0u, done - (end - right), done > end - right);
+                var high = min(done, right - left);
+                while (low < high) {
+                    let middle = (low + high) / 2u;
+                    if (compare(4u, heap[source + left + middle], heap[source + right + done - 1u - middle]) <= 0i) { low = middle + 1u; } else { high = middle; }
+                }
+                ends[member] = low;
+            }
+            workgroupBarrier();
+
+            let lefts = ends[1] - ends[0];
+            let count = select(0u, min(1024u, end - first), isUsed);
+            let start = member * 4u;
+            for (var i = start; i < min(start + 4u, count); i++) {
+                let row = heap[source + select(right + (first - left) - ends[0] + i - lefts, left + ends[0] + i, i < lefts)];
+                order[i] = row;
+                if (script[4] != 0u) { words[i] = heap[at(5u) + row]; } else { words[i] = 0u; }
+            }
+            workgroupBarrier();
+
+            if (start < count) {
+                var low = select(0u, start - (count - lefts), start > count - lefts);
+                var high = min(start, lefts);
+                while (low < high) {
+                    let middle = (low + high) / 2u;
+                    if (isInOrder(middle, lefts + start - 1u - middle)) { low = middle + 1u; } else { high = middle; }
+                }
+                var a = low;
+                var b = lefts + start - low;
+                for (var i = start; i < min(start + 4u, count); i++) {
+                    var takesLeft = a < lefts;
+                    if (takesLeft && b < count) { takesLeft = isInOrder(a, b); }
+                    if (takesLeft) {
+                        heap[result + first + i] = order[a];
+                        a++;
+                    } else {
+                        heap[result + first + i] = order[b];
+                        b++;
+                    }
+                }
+            }
+        }
+        """;
+
+    // Rows, flags, places, index.
+    public static readonly string Keep = ForEach("if (heap[at(1u) + row] != 0u) { heap[at(3u) + heap[at(2u) + row]] = row; }");
+
+    // New rows, old rows, places, starts, owner, row, order.
+    public static readonly string Expand = ForEach("""
+        let places = at(2u);
+        var low = 0u;
+        var high = at(1u);
+        while (low < high) {
+            let middle = (low + high) / 2u;
+            if (heap[places + middle] <= row) { low = middle + 1u; } else { high = middle; }
+        }
+        let owner = low - 1u;
+        var place = heap[at(3u) + owner] + row - heap[places + owner];
+        if (script[6] != 0u) { place = heap[at(6u) + place]; }
+        heap[at(4u) + row] = owner;
+        heap[at(5u) + row] = place;
+        """);
+
+    // Left rows, right rows, order of the right, starts, sizes, words, left words, right words.
+    public static readonly string Match = ForEach("""
+        let start = bound(row, 0i);
+        heap[at(3u) + row] = start;
+        heap[at(4u) + row] = bound(row, 1i) - start;
+        """, """
+        fn bound(row: u32, after: i32) -> u32 {
+            let words = script[5];
+            var low = 0u;
+            var high = at(1u);
+            while (low < high) {
+                let middle = (low + high) / 2u;
+                let other = heap[at(2u) + middle];
+                var order = 0i;
+                for (var i = 0u; i < words && order == 0i; i++) {
+                    let x = heap[at(6u + words + i) + other];
+                    let y = heap[at(6u + i) + row];
+                    order = select(select(0i, 1i, x > y), -1i, x < y);
+                }
+                if (order < after) { low = middle + 1u; } else { high = middle; }
+            }
+            return low;
+        }
+
+        """);
+
+    // Rows, order, flags, words.
+    public static readonly string Begins = ForEach("""
+        var begins = row == 0u;
+        if (!begins) {
+            var a = row - 1u;
+            var b = row;
+            if (script[1] != 0u) {
+                a = heap[at(1u) + a];
+                b = heap[at(1u) + b];
+            }
+            begins = compare(3u, a, b) != 0i;
+        }
+        heap[at(2u) + row] = select(0u, 1u, begins);
+        """, Compare);
+
+    // Rows, places, starts, groups. There is one entry after the last row.
+    public static readonly string Starts = ForEach("""
+        let rows = at(0u);
+        if (row == rows) {
+            heap[at(2u) + at(3u)] = rows;
+        } else if (heap[at(1u) + row] != heap[at(1u) + row + 1u]) {
+            heap[at(2u) + heap[at(1u) + row]] = row;
+        }
+        """, rows: "at(0u) + 1u");
+
+    // Groups, order, starts, whether to take the last, result.
+    public static readonly string Pick = ForEach("""
+        var place = heap[at(2u) + row];
+        if (script[3] != 0u) { place = heap[at(2u) + row + 1u] - 1u; }
+        if (script[1] != 0u) { place = heap[at(1u) + place]; }
+        heap[at(4u) + row] = place;
+        """);
+
+    // Groups, running totals, starts, result.
+    public static readonly string GroupTotal = ForEach("""
+        let a = load(at(1u), heap[at(2u) + row]);
+        let b = load(at(1u), heap[at(2u) + row + 1u]);
+        store(at(3u), row, vec2<u32>(b.x - a.x, b.y - a.y - select(0u, 1u, b.x < a.x)));
+        """, Wide);
+
+    // Rows, index, columns, then for each: from, to, words in a row.
+    public static readonly string Take = ForEach("""
+        let source = heap[at(1u) + row];
+        for (var i = 0u; i < script[2]; i++) {
+            let words = script[5u + 3u * i];
+            for (var j = 0u; j < words; j++) { heap[at(4u + 3u * i) + words * row + j] = heap[at(3u + 3u * i) + words * source + j]; }
+        }
+        """);
+
+    // Rows, rows before, columns, then for each: from, to, words in a row.
+    public static readonly string Append = ForEach("""
+        for (var i = 0u; i < script[2]; i++) {
+            let words = script[5u + 3u * i];
+            for (var j = 0u; j < words; j++) { heap[at(4u + 3u * i) + words * (at(1u) + row) + j] = heap[at(3u + 3u * i) + words * row + j]; }
+        }
+        """);
+
+    // Places, result, value.
+    public static readonly string Fill = ForEach("heap[at(1u) + row] = script[2];");
+
+    // Rows, places, values, result.
+    public static readonly string Scatter = ForEach("""
+        var value = row;
+        if (script[2] != 0u) { value = heap[at(2u) + row]; }
+        var place = row;
+        if (script[1] != 0u) { place = heap[at(1u) + row]; }
+        heap[at(3u) + place] = value;
+        """);
+
+    // Rows, places, result. Several rows may name one place.
+    public static readonly string Claim = ForEach("atomicStore(&heap[at(2u) + atomicLoad(&heap[at(1u) + row])], row);")
+        .Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+
+    // Rows, keys, places, counts.
+    public static readonly string CountKeys = ForEach("""
+        let key = atomicLoad(&heap[at(1u) + row]);
+        if (key < at(2u)) { atomicAdd(&heap[at(3u) + key], 1u); }
+        """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+
+    // Rows, keys, places, counts, starts, values or 0, members. Each row takes the last place that its key has left.
+    public static readonly string PlaceKeys = ForEach("""
+        let key = atomicLoad(&heap[at(1u) + row]);
+        if (key >= at(2u)) { return; }
+        let place = atomicLoad(&heap[at(4u) + key]) + atomicSub(&heap[at(3u) + key], 1u) - 1u;
+        var value = row;
+        if (script[5] != 0u) { value = atomicLoad(&heap[at(5u) + row]); }
+        atomicStore(&heap[at(6u) + place], value);
+        """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+
+    // Words, bits, counts.
+    public static readonly string CountBits = ForEach("heap[at(2u) + row] = countOneBits(heap[at(1u) + row]);");
+
+    // Words, bits, places, result.
+    public static readonly string Unpack = ForEach("""
+        var bits = heap[at(1u) + row];
+        var place = at(3u) + heap[at(2u) + row];
+        while (bits != 0u) {
+            heap[place] = row * 32u + firstTrailingBit(bits);
+            place += 1u;
+            bits &= bits - 1u;
+        }
+        """);
+
+    // Rows, places, values, result, each of 64 bits.
+    public static readonly string ScatterWide = ForEach("""
+        let place = at(3u) + 2u * heap[at(1u) + row];
+        heap[place] = heap[at(2u) + 2u * row];
+        heap[place + 1u] = heap[at(2u) + 2u * row + 1u];
+        """);
+
+    // Words, pieces, places, first, second, third, input, output, bytes.
+    public static readonly string WriteBytes = ForEach("""
+        let places = at(2u);
+        var low = 0u;
+        var high = at(1u);
+        while (low < high) {
+            let middle = (low + high) / 2u;
+            if (heap[places + middle] <= 4u * row) { low = middle + 1u; } else { high = middle; }
+        }
+        var piece = low - 1u;
+        var word = 0u;
+        for (var i = 0u; i < 4u; i++) {
+            let byte = 4u * row + i;
+            if (byte >= at(8u)) { break; }
+            while (heap[places + piece + 1u] <= byte) { piece++; }
+            let place = byte - heap[places + piece];
+            var value = 0u;
+            if (heap[at(5u) + piece] == 0xffffffffu) {
+                let source = heap[at(3u) + piece] + place;
+                value = heap[at(6u) + source / 4u] >> (8u * (source & 3u));
+            } else {
+                value = heap[at(3u + place / 4u) + piece] >> (8u * (place & 3u));
+            }
+            word |= (value & 255u) << (8u * i);
+        }
+        heap[at(7u) + row] = word;
+        """);
+
+    // Words, column, place in the result.
+    public static readonly string Publish = ForEach("result[at(2u) + row] = heap[at(1u) + row];", """
+        @group(1) @binding(0) var<storage, read_write> result: array<u32>;
+
+        """);
+
+    /// <summary>Every kernel that is not made for a pipeline.</summary>
+    public static readonly IReadOnlyList<string> All =
+    [
+        Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Keep, Expand, Match, Begins, Starts, Pick, GroupTotal,
+        Take, Append, Fill, Scatter, ScatterWide, Claim, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish,
+    ];
+}

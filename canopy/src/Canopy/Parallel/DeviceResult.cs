@@ -1,0 +1,88 @@
+using System.ComponentModel;
+using Canopy.Scalar;
+
+namespace Canopy.Parallel;
+
+/// <summary>What a parallel back end gives back.</summary>
+sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IReadOnlyList<RuleCost> Costs)
+{
+    /// <summary>The columns of each fact in the schedule, or null for those nobody asked for.</summary>
+    public IReadOnlyList<Array[]?> Facts { get; init; } = [];
+
+    /// <summary>The keys of each fact's unknown sets.</summary>
+    public IReadOnlyList<Array[]?> Unknown { get; init; } = [];
+
+    /// <summary>The time from the first step to the last.</summary>
+    public TimeSpan Computation { get; init; }
+
+    public IReadOnlyDictionary<string, byte[]> Written { get; init; } = new Dictionary<string, byte[]>();
+}
+
+/// <summary>Gives the columns of a finished run as tables. A row is made only when it is looked at.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class FinishedTables
+{
+    readonly Dictionary<Type, Lazy<StoredRows>> tables = [];
+    readonly Store store;
+    readonly InputColumns input;
+    readonly DeviceResult result;
+
+    internal FinishedTables(Store store, InputColumns input, DeviceResult result) =>
+        (this.store, this.input, this.result) = (store, input, result);
+
+    internal IReadOnlyDictionary<Type, Lazy<StoredRows>> Tables => tables;
+
+    /// <summary>A table of the input, by its position among those that are not bytes.</summary>
+    public void Input<T>(int position) where T : struct, ITable<T> => tables.Add(typeof(T), new(() =>
+    {
+        var source = input.Tables[position];
+        return new Rows<T>(T.Info, new(T.Info.Columns, source.Rows, store, [.. Enumerable.Range(0, source.Count).Select(c => source[c])]));
+    }));
+
+    public void Bytes() => tables.Add(typeof(byte), new(() =>
+    {
+        var rows = new Rows<byte>(new() { Name = "byte", RowSize = 1, Import = (value, _) => value });
+        rows.List.AddRange(input.Bytes!);
+        return rows;
+    }));
+
+    /// <summary>A fact, by its position in the schedule.</summary>
+    public void Fact<T>(int position) where T : struct, ITable<T> => tables.Add(typeof(T), new(() =>
+    {
+        if (result.Facts[position] is not { } columns)
+            throw new InvalidOperationException($"{typeof(T).Name} is not an output, and the run finished without capturing its tables.");
+        return new FactRows<T>(T.Info, store, Set(columns), result.Unknown[position] is { } keys ? Set(keys) : null);
+
+        ColumnSet Set(Array[] given) => new(T.Info.Columns, given[0].Length, store, given);
+    }));
+}
+
+/// <summary>Runs a pipeline on whatever device the host chose.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public static class PipelineRun
+{
+    public static RunResult<O> Execute<O>(
+        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, ParallelProgram program,
+        Func<Results, O> output) where O : class
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(device);
+        options ??= new();
+        if (device.IsScalar) return ScalarRun.Execute(input, options, scalar, output);
+
+        var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
+        var result = device.Run(program, columns, options);
+        if (result.Status != RunStatus.Done)
+            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);
+        var store = new Store(run =>
+        {
+            var tables = new FinishedTables(run, columns, result);
+            program.Tables(tables);
+            return tables.Tables;
+        });
+
+        // Devices agree, so scalar can say why their facts hold.
+        var reasons = options.Why ? ScalarRun.Execute(input, new() { Why = true }, scalar, _ => "").Reasons : null;
+        return new(RunStatus.Done, output(new(store, result.Written)), null, result.Memory, result.Costs, store, options) { Reasons = reasons, Computation = result.Computation };
+    }
+}

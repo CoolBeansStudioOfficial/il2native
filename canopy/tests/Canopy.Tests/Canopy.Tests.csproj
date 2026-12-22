@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <!-- Compiling many programs side by side otherwise waits for one collector. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.3" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <ProjectReference Include="../../src/Canopy/Canopy.csproj" />
+    <ProjectReference Include="../../src/Canopy.Compiler/Canopy.Compiler.csproj" />
+    <ProjectReference Include="../Canopy.Examples/Canopy.Examples.csproj" />
+    <!-- Made by tools/dawn/get-dawn.ps1. -->
+    <AssemblyMetadata Include="WebGpu" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../.local/dawn/webgpu_dawn.dll'))" />
+    <Using Include="Xunit" />
+    <!-- Canopy has a [Fact] too. In the tests the attribute is xunit's. -->
+    <Using Include="Xunit.FactAttribute" Alias="FactAttribute" />
+  </ItemGroup>
+</Project>

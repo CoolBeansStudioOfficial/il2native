@@ -1,0 +1,368 @@
+using Canopy;
+using Canopy.Parallel;
+using Canopy.Scalar;
+
+namespace CanopyTests;
+
+/// <summary>Runs each command by itself on every parallel device, and compares it with a plain loop.</summary>
+public class CommandTests
+{
+    /// <summary>
+    /// Sizes around what one thread, one workgroup and one row of workgroups handle on a device, and around the powers
+    /// of two at which sorting needs another round.
+    /// </summary>
+    public static TheoryData<int> Sizes => [0, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 257, 1023, 1024, 1025, 2048, 2049, 4095, 4096, 4097, 8193, 65537, 100_000];
+
+    /// <summary>One command on tables of its own, whose results are the outputs.</summary>
+    sealed class Bench
+    {
+        readonly List<TablePlace> inputs = [];
+        readonly List<TablePlace> outputs = [];
+        readonly InputColumns given = new();
+        string columns = "";
+        int counts = 1;
+
+        public int Count() => counts++;
+
+        public int Column(char kind = 'n')
+        {
+            columns += kind;
+            return columns.Length - 1;
+        }
+
+        /// <summary>A table with these columns: numbers of 32 or of 64 bits.</summary>
+        public (int Rows, int[] Columns) Input(params Array[] values)
+        {
+            var kinds = string.Concat(values.Select(v => v is long[] ? 'w' : 'n'));
+            var set = new ColumnSet(kinds, values[0].Length, new Store());
+            for (var i = 0; i < values.Length; i++) set.Replace(i, values[i]);
+            given.Tables.Add(set);
+            var place = new TablePlace("in", false, Count(), [.. kinds.Select(Column)], 0, []);
+            inputs.Add(place);
+            return (place.Rows, place.Columns);
+        }
+
+        public int Bytes(byte[] values)
+        {
+            given.Bytes = values;
+            var column = Column('b');
+            inputs.Add(new("bytes", false, Count(), [column], 0, []));
+            return column;
+        }
+
+        public void Output(int rows, params int[] table) => outputs.Add(new("out", true, rows, table, 0, []));
+
+        public Schedule Schedule(params Command[] commands) =>
+            new() { Columns = columns, Counts = counts, Inputs = inputs, Facts = outputs, Rules = [.. written], Commands = commands };
+
+        readonly List<RulePlace> written = [];
+
+        public void Writes(int size, int column) => written.Add(new("bytes", size, column));
+
+        public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null)
+        {
+            var schedule = Schedule(commands);
+            var program = new ParallelProgram(schedule, _ => { }, [], [], schedule);
+            foreach (var device in devices ?? Devices.Parallel)
+            {
+                var result = device.Run(program, given, new() { Memory = memory });
+                Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
+                for (var table = 0; table < expected.Length; table++)
+                    for (var column = 0; column < expected[table].Length; column++)
+                        Same(expected[table][column], result.Facts[table]![column], $"{device.Name}, table {table}, column {column}");
+                if (bytes is not null) Same(bytes, result.Written["bytes"], device.Name);
+            }
+        }
+
+        static void Same(Array expected, Array actual, string where)
+        {
+            var equal = (expected, actual) switch
+            {
+                (int[] a, int[] b) => a.AsSpan().SequenceEqual(b),
+                (long[] a, long[] b) => a.AsSpan().SequenceEqual(b),
+                (byte[] a, byte[] b) => a.AsSpan().SequenceEqual(b),
+                _ => false,
+            };
+            if (equal) return;
+            var at = Enumerable.Range(0, Math.Min(expected.Length, actual.Length)).FirstOrDefault(i => !Equals(expected.GetValue(i), actual.GetValue(i)), -1);
+            Assert.Fail($"{where}: {expected.Length} rows expected and {actual.Length} given"
+                + (at < 0 ? "" : $". Row {at} is {actual.GetValue(at)}, not {expected.GetValue(at)}"));
+        }
+    }
+
+    static int[] Numbers(Random random, int size, int from, int to) => [.. Enumerable.Range(0, size).Select(_ => random.Next(from, to))];
+
+    static int[] Sorted(int rows, params int[][] words) => [.. Enumerable.Range(0, rows).Order(Comparer<int>.Create((a, b) =>
+    {
+        foreach (var word in words)
+            if (word[a] != word[b])
+                return ((uint)word[a]).CompareTo((uint)word[b]);
+        return a.CompareTo(b);
+    }))];
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Keep(int size)
+    {
+        foreach (var most in (int[])[1, 2, 40])
+        {
+            var bench = new Bench();
+            var flags = Numbers(new(size), size, 0, most).Select(n => n == 0 ? 1 : 0).ToArray();
+            var (rows, table) = bench.Input(flags);
+            var (kept, index) = (bench.Count(), bench.Column());
+            bench.Output(kept, index);
+            bench.Check([new Keep(table[0], rows, kept, index)], [[Enumerable.Range(0, size).Where(i => flags[i] != 0).ToArray()]]);
+        }
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Expand(int size)
+    {
+        var bench = new Bench();
+        var random = new Random(size);
+        int[] starts = Numbers(random, size, 0, 1000), sizes = Numbers(random, size, -4, 6).Select(n => Math.Max(n, 0)).ToArray();
+        var (rows, table) = bench.Input(starts, sizes);
+        var (expanded, owner, row) = (bench.Count(), bench.Column(), bench.Column());
+        bench.Output(expanded, owner, row);
+        var all = Enumerable.Range(0, size).SelectMany(i => Enumerable.Range(0, sizes[i]).Select(j => (i, starts[i] + j))).ToList();
+        bench.Check(
+            [new Expand(table[0], table[1], rows, expanded, owner, row)], [[all.Select(p => p.i).ToArray(), all.Select(p => p.Item2).ToArray()]]);
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Match(int size)
+    {
+        var random = new Random(size);
+        foreach (var (leftSize, rightSize) in ((int, int)[])[(size, size), (size, 3), (3, size)])
+        {
+            var bench = new Bench();
+            var range = Math.Max(rightSize / 3, 2);
+            int[] a = Numbers(random, leftSize, 0, 2), b = Numbers(random, leftSize, -range, range);
+            int[] c = Numbers(random, rightSize, 0, 2), d = Numbers(random, rightSize, -range, range);
+            var (left, leftTable) = bench.Input(a, b);
+            var (right, rightTable) = bench.Input(c, d);
+            var (matched, i, j) = (bench.Count(), bench.Column(), bench.Column());
+            bench.Output(matched, i, j);
+            var others = Enumerable.Range(0, rightSize).ToLookup(k => (c[k], d[k]));
+            var pairs = Enumerable.Range(0, leftSize).SelectMany(k => others[(a[k], b[k])].Select(o => (k, o))).ToList();
+            bench.Check(
+                [new Match(leftTable, left, rightTable, right, matched, i, j)], [[pairs.Select(p => p.k).ToArray(), pairs.Select(p => p.o).ToArray()]]);
+        }
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Sort(int size)
+    {
+        var random = new Random(size);
+        int[][] shapes = [[int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue]];
+        foreach (var shape in shapes)
+        {
+            var bench = new Bench();
+            int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
+            var (rows, table) = bench.Input(words);
+            var order = bench.Column();
+            bench.Output(rows, order);
+            bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]]);
+        }
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Groups(int size)
+    {
+        var random = new Random(size);
+        foreach (var kinds in (int[])[1, 3, Math.Max(size / 2, 1)])
+        {
+            var bench = new Bench();
+            var word = Numbers(random, size, 0, kinds);
+            var values = Enumerable.Range(0, size).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+            var order = Sorted(size, word);
+            var (rows, table) = bench.Input(word, order, values);
+            var (groups, ends) = (bench.Count(), bench.Count());
+            int start = bench.Column(), first = bench.Column(), last = bench.Column(), total = bench.Column('w'), before = bench.Column('w');
+            bench.Output(groups, first, last, total);
+            bench.Output(rows, before);
+            var found = order.GroupBy(i => word[i]).ToList();
+            var sums = new long[size];
+            for (var i = 1; i < size; i++) sums[i] = unchecked(sums[i - 1] + values[i - 1]);
+            bench.Check(
+                [
+                    new Divide([table[0]], table[1], rows, groups, start),
+                    new Pick(table[1], start, groups, false, first),
+                    new Pick(table[1], start, groups, true, last),
+                    new GroupTotal(table[2], table[1], rows, start, groups, total),
+                    new Canopy.Parallel.RunningTotal(table[2], rows, before),
+                ],
+                [
+                    [found.Select(g => g.First()).ToArray(), found.Select(g => g.Last()).ToArray(), found.Select(g => g.Aggregate(0L, (s, i) => unchecked(s + values[i]))).ToArray()],
+                    [sums],
+                ]);
+        }
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Moves(int size)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var index = Enumerable.Range(0, size).ToArray();
+        random.Shuffle(index);
+        var small = Numbers(random, size, int.MinValue, int.MaxValue);
+        var large = small.Select(n => n * 5_000_000_019L).ToArray();
+        var (rows, table) = bench.Input(index, small, large);
+        var (few, other) = bench.Input((int[])[7, 8], (long[])[9L, -10L]);
+        int taken = bench.Column(), wide = bench.Column('w'), all = bench.Column(), allWide = bench.Column('w'), scattered = bench.Column(), filled = bench.Column();
+        var total = bench.Count();
+        bench.Output(rows, taken, wide, scattered);
+        bench.Output(total, all, allWide, filled);
+        var numbers = new int[size];
+        for (var i = 0; i < size; i++) numbers[index[i]] = i;
+        bench.Check(
+            [
+                new Take(table[0], rows, [table[1], table[2]], [taken, wide]),
+                new Concat([rows, few, rows], [[table[1], table[2]], other, [table[1], table[2]]], total, [all, allWide]),
+                new Scatter(table[0], Schedule.RowNumber, rows, rows, scattered, -1),
+                new Scatter(table[0], table[1], rows, total, filled, -5),
+            ],
+            [
+                [index.Select(i => small[i]).ToArray(), index.Select(i => large[i]).ToArray(), numbers],
+                [
+                    (int[])[.. small, 7, 8, .. small], (long[])[.. large, 9, -10, .. large],
+                    (int[])[.. numbers.Select(i => small[i]), .. Enumerable.Repeat(-5, size + 2)],
+                ],
+            ]);
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void Places(int size)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var index = Enumerable.Range(0, size).ToArray();
+        random.Shuffle(index);
+        var small = Numbers(random, size, int.MinValue, int.MaxValue);
+        var large = small.Select(n => n * 5_000_000_019L).ToArray();
+        var (rows, table) = bench.Input(index, small, large);
+        int own = bench.Column(), numbered = bench.Column(), wide = bench.Column('w'), claimed = bench.Column(), none = bench.Count();
+        bench.Output(rows, own, numbered, wide, claimed);
+        var (numbers, moved) = (new int[size], new long[size]);
+        for (var i = 0; i < size; i++) (numbers[index[i]], moved[index[i]]) = (i, large[i]);
+        bench.Check(
+            [
+                new Scatter(Schedule.RowNumber, table[1], rows, rows, own, 0),
+                new Scatter(Schedule.RowNumber, Schedule.RowNumber, rows, rows, numbered, 0),
+                new Scatter(table[0], table[2], rows, rows, wide, 0),
+                new Scatter(Schedule.RowNumber, Schedule.RowNumber, none, rows, claimed, -1),
+                new Claim(table[0], rows, claimed),
+            ],
+            [[small, Enumerable.Range(0, size).ToArray(), moved, numbers]]);
+    }
+
+    /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>
+    [Theory, MemberData(nameof(Sizes))]
+    public void Loop(int size)
+    {
+        foreach (var limit in (int[])[1, 2, 5])
+        {
+            var bench = new Bench();
+            var links = Numbers(new(size), size, 0, Math.Max(size, 1));
+            var (rows, table) = bench.Input(links);
+            int link = bench.Column(), next = bench.Column(), numbers = bench.Column(), other = bench.Column();
+            int none = bench.Count(), rounds = bench.Count();
+            bench.Output(rows, link);
+            bench.Output(rounds, numbers);
+            var expected = links;
+            for (var i = 0; i < limit; i++) expected = [.. expected.Select(l => expected[l])];
+            bench.Check(
+                [
+                    new Scatter(Schedule.RowNumber, table[0], rows, rows, link, 0),
+                    new Loop(limit, false, [new Take(link, rows, [link], [next]), new Tally(rounds, Schedule.One), new Carry([next], [link], [], [])]),
+                    new Loop(0, false, [new Break([none]), new Take(link, rows, [link], [other]), new Tally(rounds, Schedule.One), new Carry([other], [link], [], [])]),
+                    new Scatter(Schedule.RowNumber, Schedule.RowNumber, rounds, rounds, numbers, 0),
+                ],
+                [[expected], [Enumerable.Range(0, limit).ToArray()]]);
+        }
+    }
+
+    [Theory, MemberData(nameof(Sizes))]
+    public void WriteBytes(int size)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var input = new byte[size + 13];
+        random.NextBytes(input);
+        int[] lengths = new int[size * 3], first = new int[size * 3], second = new int[size * 3], third = new int[size * 3];
+        var expected = new List<byte>();
+        for (var i = 0; i < lengths.Length; i++)
+        {
+            if (random.Next(3) == 0)
+            {
+                (lengths[i], third[i]) = (random.Next(4) == 0 ? random.Next(Math.Min(size, 200) + 13) : random.Next(7), -1);
+                first[i] = random.Next(input.Length - lengths[i] + 1);
+                expected.AddRange(input.AsSpan(first[i], lengths[i]));
+                continue;
+            }
+
+            (lengths[i], first[i], second[i], third[i]) = (random.Next(13), random.Next(), random.Next(), random.Next());
+            expected.AddRange(((int[])[first[i], second[i], third[i]]).SelectMany(BitConverter.GetBytes).Take(lengths[i]));
+        }
+
+        var (_, table) = bench.Input(lengths, first, second, third);
+        var (rows, _) = bench.Input(new int[size]);
+        var bytes = bench.Bytes(input);
+        var (length, output) = (bench.Count(), bench.Column('b'));
+        bench.Writes(length, output);
+        bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
+    }
+
+    /// <summary>More rows than one dimension of workgroups holds, which is 2,097,152, and than two levels of totals hold.</summary>
+    [Theory]
+    [InlineData(2_097_151)]
+    [InlineData(2_097_153)]
+    public void Large(int size)
+    {
+        var bench = new Bench();
+        var word = new int[size];
+        for (var i = 0; i < size; i++) word[i] = (int)(i * 2654435761L % 1000);
+        var flags = Array.ConvertAll(word, w => w < 10 ? 1 : 0);
+        var (rows, table) = bench.Input(word, flags);
+        var (kept, groups) = (bench.Count(), bench.Count());
+        int index = bench.Column(), keptWord = bench.Column(), order = bench.Column(), start = bench.Column(), first = bench.Column(), last = bench.Column();
+        bench.Output(kept, index);
+        bench.Output(groups, first, last);
+        var (firsts, lasts) = (new int[1000], new int[1000]);
+        Array.Fill(firsts, -1);
+        var expected = new List<int>();
+        for (var i = 0; i < size; i++)
+        {
+            if (flags[i] != 0) expected.Add(i);
+            if (firsts[word[i]] < 0) firsts[word[i]] = i;
+            lasts[word[i]] = i;
+        }
+
+        Devices.WithOwn(library => bench.Check(
+            [
+                new Keep(table[1], rows, kept, index), new Sort([table[0]], rows, order), new Divide([table[0]], order, rows, groups, start),
+                new Pick(order, start, groups, false, first), new Pick(order, start, groups, true, last),
+            ],
+            [[expected.ToArray()], [firsts, lasts]], devices: Devices.On(library)));
+    }
+
+    /// <summary>
+    /// So many rows that their totals need one more level. One column of them takes half of what every graphics card
+    /// provides, so this is the only test that asks for more than that.
+    /// </summary>
+    [Fact]
+    public void Largest()
+    {
+        const int Size = 16_777_217;
+        var bench = new Bench();
+        var flags = new int[Size];
+        for (var i = 0; i < Size; i += 101) flags[i] = 1;
+        flags[^1] = 1;
+        var (rows, table) = bench.Input(flags);
+        var (kept, index) = (bench.Count(), bench.Column());
+        bench.Output(kept, index);
+        Devices.WithOwn(library => bench.Check(
+            [new Keep(table[0], rows, kept, index)],
+            [[Enumerable.Range(0, Size).Where(i => flags[i] != 0).ToArray()]], devices: Devices.On(library), memory: 144 << 20));
+    }
+}

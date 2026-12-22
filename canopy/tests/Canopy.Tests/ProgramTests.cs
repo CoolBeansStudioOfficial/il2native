@@ -1,0 +1,149 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Canopy;
+using Canopy.Compiler;
+using Microsoft.CodeAnalysis;
+
+namespace CanopyTests;
+
+public class ProgramTests
+{
+    const string Library = """
+        namespace Shared;
+        [Table] public readonly partial record struct Node(Ref<Node>? Parent, Range<Leaf> Leaves, int Size);
+        [Table] public readonly partial record struct Leaf(Ref<Node> Owner, bool Marked);
+        [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<Leaf> Leaf);
+        [Fact(Combine.Any)] public readonly partial record struct Big(Ref<Node> Node);
+
+        [Stage(Reads = [typeof(Node), typeof(Leaf)])]
+        public static class Find
+        {
+            [Rule] static Facts<Big> Large(Table<Node> nodes) => from node in nodes.Rows where Twice(node.Size) > 9 select new Big(node);
+            static int Twice(int size) => size * 2;
+            public static Write Entry(Ref<Node> node, int extra) => Write.Byte((byte)Twice(node.Size)) + (extra > 1 ? Write.Unsigned((ulong)extra) : Write.Nothing);
+            [Rule] static Bytes All(Table<Node> nodes) => (from node in nodes.Rows orderby node select node).WriteBytes(node => Entry(node, 300));
+            [Rule] static Facts<Seen> After(Table<Leaf> leaves) =>
+                from step in leaves.SolveSequence(false, (Leaf leaf, bool was) => was || leaf.Marked) where step.Before select new Seen(step.Row);
+        }
+        """;
+
+    const string Consumer = """
+        using Shared;
+        [Fact(Combine.Sum)] public readonly partial record struct Count(Ref<Node> Node, int Leaves);
+        [Stage(Reads = [typeof(Node), typeof(Leaf), typeof(Seen), typeof(Big)])]
+        public static class Tally
+        {
+            [Rule] static Bytes Entries(Table<Seen> seen) => (from s in seen orderby s.Leaf select s.Leaf.Owner).WriteBytes(node => Write.Byte((byte)Find.Entry(node, 1).Size) + Find.Entry(node, 1));
+            [Rule] static Facts<Count> Counts(Table<Seen> seen) => from s in seen where s.Leaf.Owner.Big select new Count(s.Leaf.Owner, 1);
+        }
+        [Pipeline(Inputs = [typeof(Node), typeof(Leaf)], Stages = [typeof(Find), typeof(Tally)], Outputs = [typeof(Count)])]
+        public static partial class Whole;
+        public static class Host
+        {
+            public static object Run()
+            {
+                var input = new Whole.Input();
+                foreach (var size in (int[])[7, 1, 9])
+                {
+                    var node = input.Node.Reserve(1)[0];
+                    var leaves = input.Leaf.AddRange(new(node, false), new(node, true), new(node, false), new(node, false));
+                    input.Node[node] = new(null, leaves, size);
+                }
+                return Whole.Run(input, Device.Scalar, new RunOptions { Capture = true });
+            }
+        }
+        """;
+
+    [Fact]
+    public void A_project_builds_on_a_rule_library_without_its_source()
+    {
+        var (library, errors) = Build.Compile(Library, "SharedRules");
+        Assert.Empty(errors);
+        var image = Build.Emit(library);
+        var (consumer, problems) = Build.Compile(Consumer, "Consumer", MetadataReference.CreateFromImage(image));
+        Assert.Empty(problems);
+
+        var context = new AssemblyLoadContext("library", isCollectible: true);
+        var shared = context.LoadFromStream(new MemoryStream(image));
+        context.Resolving += (_, name) => name.Name == "SharedRules" ? shared : null;
+        dynamic result = context.LoadFromStream(new MemoryStream(Build.Emit(consumer))).GetType("Host")!.GetMethod("Run")!.Invoke(null, null)!;
+
+        Assert.Equal(RunStatus.Done, (RunStatus)result.Status);
+        var counts = ((System.Collections.IEnumerable)result.Output.Count).Cast<object>().Select(c => c.ToString());
+        Assert.Equal([14, 0xAC, 2, 2, 0xAC, 2, 18, 0xAC, 2], ((ReadOnlyMemory<byte>)result.Output.All).ToArray());
+        Assert.Equal([1, 14, 1, 14, 1, 2, 1, 2, 1, 18, 1, 18], ((ReadOnlyMemory<byte>)result.Output.Entries).ToArray());
+        Assert.Equal(["Count { Node = Node#0, Leaves = 2 }", "Count { Node = Node#2, Leaves = 2 }"], counts);
+    }
+
+    [Fact]
+    public void The_same_source_gives_the_same_generated_code()
+    {
+        string Generated() => string.Join("\n", Build.Compile(Library).Compilation.SyntaxTrees.Select(t => t.ToString()));
+        Assert.Equal(Generated(), Generated());
+    }
+
+    [Fact]
+    public void Two_values_for_one_key_are_a_defect_that_gives_no_output()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(int K, double V);
+            [Fact(Combine.Only)] public readonly partial record struct One(int K, double V);
+            [Stage(Reads = [typeof(N)])] public static class S { [Rule] static Facts<One> R(Table<N> ns) => from n in ns select new One(n.K, n.V); }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(One)])] public static partial class P;
+            public static class Host
+            {
+                public static string Run(double first, double second)
+                {
+                    var input = new P.Input();
+                    input.N.AddRange(new(1, first), new(1, second), new(2, 5));
+                    var result = P.Run(input, Device.Scalar);
+                    return $"{result.Status} {result.Output?.One.Count} {result.Problem}";
+                }
+            }
+            """).GetType("Host")!.GetMethod("Run")!;
+
+        Assert.Equal("Done 2 ", program.Invoke(null, [3.0, 3.0]));
+        Assert.Equal("Done 2 ", program.Invoke(null, [double.NaN, double.NaN]));
+        Assert.StartsWith("Defect  There must be one value", (string)program.Invoke(null, [3.0, 4.0])!);
+        Assert.StartsWith("Defect ", (string)program.Invoke(null, [0.0, -0.0])!);
+    }
+
+    [Fact]
+    public void Arithmetic_has_a_result_for_every_input()
+    {
+        int[] ints = [int.MinValue, -2, -1, 0, 1, 2, int.MaxValue];
+        foreach (var a in ints)
+            foreach (var b in ints)
+            {
+                Assert.Equal(b == 0 ? 42 : unchecked((int)((long)a / b)), Arithmetic.Divide(a, b, 42));
+                Assert.Equal(b == 0 ? 42 : (int)((long)a % b), Arithmetic.Remainder(a, b, 42));
+                Assert.Equal(int.CreateSaturating((long)a + b), Arithmetic.AddSaturating(a, b));
+                Assert.Equal(int.CreateSaturating((long)a - b), Arithmetic.SubtractSaturating(a, b));
+                Assert.Equal(uint.CreateSaturating((long)(uint)a + (uint)b), Arithmetic.AddSaturating((uint)a, (uint)b));
+                Assert.Equal(uint.CreateSaturating((long)(uint)a - (uint)b), Arithmetic.SubtractSaturating((uint)a, (uint)b));
+            }
+
+        Assert.Equal(long.MinValue, Arithmetic.AddSaturating(long.MinValue, -1));
+        Assert.Equal(long.MinValue, Arithmetic.Divide(long.MinValue, -1, 0));
+        Assert.Equal(ulong.MaxValue, Arithmetic.AddSaturating(ulong.MaxValue, 1UL));
+    }
+
+    /// <summary>The laws of IL2Native's specification, section 17.1, that apply to Canopy.</summary>
+    [Fact]
+    public void Canopy_depends_on_nothing_and_keeps_no_state()
+    {
+        foreach (var assembly in (Assembly[])[typeof(Table<>).Assembly, typeof(CanopyGenerator).Assembly])
+        {
+            Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a => a.Name!.Contains("IL2Native", StringComparison.OrdinalIgnoreCase));
+            var mutable = assembly.GetTypes().Where(t => !t.Name.Contains('<'))
+                .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                .Where(f => !f.IsInitOnly && !f.IsLiteral).Select(f => $"{f.DeclaringType}.{f.Name}");
+            Assert.Empty(mutable);
+        }
+
+        var root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "Canopy.slnx"))) root = Path.GetDirectoryName(root)!;
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
+            Assert.DoesNotContain("GetEnvironmentVariable", File.ReadAllText(file));
+    }
+}

@@ -1,0 +1,68 @@
+using System.Diagnostics;
+using Canopy;
+using Canopy.Examples.Calls;
+using Canopy.WebGpu;
+using CanopyTests;
+
+// Times reachability and ownership over Roslyn's call graph, from giving the inputs to having the outputs. Every answer is
+// compared with the one found one step at a time.
+//   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, to leave out scalar and the graphics cards, or parallel, to leave out scalar only] [the number of copies of the graph]
+var warm = args.Length > 0 ? int.Parse(args[0]) : 9;
+var copies = args.Length > 2 ? int.Parse(args[2]) : 1;
+var graph = new CallGraphRuns();
+Console.WriteLine(graph.Size);
+var (reachable, inRounds, byTree) = (graph.Reachable(copies), graph.InRounds(copies), graph.ByTree(copies));
+var chain = CallGraphRuns.Chain(1_000_000);
+int[] reached = [], owned = [];
+Simple("reachability", () => reached = Copied(graph.Reach().Reached, graph.Methods));
+Simple("ownership", () => owned = Copied(graph.Own(), graph.Parameters));
+using var library = args.Contains("cpu") ? null : WebGpuLibrary.Open(Devices.LibraryPath);
+foreach (var device in (Device[])[.. args.Contains("parallel") || library is null ? (Device[])[] : [Device.Scalar], Device.SingleCore, Device.Cores, .. library?.Devices ?? []])
+{
+    Console.WriteLine($"\n{device.Name}");
+    var runs = device == Device.Scalar ? 1 : warm;
+    Time("reachability", () => Reachable.Run(reachable, device), runs, o => o.Reached.Select(r => r.Method.Index), reached);
+    Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
+    Time("ownership by tree", () => OwnedByTree.Run(byTree, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
+    Time("one chain of 1M", () => OwnedByTree.Run(chain, device), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
+}
+
+// The answer for every copy of the graph.
+int[] Copied(int[] rows, int size) => [.. Enumerable.Range(0, copies).SelectMany(i => rows.Select(r => i * size + r))];
+
+void Simple(string name, Action run)
+{
+    var start = Stopwatch.GetTimestamp();
+    run();
+    Console.WriteLine($"  {name,-20} one step at a time {Stopwatch.GetElapsedTime(start).TotalMilliseconds,8:N1} ms");
+}
+
+// The first run also prepares the kernels, and learns how many rounds and how much memory there must be.
+void Time<O>(string name, Func<RunResult<O>> run, int runs, Func<O, IEnumerable<int>> answer, IEnumerable<int> expected) where O : class
+{
+    var start = Stopwatch.GetTimestamp();
+    RunResult<O> result;
+    var tries = 0;
+    do (result, tries) = (run(), tries + 1);
+    while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom);
+
+    var first = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+    var times = new double[runs];
+    var computing = new double[runs];
+    for (var i = 0; i < runs; i++)
+    {
+        start = Stopwatch.GetTimestamp();
+        result = run();
+        times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        computing[i] = result.Computation.TotalMilliseconds;
+        if (result.Status != RunStatus.Done) throw new InvalidOperationException(result.Problem);
+    }
+
+    var isRight = answer(result.Output!).SequenceEqual(expected);
+    Array.Sort(times);
+    Array.Sort(computing);
+    Console.WriteLine(
+        $"  {name,-20} first {first,8:N1} ms in {tries} run{(tries == 1 ? " " : "s")}   then {times[runs / 2],8:N1} ms ({times[0]:N1} to {times[^1]:N1})   computing {computing[runs / 2],7:N2} ms   "
+        + (isRight ? "" : "WRONG ANSWER   ")
+        + $"{result.Costs.Max(c => c.Rounds)} rounds, {result.MemoryNeeded >> 20} MB");
+}

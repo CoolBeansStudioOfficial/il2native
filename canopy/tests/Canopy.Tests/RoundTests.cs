@@ -1,0 +1,197 @@
+using Canopy;
+using Canopy.WebGpu;
+
+namespace CanopyTests;
+
+/// <summary>Trees and repeats over shapes that take many rounds, or that never end.</summary>
+public class RoundTests
+{
+    static readonly Lazy<System.Reflection.Assembly> Program = new(() => Build.Load("""
+        using Canopy;
+        using System.Linq;
+
+        public enum Mood { Calm, Busy, Lost }
+        public readonly record struct Two(Mood First, bool Second);
+        [Table] public readonly partial record struct N(Ref<N>? Up, int X, bool Start);
+        [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To);
+        [Fact(Combine.Only)] public readonly partial record struct Down(Ref<N> N, Two Before, Two After);
+        [Fact(Combine.Only)] public readonly partial record struct Up(Ref<N> N, Mood Before, Mood After);
+        [Fact(Combine.Only)] public readonly partial record struct End(Ref<N> N, Ref<N> Last, int Steps);
+        [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<N> N);
+        [Fact(Combine.Only)] public readonly partial record struct Line(Ref<N> N, Mood Before, Mood After);
+        [Fact(Combine.Any)] public readonly partial record struct Live(Ref<N> N);
+        [Fact(Combine.Min)] public readonly partial record struct Depth(Ref<N> N, int V);
+        [Fact(Combine.Union, Limit = 2)] public readonly partial record struct Sources(Ref<N> N, Ref<N> V);
+        [Fact(Combine.Only)] public readonly partial record struct Copied(Ref<N> N, int V);
+
+        static class Trees
+        {
+            static Mood Next(int x, Mood s) => x switch { 0 => Mood.Busy, 1 => s == Mood.Busy ? Mood.Lost : Mood.Calm, _ => s };
+            static Mood Join(Mood a, Mood b) => a == b ? a : a == Mood.Calm ? b : b == Mood.Calm ? Mood.Calm : Mood.Lost;
+
+            [Rule] static Facts<Line> Lines(Table<N> ns) => from s in ns.SolveSequence(Mood.Calm, (N n, Mood s) => Next(n.X, s)) select new Line(s.Row, s.Before, s.After);
+            [Rule] static Facts<Down> Downs(Table<N> ns) => from s in ns.SolveDown(n => n.Up, new Two(Mood.Calm, true), (n, s) => new Two(Next(n.X, s.First), n.X == 3 ? !s.Second : s.Second)) select new Down(s.Row, s.Before, s.After);
+            [Rule] static Facts<Up> Ups(Table<N> ns) => from s in ns.SolveUp(n => n.Up, Mood.Calm, (a, b) => Join(a, b), (n, s) => Next(n.X, s)) select new Up(s.Row, s.Before, s.After);
+            [Rule] static Facts<End> Ends(Table<N> ns) => from s in ns.Follow(n => n.Up) select new End(s.Row, s.End, s.Steps);
+        }
+
+        static class Visits
+        {
+            [Rule] static Facts<Seen> Visit(Table<N> ns) => from n in ns.Follow(n => n.Start, n => n.Up) select new Seen(n);
+        }
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Paths
+        {
+            [Rule] static Facts<Live> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new Live(n);
+            [Rule] static Facts<Live> Reach(Table<L> ls) => from l in ls where l.From.Live select new Live(l.To);
+            [Rule] static Facts<Depth> First(Table<N> ns) => from n in ns.Rows where n.Start select new Depth(n, 0);
+            [Rule] static Facts<Depth> Deeper(Table<L> ls) => from l in ls from d in l.From.Depth select new Depth(l.To, Arithmetic.AddSaturating(d, 1));
+            [Rule] static Facts<Sources> Own(Table<N> ns) => from n in ns.Rows where n.Start select new Sources(n, n);
+            [Rule] static Facts<Sources> Flow(Table<L> ls) => from l in ls from s in l.From.Sources select new Sources(l.To, s);
+        }
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Copies
+        {
+            [Rule] static Facts<Copied> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new Copied(n, n.X);
+            [Rule] static Facts<Copied> Copy(Table<L> ls) => from l in ls from v in l.From.Copied select new Copied(l.To, v);
+        }
+
+        [Stage(Reads = [typeof(N)], Rules = [typeof(Trees)])] static class TreeStage;
+        [Stage(Reads = [typeof(N)], Rules = [typeof(Visits)])] static class VisitStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Paths)])] static class PathStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Copies)])] static class CopyStage;
+
+        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(TreeStage)], Outputs = [typeof(Line), typeof(Down), typeof(Up), typeof(End)])] public static partial class TreeRun;
+        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(VisitStage)], Outputs = [typeof(Seen)])] public static partial class VisitRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(PathStage)], Outputs = [typeof(Live), typeof(Depth), typeof(Sources)])] public static partial class PathRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(CopyStage)], Outputs = [typeof(Copied)])] public static partial class CopyRun;
+
+        public static class Fill
+        {
+            public static object Nodes(System.Type type, int[] up, int seed, int starts, (int From, int To)[] links)
+            {
+                var random = new System.Random(seed);
+                var input = System.Activator.CreateInstance(type)!;
+                var nodes = (TableBuilder<N>)type.GetProperty("N")!.GetValue(input)!;
+                var all = nodes.Reserve(up.Length);
+                for (var i = 0; i < up.Length; i++) nodes[all[i]] = new(all.At(up[i]), random.Next(5), random.Next(starts) == 0);
+                if (type.GetProperty("L")?.GetValue(input) is TableBuilder<L> table)
+                    foreach (var (from, to) in links) table.Add(new(all[from], all[to]));
+                return input;
+            }
+        }
+        """));
+
+    /// <summary>Runs a pipeline on every device, and requires the status, the reason and the tables of the simple one.</summary>
+    static RunStatus Compare(string pipeline, int[] up, string where, int starts = 4, (int, int)[]? links = null)
+    {
+        var type = Program.Value.GetType(pipeline)!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Nodes")!.Invoke(null, [type.GetNestedType("Input")!, up, up.Length, starts, links ?? []])!;
+        var expected = Agreement.TryRun(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel)
+        {
+            var actual = Agreement.TryRun(type, input, device);
+            Assert.True(expected.Status == actual.Status, $"{where}, {device.Name}: {actual.Status} {actual.Problem} instead of {expected.Status} {expected.Problem}");
+            // The simple device also says which rows broke the promise.
+            Assert.True(Reason(expected.Problem) == Reason(actual.Problem), $"{where}, {device.Name}: {actual.Problem} instead of {expected.Problem}");
+            if (expected.Status == RunStatus.Done) Agreement.Same(type, expected.Result, actual.Result, $"{where}, {device.Name}");
+        }
+
+        return expected.Status;
+
+        static string? Reason(string? problem) =>
+            problem is null || !problem.StartsWith("There must be one value") ? problem : problem.Contains("Copied") ? "Copied" : problem;
+    }
+
+    public static TheoryData<string> Shapes => ["chain", "chain down", "star", "comb", "random", "wide", "halves"];
+
+    static int[] Shape(string name, int size)
+    {
+        var random = new Random(size);
+        return [.. Enumerable.Range(0, size).Select(i => name switch
+        {
+            "chain" => i + 1 < size ? i + 1 : -1,
+            "chain down" => i - 1,
+            "star" => i == 0 ? -1 : 0,
+            "comb" => i % 2 == 0 ? i - 2 : i - 1,
+            "random" => random.Next(-1, i),
+            "wide" => i == 0 ? -1 : (i - 1) / 50,
+            _ => i == 0 ? -1 : (i - 1) / 2,
+        }).Select(up => Math.Max(up, -1))];
+    }
+
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void Trees_of_every_shape_agree(string shape)
+    {
+        foreach (var size in (int[])[1, 2, 33, 3000])
+        {
+            Assert.Equal(RunStatus.Done, Compare("TreeRun", Shape(shape, size), $"{shape} of {size}"));
+            Assert.Equal(RunStatus.Done, Compare("VisitRun", Shape(shape, size), $"{shape} of {size}", starts: 1 + size / 10));
+        }
+    }
+
+    [Fact]
+    public void Loops_are_found_wherever_they_are()
+    {
+        var statuses = new HashSet<(string, RunStatus)>();
+        for (var seed = 0; seed < 12; seed++)
+        {
+            var random = new Random(seed);
+            var size = random.Next(1, 40);
+            var up = Enumerable.Range(0, size).Select(i => random.Next(8) == 0 ? random.Next(size) : random.Next(-1, i)).ToArray();
+            foreach (var pipeline in (string[])["TreeRun", "VisitRun"])
+                statuses.Add((pipeline, Compare(pipeline, up, $"seed {seed}", starts: 12)));
+        }
+
+        Assert.Equal(4, statuses.Count);
+    }
+
+    [Fact]
+    public void Long_paths_and_dense_calls_agree()
+    {
+        var random = new Random(3);
+        int[] none = [.. Enumerable.Repeat(-1, 200)];
+        Assert.Equal(RunStatus.Done, Compare("PathRun", none, "path", 40, [.. Enumerable.Range(0, 199).Select(i => (i, i + 1))]));
+        Assert.Equal(RunStatus.Done, Compare("PathRun", none, "ring", 40, [.. Enumerable.Range(0, 200).Select(i => (i, (i + 1) % 200))]));
+        Assert.Equal(RunStatus.Done, Compare("PathRun", none, "dense", 40, [.. Enumerable.Range(0, 3000).Select(_ => (random.Next(200), random.Next(200)))]));
+        Assert.Equal(RunStatus.Done, Compare("PathRun", none, "nothing", 40));
+    }
+
+    [Fact]
+    public void Two_values_for_one_fact_are_a_defect_in_any_round()
+    {
+        int[] none = [.. Enumerable.Repeat(-1, 30)];
+        var statuses = Enumerable.Range(1, 8).Select(starts =>
+            Compare("CopyRun", none, $"one start in {starts * 5}", starts * 5, [.. Enumerable.Range(0, 29).Select(i => (i, i + 1))])).ToHashSet();
+        Assert.Equal([RunStatus.Done, RunStatus.Defect], statuses.Order());
+    }
+
+    [Fact]
+    public void Too_few_rounds_give_no_output_and_then_the_right_one()
+    {
+        var type = Program.Value.GetType("PathRun")!;
+        var links = Enumerable.Range(0, 99).Select(i => (i, i + 1)).ToArray();
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+        {
+            device.FirstRounds = 4;
+            var input = Program.Value.GetType("Fill")!.GetMethod("Nodes")!.Invoke(null, [type.GetNestedType("Input")!, Shape("star", 100), 1, 5, links])!;
+            var statuses = new List<RunStatus>();
+            object result;
+            do
+            {
+                result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true }])!;
+                statuses.Add((RunStatus)result.GetType().GetProperty("Status")!.GetValue(result)!);
+                Assert.Equal(statuses[^1] == RunStatus.Done, result.GetType().GetProperty("Output")!.GetValue(result) is not null);
+            }
+            while (statuses[^1] == RunStatus.NeedsMoreRounds);
+
+            Assert.Equal(RunStatus.Done, statuses[^1]);
+            Assert.InRange(statuses.Count, 4, 6);
+            Agreement.Same(type, Agreement.Run(type, input, Device.Scalar), result, device.Name);
+        }
+    }
+}

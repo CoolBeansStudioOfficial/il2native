@@ -1,0 +1,177 @@
+namespace CanopyTests;
+
+/// <summary>What the build rejects, and that it says so at the offending code.</summary>
+public class RejectionTests
+{
+    const string Tables = """
+        public enum Kind { A, B }
+        public enum Many { M0, M1, M2, M3, M4, M5, M6, M7, M8 }
+        public readonly record struct Wide(Many A, Many B);
+        [Table] public readonly partial record struct N(Ref<N>? Next, int X, Kind Kind, Range<M> Items, double D);
+        [Table] public readonly partial record struct M(int K);
+        [Fact(Combine.Any)] public readonly partial record struct Hit(Ref<N> N);
+        [Fact(Combine.Any)] public readonly partial record struct Miss(Ref<N> N);
+        [Fact(Combine.Min)] public readonly partial record struct Low(Ref<N> N, int V);
+        [Fact(Combine.Max)] public readonly partial record struct High(Ref<N> N, int V);
+        [Fact(Combine.Sum)] public readonly partial record struct Total(Ref<N> N, int V);
+        [Fact(Combine.Only)] public readonly partial record struct One(Ref<N> N, int V);
+        [Fact(Combine.Union, Limit = 2)] public readonly partial record struct Some(Ref<N> N, int V);
+
+        """;
+
+    static void Rejects(string id, string at, string source)
+    {
+        var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        var error = Assert.Single(errors);
+        Assert.Equal(id, error.Id);
+        var text = error.Location.SourceTree!.GetText().ToString(error.Location.SourceSpan);
+        Assert.True(text.Contains(at), $"Reported at '{text}': {error.GetMessage()}");
+    }
+
+    [Theory]
+    // Unsupported types.
+    [InlineData("CANOPY002", "Name", "[Table] public readonly partial record struct T(string Name);")]
+    [InlineData("CANOPY002", "Items", "[Table] public readonly partial record struct T(int[] Items);")]
+    [InlineData("CANOPY002", "To", "[Table] public readonly partial record struct T(Ref<Kind> To);")]
+    [InlineData("CANOPY002", "T", "[Table] public readonly partial record struct T(int? X);")]
+    [InlineData("CANOPY002", "Rows", "[Table] public readonly partial record struct T(Range<M>? Rows);")]
+    // Malformed declarations.
+    [InlineData("CANOPY001", "T", "[Table] public partial record struct T(int X);")]
+    [InlineData("CANOPY001", "T", "[Table] public readonly partial record struct T(int X) { public int Y => X; }")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.All)] public readonly partial record struct T(int X);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Sum)] public readonly partial record struct T(int X, double Y);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Min, Limit = 3)] public readonly partial record struct T(int X, int Y);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Only)] public readonly partial record struct T(double X, int Y);")]
+    [InlineData("CANOPY001", "Kind", "static partial class In { [Fact(Combine.Only)] public readonly partial record struct Kind(Ref<N> N, int V); }")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Union, Nesting = 2)] public readonly partial record struct T(int X, int Y);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Any, Nesting = 2)] public readonly partial record struct T(int Nesting);")]
+    public void Declarations(string id, string at, string source) => Rejects(id, at, source);
+
+    [Theory]
+    [InlineData("CANOPY008", "S", "[Fact(Combine.Any)] public readonly partial record struct T(int X, Ref<T>? Of); [Repeat(BoundedBy = \"depth\")] static class Again { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); [Rule] static Facts<T> S(Table<T> ts) => from t in ts.Rows select new T(t.X, t); }")]
+    [InlineData("CANOPY008", "S", "[Fact(Combine.Any, Nesting = 3)] public readonly partial record struct T(int X, Ref<T>? Of); [Fact(Combine.Max)] public readonly partial record struct Last(int X, Ref<T> T); [Repeat(BoundedBy = \"depth\")] static class Again { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); [Rule] static Facts<Last> S(Table<T> ts) => from t in ts.Rows select new Last(t.X, t); }")]
+    [InlineData("CANOPY001", "Repeat", "[Repeat(BoundedBy = \"a\")] static class Outer { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); [Repeat(BoundedBy = \"b\")] static class Inner { [Rule] static Facts<Miss> S(Table<N> ns) => from n in ns.Rows select new Miss(n); } }")]
+    public void Repeats(string id, string at, string source) => Rejects(id, at, source);
+
+    [Theory]
+    // Side effects, and what Canopy cannot see into.
+    [InlineData("CANOPY004", "seen", "static int seen; [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.X == seen select new Hit(n);")]
+    [InlineData("CANOPY004", "seen++", "static int seen; [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.X == seen++ select new Hit(n);")]
+    [InlineData("CANOPY004", "Console.Read()", "[Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where Console.Read() == 1 select new Hit(n);")]
+    [InlineData("CANOPY004", "Math.Sin", "[Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where Math.Sin(n.D) > 0 select new Hit(n);")]
+    [InlineData("CANOPY004", "last", "static int last; static int F(int x) { last = x; return x; } [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X));")]
+    // Descriptions of bytes.
+    [InlineData("CANOPY007", "W(x - 1)", "static Write W(int x) => x == 0 ? Write.Nothing : W(x - 1); [Rule] static Bytes R(Table<N> ns) => (from n in ns.Rows orderby n select n).WriteBytes(n => W(n.X));")]
+    [InlineData("CANOPY003", "for", "static Write W(int x) { var w = Write.Nothing; for (var i = 0; i < 3; i++) w = w + Write.Byte(1); return w; } [Rule] static Bytes R(Table<N> ns) => (from n in ns.Rows orderby n select n).WriteBytes(n => W(n.X));")]
+    // Unsupported operations.
+    [InlineData("CANOPY003", "throw", "static int F(int x) { if (x > 1) throw new Exception(); return x; } [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X));")]
+    [InlineData("CANOPY003", "n.Next!", "[Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n.Next!);")]
+    [InlineData("CANOPY003", "v", "[Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows let v = n.Next where v.X > 1 select new Hit(n);")]
+    [InlineData("CANOPY003", "g.Key.Next", "[Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows group n by new { n.X, n.Next } into g select new Hit(g.Key.Next);")]
+    [InlineData("CANOPY003", "default", "[Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(default)); static int F(Range<M> r) => 1;")]
+    [InlineData("CANOPY003", "x + 1", "[Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); static int F(int x) { return checked(x + 1); }")]
+    [InlineData("CANOPY003", "ms", "[Rule] static Facts<Hit> R(Table<N> ns, Table<M> ms) => from n in ns.Rows from m in ms where m.K == n.X select new Hit(n);")]
+    [InlineData("CANOPY003", "table", "[Rule] static Facts<Hit> R(Table<Some> table) => from s in table select new Hit(s.N);")]
+    [InlineData("CANOPY003", "n.Some", "[Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows from v in n.Some select new One(n, v);")]
+    // Division.
+    [InlineData("CANOPY006", "n.X / n.X", "[Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, n.X / n.X);")]
+    [InlineData("CANOPY006", "7 % (n.X | 1)", "[Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, 7 % (n.X | 1));")]
+    // Loops and recursion.
+    [InlineData("CANOPY007", "while", "static int F(int x) { while (x > 0) x--; return x; } [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X));")]
+    [InlineData("CANOPY007", "for", "static int F(int x) { for (var i = 0; i < x; i++) { } return x; } [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X));")]
+    [InlineData("CANOPY007", "for", "static int F(int x) { for (var i = 0; i < 9; i++) i = 2; return x; } [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X));")]
+    [InlineData("CANOPY007", "F(x - 1)", "static int F(int x) => x < 0 ? 0 : F(x - 1); [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X));")]
+    // Ties.
+    [InlineData("CANOPY005", "Number()", "[Rule] static Facts<One> R(Table<N> ns) => from p in (from n in ns.Rows orderby n.X select n).Number() select new One(p.Row, p.Position);")]
+    [InlineData("CANOPY005", "Number()", "[Rule] static Facts<One> R(Table<N> ns) => from p in (from n in ns.Rows from m in n.Items.Rows orderby m select n).Number() select new One(p.Row, p.Position);")]
+    [InlineData("CANOPY005", "WriteBytes", "[Rule] static Bytes R(Table<N> ns) => (from n in ns orderby n.X, n.Kind select n).WriteBytes(n => Write.Byte(1));")]
+    // Tree states.
+    [InlineData("CANOPY009", "=>", "[Rule] static Facts<Hit> R(Table<N> ns) => from s in ns.SolveSequence(new Wide(Many.M0, Many.M0), (N n, Wide w) => w) select new Hit(s.Row);")]
+    [InlineData("CANOPY009", "=>", "[Rule] static Facts<Hit> R(Table<N> ns) => from s in ns.SolveSequence(0, (N n, int w) => w) select new Hit(s.Row);")]
+    [InlineData("CANOPY009", "=>", "[Rule] static Facts<Hit> R(Table<N> ns) => from s in ns.SolveSequence(Kind.A, (N n, Kind k) => (Kind)n.X) select new Hit(s.Row);")]
+    [InlineData("CANOPY009", "=>", "[Rule] static Facts<Hit> R(Table<N> ns) => from s in ns.SolveSequence(Kind.A, (N n, Kind k) => n.Kind) select new Hit(s.Row);")]
+    public void Rules(string id, string at, string source) => Rejects(id, at, $"static class Rules {{ {source} }}");
+
+    [Theory]
+    [InlineData("Facts<Hit> R(Table<N> ns) => from n in ns.Rows where !n.Hit select new Hit(n)")]
+    [InlineData("Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Low is null select new Hit(n)")]
+    [InlineData("Facts<Hit> R(Table<N> ns) => from n in ns.Rows from v in n.Low where v > 3 select new Hit(n)")]
+    [InlineData("Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Low == 3 select new Hit(n)")]
+    [InlineData("Facts<Low> R(Table<N> ns) => from n in ns.Rows from v in n.Low select new Low(n, v + 1)")]
+    [InlineData("Facts<Low> R(Table<N> ns) => from n in ns.Rows from v in n.High select new Low(n, v)")]
+    [InlineData("Facts<Low> R(Table<N> ns) => from n in ns.Rows from v in n.Low select new Low(n, Arithmetic.SubtractSaturating(3, v))")]
+    [InlineData("Facts<One> R(Table<N> ns) => from n in ns.Rows from v in n.Low select new One(n, v)")]
+    [InlineData("Facts<Total> R(Table<N> ns) => from n in ns.Rows where n.Hit select new Total(n, 1)")]
+    [InlineData("Facts<One> R(Table<Hit> hits) => from h in hits group h by h.N into g select new One(g.Key, g.Count())")]
+    [InlineData("Facts<One> R(Table<Hit> hits) => from p in (from h in hits orderby h.N select h).Number() select new One(p.Row.N, p.Position)")]
+    [InlineData("Facts<Hit> R(Table<N> ns) => from n in ns.Rows where Low(n) select new Hit(n); static bool Low(Ref<N> n) => !n.Hit")]
+    public void A_repeat_that_could_withdraw_a_fact(string rule) => Rejects(
+        "CANOPY008", "R",
+        $$"""
+        [Repeat(BoundedBy = "nothing")]
+        static class Again
+        {
+            [Rule] static {{rule}};
+            [Rule] static Facts<Hit> Hits(Table<N> ns) => from n in ns.Rows where n.X == 1 select new Hit(n);
+            [Rule] static Facts<Low> Lows(Table<N> ns) => from n in ns.Rows select new Low(n, n.X);
+            [Rule] static Facts<High> Highs(Table<N> ns) => from n in ns.Rows select new High(n, n.X);
+        }
+        """);
+
+    [Fact]
+    public void A_repeat_without_a_bound() => Rejects(
+        "CANOPY001", "Repeat",
+        "[Repeat(BoundedBy = \"\")] static class Again { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); }");
+
+    [Fact]
+    public void A_stage_that_reads_what_it_was_not_given() => Rejects(
+        "CANOPY010", "R",
+        "[Stage(Reads = [typeof(N)])] static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); }");
+
+    [Fact]
+    public void Rules_that_depend_on_each_other_outside_a_repeat() => Rejects(
+        "CANOPY011", "R",
+        """
+        [Stage(Reads = [typeof(N)])] static class S
+        {
+            [Rule] static Facts<One> After(Table<N> ns) => from n in ns.Rows where n.Hit select new One(n, 1);
+            [Rule] static Facts<Hit> R1(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n);
+            [Rule] static Facts<Miss> R2(Table<N> ns) => from n in ns.Rows where n.Hit select new Miss(n);
+        }
+        """);
+
+    [Theory]
+    [InlineData("Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Hit)]")]
+    [InlineData("Inputs = [typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Miss)]")]
+    [InlineData("Inputs = [typeof(N), typeof(M), typeof(Hit)], Stages = [typeof(S)]")]
+    [InlineData("Inputs = [typeof(N), typeof(M)], Stages = [typeof(S2), typeof(S)]")]
+    [InlineData("Inputs = [typeof(N), typeof(M)], Stages = [typeof(S), typeof(S)]")]
+    [InlineData("Inputs = [typeof(N), typeof(M)], Stages = [typeof(N)]")]
+    public void A_malformed_pipeline(string parts) => Rejects(
+        "CANOPY001", "Pipeline",
+        $$"""
+        [Stage(Reads = [typeof(N)])] static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); }
+        [Stage(Reads = [typeof(N), typeof(Hit)])] static class S2 { [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows where n.Hit select new One(n, 1); }
+        [Pipeline({{parts}})] static partial class P;
+        """);
+
+    [Fact]
+    public void Nothing_that_only_looks_wrong() => Assert.Empty(Build.Compile(Tables + """
+        static class Fine
+        {
+            [Rule] static Facts<One> Divide(Table<N> ns) => from n in ns.Rows select new One(n, n.X / 3 + 7 / Math.Max(n.X, 1) + (int)(9 % ((uint)n.X | 1)));
+            [Rule] static Facts<One> Checked(Table<N> ns) => from n in ns where n.Next != null && n.Next.X > 1 from next in n.Next select new One(next, 1);
+            [Rule] static Bytes Facts(Table<One> ones) => (from o in ones orderby o.N select o).WriteBytes(o => Write.Signed(o.V));
+            [Rule] static Facts<One> Joined(Table<N> ns, Table<Hit> hits) =>
+                from p in (from n in ns.Rows join h in hits on n equals h.N orderby n.X, h.N select n).Number() select new One(p.Row, p.Position);
+        }
+
+        [Repeat(BoundedBy = "nothing")]
+        static class Again
+        {
+            [Rule] static Facts<Hit> Final(Table<N> ns) => from n in ns.Rows where !n.Miss && n.Total == 0 select new Hit(n);
+            [Rule] static Facts<Hit> Rises(Table<N> ns) => from n in ns.Rows from v in n.Low where v < 3 || n.High > 4 && n.Hit select new Hit(n);
+            [Rule] static Facts<Low> Falls(Table<N> ns) => from n in ns.Rows from v in n.Low from next in n.Next select new Low(next, Arithmetic.AddSaturating(Math.Min(v, 9), n.X));
+        }
+        """).Errors);
+}

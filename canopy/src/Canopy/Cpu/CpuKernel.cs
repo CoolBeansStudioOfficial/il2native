@@ -1,0 +1,90 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using Canopy.Parallel;
+
+namespace Canopy.Cpu;
+
+/// <summary>Computes some rows of the columns that one step writes.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public delegate void CpuKernel(CpuColumns columns, int from, int to, CpuRows made);
+
+/// <summary>Rows that one kernel makes, when their number is known only at the end.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class CpuRows(string kinds)
+{
+    const int First = 64;
+
+    internal Array[] Columns { get; } = [.. kinds.Select(kind => kind == 'w' ? (Array)new long[First] : new int[First])];
+
+    /// <summary>How many rows there are.</summary>
+    public int Count { get; set; }
+
+    /// <summary>How many rows there is room for.</summary>
+    public int Size { get; private set; } = First;
+
+    public int[] Narrow(int column) => (int[])Columns[column];
+
+    public long[] Wide(int column) => (long[])Columns[column];
+
+    /// <summary>Makes room for more rows, and keeps those there are.</summary>
+    public void Grow()
+    {
+        var larger = checked(2 * Size);
+        for (var i = 0; i < Columns.Length; i++)
+        {
+            Array column = kinds[i] == 'w' ? new long[larger] : new int[larger];
+            Array.Copy(Columns[i], column, Size);
+            Columns[i] = column;
+        }
+
+        Size = larger;
+    }
+}
+
+/// <summary>The columns of a run, by number.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class CpuColumns
+{
+    readonly Array?[] columns;
+    readonly int[] counts;
+
+    /// <summary>The facts that the current repeat produces, by number.</summary>
+    internal Dictionary<int, Grown> Grown { get; } = [];
+
+    /// <summary>How many rows each <see cref="Parallel.Chain"/> has, by its heads.</summary>
+    internal Dictionary<int, int> Chained { get; } = [];
+
+    /// <summary>Adds a word to the hash of a key.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint Hash(uint hash, int word) => (hash ^ (uint)word) * 0x9E3779B1u;
+
+    /// <summary>Where the list of a hash begins, among a power of two of them.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Slot(uint hash, int length) => (int)((hash ^ (hash >> 15)) & (uint)(length - 1));
+
+    internal CpuColumns(int count, int[] counts) => (columns, this.counts) = (new Array?[count], counts);
+
+    internal Array? this[int column]
+    {
+        get => columns[column];
+        set => columns[column] = value;
+    }
+
+    /// <summary>How many rows a table has.</summary>
+    public int Rows(int count) => counts[count];
+
+    /// <summary>Whether a set that is still growing has a member, by the words of its key and of the member.</summary>
+    public bool Has(int fact, params ReadOnlySpan<int> words) => Grown.TryGetValue(fact, out var table) && table.Has(words);
+
+    public int[] Narrow(int column) => (int[])columns[column]!;
+
+    public long[] Wide(int column) => (long[])columns[column]!;
+
+    public byte[] Bytes(int column) => (byte[])columns[column]!;
+
+    /// <summary>
+    /// A value of a row that may not exist, because rules may compute what they later drop. Such a value is zero.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T At<T>(T[] column, int row) where T : struct => (uint)row < (uint)column.Length ? column[row] : default;
+}
