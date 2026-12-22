@@ -55,6 +55,27 @@ public class ExampleTests
     }
 
     [Fact]
+    public void Loops_nested_rows_and_lengths_are_as_the_document_says()
+    {
+        var input = new Linked.Input();
+        var methods = input.Method.Reserve(5);
+        for (var i = 0; i < 5; i++) input.Method[methods[i]] = new(new(0, i), Range<Op>.Empty);
+        foreach (var (caller, target) in ((int, int)[])[(0, 1), (1, 2), (2, 1), (2, 3), (4, 4)]) input.Call.Add(new(methods[caller], methods[target]));
+        var number = input.Definition.Add(new(IsGeneric: false));
+        var list = input.Definition.Add(new(IsGeneric: true));
+        input.Makes.AddRange(new(number, list), new(list, list));
+        input.Symbol.AddRange(new(input.Bytes.AddRange([.. "main"u8]), true), new(Range<byte>.Empty, false));
+
+        var result = Linked.Run(input, Device.Scalar, Everything);
+
+        Assert.Equal(RunStatus.Done, result.Status);
+        Assert.Equal([0, 1, 1, 3, 4], result.Output!.CallGroup.OrderBy(row => row.Method.Identity.Member).Select(row => row.Group.Identity.Member));
+        Assert.Equal(9, result.Output.Constructed.Count());
+        Assert.Equal([5, 1, .. "main"u8, 1, 0], result.Output.Names.ToArray());
+        Agreement.Check(typeof(Linked), result, 6);
+    }
+
+    [Fact]
     public void Why_a_method_is_live_has_an_answer()
     {
         var result = Specification.Run(Calls(3, (0, 1), (1, 2)), Device.Scalar, Everything);

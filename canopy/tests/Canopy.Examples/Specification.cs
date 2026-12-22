@@ -74,6 +74,62 @@ public static class SpecificationStage;
     Outputs = [typeof(Live), typeof(Protected), typeof(LocalWidth)])]
 public static partial class Specification;
 
+// The examples about loops of references, nested rows and descriptions of bytes.
+
+[Table] public readonly partial record struct Definition(bool IsGeneric);
+
+[Table] public readonly partial record struct Makes(Ref<Definition> In, Ref<Definition> Of);
+
+[Table] public readonly partial record struct Symbol(Range<byte> Name, bool IsExported);
+
+[Fact(Combine.Only)] public readonly partial record struct CallGroup(Ref<Method> Method, Ref<Method> Group);
+
+[Fact(Combine.Any, Nesting = 8)]
+public readonly partial record struct Constructed(Ref<Definition> Definition, Ref<Constructed>? Argument);
+
+[Repeat(BoundedBy = "how deep types are nested")]
+static class Constructing
+{
+    [Rule] static Facts<Constructed> Plain(Table<Definition> definitions) =>
+        from definition in definitions.Rows where !definition.IsGeneric select new Constructed(definition, null);
+
+    // Code that is compiled for one type makes another from it, such as a list of it.
+    [Rule]
+    static Facts<Constructed> FromArguments(Table<Constructed> types, Table<Makes> makes) =>
+        from type in types.Rows
+        join made in makes on type.Definition equals made.In
+        where type.Nesting < 8
+        select new Constructed(made.Of, type);
+}
+
+[Stage(
+    Reads = [typeof(Method), typeof(Op), typeof(Call), typeof(Definition), typeof(Makes), typeof(Symbol), typeof(byte)],
+    Rules = [typeof(Constructing)])]
+public static class LinkedStage
+{
+    // Methods that call each other, directly or through others, are in one group.
+    [Rule]
+    static Facts<CallGroup> CallEachOther(Table<Call> calls) =>
+        from member in calls.Collapse(call => call.Caller, call => call.Target)
+        select new CallGroup(member.Row, member.Group);
+
+    [Rule]
+    static Bytes Names(Table<Symbol> symbols) =>
+        (from symbol in symbols.Rows orderby symbol select symbol).WriteBytes(symbol => Entry(symbol));
+
+    static Write Entry(Ref<Symbol> symbol)
+    {
+        var content = Write.Byte(symbol.IsExported ? (byte)1 : (byte)0) + Write.Bytes(symbol.Name);
+        return Write.Unsigned((ulong)content.Size) + content;
+    }
+}
+
+[Pipeline(
+    Inputs = [typeof(Method), typeof(Op), typeof(Call), typeof(Definition), typeof(Makes), typeof(Symbol), typeof(byte)],
+    Stages = [typeof(LinkedStage)],
+    Outputs = [typeof(CallGroup), typeof(Constructed)])]
+public static partial class Linked;
+
 // The example of section 3.2: whether each operation is inside a try, its size, which depends on that, and where it goes.
 
 [Fact(Combine.Only)] public readonly partial record struct EncodedSize(Ref<Op> Op, int Bytes);

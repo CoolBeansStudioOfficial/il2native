@@ -135,6 +135,21 @@ static Facts<Protected> InsideTry(Table<Op> ops) =>
 - `SolveUp` and `SolveDown` take a reference to the parent. If the references form a loop, that is a defect and is
   reported.
 
+References that form loops, such as methods that call each other, are a graph and not a tree. **`Collapse`** takes each
+row as a link and puts everything that leads to each other in one group.
+
+```csharp
+// Methods that call each other, directly or through others, are in one group.
+[Rule]
+static Facts<CallGroup> CallEachOther(Table<Call> calls) =>
+    from member in calls.Collapse(call => call.Caller, call => call.Target)
+    select new CallGroup(member.Row, member.Group);
+```
+
+- Every row of the linked table is in exactly one group, alone if need be. A group is named by its first row.
+- The links between groups never form a loop, so what remains can be solved in order.
+- A link with a missing end is left out.
+
 ### 2.6 Repeats
 
 A **repeat** is a set of rules applied until they produce nothing new.
@@ -161,6 +176,27 @@ static class Reachability
 - A repeat may create rows with new keys. The rules must bound how many, by combining to "unknown" or by a limit on
   nesting.
 
+**Nested rows** refer to rows of their own table, as a type's argument is such a type too. A fact that states a `Nesting`
+may be referred to while its repeat still makes it.
+
+```csharp
+[Fact(Combine.Any, Nesting = 8)]
+public readonly partial record struct Constructed(Ref<Definition> Definition, Ref<Constructed>? Argument);
+
+// Code that is compiled for one type makes another from it, such as a list of it.
+[Rule]
+static Facts<Constructed> FromArguments(Table<Constructed> types, Table<Makes> makes) =>
+    from type in types.Rows
+    join made in makes on type.Definition equals made.In
+    where type.Nesting < 8
+    select new Constructed(made.Of, type);
+```
+
+- `row.Nesting` is 0 for a row that refers to no other nested row, and otherwise one more than the deepest it refers to.
+- Making a row that is nested deeper than stated is a defect. A rule prevents it by testing `Nesting`, as above.
+- One repeat makes all rows of such a fact, because rows refer to them.
+- A fact combined by `Union` or `Sum` cannot be nested.
+
 ### 2.7 Order, numbering and output
 
 - **`orderby`** must give a complete order. If two rows could tie, the build fails until the rule says how to
@@ -168,6 +204,20 @@ static class Reachability
 - **`Number`** and **`RunningTotal`** give each row its position, or the total of the rows before it.
 - **`WriteBytes`** produces output. One description gives both the size and the content of what a row writes, so
   they cannot disagree. Canopy computes all sizes, then all positions, then writes every row at once.
+- **`Write`** is that description. It is a value: row functions may build, choose between and return one, and `+` puts one
+  after another. Its `Size` is how many bytes it writes, for formats that put a length before the content.
+
+```csharp
+[Rule]
+static Bytes Names(Table<Symbol> symbols) =>
+    (from symbol in symbols.Rows orderby symbol select symbol).WriteBytes(symbol => Entry(symbol));
+
+static Write Entry(Ref<Symbol> symbol)
+{
+    var content = Write.Byte(symbol.IsExported ? (byte)1 : (byte)0) + Write.Bytes(symbol.Name);
+    return Write.Unsigned((ulong)content.Size) + content;
+}
+```
 
 ### 2.8 Pipelines
 
