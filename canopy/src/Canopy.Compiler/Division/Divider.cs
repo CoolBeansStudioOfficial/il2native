@@ -507,7 +507,7 @@ sealed partial class Divider
 
         var layout = layouts.Tables[name!];
         var fact = (FactTable)layout.Table;
-        var stored = layout.Members ?? layout.Columns[fact.Keys];
+        var stored = layout.Columns[fact.Keys];
         if (fact.Limit == 0)
         {
             result.Variables[members.Member.Id] = new(members.Member.Type, Take(row, expanded, stored));

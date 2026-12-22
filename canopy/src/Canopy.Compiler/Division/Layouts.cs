@@ -38,12 +38,10 @@ sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOn
     /// <summary>For facts that the current repeat produces: the number of the growing table, or -1.</summary>
     public int Grown { get; init; } = -1;
 
-    /// <summary>For growing sets read through a row: the members, those of each set together, and whose they are.</summary>
-    public IReadOnlyList<int>? Members { get; init; }
-
+    /// <summary>For growing sets read through a row: whose set each member is in.</summary>
     public int Owners { get; init; } = -1;
 
-    /// <summary>For growing sets on a graphics card: the member after each one. <see cref="First"/> is then the first of a list.</summary>
+    /// <summary>For growing sets read through a row: the member after each one. <see cref="First"/> is then the first of a list.</summary>
     public int Next { get; init; } = -1;
 
     /// <summary>For growing facts on a graphics card: what finds them by the hash of their words, and those words.</summary>

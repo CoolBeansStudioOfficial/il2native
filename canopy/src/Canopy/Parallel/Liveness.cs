@@ -55,7 +55,7 @@ sealed class Liveness
         Mark c => [.. c.Marks, c.Changed],
         Push c => [.. c.Marks, c.Changed],
         Collapse c => [c.Group],
-        Merge c => [.. c.Known, c.Index, c.First, c.Count, .. c.Members, c.Owners, c.New, c.Changed, .. c.Own],
+        Merge c => [.. c.Known, c.Index, c.First, c.Count, c.Next, c.New, c.Changed, .. c.Own],
         Cover c => c.Columns,
         Produce c => c.Writes,
         Emplace c => c.Writes,

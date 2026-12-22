@@ -16,9 +16,9 @@ sealed partial class Divider
 
     void Grow(Repeat repeat)
     {
-        // A graphics card has no other form of repeats, so without merging only everything else is a kernel for each step.
+        // Repeats have no other form, so without merging only everything else is a kernel for each step.
         var wasMerged = isMerged;
-        isMerged |= isGpu;
+        isMerged = true;
         var growing = repeating = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
 
         // What does not depend on the repeat is computed once.
@@ -63,9 +63,7 @@ sealed partial class Divider
             fact.Parts.Clear();
         }
 
-        var cached = new Dictionary<(Relation, Expr, string), Referrers>();
-        var uses = isMerged ? [] : repeat.Rules.ToDictionary(r => r, r => Uses(r, growing, leaves[r], cached));
-        var drives = isMerged ? repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r])) : [];
+        var drives = repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r]));
         List<int> from = [], to = [], countsFrom = [], countsTo = [];
         Loop(0, false, () =>
         {
@@ -74,27 +72,12 @@ sealed partial class Divider
             foreach (var step in repeat.Rules)
             {
                 rule = numbers[step];
-                if ((isMerged ? drives[step].Count : uses[step].Count) > 0) Command("Tally", rules[rule].Rounds, One);
-                if (isMerged)
+                if (drives[step].Count > 0) Command("Tally", rules[rule].Rounds, One);
+                foreach (var begin in drives[step])
                 {
-                    foreach (var begin in drives[step])
-                    {
-                        drive = begin.Leaf is null ? null : begin;
-                        Produce(step, growing);
-                        drive = null;
-                    }
-
-                    rule = -1;
-                    continue;
-                }
-
-                foreach (var use in uses[step])
-                {
-                    var before = use.Leaf is { } leaf && ready.TryGetValue(leaf, out var all) ? all : null;
-                    if (use.Leaf is not null) ready[use.Leaf] = Seed(use, growing);
+                    drive = begin.Leaf is null ? null : begin;
                     Produce(step, growing);
-                    if (before is not null) ready[use.Leaf!] = before;
-                    else if (use.Leaf is not null) ready.Remove(use.Leaf);
+                    drive = null;
                 }
 
                 rule = -1;
@@ -124,7 +107,7 @@ sealed partial class Divider
             // A growing table has room for more rows than there are.
             foreach (var fact in growing.Values)
             {
-                if (isMerged && fact.Fact.AtMostOnePerRow)
+                if (fact.Fact.AtMostOnePerRow)
                 {
                     produced[fact.Fact.Name] = [InOrder(fact.Fact, layouts.Tables[fact.Fact.Name].Index, fact.Known.Columns)];
                     finished.Add(fact.Fact.Name);
@@ -196,11 +179,10 @@ sealed partial class Divider
             Index = If(isAboutRow && !isSet),
             First = If(isAboutRow && isSet),
             Count = If(isAboutRow && isSet),
-            Members = isAboutRow && isSet && !isGpu ? [.. columns[fact.Keys].Select(c => Column(storage[c]))] : null,
 
-            // On a graphics card a set's first member is its place in the table, where the key says whose it is.
-            Owners = isGpu ? columns.FirstOrDefault()?[0] ?? -1 : If(isAboutRow && isSet),
-            Next = If(isGpu && isAboutRow && isSet),
+            // A set's first member is its place in the table, where the key says whose it is.
+            Owners = columns.FirstOrDefault()?[0] ?? -1,
+            Next = If(isAboutRow && isSet),
             Stamps = If(isGpu && isAboutRow && isSet),
             Slots = If(isGpu && (isSet || !isAboutRow)),
             Held = isGpu ? [.. Enumerable.Range(0, words).Select(i => If(isSet || !isAboutRow || i >= keyWords))] : [],
@@ -243,11 +225,11 @@ sealed partial class Divider
         Command(
             "Merge", layout.Grown, keyWords, words.Count - keyWords, $"global::Canopy.Parallel.GrownCombine.{combine}", fact.Limit, fact.Nesting,
             isAboutRow ? KeyRows(fact) : RowNumber, rows, words, from, growing.Known.Rows, growing.Known.Columns,
-            layout.Index, layout.First, layout.Count, fact.Columns.Take(fact.Keys).Sum(c => layouts.Storage(c.Type).Length), layout.Members ?? [], isGpu ? -1 : layout.Owners,
+            layout.Index, layout.First, layout.Count, layout.Next,
             growing.New.Rows, growing.New.Place, isAboutRow ? growing.Changed.Rows : 0, isAboutRow ? growing.Changed.Row : RowNumber,
             $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"",
             $"\"{TooDeep(fact)}\"",
-            layout.Slots, layout.Held, layout.Next, layout.Stamps);
+            layout.Slots, layout.Held, layout.Stamps);
     }
 
     static string TooDeep(FactTable fact) => $"A row of {Reading.ProgramReader.LastName(fact.Name)} is nested deeper than {fact.Nesting}, which is the nesting that the fact states.";

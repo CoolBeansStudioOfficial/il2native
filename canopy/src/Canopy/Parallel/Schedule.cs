@@ -206,24 +206,22 @@ public enum GrownCombine { None, Smallest, Largest, Only, Union }
 /// <param name="From">The candidates' columns.</param>
 /// <param name="Known">The table's columns, in the same order. For nested rows the last one is how deep they are.</param>
 /// <param name="Index">For facts about a row: the place of the fact, or -1.</param>
-/// <param name="First">For sets about a row: where its members begin in <paramref name="Members"/>. <paramref name="Count"/> is how many there are, or -1.</param>
-/// <param name="MemberAt">Where the member is among the columns.</param>
-/// <param name="Owners">For each place among the members, the row whose set they are.</param>
+/// <param name="First">For sets about a row: the member that was added last, or -1. <paramref name="Count"/> is how many there are, or less than zero if the set is unknown.</param>
+/// <param name="Next">For sets about a row: the member that was added before each member, or -1.</param>
 /// <param name="New">The rows that are new or have a better value.</param>
 /// <param name="Changed">The rows they are about, once each, if keys are rows.</param>
 /// <param name="Problem">What to say if there are two values where there must be one.</param>
 /// <param name="TooDeep">What to say if a row is nested deeper than its fact states.</param>
 /// <param name="Slots">On a graphics card: finds facts by the hash of their words, or -1.</param>
 /// <param name="Held">On a graphics card: the words of each row, or -1 for words that are never compared.</param>
-/// <param name="Next">On a graphics card: the member after each member of a set, or -1. Then <paramref name="First"/> is the first.</param>
 /// <param name="Stamps">On a graphics card: a mark for each row that sets are about.</param>
 public sealed record Merge(
     int Fact, int KeyWords, int ValueWords, GrownCombine Combine, int Limit, int Nesting, int KeyRows, int Rows, int[] Words, int[] From, int KnownRows, int[] Known,
-    int Index, int First, int Count, int MemberAt, int[] Members, int Owners, int NewRows, int New, int ChangedRows, int Changed, string Problem, string TooDeep,
-    int Slots = -1, int[]? Held = null, int Next = -1, int Stamps = -1) : Command
+    int Index, int First, int Count, int Next, int NewRows, int New, int ChangedRows, int Changed, string Problem, string TooDeep,
+    int Slots, int[] Held, int Stamps) : Command
 {
     /// <summary>The columns that only one back end needs.</summary>
-    internal IEnumerable<int> Own => [.. Held ?? [], Slots, Next, Stamps];
+    internal IEnumerable<int> Own => [.. Held, Slots, Stamps];
 }
 
 /// <summary>Lets a growing fact have places for rows that were added to the table its keys refer to.</summary>

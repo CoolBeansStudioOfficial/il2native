@@ -800,7 +800,7 @@ sealed class GpuRecording
         covered[merge.Fact] = merge;
         var (candidates, known) = (Rows(merge.Rows), Rows(merge.KnownRows));
         var (isSet, isDirect) = (merge.Combine == GrownCombine.Union, merge.KeyRows >= 0);
-        var held = merge.Held!;
+        var held = merge.Held;
         var identity = isSet ? merge.KeyWords + merge.ValueWords : merge.KeyWords;
         Action? adopt = null;
         var (total, isNewTable) = (NewCount(), NewCount());

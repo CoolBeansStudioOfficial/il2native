@@ -498,6 +498,13 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             return $"c{heads}[{Access}.Slot({words.Aggregate("0u", (hash, word) => $"{Access}.Hash({hash}, (int){word.Text})")}, c{heads}.Length)]";
         }
 
+        protected override string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything)
+        {
+            OwnReads.Add(next);
+            var after = $"c{next}[{row}]";
+            return isUnknown.Text == "false" ? after : $"{isUnknown.Text} ? {row} + 1 < {everything.Text} ? {row} + 1 : -1 : {after}";
+        }
+
         protected override string NextOf(int next, string row)
         {
             OwnReads.Add(next);

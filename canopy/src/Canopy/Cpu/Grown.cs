@@ -5,174 +5,96 @@ using Canopy.Scalar;
 namespace Canopy.Cpu;
 
 /// <summary>
-/// The table of a fact while a repeat produces it. Rows are only added, so each keeps its number. Candidates are divided
-/// among cores by their key, so no two cores ever look at the same fact. What number a row gets depends on that, and so
-/// means nothing: the repeat's end gives every table its order.
+/// The table of a fact while a repeat produces it. Rows are only added, so each keeps its number. What finds a fact, by
+/// the row it is about or by a hash of its words, holds the number of a row or, as long as a round has not ended, the best
+/// candidate for it. Cores claim these places from each other, so each candidate is looked at once however many cores
+/// there are. Which number a row gets depends on that, and means nothing: the repeat's end gives every table its order.
 /// </summary>
 sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers workers, Func<int, int, Array> make)
 {
-    /// <summary>The fewest candidates that are worth dividing among cores.</summary>
-    const int WorthDividing = 1 << 13;
-
-    /// <summary>What one core did in one round.</summary>
-    sealed class Share
-    {
-        /// <summary>The candidates that became rows.</summary>
-        public List<int> Added { get; } = [];
-
-        /// <summary>The rows that got a better value, and the candidate that has it.</summary>
-        public Dictionary<int, int> Better { get; } = [];
-
-        // For facts that are found by the words of their key, or for sets of their key and member: a hash table of its own.
-        public int[] Slots = [];
-        public int[][] Words = [];
-        public int[] Numbers = [];
-        public int Count;
-
-        /// <summary>How many of its rows had numbers before this round.</summary>
-        public int Before;
-
-        // For sets with a limit: the first row of each set by its key, and how large the set is, or -1 if it is unknown.
-        public int[] SetSlots = [];
-        public int[] Sizes = [];
-        public int Sets;
-    }
+    /// <summary>What a place holds that nothing is known of. Below it is a candidate.</summary>
+    const int Nothing = -1;
 
     // Several commands may merge into one table. They differ only in where the candidates are.
     Merge merge = first;
     readonly bool isSet = first.Combine == GrownCombine.Union;
     readonly bool isDirect = first.KeyRows >= 0;
-    readonly int identity = first.Combine == GrownCombine.Union ? first.KeyWords + first.ValueWords : first.KeyWords;
     readonly int all = first.KeyWords + first.ValueWords;
-    readonly Share[] shares = [.. Enumerable.Range(0, workers.Count).Select(_ => new Share())];
 
-    /// <summary>For facts found by a row: the words of their values.</summary>
-    readonly int[][] values = new int[first.ValueWords][];
-    int[] placed = [];
-    int[] room = [];
-    int poolUsed;
+    /// <summary>How many words tell facts apart. For a set the member is one of them.</summary>
+    readonly int identity = first.Combine == GrownCombine.Union ? first.KeyWords + first.ValueWords : first.KeyWords;
+
+    /// <summary>The words of each row, those of the key only if a hash finds it.</summary>
+    readonly int[][] words = new int[first.KeyWords + first.ValueWords][];
+    int[] slots = [];
+
+    /// <summary>For each row the best candidate that is better than it, during a round, or for each key that it was listed.</summary>
+    int[] contest = [];
+    int[] listed = [];
+    int round;
     int[][] given = [];
     int[] keys = [];
+    bool isShared;
+    volatile bool isBroken;
+
+    bool IsHashed => isSet || !isDirect;
+
+    static int CandidateOf(int held) => -2 - held;
 
     static uint Mix(uint hash, int word) => BitOperations.RotateLeft(hash ^ ((uint)word * 0xCC9E2D51u), 15) * 0x1B873593u + 0xE6546B64u;
+
+    static uint Finish(uint hash) => (hash ^ (hash >> 16)) * 0x85EBCA6Bu ^ (hash >> 13);
 
     static uint HashOf(int[][] words, int row, int count)
     {
         var hash = 17u;
         for (var w = 0; w < count; w++) hash = Mix(hash, words[w][row]);
-        return (hash ^ (hash >> 16)) * 0x85EBCA6Bu;
+        return Finish(hash);
     }
 
-    int ShareOf(uint keyHash) => (int)(((ulong)keyHash * (uint)shares.Length) >> 32);
+    /// <summary>Puts a value in a place that still holds what was read there.</summary>
+    bool Replace(ref int place, int held, int value)
+    {
+        if (isShared) return Interlocked.CompareExchange(ref place, value, held) == held;
+        place = value;
+        return true;
+    }
 
     /// <summary>Combines candidates with what is known, and gives what is new its columns.</summary>
     public void Add(Merge now)
     {
         merge = now;
-        if (isDirect && !isSet && merge.ValueWords == 0 && merge.Nesting == 0 && workers.PartsOf(counts[merge.Rows]) > 1)
-        {
-            AddTogether();
-            return;
-        }
-
+        round++;
         var (candidates, before) = (counts[merge.Rows], counts[merge.KnownRows]);
         given = [.. merge.Words.Select(columns.Narrow)];
         keys = isDirect ? columns.Narrow(merge.From[0]) : [];
         CheckNesting(candidates);
         Cover();
-
-        // Each core goes over all candidates and takes its own. A few are looked at by one core.
-        var isPlain = isDirect && !isSet && values.Length == 0 && candidates < WorthDividing;
-        var owners = shares.Length == 1 || isPlain ? [] : new int[candidates];
-        if (owners.Length > 0)
-            workers.For(candidates, (_, from, to) =>
-            {
-                for (var i = from; i < to; i++) owners[i] = ShareOf(HashOf(given, i, merge.KeyWords));
-            });
-        foreach (var share in shares)
-        {
-            share.Added.Clear();
-            share.Better.Clear();
-            share.Before = share.Count;
-        }
-
-        if (isDirect && !isSet && values.Length == 0 && (shares.Length == 1 || candidates < WorthDividing))
-        {
-            // Only whether the fact is there matters, so one core needs no more than a look at each.
-            var (index, added) = (columns.Narrow(merge.Index), shares[0].Added);
-            for (var i = 0; i < candidates; i++)
-            {
-                ref var place = ref index[keys[i]];
-                if (place != -1) continue;
-                added.Add(i);
-                place = -1 - added.Count;
-            }
-        }
-        else if (shares.Length == 1 || candidates < WorthDividing)
-            for (var i = 0; i < candidates; i++) Look(shares[shares.Length == 1 ? 0 : owners[i]], i);
-        else
-            workers.Each(shares.Length, s =>
-            {
-                for (var i = 0; i < candidates; i++)
-                    if (owners[i] == s)
-                        Look(shares[s], i);
-            });
-
-        var firsts = new int[shares.Length + 1];
-        firsts[0] = before;
-        for (var s = 0; s < shares.Length; s++) firsts[s + 1] = checked(firsts[s] + shares[s].Added.Count);
-        var after = counts[merge.KnownRows] = firsts[^1];
-        for (var c = 0; c < merge.Known.Length; c++) Grow(merge.Known[c], before, after);
-        if (isDirect && !isSet)
-            for (var w = 0; w < values.Length; w++)
-                if (values[w] is null || values[w].Length < after)
-                    Array.Resize(ref values[w], Math.Max(after, 2 * (values[w]?.Length ?? 8)));
-        if (after - before < WorthDividing)
-            for (var s = 0; s < shares.Length; s++) Store(shares[s], firsts[s]);
-        else
-            workers.Each(shares.Length, s => Store(shares[s], firsts[s]));
-
-        Report(before, after);
-        if (merge.First >= 0) Pool(before, after);
-    }
-
-    /// <summary>
-    /// Adds facts that only say that something is so of a row. Whichever core claims a row first adds it, so cores need
-    /// nothing else from each other.
-    /// </summary>
-    void AddTogether()
-    {
-        var (candidates, before) = (counts[merge.Rows], counts[merge.KnownRows]);
-        keys = columns.Narrow(merge.From[0]);
-        Cover();
-        var index = columns.Narrow(merge.Index);
         var parts = workers.PartsOf(candidates);
-        var claimed = new int[parts][];
-        var places = new long[parts];
+        isShared = parts > 1;
+        if (IsHashed) MakeRoom(before, candidates);
+
+        // Each candidate finds its place. One that is the best so far leaves its number there.
+        var found = IsHashed ? new int[candidates] : [];
+        var claims = new int[parts];
+        var contenders = new List<int>?[parts];
         workers.For(candidates, (part, from, to) =>
         {
-            var (own, count) = (new int[to - from], 0);
-            for (var i = from; i < to; i++)
-            {
-                ref var place = ref index[keys[i]];
-                if (place == -1 && Interlocked.CompareExchange(ref place, -2, -1) == -1) own[count++] = keys[i];
-            }
+            var own = merge.ValueWords > 0 && !isSet ? contenders[part] = [] : null;
+            claims[part] = IsHashed ? FindByHash(from, to, found, own) : FindByRow(from, to, own);
+        });
+        if (isBroken) throw new RunStopped(RunStatus.Defect, merge.Problem);
 
-            (claimed[part], places[part]) = (own, count);
-        });
-        var sizes = places.ToArray();
-        var after = counts[merge.KnownRows] = checked(before + (int)Workers.Accumulate(places));
-        Grow(merge.Known[0], before, after);
-        var (known, isNew, changed) = (columns.Narrow(merge.Known[0]), (int[])(columns[merge.New] = make(merge.New, after - before)), (int[])(columns[merge.Changed] = make(merge.Changed, after - before)));
-        workers.Each(parts, part =>
-        {
-            for (var k = 0; k < sizes[part]; k++)
-            {
-                var (at, row) = ((int)places[part] + k, claimed[part][k]);
-                (known[before + at], isNew[at], changed[at], index[row]) = (row, before + at, row, before + at);
-            }
-        });
-        counts[merge.NewRows] = counts[merge.ChangedRows] = after - before;
+        var after = checked(before + claims.Sum());
+        counts[merge.KnownRows] = after;
+        for (var c = 0; c < merge.Known.Length; c++) Grow(merge.Known[c], before, after);
+        for (var w = IsHashed ? 0 : merge.KeyWords; w < all; w++)
+            if (words[w] is null || words[w].Length < after)
+                Array.Resize(ref words[w], Math.Max(after, 2 * (words[w]?.Length ?? 8)));
+        if (after > before) Number(candidates, before, parts, found);
+
+        var improved = merge.ValueWords > 0 && !isSet ? Improve(before, contenders, found) : [];
+        Report(before, after, improved);
     }
 
     void CheckNesting(int candidates)
@@ -184,213 +106,280 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
                 throw new RunStopped(RunStatus.Defect, merge.TooDeep);
     }
 
-    /// <summary>Decides whether a candidate says something new.</summary>
-    void Look(Share share, int i)
+    /// <returns>How many facts are new.</returns>
+    int FindByRow(int from, int to, List<int>? contenders)
     {
-        if (isDirect && !isSet)
+        var (index, count) = (columns.Narrow(merge.Index), 0);
+        for (var i = from; i < to; i++)
         {
-            // Below -1 is a row that was added in this round, and has no number yet.
-            ref var place = ref columns.Narrow(merge.Index)[keys[i]];
-            if (place == -1)
+            ref var place = ref index[keys[i]];
+            while (true)
             {
-                share.Added.Add(i);
-                place = -1 - share.Added.Count;
-            }
-            else if (values.Length > 0)
-            {
-                if (place < -1)
+                var held = Volatile.Read(ref place);
+                if (held == Nothing)
                 {
-                    if (IsBetter(given, share.Added[-2 - place], merge.KeyWords, i)) share.Added[-2 - place] = i;
+                    if (!Replace(ref place, held, CandidateOf(i))) continue;
+                    count++;
                 }
-                else if (share.Better.TryGetValue(place, out var better) ? IsBetter(given, better, merge.KeyWords, i) : IsBetter(values, place, 0, i))
+                else if (contenders is not null && !Settle(ref place, held, i, contenders))
                 {
-                    share.Better[place] = i;
+                    continue;
                 }
-            }
 
-            return;
+                break;
+            }
         }
 
-        if (isSet && merge.Limit > 0 && IsUnknown(share, i)) return;
-        if (2 * (share.Count + 1) > share.Slots.Length) Rehash(share);
-        var at = HashOf(given, i, identity) & (uint)(share.Slots.Length - 1);
-        for (; share.Slots[at] >= 0; at = (at + 1) & (uint)(share.Slots.Length - 1))
-        {
-            var held = share.Slots[at];
-            if (!IsSame(share.Words, held, i, identity)) continue;
-            if (isSet || merge.ValueWords == 0 || !IsBetter(share.Words, held, merge.KeyWords, i)) return;
-            for (var w = merge.KeyWords; w < all; w++) share.Words[w][held] = given[w][i];
-            if (held < share.Before) share.Better[share.Numbers[held]] = i;
-            else share.Added[held - share.Before] = i;
-            return;
-        }
-
-        share.Slots[at] = share.Count;
-        for (var w = 0; w < all; w++) share.Words[w][share.Count] = given[w][i];
-        share.Count++;
-        share.Added.Add(i);
-        if (isSet && merge.Limit > 0) Enlarge(share, i);
+        return count;
     }
 
-    bool IsSame(int[][] words, int row, int candidate, int count)
+    int FindByHash(int from, int to, int[] found, List<int>? contenders)
+    {
+        var (mask, count) = (slots.Length - 1, 0);
+        var sizes = isSet && isDirect && merge.Limit > 0 ? columns.Narrow(merge.Count) : null;
+        for (var i = from; i < to; i++)
+        {
+            // Nothing can be added to a set that is unknown.
+            if (sizes is not null && sizes[keys[i]] < 0)
+            {
+                found[i] = -1;
+                continue;
+            }
+
+            var at = (int)HashOf(given, i, identity) & mask;
+            while (true)
+            {
+                ref var place = ref slots[at];
+                var held = Volatile.Read(ref place);
+                if (held == Nothing)
+                {
+                    if (!Replace(ref place, held, CandidateOf(i))) continue;
+                    count++;
+                }
+                else
+                {
+                    var (source, row) = held < Nothing ? (given, CandidateOf(held)) : (words, held);
+                    if (!IsSame(source, row, i, identity))
+                    {
+                        at = (at + 1) & mask;
+                        continue;
+                    }
+
+                    if (contenders is not null && !Settle(ref place, held, i, contenders)) continue;
+                }
+
+                break;
+            }
+
+            found[i] = at;
+        }
+
+        return count;
+    }
+
+    /// <summary>Decides between a candidate and what its place holds. False if the place has changed meanwhile.</summary>
+    bool Settle(ref int place, int held, int i, List<int> contenders)
+    {
+        if (held < Nothing) return !IsBetter(given, CandidateOf(held), i) || Replace(ref place, held, CandidateOf(i));
+        if (IsBetter(words, held, i)) contenders.Add(i);
+        return true;
+    }
+
+    bool IsSame(int[][] source, int row, int candidate, int count)
     {
         for (var w = 0; w < count; w++)
-            if (words[w][row] != given[w][candidate])
+            if (source[w][row] != given[w][candidate])
                 return false;
         return true;
     }
 
     /// <summary>Whether a candidate's value replaces one that is held. The words of a value order it.</summary>
-    bool IsBetter(int[][] held, int row, int firstWord, int candidate)
+    bool IsBetter(int[][] source, int row, int candidate)
     {
         for (var w = merge.KeyWords; w < all; w++)
         {
-            var order = ((uint)given[w][candidate]).CompareTo((uint)held[firstWord + w - merge.KeyWords][row]);
+            var order = ((uint)given[w][candidate]).CompareTo((uint)source[w][row]);
             if (order == 0) continue;
-            return merge.Combine == GrownCombine.Only ? throw new RunStopped(RunStatus.Defect, merge.Problem) : order > 0 == (merge.Combine == GrownCombine.Largest);
+            if (merge.Combine != GrownCombine.Only) return order > 0 == (merge.Combine == GrownCombine.Largest);
+            isBroken = true;
+            return false;
         }
 
         return false;
     }
 
-    void Rehash(Share share)
+    /// <summary>Lets every fact and every candidate have a place, of which at most half are taken.</summary>
+    void MakeRoom(int known, int candidates)
     {
-        var size = Math.Max(16, 2 * share.Slots.Length);
-        if (share.Words.Length == 0) share.Words = new int[all][];
-        for (var w = 0; w < all; w++) Array.Resize(ref share.Words[w], size);
-        Array.Resize(ref share.Numbers, size);
-        share.Slots = Slots(size, share.Count, row => HashOf(share.Words, row, identity), row => row);
-    }
-
-    static int[] Slots(int size, int count, Func<int, uint> hashOf, Func<int, int> valueOf)
-    {
-        var slots = new int[size];
-        Array.Fill(slots, -1);
-        for (var i = 0; i < count; i++)
+        var needed = 2L * ((long)known + candidates);
+        if (slots.Length >= Math.Max(needed, 16)) return;
+        slots = new int[BitOperations.RoundUpToPowerOf2((ulong)Math.Max(needed, 2L * slots.Length) | 16)];
+        workers.For(slots.Length, (_, from, to) => slots.AsSpan(from, to - from).Fill(Nothing));
+        var mask = slots.Length - 1;
+        workers.For(known, (_, from, to) =>
         {
-            var at = hashOf(i) & (uint)(size - 1);
-            while (slots[at] >= 0) at = (at + 1) & (uint)(size - 1);
-            slots[at] = valueOf(i);
-        }
-
-        return slots;
-    }
-
-    // Sets with a limit. One whose key is a row has its size in a column, and others in the core's own table.
-
-    bool IsUnknown(Share share, int i) => isDirect ? columns.Narrow(merge.Count)[keys[i]] < 0 : SetOf(share, i) is >= 0 and var set && share.Sizes[set] < 0;
-
-    int SetOf(Share share, int i)
-    {
-        if (share.SetSlots.Length == 0) return -1;
-        for (var at = HashOf(given, i, merge.KeyWords) & (uint)(share.SetSlots.Length - 1); share.SetSlots[at] >= 0; at = (at + 1) & (uint)(share.SetSlots.Length - 1))
-            if (IsSame(share.Words, share.SetSlots[at], i, merge.KeyWords))
-                return share.SetSlots[at];
-        return -1;
-    }
-
-    /// <summary>Counts the member that was added last. One more than the limit makes the set unknown.</summary>
-    void Enlarge(Share share, int i)
-    {
-        if (isDirect)
-        {
-            ref var size = ref columns.Narrow(merge.Count)[keys[i]];
-            size = size == merge.Limit ? -1 : size + 1;
-            return;
-        }
-
-        if (share.Sizes.Length < share.Numbers.Length) Array.Resize(ref share.Sizes, share.Numbers.Length);
-        var set = SetOf(share, i);
-        if (set < 0)
-        {
-            set = share.Count - 1;
-            share.Sizes[set] = 0;
-            if (2 * (share.Sets + 1) > share.SetSlots.Length)
+            for (var row = from; row < to; row++)
             {
-                var held = share.SetSlots.Where(s => s >= 0).ToArray();
-                share.SetSlots = Slots(Math.Max(16, 2 * share.SetSlots.Length), held.Length, s => HashOf(share.Words, held[s], merge.KeyWords), s => held[s]);
+                var at = (int)HashOf(words, row, identity) & mask;
+                while (Interlocked.CompareExchange(ref slots[at], row, Nothing) != Nothing) at = (at + 1) & mask;
             }
-
-            var at = HashOf(given, i, merge.KeyWords) & (uint)(share.SetSlots.Length - 1);
-            while (share.SetSlots[at] >= 0) at = (at + 1) & (uint)(share.SetSlots.Length - 1);
-            share.SetSlots[at] = set;
-            share.Sets++;
-        }
-
-        share.Sizes[set] = share.Sizes[set] == merge.Limit ? -1 : share.Sizes[set] + 1;
+        });
     }
 
-    /// <summary>Gives new rows their numbers, and puts new and better rows into the columns.</summary>
-    void Store(Share share, int first)
+    /// <summary>Gives the best candidate of each new fact a row.</summary>
+    void Number(int candidates, int before, int parts, int[] found)
     {
-        for (var k = 0; k < share.Added.Count; k++)
+        var places = IsHashed ? slots : columns.Narrow(merge.Index);
+        var at = IsHashed ? found : keys;
+        var firsts = new long[parts];
+        if (parts > 1)
+            workers.For(candidates, (part, from, to) =>
+            {
+                for (var i = from; i < to; i++)
+                    if (at[i] >= 0 && places[at[i]] == CandidateOf(i))
+                        firsts[part]++;
+            });
+        Workers.Accumulate(firsts);
+        workers.For(candidates, (part, from, to) =>
         {
-            if (!isDirect || isSet) share.Numbers[share.Before + k] = first + k;
-            else columns.Narrow(merge.Index)[keys[share.Added[k]]] = first + k;
-        }
+            var next = before + (int)firsts[part];
+            for (var i = from; i < to; i++)
+            {
+                if (at[i] < 0 || places[at[i]] != CandidateOf(i)) continue;
+                Store(next, i);
+                places[at[i]] = next++;
+            }
+        });
+    }
 
+    void Store(int row, int candidate)
+    {
         for (var c = 0; c < merge.Known.Length; c++)
         {
-            if (columns[merge.Known[c]] is int[] narrow) Put(columns.Narrow(merge.From[c]), narrow);
-            else Put(columns.Wide(merge.From[c]), columns.Wide(merge.Known[c]));
+            if (columns[merge.Known[c]] is int[] narrow) narrow[row] = columns.Narrow(merge.From[c])[candidate];
+            else columns.Wide(merge.Known[c])[row] = columns.Wide(merge.From[c])[candidate];
         }
 
-        if (isDirect && !isSet)
-            for (var w = 0; w < values.Length; w++) Put(given[merge.KeyWords + w], values[w]);
+        for (var w = IsHashed ? 0 : merge.KeyWords; w < all; w++) words[w][row] = given[w][candidate];
+    }
 
-        void Put<T>(T[] from, T[] to)
+    /// <summary>Gives rows that were known the best value that is better than theirs.</summary>
+    /// <returns>These rows, once each.</returns>
+    int[] Improve(int before, List<int>?[] contenders, int[] found)
+    {
+        int[] every = contenders is [{ } only] ? [.. only] : [.. contenders.SelectMany(c => c ?? [])];
+        if (every.Length == 0) return every;
+        if (contest.Length < before)
         {
-            for (var k = 0; k < share.Added.Count; k++) to[first + k] = from[share.Added[k]];
-            foreach (var (row, candidate) in share.Better) to[row] = from[candidate];
+            var had = contest.Length;
+            Array.Resize(ref contest, Math.Max(before, 2 * had));
+            contest.AsSpan(had).Fill(Nothing);
         }
+
+        var parts = workers.PartsOf(every.Length);
+        isShared = parts > 1;
+        int RowOf(int candidate) => IsHashed ? slots[found[candidate]] : columns.Narrow(merge.Index)[keys[candidate]];
+        workers.For(every.Length, (_, from, to) =>
+        {
+            for (var k = from; k < to; k++)
+            {
+                ref var place = ref contest[RowOf(every[k])];
+                while (true)
+                {
+                    var held = Volatile.Read(ref place);
+                    if ((held != Nothing && !IsBetter(given, CandidateOf(held), every[k])) || Replace(ref place, held, CandidateOf(every[k]))) break;
+                }
+            }
+        });
+        var made = new int[parts][];
+        workers.For(every.Length, (part, from, to) =>
+        {
+            var own = new List<int>();
+            for (var k = from; k < to; k++)
+            {
+                var row = RowOf(every[k]);
+                if (contest[row] != CandidateOf(every[k])) continue;
+                Store(row, every[k]);
+                contest[row] = Nothing;
+                own.Add(row);
+            }
+
+            made[part] = [.. own];
+        });
+        return parts == 1 ? made[0] : [.. made.SelectMany(m => m)];
     }
 
     /// <summary>Says which rows are new or better, and which rows of another table they are about.</summary>
-    void Report(int before, int after)
+    void Report(int before, int after, int[] improved)
     {
         var added = after - before;
-        var isNew = (int[])(columns[merge.New] = make(merge.New, added + shares.Sum(s => s.Better.Count)));
-        for (var i = 0; i < added; i++) isNew[i] = before + i;
-        foreach (var share in shares)
-            foreach (var row in share.Better.Keys) isNew[added++] = row;
+        var isNew = (int[])(columns[merge.New] = make(merge.New, added + improved.Length));
+        workers.For(added, (_, from, to) =>
+        {
+            for (var i = from; i < to; i++) isNew[i] = before + i;
+        });
+        improved.CopyTo(isNew, added);
         counts[merge.NewRows] = isNew.Length;
-        if (merge.Changed < 0) return;
-
-        // Several members may have joined one set.
-        var about = columns.Narrow(merge.Known[0]);
-        var changed = new int[isNew.Length];
-        for (var i = 0; i < changed.Length; i++) changed[i] = about[isNew[i]];
+        if (!isDirect) return;
         if (isSet)
         {
-            Array.Sort(changed);
-            var different = 0;
-            for (var i = 0; i < changed.Length; i++)
-                if (i == 0 || changed[i] != changed[i - 1])
-                    changed[different++] = changed[i];
-            Array.Resize(ref changed, different);
+            Link(before, after);
+            return;
         }
 
-        changed.CopyTo((int[])(columns[merge.Changed] = make(merge.Changed, changed.Length)), 0);
+        var about = columns.Narrow(merge.Known[0]);
+        var changed = (int[])(columns[merge.Changed] = make(merge.Changed, isNew.Length));
+        workers.For(changed.Length, (_, from, to) =>
+        {
+            for (var i = from; i < to; i++) changed[i] = about[isNew[i]];
+        });
         counts[merge.ChangedRows] = changed.Length;
     }
 
-    /// <summary>Whether a set has a member, by the words of its key and of the member.</summary>
-    public bool Has(ReadOnlySpan<int> words)
+    /// <summary>Puts new members before the others of their set, and lists the sets that have some.</summary>
+    void Link(int before, int after)
     {
-        var hash = 17u;
-        var share = shares[0];
-        for (var w = 0; w < words.Length; w++)
+        var (about, heads, sizes) = (columns.Narrow(merge.Known[0]), columns.Narrow(merge.First), columns.Narrow(merge.Count));
+        Grow(merge.Next, before, after);
+        var next = columns.Narrow(merge.Next);
+        if (listed.Length < heads.Length) Array.Resize(ref listed, heads.Length);
+        var parts = workers.PartsOf(after - before);
+        var made = new int[parts][];
+        workers.For(after - before, (part, from, to) =>
         {
-            hash = Mix(hash, words[w]);
-            if (w == merge.KeyWords - 1) share = shares[ShareOf((hash ^ (hash >> 16)) * 0x85EBCA6Bu)];
-        }
+            var own = new List<int>();
+            for (var row = before + from; row < before + to; row++)
+            {
+                var key = about[row];
+                next[row] = Interlocked.Exchange(ref heads[key], row);
+                Interlocked.Increment(ref sizes[key]);
+                if (Interlocked.Exchange(ref listed[key], round) != round) own.Add(key);
+            }
 
-        if (share.Slots.Length == 0) return false;
-        for (var at = (hash ^ (hash >> 16)) * 0x85EBCA6Bu & (uint)(share.Slots.Length - 1); share.Slots[at] >= 0; at = (at + 1) & (uint)(share.Slots.Length - 1))
+            made[part] = [.. own];
+        });
+
+        // One member more than the limit makes a set unknown.
+        int[] sets = parts == 1 ? made[0] : [.. made.SelectMany(m => m)];
+        if (merge.Limit > 0)
+            foreach (var set in sets)
+                if (sizes[set] > merge.Limit)
+                    sizes[set] = int.MinValue;
+        sets.CopyTo((int[])(columns[merge.Changed] = make(merge.Changed, sets.Length)), 0);
+        counts[merge.ChangedRows] = sets.Length;
+    }
+
+    /// <summary>Whether a set has a member, by the words of its key and of the member.</summary>
+    public bool Has(ReadOnlySpan<int> looked)
+    {
+        if (slots.Length == 0) return false;
+        var hash = 17u;
+        foreach (var word in looked) hash = Mix(hash, word);
+        for (var at = (int)Finish(hash) & (slots.Length - 1); slots[at] >= 0; at = (at + 1) & (slots.Length - 1))
         {
             var w = 0;
-            while (w < words.Length && share.Words[w][share.Slots[at]] == words[w]) w++;
-            if (w == words.Length) return true;
+            while (w < looked.Length && words[w][slots[at]] == looked[w]) w++;
+            if (w == looked.Length) return true;
         }
 
         return false;
@@ -411,8 +400,8 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     {
         if (!isDirect) return;
         var rows = counts[merge.KeyRows];
-        Cover(merge.Index, -1);
-        Cover(merge.First, 0);
+        Cover(merge.Index, Nothing);
+        Cover(merge.First, Nothing);
         Cover(merge.Count, 0);
 
         void Cover(int column, int value)
@@ -422,46 +411,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
             if (before >= Math.Max(rows, 1)) return;
             Grow(column, before, rows);
             var larger = columns.Narrow(column);
-            Array.Fill(larger, value, before, larger.Length - before);
+            workers.For(larger.Length - before, (_, from, to) => larger.AsSpan(before + from, to - from).Fill(value));
         }
-    }
-
-    /// <summary>Keeps the members of each set next to each other, by moving a set that has outgrown its place.</summary>
-    void Pool(int before, int after)
-    {
-        var (about, firsts) = (columns.Narrow(merge.Known[0]), columns.Narrow(merge.First));
-        if (placed.Length < firsts.Length)
-        {
-            Array.Resize(ref placed, firsts.Length);
-            Array.Resize(ref room, firsts.Length);
-        }
-
-        foreach (var member in merge.Members.Append(merge.Owners)) Grow(member, poolUsed, Math.Max(poolUsed, 1));
-        var from = merge.Members.Select((_, i) => columns[merge.Known[merge.MemberAt + i]]!).ToArray();
-        for (var row = before; row < after; row++)
-        {
-            var set = about[row];
-            if (placed[set] == room[set])
-            {
-                var larger = Math.Max(2, 2 * room[set]);
-                foreach (var member in merge.Members)
-                {
-                    Grow(member, poolUsed, poolUsed + larger);
-                    Array.Copy(columns[member]!, firsts[set], columns[member]!, poolUsed, placed[set]);
-                }
-
-                Grow(merge.Owners, poolUsed, poolUsed + larger);
-                Array.Fill(columns.Narrow(merge.Owners), set, poolUsed, larger);
-                (firsts[set], room[set]) = (poolUsed, larger);
-                poolUsed += larger;
-            }
-
-            for (var c = 0; c < from.Length; c++) Array.Copy(from[c], row, columns[merge.Members[c]]!, firsts[set] + placed[set], 1);
-            placed[set]++;
-        }
-
-        if (merge.Limit > 0) return;
-        var sizes = columns.Narrow(merge.Count);
-        for (var row = before; row < after; row++) sizes[about[row]] = placed[about[row]];
     }
 }

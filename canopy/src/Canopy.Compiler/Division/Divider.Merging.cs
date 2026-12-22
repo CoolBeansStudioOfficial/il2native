@@ -178,7 +178,7 @@ sealed partial class Divider
         var layout = layouts.Tables[SetOf(members.Set, members.Input)];
         var fact = (FactTable)layout.Table;
         var isList = layout.Next >= 0;
-        var stored = layout.Members ?? layout.Columns[fact.Keys];
+        var stored = layout.Columns[fact.Keys];
 
         // An unknown set has every row as a member.
         Leaf IsUnknown(KernelWriter w) => fact.Limit == 0 ? w.Bool(false) : w.Op(BinaryKind.Less, w.Evaluate(members.Set).Leaves[1], w.Int(0));
