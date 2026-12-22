@@ -268,6 +268,8 @@ public sealed partial class Solver
         if (Il2Native.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) _lateRound = true;
         if (ProgramState.IsDependentSetter(u.Method))
         {
+            if (_solution?.GroupFacts?.UsedLiteralLeafProof == true)
+                throw new InvalidOperationException($"Scan omitted dependent-handle effect {u.Method}; a group proof assumed literal keys have no dependent values.");
             // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
             // wrong: another round must be made, whose solve counts them)
             _state.DependentsSeen = true;
@@ -324,7 +326,7 @@ public sealed partial class Solver
     /// <summary>The solution over what was reached (section 3). Called once the reach phase is done.</summary>
     public MethodDesc? Entry { get; set; }
 
-    public ProgramSolution Solve()
+    public ProgramSolution Solve(bool scanInputsSupplied = false)
     {
 
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
@@ -358,8 +360,10 @@ public sealed partial class Solver
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
-        // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets"); if (!Discovery) sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens"); }
+        // A solve seeded by the scanner's published method and construction facts can
+        // use its normal type analysis immediately. A legacy reach-only round does not
+        // have those declarations in its initial input.
+        if (scanInputsSupplied || state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets"); if (!Discovery) sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens"); }
         _typeSets = sol.TypeSetsSolved;
         // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
         // for the solved facts, whose release effects are made from them once; asked before, every method released
