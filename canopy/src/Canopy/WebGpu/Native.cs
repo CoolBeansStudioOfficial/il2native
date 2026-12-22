@@ -249,6 +249,19 @@ sealed unsafe class Native : IDisposable
         public StringView Label;
     }
 
+    /// <summary>Which of Dawn's own switches a device has. Another library does not know it, and ignores it.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Switches
+    {
+        public const int Type = 0x0005000A;
+
+        public Chain Chain;
+        public nuint OnCount;
+        public byte** On;
+        public nuint OffCount;
+        public byte** Off;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct DeviceDescriptor
     {

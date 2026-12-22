@@ -12,8 +12,9 @@ public sealed class WebGpuLibrary : IDisposable
     readonly nint instance;
     readonly List<GpuDevice> devices = [];
 
-    unsafe WebGpuLibrary(string path)
+    unsafe WebGpuLibrary(string path, bool isChecked)
     {
+        IsChecked = isChecked;
         native = new(path);
         var timedWait = 1;
         var limits = new Native.InstanceLimits { TimedWaitAnyMaxCount = 64 };
@@ -41,11 +42,18 @@ public sealed class WebGpuLibrary : IDisposable
     internal sealed record AdapterChoice(int PowerPreference, int Backend);
 
     /// <param name="path">The full path of the library.</param>
-    public static WebGpuLibrary Open(string path)
+    /// <param name="isChecked">
+    /// Whether the library checks every command that Canopy gives it. That finds faults in Canopy, and takes up to a third of
+    /// a run, because each amount of work that is known only on the card needs one more kernel. What kernels do to memory is
+    /// always checked.
+    /// </param>
+    public static WebGpuLibrary Open(string path, bool isChecked = false)
     {
         ArgumentNullException.ThrowIfNull(path);
-        return new(path);
+        return new(path, isChecked);
     }
+
+    internal bool IsChecked { get; }
 
     /// <summary>The graphics cards, the fastest first.</summary>
     public IReadOnlyList<Device> Devices => devices;

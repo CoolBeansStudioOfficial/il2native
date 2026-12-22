@@ -166,7 +166,17 @@ sealed unsafe class GpuSession : IDisposable
         };
         var completions = new Native.Completion[1];
         var opened = GCHandle.Alloc(completions);
-        library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
+        fixed (byte* unchecked_ = "skip_validation\0"u8)
+        {
+            // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
+            var name = unchecked_;
+            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = 1, On = &name };
+            description.Next = library.IsChecked ? null : &switches;
+            library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
+            description.Next = null;
+            if (completions[0].Status != Native.Success && !library.IsChecked) library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
+        }
+
         opened.Free();
         native.AdapterRelease(adapter);
         if (completions[0].Status != Native.Success) throw new DeviceLostException($"The device could not be opened. {completions[0].Message}");
@@ -415,8 +425,8 @@ sealed unsafe class GpuSession : IDisposable
             foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
             results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, MostResults);
             var columns = final[GpuState.Published] != 0
-                ? Outputs(schedule, recording, final, new ReadOnlySpan<byte>(bytes + stateBytes + MostPasses * 16, (int)prepared.Results * 4))
-                : Outputs(schedule, recording, final, Download(recording, final));
+                ? Outputs(schedule, recording, final, bytes + stateBytes + MostPasses * 16)
+                : Download(schedule, recording, final);
             var ends = new ReadOnlySpan<ulong>(bytes + stateBytes, passes.Count * 2);
             return new(RunStatus.Done, null, most * 4, costs)
             {
@@ -619,7 +629,7 @@ sealed unsafe class GpuSession : IDisposable
     }
 
     /// <summary>Copies outputs out of the heap that were too large to come with the submission.</summary>
-    byte[] Download(GpuRecording recording, ReadOnlySpan<uint> state)
+    Dictionary<int, Array> Download(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state)
     {
         var size = 0UL;
         foreach (var output in recording.Outputs) size += (ulong)state[output.Rows] * (uint)output.WordsPerRow * 4;
@@ -636,7 +646,8 @@ sealed unsafe class GpuSession : IDisposable
         Submit(encoder);
         try
         {
-            return Read(target, size, bytes => new ReadOnlySpan<byte>((void*)bytes, checked((int)size)).ToArray());
+            var final = state.ToArray();
+            return Read(target, size, bytes => Outputs(schedule, recording, final, (byte*)bytes));
         }
         finally
         {
@@ -645,22 +656,41 @@ sealed unsafe class GpuSession : IDisposable
     }
 
     /// <summary>The columns of the outputs, which follow one another.</summary>
-    static Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, ReadOnlySpan<byte> bytes)
+    static Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, byte* bytes)
     {
         var sizes = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes, r => GpuRecording.Rows(r.Rows));
         var columns = new Dictionary<int, Array>();
-        var at = 0;
+        var at = 0L;
         foreach (var output in recording.Outputs)
         {
-            var length = checked((int)state[output.Rows] * output.WordsPerRow * 4);
-            var part = bytes.Slice(at, length);
-            columns[output.Column] = sizes.TryGetValue(output.Column, out var size) ? part[..(int)state[size]].ToArray()
-                : output.WordsPerRow == 2 ? MemoryMarshal.Cast<byte, long>(part).ToArray()
-                : MemoryMarshal.Cast<byte, int>(part).ToArray();
-            at += length;
+            var rows = (int)state[output.Rows];
+            columns[output.Column] = sizes.TryGetValue(output.Column, out var size) ? Copied<byte>(bytes + at, (int)state[size])
+                : output.WordsPerRow == 2 ? Copied<long>(bytes + at, rows)
+                : Copied<int>(bytes + at, rows);
+            at += (long)rows * output.WordsPerRow * 4;
         }
 
         return columns;
+    }
+
+    /// <summary>An array of what the card gave. Fresh memory costs the most, so several cores share a large one.</summary>
+    static T[] Copied<T>(byte* from, int length) where T : unmanaged
+    {
+        const int Part = 1 << 20;
+        var array = GC.AllocateUninitializedArray<T>(length);
+        var parts = (int)(((long)length * sizeof(T) + Part - 1) / Part);
+        if (parts <= 2)
+        {
+            new ReadOnlySpan<T>(from, length).CopyTo(array);
+            return array;
+        }
+
+        System.Threading.Tasks.Parallel.For(0, parts, part =>
+        {
+            var (first, end) = ((int)((long)length * part / parts), (int)((long)length * (part + 1) / parts));
+            new ReadOnlySpan<T>((T*)from + first, end - first).CopyTo(array.AsSpan(first));
+        });
+        return array;
     }
 
     static IReadOnlyList<RuleCost> Costs(Schedule schedule, ReadOnlySpan<uint> state, List<int> passes, ReadOnlySpan<ulong> times)

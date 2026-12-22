@@ -49,7 +49,7 @@ static class Devices
 
     static WebGpuLibrary Open()
     {
-        var library = WebGpuLibrary.Open(LibraryPath);
+        var library = WebGpuLibrary.Open(LibraryPath, isChecked: true);
 
         // Few rounds make small programs fast, and let some of them need more.
         foreach (var gpu in library.Devices.Cast<GpuDevice>()) gpu.FirstRounds = 6;

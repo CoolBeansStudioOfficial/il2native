@@ -19,7 +19,7 @@ public class WebGpuTests
     [Trait("Needs", "Cards")]
     public void Runs_with_more_memory_than_one_binding_agree()
     {
-        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath, isChecked: true);
         var (coverage, graph) = (ExampleTests.Forest(1, 200), CollapseTests.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1));
         foreach (var device in library.Devices.Cast<GpuDevice>())
         {
