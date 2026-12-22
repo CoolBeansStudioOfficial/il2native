@@ -90,6 +90,9 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
     /// <summary>The most threads that one of the card's processors has at a time, and the most blocks.</summary>
     const int ThreadsEach = 2048, BlocksEach = 32;
 
+    /// <summary>So many bytes are kept even if a run needs far less.</summary>
+    const ulong LittleRoom = 1 << 24;
+
     sealed class Memory
     {
         public ulong Address;
@@ -171,9 +174,10 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         return made;
     }
 
+    /// <summary>Makes memory at least so large. Much more than a run needs goes back to the card, where others may want it.</summary>
     void Reserve(Memory memory, ulong bytes)
     {
-        if (memory.Size >= bytes) return;
+        if (memory.Size >= bytes && (memory.Size / 4 <= bytes || memory.Size <= LittleRoom)) return;
         if (memory.Address != 0) Check(Driver.Free(memory.Address));
         ulong address;
         (memory.Address, memory.Size) = (0, 0);
@@ -218,8 +222,10 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         nint graph, node, before = 0;
         Check(Driver.GraphCreate(&graph, 0));
         var values = stackalloc ulong[10];
-        var parameters = stackalloc void*[10];
+        var parameters = stackalloc void*[11];
+        var given = stackalloc uint[PtxWriter.WordsGiven];
         for (var i = 0; i < 10; i++) parameters[i] = &values[i];
+        parameters[10] = given;
         (values[0], values[1]) = (heap.Address, heap.Size / 4 - 1);
         (values[2], values[3]) = (state.Address, (ulong)recording.StateSize - 1);
         for (var i = 0; i < recording.Steps.Count; i++)
@@ -230,6 +236,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
             (values[4], values[5]) = (loaded.Script + (ulong)step.Script * 4, (ulong)recording.PartSize - 1);
             (values[6], values[7]) = (second.Address, second.Size / 4 - 1);
             (values[8], values[9]) = (state.Address + 4UL * (ulong)(recording.StateSize + i), step.Work < 0 ? 0 : arguments.Address + (ulong)step.Work * 12);
+            for (var j = 0; j < PtxWriter.WordsGiven; j++) given[j] = step.Script + j < recording.Script.Length ? recording.Script[step.Script + j] : 0;
             var kernel = new Driver.KernelNode
             {
                 Function = function, ThreadsX = (uint)size, ThreadsY = 1, ThreadsZ = 1,

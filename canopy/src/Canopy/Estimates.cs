@@ -33,6 +33,7 @@ static class Estimates
     static Speed SpeedOf(Device device) => device switch
     {
         { IsScalar: true } => new(0, 0, 40, 0),
+        Cuda.CudaDevice => new(300_000, 4_000, 0.05, 0.12),
         { IsGpu: true } => new(1_000_000, 6_000, 0.05, 0.3),
         _ when device == Device.SingleCore => new(0, 500, 0.8, 0),
         _ => new(20_000, 8_000, 0.3, 0),

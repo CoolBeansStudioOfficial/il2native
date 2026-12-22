@@ -18,6 +18,8 @@ sealed class PtxWriter
 
     static readonly string[] BufferNames = ["heap", "state", "script", "second"];
 
+    const int Script = 2;
+
     /// <summary>A value: a register or a constant for each number.</summary>
     sealed record Value(KernelType Type, IReadOnlyList<string> Parts);
 
@@ -59,6 +61,9 @@ sealed class PtxWriter
         var kernel = new KernelText(text);
         return (new PtxWriter(kernel).Write(), kernel.GroupSize);
     }
+
+    /// <summary>How many words of its part of the script a kernel gets with its launch. Reading those costs nothing.</summary>
+    public const int WordsGiven = 32;
 
     string Word() => $"%r{words++}";
 
@@ -159,7 +164,7 @@ sealed class PtxWriter
         Line("ret");
         var text = new StringBuilder(".version 7.0\n.target sm_60\n.address_size 64\n.visible .entry main(");
         foreach (var buffer in BufferNames) text.Append($".param .u64 {buffer}, .param .u32 {buffer}Last, ");
-        text.Append(".param .u64 counter, .param .u64 work)\n{\n");
+        text.Append($".param .u64 counter, .param .u64 work, .param .align 4 .b8 given[{4 * WordsGiven}])\n{{\n");
         foreach (var buffer in BufferNames) text.Append($"    .reg .b64 %{buffer};\n    .reg .b32 %{buffer}Last;\n");
         text.Append($"    .reg .b32 %r<{words + 1}>;\n    .reg .pred %p<{truths + 1}>;\n    .reg .b64 %d<{longs + 1}>;\n");
         return text.Append(memory).Append(code).Append("}\n").ToString();
@@ -456,6 +461,7 @@ sealed class PtxWriter
             {
                 var of = PlaceOf(index.Of, scope);
                 var at = Evaluate(index.At, scope).Parts[0];
+                if (of is Place.Buffer { Number: Script } && int.TryParse(at, out var known) && known < WordsGiven) return new Place.Memory(KernelType.Unsigned, "param", "given", known);
                 if (of is Place.Buffer buffer)
                 {
                     // What lies outside is taken to be the last word, as everywhere.
