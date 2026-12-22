@@ -38,6 +38,7 @@ const probes = active ? [
     ['Active', 'WasmFeatures', 'CS0234', type('global::Il2Native.Wasm.WasmFeatures'), 'Wasm'],
     ['ActiveDriver', 'WasmFeatures', 'CS0234', type('global::Il2Native.Wasm.WasmFeatures'), 'Wasm'],
     ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types'],
+    ['ActiveWasm', 'AttributeSource', 'CS0234', type('global::Il2Native.IL.Types.AttributeSource'), 'Types'],
     ['ActiveWasm', 'ILReader', 'CS0122', type('global::Internal.IL.ILReader')],
     ['ActiveWasm', 'GetILBytes', 'CS0122',
         'internal static byte[] Read(global::Internal.IL.MethodIL method) => method.GetILBytes();'],

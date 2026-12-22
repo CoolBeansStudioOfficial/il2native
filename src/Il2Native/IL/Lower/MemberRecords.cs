@@ -892,7 +892,7 @@ public sealed partial class IlCompiler
             bool wanted = anyType;
             wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.AttributeQueryTypes, at);
             if (!wanted) continue;
-            var f = AttributeFactory(m, ca, ctor);
+            var f = PrepareAttributeFactory(m, ca, ctor);
             if (f == null) continue;
             list.Add((at, f));
         }
