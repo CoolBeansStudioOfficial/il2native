@@ -1,6 +1,7 @@
 using System.Reflection;
 using Canopy;
 using Canopy.Cpu;
+using Canopy.Cuda;
 using Canopy.WebGpu;
 
 namespace CanopyTests;
@@ -13,7 +14,7 @@ static class Devices
 
     /// <summary>
     /// Whether graphics cards take part. Preparing their kernels takes most of the time, so work on the language or the
-    /// CPU back end leaves them out: set CANOPY_CARDS to "no", and add --filter "Needs!=Cards" to dotnet test.
+    /// CPU back end leaves them out: set CANOPY_CARDS to "no", or to "cuda" for that alone, and add --filter "Needs!=Cards" to dotnet test.
     /// </summary>
     static readonly bool HasCards = Environment.GetEnvironmentVariable("CANOPY_CARDS") != "no";
 
@@ -70,5 +71,14 @@ static class Devices
     public static IEnumerable<Device> Parallel => On(HasCards ? Library.Value : null);
 
     /// <summary>The same devices, with the cards as this library opened them, if they take part.</summary>
-    public static IEnumerable<Device> On(WebGpuLibrary? library) => [Device.SingleCore, FineGrained, .. library is null ? [] : Found(library)];
+    public static IEnumerable<Device> On(WebGpuLibrary? library) =>
+        [Device.SingleCore, FineGrained, .. library is null || Environment.GetEnvironmentVariable("CANOPY_CARDS") == "cuda" ? [] : Found(library), .. HasCards ? Cuda.Value.Devices : []];
+
+    /// <summary>NVIDIA's cards through their own driver, if there are any. Its kernels stay for the whole run of the tests, and take little.</summary>
+    static readonly Lazy<CudaDriver> Cuda = new(() =>
+    {
+        var driver = CudaDriver.Open();
+        foreach (var card in driver.Devices.Cast<CudaDevice>()) card.FirstRounds = 6;
+        return driver;
+    });
 }
