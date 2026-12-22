@@ -66,8 +66,8 @@ static class Limits
             Ascend => Proven(EachRow, "each row is solved once, after its children"),
             Walk => Proven(EachRow, "each row is marked once, by whichever core comes first"),
             Collapse when on == Backend.Cpu => BestKnown(
-                "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then split what is left in rounds as long as that is faster",
-                "Tarjan 1972 for one core. " + FewerRounds + LocalSearch),
+                "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
+                "Tarjan 1972 for one core. Slota, Rajamanickam and Madduri, IPDPS 2014, for several. " + FewerRounds + LocalSearch),
             Collapse when on == Backend.Cuda => BestKnown(
                 "look at each row and each link once", "rows in no circle are peeled off, then all that one row leads to and that leads to it is found, each with one look at every link. What is left learns through its links in rounds",
                 "Slota, Rajamanickam and Madduri, IPDPS 2014, for the first two. Alabandi, Sands, Biros and Burtscher, SC 2023, for the rest, where it was the fastest on graphics cards. " + FewerRounds),

@@ -3,15 +3,20 @@ namespace Canopy.Cpu;
 /// <summary>
 /// Finds the groups of rows that lead to each other. On one core that is one walk through all links. Several cores first take
 /// off rows that nothing leads to or that lead nowhere, which are in no group with others. Without them the same may be so
-/// of the next, and in most graphs few rows are left after that. If many are, rounds split them: each row learns the
-/// highest row that leads to it and the highest one it leads to. If both are the same, the row is in the group of that
+/// of the next, and in most graphs few rows are left after that. If many are, most of them tend to be in one group. So all
+/// that one row with many links leads to and that leads to it comes next. Rounds split the rest: each row learns the highest row that leads to it and the highest one it leads to. If both are the same, the row is in the group of that
 /// one. A link between rows that learned different things joins no group and is dropped. What leads to a row that leads
-/// here leads here, so long chains take few rounds. Whatever little is left is finished by one walk through it.
+/// here leads here, so long chains take few rounds. Whatever little is left is finished by one walk through it. The order of
+/// these steps is that of Slota, Rajamanickam and Madduri, "BFS and Coloring-Based Parallel Algorithms for Strongly Connected
+/// Components and Related Problems", 2014.
 /// </summary>
 static class Components
 {
     /// <summary>The fewest links that several cores split faster than one walks through them.</summary>
     const int WorthSplitting = 1 << 17;
+
+    /// <summary>How many rows a core goes through on its own before it shares what it has found.</summary>
+    const int AtOnce = 1 << 10;
 
     /// <summary>After so many rounds all cores together have taken about as long as one would to walk through the links.</summary>
     const int MostRounds = 12;
@@ -47,7 +52,7 @@ static class Components
         var graph = new Graph(rows, starts, null, Lists.Make(sources, targets, links, rows, starts, arrays.Rent<int>, workers, arrays), null);
         if (isDivided)
         {
-            Peel(graph, sources, targets, links, group, workers, arrays);
+            PeelAndTake(graph, sources, targets, links, group, workers, arrays);
             graph = Rest(graph, group, null, workers, arrays);
             for (var rounds = 0; graph.Links >= WorthSplitting && rounds < MostRounds;) graph = Split(graph, group, ref rounds, workers, arrays);
         }
@@ -74,8 +79,11 @@ static class Components
         arrays.Return(first);
     }
 
-    /// <summary>Takes off rows that nothing leads to or that lead nowhere, one after another.</summary>
-    static void Peel(Graph graph, int[] sources, int[] targets, int links, int[] group, Workers workers, Arrays arrays)
+    /// <summary>
+    /// Takes off rows that nothing leads to or that lead nowhere, one after another. If many are left, takes out the group of the
+    /// one with the most ways through it.
+    /// </summary>
+    static void PeelAndTake(Graph graph, int[] sources, int[] targets, int links, int[] group, Workers workers, Arrays arrays)
     {
         var (rows, firstOut, outs, firstIn) = (graph.Rows, graph.Starts, graph.To, arrays.Rent<int>(graph.Rows + 1));
         var ins = Lists.Make(targets, sources, links, rows, firstIn, arrays.Rent<int>, workers, arrays);
@@ -106,7 +114,72 @@ static class Components
                 if (Volatile.Read(ref group[row]) < 0 && Interlocked.CompareExchange(ref group[row], row, -1) == -1) open.Push(row);
             }
         });
+
+        // What is left of the counts are links between rows without a group.
+        var (left, best) = (new long[workers.PartsOf(rows)], new (long Ways, int Row)[workers.PartsOf(rows)]);
+        workers.For(rows, (part, start, end) =>
+        {
+            for (var i = start; i < end; i++)
+            {
+                if (group[i] >= 0) continue;
+                left[part] += outLeft[i];
+                if ((long)outLeft[i] * inLeft[i] is var ways && ways > best[part].Ways) best[part] = (ways, i);
+            }
+        });
+        if (left.Sum() >= WorthSplitting)
+        {
+            var row = best.MaxBy(b => b.Ways).Row;
+            var (after, before) = (outLeft, inLeft);
+            workers.For(rows, (_, start, end) =>
+            {
+                for (var i = start; i < end; i++) (after[i], before[i]) = (group[i] < 0 ? 0 : 1, 1);
+            });
+            Reach(row, firstOut, outs, after, null, workers);
+            workers.For(rows, (_, start, end) =>
+            {
+                for (var i = start; i < end; i++)
+                    if (group[i] < 0 && after[i] != 0)
+                        before[i] = 0;
+            });
+            Reach(row, firstIn, ins, before, group, workers);
+        }
+
         foreach (var array in new[] { firstIn, ins, outLeft, inLeft }) arrays.Return(array);
+    }
+
+    /// <summary>
+    /// Marks all that a row leads to along links, except through rows that have a mark already. Each core goes on with what it
+    /// finds, so long chains take few rounds.
+    /// </summary>
+    /// <param name="named">What gets the row's name wherever a mark is made, if anything does.</param>
+    static void Reach(int from, int[] starts, int[] to, int[] marks, int[]? named, Workers workers)
+    {
+        marks[from] = 1;
+        if (named is not null) named[from] = from;
+        int[] next = [from];
+        var shares = workers with { Grain = AtOnce / 8 };
+        while (next.Length > 0)
+        {
+            var (now, found) = (next, new List<int>[shares.PartsOf(next.Length)]);
+            shares.For(now.Length, (part, start, end) =>
+            {
+                var open = found[part] = [];
+                for (var i = start; i < end; i++) open.Add(now[i]);
+                for (var steps = 0; open.Count > 0 && steps < AtOnce; steps++)
+                {
+                    var row = open[^1];
+                    open.RemoveAt(open.Count - 1);
+                    for (var j = starts[row]; j < starts[row + 1]; j++)
+                    {
+                        var target = to[j];
+                        if (Volatile.Read(ref marks[target]) != 0 || Interlocked.Exchange(ref marks[target], 1) != 0) continue;
+                        if (named is not null) named[target] = from;
+                        open.Add(target);
+                    }
+                }
+            });
+            next = found is [var only] ? [.. only] : [.. found.SelectMany(f => f)];
+        }
     }
 
     /// <summary>The rows without a group, and the links between them that may still join some.</summary>
