@@ -54,7 +54,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -63,6 +63,11 @@ sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
 /// <summary>A marked instance method's receiver is unknown (ScanRoots): no way in passed one, yet lowering lowers its body.</summary>
 public sealed record ReceiverUnknownNode(MethodDesc Method) : DepNode { public override string ToString() => "receiver unknown " + Method; }
+
+sealed record DynamicDelegateStorageNode(TypeDesc Delegate, bool Invokes) : DepNode
+{
+    public override string ToString() => (Invokes ? "dynamic call storage " : "dynamic argument storage ") + Delegate;
+}
 
 sealed class ShapeFacet(IlCompiler c) : IImportFacet
 {
@@ -185,6 +190,22 @@ public sealed partial class IlCompiler
                 // (the generated code calls it with arguments of its own)
                 sink.Static(new MethodNode(h), "helper");
                 Unknown(h, sink);
+                break;
+            case KeyNode { Key: DynamicDelegateArgumentsKey or DynamicDelegateInvokeKey } key:
+                foreach (var candidate in facts.Set(MethodSource.AllConstructed))
+                    if (candidate is TypeDesc type && ThunkableDelegate(type, byRef: false))
+                        sink.Conditional(new ConstructedNode(type), new DynamicDelegateStorageNode(type, key.Key == DynamicDelegateInvokeKey),
+                            "storage for a constructed delegate");
+                break;
+            case DynamicDelegateStorageNode recipe:
+                var demand = recipe.Invokes ? DynamicDelegateDemand.Invoke : DynamicDelegateDemand.Arguments;
+                foreach (var (made, _) in DynamicThunkStorage(recipe.Delegate, demand))
+                    sink.Static(new ConstructedNode(made), "dynamic delegate thunk storage");
+                if (!recipe.Invokes)
+                {
+                    Helper(sink, "System", "Delegate", "DynamicValueArgument", "dynamic delegate argument conversion");
+                    Helper(sink, "System", "Delegate", "DynamicArgumentFailed", "dynamic delegate argument conversion");
+                }
                 break;
             case KeyNode { Key: PlanGroups or PlanParts or PlanKeepers } family:
                 var reason = family.Key switch

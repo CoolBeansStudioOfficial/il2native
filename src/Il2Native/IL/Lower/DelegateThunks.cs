@@ -25,9 +25,42 @@ namespace Il2Native.IL.Lower;
 // (RequestDelegateThunks); the dispatch functions are written once the types are final (EmitDelegateSupport).
 public sealed partial class IlCompiler
 {
-    bool _objectArrayUsed, _dynamicUsed;
+    bool _objectArrayUsed;
+    [Flags]
+    enum DynamicDelegateDemand : byte { None = 0, Arity = 1, Arguments = 2, Invoke = 4 }
+
+    DynamicDelegateDemand _dynamicDemand;
+    internal const string DynamicDelegateArgumentsKey = "dynamic delegate arguments", DynamicDelegateInvokeKey = "dynamic delegate invocation";
+
+    /// <summary>The argument conversion and actual call allocate different storage.
+    /// A method that only asks for arity does not allocate either thunk's storage.</summary>
+    IEnumerable<(TypeDesc Type, bool Box)> DynamicThunkStorage(TypeDesc type, DynamicDelegateDemand demand)
+    {
+        var signature = DelegateInvokeOf(type).Signature;
+        if (demand == DynamicDelegateDemand.Arguments)
+        {
+            yield return (_ctx.GetWellKnownType(WellKnownType.Object).MakeArrayType(), false);
+            foreach (var arg in signature)
+                if (Kinds.Of(arg) != VK.Ref)
+                    yield return arg.IsNullable ? (arg.Instantiation[0], true) : (arg, false);
+            yield break;
+        }
+        foreach (var arg in signature)
+            if (arg.IsNullable || Kinds.Of(arg) == VK.Struct) yield return (arg, false);
+        var result = signature.ReturnType;
+        if (result.IsVoid || Kinds.Of(result) == VK.Ref) yield break;
+        yield return (result, false);
+        if (result.IsNullable) yield return (result.Instantiation[0], true);
+    }
+
+    void RegisterDynamicThunkStorage(TypeDesc type, DynamicDelegateDemand demand)
+    {
+        foreach (var (made, box) in DynamicThunkStorage(type, demand))
+            if (box) Boxed(made); else Constructed(made);
+    }
     LowFunction? _objectArrayDelegateFn, _delegateArityFn, _dynamicInvokeFn, _dynamicArgumentsFn;
     readonly Dictionary<TypeDesc, LowFunction> _objectArrayThunks = new(), _dynamicThunks = new(), _argumentThunks = new();
+    readonly Dictionary<TypeDesc, int> _arities = [];
 
     internal LowFunction ObjectArrayDelegateFn => _objectArrayDelegateFn ??= Module.AddFunction("rt.object_array_delegate", new LowSig([VK.I32, VK.I32], [VK.I32]));
     internal LowFunction DelegateArityFn => _delegateArityFn ??= Module.AddFunction("rt.delegate_arity", new LowSig([VK.I32], [VK.I32]));
@@ -37,7 +70,7 @@ public sealed partial class IlCompiler
     /// <summary>The thunks the program's delegate types need, made in the lowering's fixpoint; true if any was made.</summary>
     internal bool RequestDelegateThunks()
     {
-        if (!_objectArrayUsed && !_dynamicUsed) return false;
+        if (!_objectArrayUsed && _dynamicDemand == DynamicDelegateDemand.None) return false;
         bool any = false;
         foreach (var t in _types.ToList())
         {
@@ -49,9 +82,18 @@ public sealed partial class IlCompiler
                 Constructed(t);
                 any = true;
             }
-            if (_dynamicUsed && !_dynamicThunks.ContainsKey(t) && _constructed.Contains(t) && ThunkableDelegate(t, byRef: false))
+            if (_dynamicDemand == DynamicDelegateDemand.None || !_constructed.Contains(t) || !ThunkableDelegate(t, byRef: false)) continue;
+            if ((_dynamicDemand & DynamicDelegateDemand.Arity) != 0 && !_arities.ContainsKey(t))
+                _arities.Add(t, DelegateInvokeOf(t).Signature.Length);
+            if ((_dynamicDemand & DynamicDelegateDemand.Arguments) != 0 && !_argumentThunks.ContainsKey(t))
             {
+                RegisterDynamicThunkStorage(t, DynamicDelegateDemand.Arguments);
                 _argumentThunks[t] = ArgumentsThunk(t);
+                any = true;
+            }
+            if ((_dynamicDemand & DynamicDelegateDemand.Invoke) != 0 && !_dynamicThunks.ContainsKey(t))
+            {
+                RegisterDynamicThunkStorage(t, DynamicDelegateDemand.Invoke);
                 _dynamicThunks[t] = DynamicThunk(t);
                 any = true;
             }
@@ -83,10 +125,10 @@ public sealed partial class IlCompiler
         if (_delegateArityFn != null)
         {
             var e = new LowBuilder(_delegateArityFn);
-            foreach (var (dt, _) in _dynamicThunks)
+            foreach (var (dt, arity) in _arities)
             {
                 e.Get(0); e.Load(LOp.I32Load, 4); e.Tid(TypeId(dt)); e.Op(LOp.I32Eq);
-                e.If(); e.I32(DelegateInvokeOf(dt).Signature.Length); e.Return(); e.End();
+                e.If(); e.I32(arity); e.Return(); e.End();
             }
             e.I32(-1);
         }
@@ -262,7 +304,6 @@ public sealed partial class IlCompiler
         var f = Module.AddFunction("delegate dynamic arguments " + dt, new LowSig([VK.I32, VK.I32], [VK.I32]));
         var e = new LowBuilder(f);
         var arrT = _ctx.GetWellKnownType(Internal.TypeSystem.WellKnownType.Object).MakeArrayType();
-        Constructed(arrT);
         var valueArg = FunctionFor(CoreMethod("System", "Delegate", "DynamicValueArgument"));
         var refArg = FunctionFor(CoreMethod("System", "Delegate", "DynamicArgumentFailed"));
         int n = sig.Length;
@@ -290,7 +331,6 @@ public sealed partial class IlCompiler
             {
                 // (a Nullable<T> argument: null, or a T's box (the widened primitive), owned)
                 var vt = pt.Instantiation[0];
-                Boxed(vt);
                 int c = e.AddLocal(VK.I32);
                 e.Get(o); e.If();
                 e.Get(o); e.Tid(TypeId(vt)); e.I32(TypeCodeOf(vt)); e.I32Addr(StringLiteral(TypeName(vt))); e.Call(valueArg); e.Set(c);
@@ -300,7 +340,6 @@ public sealed partial class IlCompiler
             else
             {
                 // (the value or the widened primitive, owned; a null argument: a new box of the default value)
-                Constructed(pt);
                 int c = e.AddLocal(VK.I32);
                 e.Get(o); e.Tid(TypeId(pt)); e.I32(TypeCodeOf(pt)); e.I32Addr(StringLiteral(TypeName(pt))); e.Call(valueArg); e.Set(c);
                 e.Get(c); e.Op(LOp.I32Eqz);
@@ -347,7 +386,6 @@ public sealed partial class IlCompiler
             if (pt.IsNullable)
             {
                 // (a Nullable<T> argument: from null or a T's box, into a buffer of its own)
-                Constructed(pt);
                 int ob = e.AddLocal(VK.I32), nb = e.AddLocal(VK.I32);
                 e.Set(ob);
                 e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(pt))); e.Tid(TypeId(pt)); e.Call(Rt.AllocObject); e.Set(nb);
@@ -360,7 +398,6 @@ public sealed partial class IlCompiler
             e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add);
             if (Kinds.Of(pt) != VK.Struct) { LoadTyped(e, pt, 0); continue; }
             // (a struct argument: a copy, so the callee's own writes stay off the boxed value)
-            Constructed(pt);
             int src = e.AddLocal(VK.I32), copy = e.AddLocal(VK.I32);
             e.Set(src);
             e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(pt))); e.Tid(TypeId(pt)); e.Call(Rt.AllocObject); e.Set(copy);
@@ -371,7 +408,6 @@ public sealed partial class IlCompiler
         }
         if (Kinds.Of(rt) == VK.Struct && !rt.IsVoid)
         {
-            Constructed(rt);
             resBox = e.AddLocal(VK.I32);
             e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(rt))); e.Tid(TypeId(rt)); e.Call(Rt.AllocObject); e.Set(resBox);
             e.Get(resBox); e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add);
@@ -392,7 +428,6 @@ public sealed partial class IlCompiler
         {
             int v = e.AddLocal(FunctionLowering.ValOf(Kinds.Of(rt)));
             e.Set(v);
-            Constructed(rt);
             res = e.AddLocal(VK.I32);
             e.I32(IlContext.ObjectHeader + Math.Max(4, Kinds.SizeOf(rt))); e.Tid(TypeId(rt)); e.Call(Rt.AllocObject); e.Set(res);
             e.Get(res); e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); e.Get(v); StoreTyped(e, rt, 0);

@@ -145,6 +145,29 @@ static class NeedsChecks
         var (del, _) = Compile(dir, "n765", DelegateReturn, cm => cm.DataflowCheck = "1");
         c.True("765 a method returning null or a delegate's return compiles with the check", del != null);
         if (del != null) c.Eq("765 the delegate's return is not folded to null", EndToEnd.Run(del, "n765", false), "made\n");
+
+        var nullable = File.ReadAllText(Build.Here("FrameworkPrograms/f138_dynamic_invoke_nullable.cs"));
+        var (dyn, dc) = Compile(dir, "n766_delegates", nullable, cm => cm.DataflowCheck = "1");
+        c.True("766 dynamic delegate conversion makes no late lowering requests, including abandoned rounds",
+            dyn != null && dc!.DataflowRequests == 0);
+        if (dyn != null) c.Eq("766 dynamic invocation and nullable conversion match .NET",
+            EndToEnd.Run(dyn, "n766_delegates", false), Build.Oracle("n766_delegates_dotnet", nullable));
+
+        const string arityOnly = """
+            using System;
+            delegate int D(int? v);
+            static class P
+            {
+                static int Take(int? v) => v.GetValueOrDefault();
+                static void Main() => Console.WriteLine(Il2Native.Runtime.Rt.DelegateArity(new D(Take)));
+            }
+            """;
+        var (arity, ac) = Compile(dir, "n767_delegate_arity", arityOnly, cm => { cm.DataflowCheck = "1"; cm.KeepLowerer = true; });
+        c.True("767 asking only for delegate arity needs no conversion or invocation thunk",
+            arity != null && ac!.DataflowRequests == 0 && ac.Lowerer != null &&
+            !ac.Lowerer.Module.Functions.Any(f => f.Name.StartsWith("delegate dynamic ", StringComparison.Ordinal)));
+        if (arity != null) c.Eq("767 the arity table still reports the signature's arity",
+            EndToEnd.Run(arity, "n767_delegate_arity", false), "1\n");
     }
 
     static void CheckGroupAlternatives(Checks c, string framework)

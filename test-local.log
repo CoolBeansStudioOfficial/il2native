@@ -1,0 +1,34 @@
+dataflow: batch 50 at 0.5 s: 3 nodes (3 imports, 923 in all), 609 marked, 28 queued
+dataflow: batch 100 at 0.8 s: 11 nodes (11 imports, 1544 in all), 958 marked, 11 queued
+dataflow: batch 150 at 0.9 s: 4 nodes (4 imports, 1700 in all), 1018 marked, 2 queued
+dataflow: run 1: 1020 nodes marked, 1021 in all; 156 batches, 1990 processed, 969 redone, 0 cut off; 896 ms
+dataflow: fixed point: 860 methods (853 live), 69 constructed types, 10 slots; 1699 imports, 969 redone, 156 batches, 0 not monotone; at 912 ms
+mem 125
+dataflow: run 2: 169 nodes marked, 1191 in all; 173 batches, 2299 processed, 1108 redone, 0 cut off; 1033 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 0 nodes): 1006 methods (999 live), 69 constructed types, 10 slots; 1984 imports, 1108 redone, 173 batches, 0 not monotone; at 2169 ms
+mem 159
+mem 195
+dataflow: lowered after 1 resumes, 549 functions: 1006 methods (999 live), 69 constructed types, 10 slots; 1984 imports, 1108 redone, 173 batches, 0 not monotone; at 5667 ms
+   ok   f138_dynamic_invoke_nullable: every live object is reachable from the statics at exit
+   f138_dynamic_invoke_nullable: 154102 bytes
+   ok   f138_dynamic_invoke_nullable
+time 839 6580 111
+end 2 0 7614 206
+mem 272
+dataflow check: method string.JoinCore<int32>(ReadOnlySpan`1<char>,IEnumerable`1<int32>): value rise downstream of a lost replacement: r string.JoinCore<int32>(ReadOnlySpan`1<char>,IEnumerable`1<int32>) went from Typed string to Top
+dataflow: batch 50 at 8.1 s: 34 nodes (34 imports, 1311 in all), 911 marked, 174 queued
+dataflow: batch 100 at 8.7 s: 2 nodes (2 imports, 1865 in all), 1055 marked, 8 queued
+dataflow: run 1: 1098 nodes marked, 1099 in all; 139 batches, 2261 processed, 1162 redone, 0 cut off; 1576 ms
+dataflow: fixed point: 934 methods (928 live), 60 constructed types, 16 slots; 1942 imports, 1162 redone, 139 batches, 0 not monotone; at 1579 ms
+mem 307
+dataflow: batch 150 at 9.3 s: 16 nodes (16 imports, 2155 in all), 1253 marked, 51 queued
+dataflow: run 2: 168 nodes marked, 1268 in all; 156 batches, 2570 processed, 1302 redone, 0 cut off; 539 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 0 nodes): 1080 methods (1074 live), 60 constructed types, 16 slots; 2228 imports, 1302 redone, 156 batches, 0 not monotone; at 2400 ms
+mem 258
+dataflow: lowered after 1 resumes, 735 functions: 1080 methods (1074 live), 60 constructed types, 16 slots; 2228 imports, 1302 redone, 156 batches, 0 not monotone; at 5673 ms
+mem 272
+   ok   f110_preinit_data: every live object is reachable from the statics at exit
+   f110_preinit_data: 215578 bytes
+   ok   f110_preinit_data
+time 302 6733 104
+end 2 0 7233 312

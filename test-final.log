@@ -1,0 +1,54 @@
+== lowering's dependencies declared to the dataflow engine
+   ok   scan declares concrete group helper identities without making them live
+   ok   legacy activation uses precisely the declared identities and leaves the predecessor unchanged
+   ok   759 the configured keeper family needs no return from solve to scan
+mem 131
+mem 164
+   ok   760 every helper the IR's shape asks for is declared (0 misses)
+   ok   760 the program prints what .NET prints
+mem 215
+mem 225
+   ok   761 with no lowering needs declared the check finds the requests (34 by marked code or generated parts, in any lowering: the engine resumes from some)
+mem 257
+   ok   762 the plan's helpers are roots after the solve: the engine resumed (1) and nothing was missed
+   ok   762 the program prints what .NET prints
+mem 235
+   ok   763 a callee that never returns: the code a branch on its return guards is not lowered ([n763]P.Fail(string), [n763]P.Main(), [n763]P.Run())
+   ok   763 the program prints what .NET prints
+mem 244
+mem 280
+mem 337
+mem 370
+mem 411
+mem 415
+mem 444
+mem 477
+   ok   764 f794 lowered from the fixed point compiles
+   ok   764 f794 lowered from the fixed point prints what .NET prints
+mem 517
+   ok   765 a method returning null or a delegate's return compiles with the check
+   ok   765 the delegate's return is not folded to null
+mem 498
+   ok   766 dynamic delegate conversion makes no late lowering requests, including abandoned rounds
+   ok   766 dynamic invocation and nullable conversion match .NET
+mem 610
+   ok   767 asking only for delegate arity needs no conversion or invocation thunk
+   ok   767 the arity table still reports the signature's arity
+end 18 0 34599 619
+mem 305
+   ok   f138_dynamic_invoke_nullable: every live object is reachable from the statics at exit
+   f138_dynamic_invoke_nullable: 154102 bytes
+   ok   f138_dynamic_invoke_nullable
+time 97 2663 106
+end 2 0 3027 619
+mem 367
+mem 312
+mem 393
+mem 500
+mem 491
+   ok   f178_canonical_box: every live object is reachable from the statics at exit
+   f178_canonical_box: 549948 bytes
+   ok   f178_canonical_box
+time 132 9882 105
+mem 342
+end 2 0 10351 619

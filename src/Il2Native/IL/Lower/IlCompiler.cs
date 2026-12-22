@@ -1291,6 +1291,25 @@ public sealed partial class IlCompiler
     /// none of its operands, it reads them where the call is.</summary>
     internal static bool IsIntrinsic(MethodDesc m) => IntrinsicKey(m) != null;
 
+    static DynamicDelegateDemand DelegateDemand(string? intrinsic) => intrinsic switch
+    {
+        "Rt.DelegateArity" => DynamicDelegateDemand.Arity,
+        "Rt.DynamicArguments" => DynamicDelegateDemand.Arguments,
+        "Rt.DynamicInvokeRaw" => DynamicDelegateDemand.Invoke,
+        _ => DynamicDelegateDemand.None,
+    };
+
+    internal static string? DynamicDelegateStorageKey(MethodDesc m)
+    {
+        if (m.GetName() is not ("DynamicInvokeRaw" or "DynamicArguments")) return null;
+        return DelegateDemand(IntrinsicKey(m)) switch
+        {
+            DynamicDelegateDemand.Arguments => DynamicDelegateArgumentsKey,
+            DynamicDelegateDemand.Invoke => DynamicDelegateInvokeKey,
+            _ => null,
+        };
+    }
+
     static string? IntrinsicKey(MethodDesc m) =>
         m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")
             ? ((MetadataType)m.OwningType).GetName() + "." + m.GetName() : null;
@@ -1305,6 +1324,7 @@ public sealed partial class IlCompiler
         bool shifted = false;
         ShiftIntrinsic(key, e, n, fl, ref shifted); // (lock elision: Rt.LocalLock, Lower/MonitorElision.cs)
         if (shifted) return true;
+
         switch (key)
         {
             // (reflection's tables, empty for now: no assembly, resource, name or instance records are kept yet; a
@@ -1460,9 +1480,9 @@ public sealed partial class IlCompiler
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             // (the delegate thunks: DelegateThunks.cs, the dispatch written once the types are final)
             case "Rt.ObjectArrayDelegate": _objectArrayUsed = true; e.Call(ObjectArrayDelegateFn); break;
-            case "Rt.DelegateArity": _dynamicUsed = true; e.Call(DelegateArityFn); break;
-            case "Rt.DynamicInvokeRaw": _dynamicUsed = true; e.Call(DynamicInvokeFn); break;
-            case "Rt.DynamicArguments": _dynamicUsed = true; e.Call(DynamicArgumentsFn); break;
+            case "Rt.DelegateArity": _dynamicDemand |= DelegateDemand(key); e.Call(DelegateArityFn); break;
+            case "Rt.DynamicInvokeRaw": _dynamicDemand |= DelegateDemand(key); e.Call(DynamicInvokeFn); break;
+            case "Rt.DynamicArguments": _dynamicDemand |= DelegateDemand(key); e.Call(DynamicArgumentsFn); break;
             case "Rt.ArrayRankAt": case "Il2NativeArrays.RankOf": e.Call(ArrayFn("rank")); break;
             case "Rt.ArrayElementSizeAt": case "Il2NativeArrays.ElementSize": e.Call(ArrayFn("elem_size")); break;
             case "Il2NativeArrays.HasCountedElements": e.Call(ArrayFn("counted")); break;
