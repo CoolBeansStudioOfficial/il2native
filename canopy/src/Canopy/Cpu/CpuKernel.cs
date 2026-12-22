@@ -10,9 +10,18 @@ public delegate void CpuKernel(CpuColumns columns, int from, int to, CpuRows mad
 
 /// <summary>Rows that one kernel makes, when their number is known only at the end.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed class CpuRows(string kinds)
+public sealed class CpuRows
 {
     const int First = 64;
+
+    readonly string kinds;
+    readonly Arrays? arrays;
+
+    internal CpuRows(string kinds, Arrays? arrays = null)
+    {
+        (this.kinds, this.arrays) = (kinds, arrays);
+        Columns = [.. kinds.Select(kind => kind == 'w' ? (Array)new long[First] : new int[First])];
+    }
 
     /// <summary>For facts that spread: what is still to go on with.</summary>
     public CpuSpread Spread { get; internal init; } = null!;
@@ -31,7 +40,7 @@ public sealed class CpuRows(string kinds)
     /// <summary>For the general form: what is carried to the first row and, afterwards, what the last row leaves.</summary>
     public long[] Carried { get; internal init; } = [];
 
-    internal Array[] Columns { get; } = [.. kinds.Select(kind => kind == 'w' ? (Array)new long[First] : new int[First])];
+    internal Array[] Columns { get; }
 
     /// <summary>How many rows there are.</summary>
     public int Count { get; set; }
@@ -49,8 +58,9 @@ public sealed class CpuRows(string kinds)
         var larger = checked(2 * Size);
         for (var i = 0; i < Columns.Length; i++)
         {
-            Array column = kinds[i] == 'w' ? new long[larger] : new int[larger];
+            Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];
             Array.Copy(Columns[i], column, Size);
+            arrays?.Return(Columns[i]);
             Columns[i] = column;
         }
 

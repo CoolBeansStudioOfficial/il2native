@@ -10,7 +10,7 @@ namespace Canopy.Cpu;
 /// candidate for it. Cores claim these places from each other, so each candidate is looked at once however many cores
 /// there are. Which number a row gets depends on that, and means nothing: the repeat's end gives every table its order.
 /// </summary>
-sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers workers, Func<int, int, Array> make)
+sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers workers, Arrays arrays, Func<int, int, Array> make)
 {
     /// <summary>What a place holds that nothing is known of. Below it is a candidate.</summary>
     const int Nothing = -1;
@@ -75,7 +75,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         if (IsHashed) MakeRoom(before, candidates);
 
         // Each candidate finds its place. One that is the best so far leaves its number there.
-        var found = IsHashed ? new int[candidates] : [];
+        var found = IsHashed ? arrays.Rent<int>(candidates) : [];
         var claims = new int[parts];
         var contenders = new List<int>?[parts];
         workers.For(candidates, (part, from, to) =>
@@ -90,11 +90,22 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         for (var c = 0; c < merge.Known.Length; c++) Grow(merge.Known[c], before, after);
         for (var w = IsHashed ? 0 : merge.KeyWords; w < all; w++)
             if (words[w] is null || words[w].Length < after)
-                Array.Resize(ref words[w], Math.Max(after, 2 * (words[w]?.Length ?? 8)));
+            {
+                var larger = arrays.Rent<int>(Math.Max(after, 2 * (words[w]?.Length ?? 8)));
+                if (words[w] is { } held)
+                {
+                    Array.Copy(held, larger, before);
+                    arrays.Return(held);
+                }
+
+                words[w] = larger;
+            }
+
         if (after > before) Number(candidates, before, parts, found);
 
         var improved = merge.ValueWords > 0 && !isSet ? Improve(before, contenders, found) : [];
         Report(before, after, improved);
+        arrays.Return(found);
     }
 
     void CheckNesting(int candidates)
@@ -213,7 +224,9 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     {
         var needed = 2L * ((long)known + candidates);
         if (slots.Length >= Math.Max(needed, 16)) return;
-        slots = new int[BitOperations.RoundUpToPowerOf2((ulong)Math.Max(needed, 2L * slots.Length) | 16)];
+        var size = (int)BitOperations.RoundUpToPowerOf2((ulong)Math.Max(needed, 2L * slots.Length) | 16);
+        arrays.Return(slots);
+        slots = new int[size];
         workers.For(slots.Length, (_, from, to) => slots.AsSpan(from, to - from).Fill(Nothing));
         var mask = slots.Length - 1;
         workers.For(known, (_, from, to) =>
@@ -313,13 +326,13 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     void Report(int before, int after, int[] improved)
     {
         var added = after - before;
-        var isNew = (int[])(columns[merge.New] = make(merge.New, added + improved.Length));
+        var (listedRows, isNew) = (added + improved.Length, Make(merge.New, added + improved.Length));
         workers.For(added, (_, from, to) =>
         {
             for (var i = from; i < to; i++) isNew[i] = before + i;
         });
         improved.CopyTo(isNew, added);
-        counts[merge.NewRows] = isNew.Length;
+        counts[merge.NewRows] = listedRows;
         if (!isDirect) return;
         if (isSet)
         {
@@ -328,12 +341,12 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         }
 
         var about = columns.Narrow(merge.Known[0]);
-        var changed = (int[])(columns[merge.Changed] = make(merge.Changed, isNew.Length));
-        workers.For(changed.Length, (_, from, to) =>
+        var changed = Make(merge.Changed, listedRows);
+        workers.For(listedRows, (_, from, to) =>
         {
             for (var i = from; i < to; i++) changed[i] = about[isNew[i]];
         });
-        counts[merge.ChangedRows] = changed.Length;
+        counts[merge.ChangedRows] = listedRows;
     }
 
     /// <summary>Puts new members before the others of their set, and lists the sets that have some.</summary>
@@ -365,7 +378,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
             foreach (var set in sets)
                 if (sizes[set] > merge.Limit)
                     sizes[set] = int.MinValue;
-        sets.CopyTo((int[])(columns[merge.Changed] = make(merge.Changed, sets.Length)), 0);
+        sets.CopyTo(Make(merge.Changed, sets.Length), 0);
         counts[merge.ChangedRows] = sets.Length;
     }
 
@@ -391,8 +404,22 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         var held = columns[column];
         if (held is not null && held.Length >= after) return;
         var larger = make(column, Math.Max(after, 2 * (held?.Length ?? 8)));
-        if (held is not null) Array.Copy(held, larger, before);
+        if (held is not null)
+        {
+            Array.Copy(held, larger, before);
+            arrays.Return(held);
+        }
+
         columns[column] = larger;
+    }
+
+    /// <summary>Gives a column a new array in place of what it had.</summary>
+    int[] Make(int column, int rows)
+    {
+        var held = columns[column];
+        columns[column] = make(column, rows);
+        if (held is not null) arrays.Return(held);
+        return columns.Narrow(column);
     }
 
     /// <summary>Gives every row that the fact may be about a place in what finds it. A repeat may have made more such rows.</summary>

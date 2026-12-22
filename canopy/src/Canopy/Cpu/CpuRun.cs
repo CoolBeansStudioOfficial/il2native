@@ -16,6 +16,10 @@ sealed class CpuRun
     readonly int[] counts;
     readonly Liveness liveness;
     readonly long[] ticks;
+    readonly Arrays arrays = new();
+
+    /// <summary>The input, which the next run may be given again.</summary>
+    readonly HashSet<Array> given = new(ReferenceEqualityComparer.Instance);
     long used;
     long most;
 
@@ -106,6 +110,7 @@ sealed class CpuRun
         for (var i = 0; i < table.Columns.Length; i++)
         {
             columns[table.Columns[i]] = rows[i];
+            given.Add(rows[i]);
             Charge(SizeOf(rows[i]));
         }
     }
@@ -138,6 +143,7 @@ sealed class CpuRun
         if (columns[column] is not { } array) return;
         used -= SizeOf(array);
         columns[column] = null;
+        if (!given.Contains(array)) arrays.Return(array);
     }
 
     /// <summary>A number of rows, which must fit in an array.</summary>
@@ -155,7 +161,9 @@ sealed class CpuRun
     int[] Narrow(int rows)
     {
         Charge(4L * rows);
-        return GC.AllocateUninitializedArray<int>(rows);
+        var array = arrays.Rent<int>(rows);
+        Charge(4L * (array.Length - rows));
+        return array;
     }
 
     int[] NewNarrow(int column, int rows)
@@ -167,9 +175,15 @@ sealed class CpuRun
 
     long[] NewWide(int column, int rows)
     {
+        columns[column] = Wide(rows);
+        return columns.Wide(column);
+    }
+
+    long[] Wide(int rows)
+    {
         Charge(8L * rows);
-        var array = GC.AllocateUninitializedArray<long>(rows);
-        columns[column] = array;
+        var array = arrays.Rent<long>(rows);
+        Charge(8L * (array.Length - rows));
         return array;
     }
 
@@ -179,15 +193,20 @@ sealed class CpuRun
         else NewNarrow(column, rows);
     }
 
-    /// <summary>A new array for a column that is about to get it in place of what it has.</summary>
+    /// <summary>
+    /// A new array for a column that is about to get it in place of what it has, which must be given back after that.
+    /// </summary>
     Array Replace(int column, int rows)
     {
         if (columns[column] is { } held) used -= SizeOf(held);
-        Charge((schedule.Columns[column] == 'w' ? 8L : 4L) * rows);
-        return schedule.Columns[column] == 'w' ? GC.AllocateUninitializedArray<long>(rows) : GC.AllocateUninitializedArray<int>(rows);
+        return schedule.Columns[column] == 'w' ? Wide(rows) : Narrow(rows);
     }
 
-    void Return(int[] temporary) => used -= 4L * temporary.Length;
+    void Return(int[] temporary)
+    {
+        used -= 4L * temporary.Length;
+        arrays.Return(temporary);
+    }
 
     void Execute(Command command)
     {
@@ -210,7 +229,7 @@ sealed class CpuRun
             case Match match: Execute(match); break;
             case Sort sort:
                 var order = NewNarrow(sort.Order, counts[sort.Rows]);
-                SortInto([.. sort.Words.Select(columns.Narrow)], order);
+                SortInto([.. sort.Words.Select(columns.Narrow)], order, counts[sort.Rows]);
                 break;
             case Divide divide: Execute(divide); break;
             case Pick pick:
@@ -242,7 +261,7 @@ sealed class CpuRun
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
             case Merge merge:
-                if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new(merge, columns, counts, workers, Replace));
+                if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new(merge, columns, counts, workers, arrays, Replace));
                 table.Add(merge);
                 break;
             case Cover cover: columns.Grown[cover.Fact].Cover(); break;
@@ -344,7 +363,7 @@ sealed class CpuRun
         var rows = counts[produce.Rows];
         var parts = new CpuRows[workers.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
-        workers.For(rows, (part, from, to) => kernel(columns, from, to, parts[part] = new(kinds)));
+        workers.For(rows, (part, from, to) => kernel(columns, from, to, parts[part] = new(kinds, arrays)));
         Collect(parts, produce.Made, produce.Writes);
     }
 
@@ -364,7 +383,11 @@ sealed class CpuRun
         foreach (var column in writes) New(column, made);
         void Copy(int part)
         {
-            for (var i = 0; i < writes.Length; i++) Array.Copy(parts[part].Columns[i], 0, columns[writes[i]]!, places[part], parts[part].Count);
+            for (var i = 0; i < writes.Length; i++)
+            {
+                Array.Copy(parts[part].Columns[i], 0, columns[writes[i]]!, places[part], parts[part].Count);
+                arrays.Return(parts[part].Columns[i]);
+            }
         }
 
         if (made < 1 << 14)
@@ -474,7 +497,7 @@ sealed class CpuRun
         workers.For(rows, (part, from, to) => kernel(columns, from, to, made[part] = new("")
         {
             Carried = starts[part] ?? [],
-            Results = [.. along.Results.Select(r => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns)) : null!)],
+            Results = [.. along.Results.Select(r => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         }));
         for (var i = 0; i < along.Results.Length; i++)
@@ -559,10 +582,18 @@ sealed class CpuRun
             before = 0;
             foreach (var word in chain.Words) Renew(word);
             Renew(chain.Next);
-            columns[chain.Heads] = Replace(chain.Heads, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(2 * room, 16)));
+            if (columns[chain.Heads] is not null) Release(chain.Heads);
+            var lists = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(2 * room, 16));
+            Charge(4L * lists);
+            columns[chain.Heads] = GC.AllocateUninitializedArray<int>(lists);
             Array.Fill(columns.Narrow(chain.Heads), -1);
 
-            void Renew(int column) => columns[column] = Replace(column, Math.Max(room, 1));
+            void Renew(int column)
+            {
+                var held = columns[column];
+                columns[column] = Replace(column, Math.Max(room, 1));
+                if (held is not null) arrays.Return(held);
+            }
         }
 
         var kernel = program.Cpu[chain.Kernel];
@@ -581,38 +612,87 @@ sealed class CpuRun
         columns.Chained[chain.Heads] = rows;
     }
 
+    /// <summary>
+    /// Puts rows with one key together. Each part counts its own rows of each key, so cores never wait for each other, and
+    /// rows stay in order. With many more keys than rows for each part that takes too much memory, and rows are counted
+    /// together.
+    /// </summary>
     void Execute(Gather gather)
     {
         var (rows, places) = (counts[gather.Rows], counts[gather.Places]);
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
-        workers.For(places + 1, (_, from, to) => Array.Clear(starts, from, to - from));
-        var isDivided = !gather.IsOrdered && workers.PartsOf(rows) > 1;
-        workers.In(isDivided).For(rows, (_, from, to) =>
+        var parts = Math.Min(workers.PartsOf(rows), workers.Count);
+        if (parts > 1 && !gather.IsOrdered && places > rows / parts)
         {
-            for (var i = from; i < to; i++)
-            {
-                if ((uint)keys[i] >= (uint)places) continue;
-                if (isDivided) Interlocked.Increment(ref starts[keys[i]]);
-                else starts[keys[i]]++;
-            }
+            GatherTogether(gather, keys, starts, values, rows, places);
+            return;
+        }
+
+        int From(int part) => (int)((long)rows * part / parts);
+        var own = new int[parts][];
+        workers.Each(parts, part =>
+        {
+            var count = own[part] = parts == 1 ? starts : arrays.Rent<int>(places + 1);
+            Array.Clear(count, 0, places + 1);
+            for (var i = From(part); i < From(part + 1); i++)
+                if ((uint)keys[i] < (uint)places)
+                    count[keys[i]]++;
         });
         var total = 0;
-        for (var i = 0; i <= places; i++) (starts[i], total) = (total, total + starts[i]);
-        var members = NewNarrow(gather.Members, starts[places]);
-
-        // Each key's rows are placed at its start, which moves on. Afterwards every start is the next one's, so all move back.
-        workers.In(isDivided).For(rows, (_, from, to) =>
+        for (var i = 0; i <= places; i++)
         {
-            for (var i = from; i < to; i++)
-            {
-                if ((uint)keys[i] >= (uint)places) continue;
-                var at = isDivided ? Interlocked.Increment(ref starts[keys[i]]) - 1 : starts[keys[i]]++;
-                members[at] = values is null ? i : values[i];
-            }
+            var before = total;
+            foreach (var count in own) (count[i], total) = (total, total + count[i]);
+            starts[i] = before;
+        }
+
+        var members = NewNarrow(gather.Members, starts[places]);
+        workers.Each(parts, part =>
+        {
+            var next = own[part];
+            for (var i = From(part); i < From(part + 1); i++)
+                if ((uint)keys[i] < (uint)places)
+                    members[next[keys[i]]++] = values is null ? i : values[i];
+            if (parts > 1) arrays.Return(next);
         });
+        if (parts > 1) return;
+
+        // Every start moved on to where the next key begins.
         for (var i = places; i > 0; i--) starts[i] = starts[i - 1];
         starts[0] = 0;
+    }
+
+    void GatherTogether(Gather gather, int[] keys, int[] starts, int[]? values, int rows, int places)
+    {
+        workers.For(places + 1, (_, from, to) => Array.Clear(starts, from, to - from));
+        workers.For(rows, (_, from, to) =>
+        {
+            for (var i = from; i < to; i++)
+                if ((uint)keys[i] < (uint)places)
+                    Interlocked.Increment(ref starts[keys[i]]);
+        });
+        var firsts = new long[workers.PartsOf(places)];
+        workers.For(places, (part, from, to) =>
+        {
+            for (var i = from; i < to; i++) firsts[part] += starts[i];
+        });
+        var total = (int)Workers.Accumulate(firsts);
+
+        // Each row takes the last place that its key has left, so in the end a key's number is where it begins.
+        workers.For(places, (part, from, to) =>
+        {
+            var end = (int)firsts[part];
+            for (var i = from; i < to; i++) starts[i] = end += starts[i];
+        });
+        starts[places] = total;
+        var members = NewNarrow(gather.Members, total);
+        workers.For(rows, (_, from, to) =>
+        {
+            for (var i = from; i < to; i++)
+                if ((uint)keys[i] < (uint)places)
+                    members[Interlocked.Decrement(ref starts[keys[i]])] = values is null ? i : values[i];
+        });
     }
 
     void Execute(Keep keep)
@@ -662,7 +742,7 @@ sealed class CpuRun
         var (leftRows, rightRows) = (counts[match.LeftRows], counts[match.RightRows]);
         int[][] left = [.. match.Left.Select(columns.Narrow)], right = [.. match.Right.Select(columns.Narrow)];
         var order = Narrow(rightRows);
-        SortInto(right, order);
+        SortInto(right, order, rightRows);
         var (starts, sizes) = (Narrow(leftRows), Narrow(leftRows));
         workers.For(leftRows, (_, from, to) =>
         {
@@ -674,7 +754,7 @@ sealed class CpuRun
         });
         Expand(starts, sizes, leftRows, match.Matched, match.LeftIndex, match.RightIndex);
         var members = columns.Narrow(match.RightIndex);
-        workers.For(members.Length, (_, from, to) =>
+        workers.For(counts[match.Matched], (_, from, to) =>
         {
             for (var i = from; i < to; i++) members[i] = order[members[i]];
         });
@@ -700,10 +780,9 @@ sealed class CpuRun
     }
 
     /// <summary>Sorts by one byte of one word at a time, from the last to the first.</summary>
-    void SortInto(int[][] words, int[] order)
+    void SortInto(int[][] words, int[] order, int rows)
     {
         const int Digits = 256;
-        var rows = order.Length;
         workers.For(rows, (_, from, to) =>
         {
             for (var i = from; i < to; i++) order[i] = i;
@@ -752,7 +831,7 @@ sealed class CpuRun
             }
         }
 
-        if (!ReferenceEquals(source, order)) source.CopyTo(order, 0);
+        if (!ReferenceEquals(source, order)) Array.Copy(source, order, rows);
         Return(keys);
         Return(nextKeys);
         Return(spare);
@@ -802,7 +881,7 @@ sealed class CpuRun
         workers.For(counts[total.Rows], (_, from, to) =>
         {
             if (from == to) return;
-            var group = Array.BinarySearch(starts, from);
+            var group = Array.BinarySearch(starts, 0, counts[total.Groups] + 1, from);
             if (group < 0) group = ~group - 1;
             while (from < to)
             {

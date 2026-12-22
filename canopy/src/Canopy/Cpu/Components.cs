@@ -3,8 +3,8 @@ namespace Canopy.Cpu;
 /// <summary>
 /// Finds the groups of rows that lead to each other. Rounds on every core split the rows first: each row learns the
 /// highest row that leads to it and the highest one it leads to. If both are the same, the row is in the group of that
-/// one. A link between rows that learned different things joins no group and is dropped. Long chains would need many
-/// rounds, so after a few of them whatever is left is finished by one walk through it.
+/// one. A link between rows that learned different things joins no group and is dropped. What leads to a row that leads
+/// here leads here, so long chains take few rounds. Whatever little is left is finished by one walk through it.
 /// </summary>
 static class Components
 {
@@ -58,6 +58,18 @@ static class Components
                         var (a, b) = (given.From[i], given.To[i]);
                         if ((uint)a >= (uint)rows || (uint)b >= (uint)rows) continue;
                         changed |= Raise(ref above[b], above[a], salt) | Raise(ref below[a], below[b], salt);
+                    }
+
+                    if (changed) Volatile.Write(ref changes, 1);
+                });
+                workers.For(rows, (_, start, end) =>
+                {
+                    var changed = false;
+                    for (var i = start; i < end; i++)
+                    {
+                        if (group[i] >= 0) continue;
+                        changed |= Raise(ref above[i], Volatile.Read(ref above[Volatile.Read(ref above[i])]), salt);
+                        changed |= Raise(ref below[i], Volatile.Read(ref below[Volatile.Read(ref below[i])]), salt);
                     }
 
                     if (changed) Volatile.Write(ref changes, 1);
