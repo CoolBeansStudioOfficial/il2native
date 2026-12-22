@@ -196,14 +196,17 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
 
     /// <summary>
     /// Adds a kernel in which each workgroup takes 512 rows of a fact, counts what waits for those that are new, and
-    /// shares that out evenly among its members.
+    /// shares that out evenly among its members. Where only one row waits for what a thread just found, the thread goes on
+    /// with that one at once, so a chain does not need a round for each of its steps.
     /// </summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddPush(IReadOnlyList<Spreading> all, int changed)
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddPush(IReadOnlyList<Spreading> given, int changed)
     {
         functions = [];
         called = new();
-        var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(all.Select(f => f.Rows)));
-        var facts = all.Where(f => f.Uses.Count > 0).ToList();
+        var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(given.Select(f => f.Rows)));
+        var facts = given.Where(f => f.Uses.Count > 0).ToList();
+        List<Spreading> all = [.. facts, .. given.Except(facts)];
+        var alone = new StringBuilder("fn only(part: u32, row: u32) -> vec2<u32> {\n    switch (part) {\n");
         var bodies = new StringBuilder();
         var degrees = new StringBuilder("fn waiting(part: u32, row: u32) -> u32 {\n    switch (part) {\n");
         bodies.Append("fn spread(part: u32, row: u32, first: u32) {\n    var left = first;\n    switch (part) {\n");
@@ -211,6 +214,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         {
             degrees.Append($"        case {i}u: {{\n            if (row >= state[{FirstCount + facts[i].Rows}]) {{ return 0u; }}\n            return 0u");
             bodies.Append($"        case {i}u: {{\n");
+            alone.Append($"        case {i}u: {{\n");
             foreach (var use in facts[i].Uses)
             {
                 reads.UnionWith(new[] { use.Start, use.Members }.Where(c => c >= 0));
@@ -223,10 +227,15 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
                     .Append("                if (left < count) {\n                    let place = begin + left;\n");
                 if (use.Target >= 0)
                 {
-                    bodies.Append($"                    mark{use.Target}({value});\n");
+                    var target = all.FindIndex(f => f.Known == use.Target);
+                    bodies.Append($"                    chase({target}u, {value});\n");
+                    alone.Append(use.Start < 0
+                        ? $"            {{ let place = row; return vec2<u32>({target}u, {value}); }}\n"
+                        : $"            {{ let place = heap[{start} + row]; if (heap[{start} + row + 1u] != place) {{ return vec2<u32>({target}u, {value}); }} }}\n");
                 }
                 else
                 {
+                    alone.Append(use.Start < 0 ? "            return vec2<u32>(none, 0u);\n" : $"            if (heap[{start} + row + 1u] != heap[{start} + row]) {{ return vec2<u32>(none, 0u); }}\n");
                     var writer = new WgslWriter(layouts, this);
                     use.Body!(writer);
                     reads.UnionWith(writer.Reads);
@@ -242,10 +251,38 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
 
             degrees.Append(";\n        }\n");
             bodies.Append("        }\n");
+            alone.Append("        }\n");
         }
 
         degrees.Append("        default: { return 0u; }\n    }\n}\n");
         bodies.Append("        default: { }\n    }\n}\n");
+        alone.Append("        default: { }\n    }\n    return vec2<u32>(none, 0u);\n}\n");
+        bodies.Append(alone).Append("const none = 0xffffffffu;\nfn fresh(part: u32, row: u32) -> bool {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
+        for (var i = 0; i < all.Count; i++)
+            bodies.Append($"        case {i}u: {{\n            if (row >= state[{FirstCount + all[i].Rows}]) {{ return false; }}\n")
+                .Append($"            if ((atomicLoad(&heap[{Place(all[i].Known)} + word]) & bit) != 0u) {{ return false; }}\n")
+                .Append($"            return (atomicOr(&heap[{Place(all[i].Known)} + word], bit) & bit) == 0u;\n        }}\n");
+        bodies.Append("        default: { return false; }\n    }\n}\nfn enlist(part: u32, row: u32) {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
+        for (var i = 0; i < facts.Count; i++)
+            bodies.Append($"        case {i}u: {{ atomicOr(&heap[select({Place(facts[i].Next[0])}, {Place(facts[i].Next[1])}, phase == 0u) + word], bit); }}\n");
+        bodies.Append($"        default: {{ }}\n    }}\n    atomicStore(&heap[{Place(changed)}], 1u);\n}}\n").Append("""
+            fn chase(first_part: u32, first_row: u32) {
+                var part = first_part;
+                var row = first_row;
+                for (var step = 0u; ; step++) {
+                    if (!fresh(part, row)) { return; }
+                    let count = waiting(part, row);
+                    if (count == 0u) { return; }
+                    if (count > 1u || step == 4095u) { break; }
+                    let next = only(part, row);
+                    if (next.x == none) { break; }
+                    part = next.x;
+                    row = next.y;
+                }
+                enlist(part, row);
+            }
+
+            """.Replace("\r", ""));
         var text = new StringBuilder("@group(0) @binding(2) var<storage, read> script: array<u32>;\nvar<private> phase: u32;\n");
         Marks(text, all, changed);
         text.Append(called).Append(degrees).Append(bodies);
