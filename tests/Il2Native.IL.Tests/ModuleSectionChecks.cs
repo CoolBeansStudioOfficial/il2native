@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Il2Native.Wasm;
 
 namespace Il2Native.IL.Tests;
 
@@ -64,11 +65,37 @@ static class ModuleSectionChecks
         var invalidMemory = Il2NativeCompiler.Compile(absentInput, new Il2Native.Wasm.WasmTarget(maxMemoryPages: 65537));
         c.True("the selected WASM writer owns physical memory limits and rejects invalid limits before import",
             !invalidMemory.Success && invalidMemory.Diagnostics.Single().Id == "IL2N0006");
+        var wrongWidth = Il2NativeCompiler.Compile(absentInput,
+            new WasmTarget(features: new(Memory64: WasmFeaturePolicy.Required)));
+        c.True("the backend reports required memory64 against this wasm32 profile before import",
+            !wrongWidth.Success && wrongWidth.Diagnostics.Single().Id == "IL2N0007" &&
+            wrongWidth.Diagnostics.Single().Message.Contains("memory64"));
+        var blank = new Il2Native.IL.Ir.LowModule { MemoryShared = false };
+        var required = new WasmTarget(features: new(Exceptions: WasmFeaturePolicy.Required, BulkMemory: WasmFeaturePolicy.Required));
+        var unused = required.Compile(blank, new());
+        c.True("unused required capabilities are a host contract, not invented operations",
+            unused.Diagnostics.Count == 0 && FeatureText(Parse(unused.Bytes)) ==
+                "host js\nwidth 32\nrequired exceptions,bulk-memory\nused \n");
+        var forbidden = new WasmTarget(features: new(Threads: WasmFeaturePolicy.Forbidden));
+        var shared = new Il2Native.IL.Ir.LowModule { MemoryShared = true };
+        var blocked = forbidden.Compile(shared, new() { SourceMapUrl = "not-published" });
+        c.True("the backend identifies a forbidden feature's witness and publishes nothing",
+            blocked.Bytes.Length == 0 && blocked.SourceMap == null && blocked.Diagnostics.Single().Id == "IL2N0007" &&
+            blocked.Diagnostics.Single().Message.Contains("shared memory import"));
+        var permissible = forbidden.Compile(blank, new());
+        c.True("a feature that is forbidden but absent does not block emission",
+            permissible.Diagnostics.Count == 0 && FeatureText(Parse(permissible.Bytes)) ==
+                "host js\nwidth 32\nrequired \nused \n");
         var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked, SourceMapUrl = "sections.wasm.map" },
             new Il2Native.Wasm.WasmTarget(maxMemoryPages: 32768));
         if (!result.Success) { c.True("the program compiles: " + string.Join("; ", result.Diagnostics), false); return; }
         var wasm = result.Module;
         var mod = Parse(wasm);
+        var contract = FeatureText(mod);
+        c.True("the public artifact records resolved ABI and width, and actual emitted exception and bulk-memory use",
+            contract.StartsWith("host js\nwidth 32\nrequired \nused ", StringComparison.Ordinal) &&
+            contract.Split('\n')[3]["used ".Length..].Split(',').Contains("exceptions") &&
+            contract.Split('\n')[3]["used ".Length..].Split(',').Contains("bulk-memory"));
         c.True("the writer applies its configured maximum to the binary import", mod.Memory is (256, 32768));
         var oversized = new Il2Native.Wasm.WasmTarget(maxMemoryPages: 256).Compile(
             new Il2Native.IL.Ir.LowModule { RequiredMemoryBytes = 256L * 65536 + 1 },
@@ -140,6 +167,9 @@ static class ModuleSectionChecks
         var (code2, output2) = RunHost(badFile);
         c.True($"rule broken (the module says ABI 9): the host refuses it (exit {code2})", code2 != 0 && output2.Contains("understands il2native ABI") && !output2.Contains("big 15"));
     }
+
+    static string FeatureText(Module module) =>
+        module.Custom.TryGetValue("il2native.features", out var data) ? Encoding.UTF8.GetString(data) : "";
 
     static (int Code, string Output) RunHost(string wasm)
     {

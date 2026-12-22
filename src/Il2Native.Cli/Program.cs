@@ -29,6 +29,7 @@
 //   --plugin <library.dll> a plugin (SPEC 12.1), a .NET library loaded in-process (repeatable)
 //   --state-exports        export the program's state (SPEC 12.2)
 //   --web-binding <name>   the Web API binding backend: js (the default)
+//   --wasm-feature <feature=policy>   a target feature policy (repeatable)
 //   --source-map-url <url> name the source map in the module's sourceMappingURL section (the map itself is always
 //                          written beside the module as <module>.map)
 //   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
@@ -47,6 +48,7 @@ var properties = new List<string>();
 var extra = new List<string>();
 var plugins = new List<string>();
 var keepMetadata = new List<string>();
+var wasmFeatureSettings = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -68,6 +70,8 @@ for (int i = 0; i < args.Length; i++)
         case "--keep-metadata": keepMetadata.Add(args[++i]); break;
         case "--source-map-url": sourceMapUrl = args[++i]; break;
         case "--web-binding": webBinding = args[++i]; break;
+        case "--wasm-feature" when i + 1 < args.Length:
+            wasmFeatureSettings.AddRange(args[++i].Split(';', StringSplitOptions.RemoveEmptyEntries)); break;
         case "": break;   // (an empty word: the suite's {checked} in the shipped build)
         default:
             if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
@@ -78,7 +82,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2native <project | main assembly> -o <module.wasm> [--checked] [--no-determinism] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--source-map-url <url>]");
+    Console.Error.WriteLine("usage: il2native <project | main assembly> -o <module.wasm> [--checked] [--no-determinism] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--wasm-feature <feature=policy>]... [--source-map-url <url>]");
     return 2;
 }
 framework ??= FindFramework();
@@ -89,6 +93,8 @@ if (framework == null || !File.Exists(Path.Combine(framework, "System.Private.Co
 }
 try
 {
+    var features = new Il2Native.Wasm.WasmFeatures();
+    foreach (var setting in wasmFeatureSettings) features = features.WithSetting(setting);
     var assembly = ProjectBuild.MainAssembly(input, configuration!, properties, noBuild);
     if (assembly == null) return 1;
     // (the project's Il2NativeKeepMetadata, and --keep-metadata)
@@ -97,7 +103,7 @@ try
     {
         MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked,
         StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl,
-    }, new Il2Native.Wasm.WasmTarget(webBinding!, maxPages));
+    }, new Il2Native.Wasm.WasmTarget(webBinding!, maxPages, features));
     foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
     if (!result.Success) return 1;
     var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;

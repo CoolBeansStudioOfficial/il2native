@@ -27,6 +27,7 @@
          Il2NativeNoThreads      true: a module with one thread (a page's main thread without workers)
          Il2NativeNoDeterminism  true: the run-time rules for bit-identical results across machines are off (SPEC 8)
          Il2NativeMaxPages       the module's largest memory in 64 KiB pages
+         Il2NativeWasmFeatures   target feature=policy settings (semicolon-separated)
          Il2NativeKeepMetadata   assemblies or types whose metadata is kept whole (semicolon-separated)
          Il2NativeSourceMapUrl   the sourceMappingURL the module names
          Il2NativeStateExports   true: the snapshot exports
@@ -59,6 +60,7 @@
       <_Il2NativeArgs Condition="'$(Il2NativeStateExports)' == 'true'">$(_Il2NativeArgs) --state-exports</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeMaxPages)' != ''">$(_Il2NativeArgs) --max-pages $(Il2NativeMaxPages)</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeSourceMapUrl)' != ''">$(_Il2NativeArgs) --source-map-url &quot;$(Il2NativeSourceMapUrl)&quot;</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeWasmFeatures)' != ''">$(_Il2NativeArgs) --wasm-feature &quot;$(Il2NativeWasmFeatures)&quot;</_Il2NativeArgs>
     </PropertyGroup>
     <ItemGroup>
       <_Il2NativeKeep Include="$(Il2NativeKeepMetadata)" />
