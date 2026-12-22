@@ -1,0 +1,62 @@
+== reflect: reflection and generic instantiation in the dataflow engine (FrameworkPrograms f794-f797)
+dataflow: 2434 methods (2422 live), 164 constructed types, 107 slots, 135 initializers marked; 5397 imports (64 kept, 5325 made), 8281 processed, 5138 redone, 0 cut off, 250 batches, 1 nodes not monotone, 1 value rises; 2344 ms
+dataflow: not monotone: method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.InternalInvoke(object,native int*,Exception&)
+   ok   794 a DAM parameter: the public fields of the Type passed to it are asked for
+   ok   794 a DAM parameter keeps fields, not methods
+   ok   794 a DAM field: the properties of the Type stored in it are reachable
+   ok   794 a DAM field keeps properties, not other methods
+   ok   794 a DAM generic parameter: its instantiation is a node
+   ok   794 a DAM generic parameter keeps the argument's public methods and its constructor
+   ok   794 a reflected method's arguments are not known
+   ok   794 a reflected virtual method's slot has no dispatch facts (Invoke dispatches it with arguments no call site holds)
+   ok   794 a field reflection can write has no value fact
+dataflow: 1299 methods (1290 live), 72 constructed types, 56 slots, 39 initializers marked; 2679 imports (14 kept, 2660 made), 3987 processed, 2360 redone, 0 cut off, 225 batches, 1 nodes not monotone, 3 value rises; 1330 ms
+dataflow: not monotone: method [S.P.CoreLib]System.Reflection.ConstructorInfo.op_Inequality(ConstructorInfo,ConstructorInfo)
+   ok   querying ConstructorInfo preserves the record and does not construct the type
+   ok   constructor metadata does not contribute an opaque receiver or an activation effect
+dataflow: 1349 methods (1338 live), 81 constructed types, 60 slots, 42 initializers marked; 2830 imports (24 kept, 2801 made), 4029 processed, 2320 redone, 0 cut off, 211 batches, 1 nodes not monotone, 0 value rises; 998 ms
+   ok   invoking ConstructorInfo preserves the constructor body and witnesses construction
+dataflow: not monotone: method [S.P.CoreLib]System.Reflection.RuntimeConstructorInfo.InternalInvoke(object,native int*,Exception&)
+dataflow: 546 methods (540 live), 41 constructed types, 17 slots, 29 initializers marked; 1180 imports (13 kept, 1165 made), 1548 processed, 854 redone, 0 cut off, 156 batches, 0 nodes not monotone, 1 value rises; 224 ms
+   ok   known rank-two Array.CreateInstance declares its constructed type at Scan
+   ok   an array type lookup and an invalid dimension are not construction witnesses
+dataflow: 912 methods (903 live), 56 constructed types, 27 slots, 36 initializers marked; 1951 imports (15 kept, 1930 made), 2473 processed, 1362 redone, 0 cut off, 204 batches, 0 nodes not monotone, 2 value rises; 520 ms
+   ok   Scan takes the array rank from the Type.GetType name operand
+   ok   Type.GetType array demand is not a construction witness
+dataflow: 520 methods (514 live), 40 constructed types, 16 slots, 29 initializers marked; 1124 imports (15 kept, 1107 made), 1481 processed, 817 redone, 0 cut off, 152 batches, 0 nodes not monotone, 1 value rises; 208 ms
+   ok   Scan keeps the SSA rank alternatives and excludes the always-throwing rank
+   ok   Scan records exact metadata identities without constructing them
+dataflow: 507 methods (502 live), 39 constructed types, 15 slots, 28 initializers marked; 1100 imports (11 kept, 1087 made), 1447 processed, 803 redone, 0 cut off, 136 batches, 0 nodes not monotone, 1 value rises; 203 ms
+   ok   Scan uses the actual immutable length of the lengths array, not neighboring IL
+dataflow: 1882 methods (1870 live), 114 constructed types, 69 slots, 53 initializers marked; 4110 imports (30 kept, 4072 made), 5982 processed, 3647 redone, 0 cut off, 289 batches, 1 nodes not monotone, 1 value rises; 1075 ms
+dataflow: not monotone: method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.InternalInvoke(object,native int*,Exception&)
+   ok   795 GetMethod(constant): the method of that name is reached
+   ok   795 GetMethod(a name passed in): the names the callers pass are asked for
+   ok   795 GetMethod(a name chosen between constants): each
+   ok   795 no query asks for any name, and a method no name names is not reached
+dataflow: 662 methods (657 live), 41 constructed types, 5 slots, 28 initializers marked; 1367 imports (17 kept, 1344 made), 1592 processed, 838 redone, 0 cut off, 148 batches, 0 nodes not monotone, 0 value rises; 195 ms
+   ok   796 the generic virtual call is a GvmUseNode
+   ok   796 the override on the type constructed late is reached, for each instantiation
+   ok   796 a two-argument generic virtual method and a generic interface method
+   ok   796 the override on a type never constructed is not reached
+   ok   796 each override found is in the slot's implementation set
+dataflow: 935 methods (926 live), 57 constructed types, 27 slots, 62 initializers marked; 2043 imports (35 kept, 2003 made), 2683 processed, 1514 redone, 0 cut off, 177 batches, 0 nodes not monotone, 1 value rises; 390 ms
+dataflow: 1948 methods (1934 live), 116 constructed types, 68 slots, 95 initializers marked; 4334 imports (62 kept, 4265 made), 6722 processed, 4179 redone, 0 cut off, 321 batches, 1 nodes not monotone, 2 value rises; 1033 ms
+   ok   an unrelated Activator call does not construct a metadata-only open type
+dataflow: not monotone: method [S.P.CoreLib]System.Reflection.RuntimeMethodInfo.InternalInvoke(object,native int*,Exception&)
+   ok   activation of the actual made-type operand declares construction and its constructor in Scan
+   ok   an invoked member of the activated open type has an executable body in Scan
+dataflow: 1051 methods (1042 live), 64 constructed types, 20 slots, 66 initializers marked; 2191 imports (34 kept, 2151 made), 2804 processed, 1527 redone, 0 cut off, 185 batches, 0 nodes not monotone, 1 value rises; 393 ms
+   ok   797 MakeGenericType of a constant definition over a typeof: that instance
+   ok   797 an argument chosen at run time: each it can be
+   ok   797 two arguments, and a definition and argument passed in
+   ok   797 Activator makes the made types: constructed, their overrides reached
+   ok   797 the activation switch takes the Type's id: RuntimeType.get_TypeId, its receiver not known
+   ok   797 an argument the flow cannot follow: the open definition
+   ok   798 no node of the reflect kinds lost a dependency when processed again
+dataflow: 17 methods (17 live), 4 constructed types, 0 slots, 2 initializers marked; 28 imports (0 kept, 28 made), 55 processed, 24 redone, 0 cut off, 16 batches, 0 nodes not monotone, 0 value rises; 5 ms
+   ok   798 typeof's FromId argument is a range below Meta.ByRef (0..1073741823)
+   ok   798 its by-ref branch folds: ByRefOf is not marked
+dataflow: 1051 methods (1042 live), 64 constructed types, 20 slots, 66 initializers marked; 2191 imports (34 kept, 2151 made), 2804 processed, 1527 redone, 0 cut off, 185 batches, 0 nodes not monotone, 1 value rises; 467 ms
+   ok   799 the same program gives the same graph twice
+41 passed, 0 failed

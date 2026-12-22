@@ -1,0 +1,128 @@
+== front end: lexical control transfers before SSA or reachability
+   ok   switch records the next instruction and the previous offset
+   ok   switch preserves case order and duplicate target edges
+   ok   the front end reports small literal returns with their signed values
+   ok   the literal return fact does not describe a truncated or different body
+   ok   a short conditional branch records its own fallthrough and target
+   ok   branch adjacency preserves a call token without resolving its meaning
+   ok   branch adjacency preserves a box token without guessing nullability
+   ok   a truncated switch cannot publish a control directory
+   ok   the front-end source keeps exception region boundaries unchanged
+   ok   implicit, short and wide storage operands keep class, index and offset in IL order
+   ok   definitions without filters keep only storage writes and address-taking facts
+   ok   a lexical finally candidate never reads beyond the handler boundary
+== front end: one lexical source per metadata definition and build
+   ok   independent readers and closed arguments receive exactly one published definition source
+   ok   a shared member identity does not merge distinct generated bodies
+   ok   the next lifetime does not keep the old definition entries
+   ok   a branch target resets lexical input candidates before the call
+   ok   lexical vector initialization retains the length candidate and resolves its element type
+   ok   the analysis reads an explicit reloaded base but does not remember it for another analysis
+   ok   an exact graph copy carries the guard proof only through its row mapping
+   ok   resolved static accesses and the call preserve their source order
+   ok   front publishes raw user strings independently of imported method bodies
+   ok   front resolves external type tokens but not type definitions in the same module
+   ok   readers share the same immutable module source facts within this attempt
+   ok   the next lifetime does not share mutable module source state
+   ok   published member uses survive release of the front-end cache
+   ok   runtime lookup ids are local to their body, not to a process
+   ok   ordinary integer operands do not acquire runtime bindings
+   ok   a copied body carries the lookup bindings for its own nodes
+   ok   two real imports each number their first runtime operand locally
+== importer: SSA
+   ok   a counting loop: phis for s and i at its head
+   ok   the phis are in one block (the loop head) with two predecessors
+   ok   no variables besides SSA values
+   ok   a value on the stack across a join (b ? x : 2): one phi
+   ok   the phi feeds the call
+== importer: exception regions
+   ok   regions: a try in a try (catch inside finally)
+   ok   a catch with its type and a finally
+   ok   the catch's entry takes the exception (CatchVal)
+   ok   r, written in the try, is a variable of its own
+   ok   leaves out of the try
+   ok   an endfinally
+== importer: addresses, the typed stack
+   ok   ldarga: the argument is in the frame
+   ok   int32 + int64 is widened first (conv.i8), the add is 64-bit
+== ownership: naive counting
+   ok   an argument is counted on entry and released after its last use
+   ok   the call's result is returned with its count (a move)
+   ok   a field's value returned: the load counts it, the return takes the count
+   ok   a stored argument: its entry count moves into the field
+== importer: huge methods stay linear
+   ok   every if of the large method is a select
+   ok   24000 ifs import and convert in under 30 s (small 145 ms, large 582 ms)
+== import cache: codec field coverage (510)
+   ok   510 ImportCodec writes every field of ImportFacts
+   ok   510 ImportCodec's list for ImportFacts names only its fields
+   ok   510 ImportCodec writes every field of MethodSummary
+   ok   510 ImportCodec's list for MethodSummary names only its fields
+   ok   510 ImportCodec writes every field of OutWrite
+   ok   510 ImportCodec's list for OutWrite names only its fields
+   ok   510 ImportCodec writes every field of FlowFacts
+   ok   510 ImportCodec's list for FlowFacts names only its fields
+   ok   510 ImportCodec writes every field of FlowExpr
+   ok   510 ImportCodec's list for FlowExpr names only its fields
+   ok   510 ImportCodec writes every field of MethodExpr
+   ok   510 ImportCodec's list for MethodExpr names only its fields
+   ok   510 ImportCodec writes every field of FlowMake
+   ok   510 ImportCodec's list for FlowMake names only its fields
+   ok   510 ImportCodec writes every field of FlowSink
+   ok   510 ImportCodec's list for FlowSink names only its fields
+   ok   510 ImportCodec writes every field of FlowLoc
+   ok   510 ImportCodec's list for FlowLoc names only its fields
+   ok   510 ImportCodec writes every field of Val
+   ok   510 ImportCodec's list for Val names only its fields
+   ok   510 ImportCodec writes every field of MemKey
+   ok   510 ImportCodec's list for MemKey names only its fields
+== import cache: round trip of every kept import (511)
+   01_static_arith: 45 kept imports, 2 with type flow, 0 with no stable form
+   ok   511 01_static_arith: every kept import reads back equal and encodes the same
+   ok   511 01_static_arith: (almost) every kept import has a stable form (0 of 45 not)
+   ok   511 virtual imports include ordered slot and implementation keys
+   03_objects: 60 kept imports, 3 with type flow, 0 with no stable form
+   ok   511 03_objects: every kept import reads back equal and encodes the same
+   ok   511 03_objects: (almost) every kept import has a stable form (0 of 60 not)
+   hello (framework): 330 kept imports, 12 with type flow, 0 with no stable form
+   ok   511 hello (framework): every kept import reads back equal and encodes the same
+   ok   511 hello (framework): (almost) every kept import has a stable form (0 of 330 not)
+   ok   511 made-type activation has its operand and source in kept imports
+   made-type activation (framework): 1284 kept imports, 91 with type flow, 0 with no stable form
+   ok   511 made-type activation (framework): every kept import reads back equal and encodes the same
+   ok   511 made-type activation (framework): (almost) every kept import has a stable form (0 of 1284 not)
+== import cache: cold, warm, verify (512)
+   ok   512 01_static_arith: cold, warm and verify modules are the off module
+   ok   512 01_static_arith: the cold compile wrote its imports (107)
+   ok   512 01_static_arith: the warm compile took every import that missed in memory from the store (107 hits, 0 misses)
+   ok   512 01_static_arith: verify mode compared every stored hit with a fresh import (107 equal)
+   ok   512 03_objects: cold, warm and verify modules are the off module
+   ok   512 03_objects: the cold compile wrote its imports (135)
+   ok   512 03_objects: the warm compile took every import that missed in memory from the store (135 hits, 0 misses)
+   ok   512 03_objects: verify mode compared every stored hit with a fresh import (135 equal)
+   ok   512 04_strings: cold, warm and verify modules are the off module
+   ok   512 04_strings: the cold compile wrote its imports (154)
+   ok   512 04_strings: the warm compile took every import that missed in memory from the store (154 hits, 0 misses)
+   ok   512 04_strings: verify mode compared every stored hit with a fresh import (154 equal)
+   ok   512 05_exceptions: cold, warm and verify modules are the off module
+   ok   512 05_exceptions: the cold compile wrote its imports (152)
+   ok   512 05_exceptions: the warm compile took every import that missed in memory from the store (152 hits, 0 misses)
+   ok   512 05_exceptions: verify mode compared every stored hit with a fresh import (152 equal)
+== import cache: across programs (513)
+   ok   513 03_objects's store serves 04_strings's imports (75 hits, 79 misses)
+   ok   513 04_strings from 03_objects's store is its cold module
+   ok   513 verify mode finds 03_objects's entries equal to fresh imports of 04_strings (75)
+== import cache: damaged entries (514)
+   ok   514 360 damaged entries: every one a miss (0 hits), the module the off one
+== import cache: programs beside the CoreLib (515)
+   ok   515 04_strings beside 03_objects: 03_objects's entries load nothing into 04_strings's compile (loaded: )
+   ok   515 04_strings beside 03_objects: the module is the off one (75 store hits)
+   ok   515 04_strings beside 03_objects: verify mode's module is the off one
+   ok   515 04_strings: 118 planted entries naming 03_objects's [03_objects_side]Microsoft.CodeAnalysis.EmbeddedAttribute load nothing (loaded: ) and give the off module
+== import cache: SymbolCodec.LoadsModules (516)
+   ok   516 LoadsModules off: [03_objects_side]Microsoft.CodeAnalysis.EmbeddedAttribute of a module not loaded reads as CacheFormatException (module c3d93676-27bc-47ce-ab74-7119b9f1a557 is not loaded in this compile) and loads nothing
+   ok   516 LoadsModules on (the default): it loads the module and reads [03_objects_side]Microsoft.CodeAnalysis.EmbeddedAttribute
+== import cache: one owner cannot close another's store
+   ok   opening another cache does not close the first
+   ok   the second cache also owns its writes
+108 passed, 0 failed
