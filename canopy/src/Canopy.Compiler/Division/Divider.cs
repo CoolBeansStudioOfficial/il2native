@@ -413,8 +413,21 @@ sealed partial class Divider
                 var left = Rows(join.Left, With(needed, [.. join.LeftKeys]));
                 var right = Rows(join.Right, With(needed, [.. join.RightKeys]));
                 var (leftWords, rightWords) = (KeyWords(left, join.LeftKeys), KeyWords(right, join.RightKeys));
-                var (matched, leftIndex, rightIndex) = (Count(), Column(), Column());
-                Command("Match", leftWords, left.Rows, rightWords, right.Rows, matched, leftIndex, rightIndex);
+
+                // Rows of the right side are put into buckets. Then each row of the left goes over one bucket.
+                var (bucket, first, inOrder) = (Column(), Column(), Column());
+                Apply(new(right.Rows, NoVariables), [bucket], w => w.Store(bucket, w.Bucket([.. rightWords.Select(c => w.Column(c))], w.RowCount(right.Rows))));
+                Command("Gather", bucket, RowNumber, right.Rows, right.Rows, first, inOrder);
+                var (start, count, equal) = (Column(), Column(), Column());
+                Apply(new(left.Rows, NoVariables), [start, count], w =>
+                    w.StoreAt([start, count], BucketOf(w, first, w.Bucket([.. leftWords.Select(c => w.Column(c))], w.RowCount(right.Rows))) is var (s, c) ? [s, c] : [], w.Here));
+                var (met, owner, place) = Expand(start, count, left.Rows);
+                var other = Take(place, met, [inOrder])[0];
+                Apply(new(met, NoVariables), [equal], w => w.Store(equal, leftWords.Zip(rightWords, (a, b) =>
+                    w.Op(BinaryKind.Equal, w.ColumnAt(a, w.Column(owner)), w.ColumnAt(b, w.Column(other)))).Aggregate(w.Bool(true), (x, y) => w.Op(BinaryKind.And, x, y))));
+                var (matched, index) = Keep(equal, met);
+                var indexes = Take(index, matched, [owner, other]);
+                var (leftIndex, rightIndex) = (indexes[0], indexes[1]);
                 var result = Gather(left, leftIndex, matched, needed);
                 foreach (var variable in Gather(right, rightIndex, matched, needed).Variables) result.Variables[variable.Key] = variable.Value;
                 return result;

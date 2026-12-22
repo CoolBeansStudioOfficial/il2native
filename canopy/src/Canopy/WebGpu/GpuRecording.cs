@@ -319,7 +319,7 @@ sealed class GpuRecording
         return places;
     }
 
-    IEnumerable<Pause> Expand(int starts, int sizes, int rows, int expanded, int owner, int row, int order)
+    IEnumerable<Pause> Expand(int starts, int sizes, int rows, int expanded, int owner, int row)
     {
         var places = TotalsOf(sizes, rows);
         yield return default;
@@ -327,7 +327,12 @@ sealed class GpuRecording
         Add(Step.Read, Rows(expanded), places, rows);
         PlaceColumn(owner, Rows(expanded));
         PlaceColumn(row, Rows(expanded));
-        Run(GpuCommands.Expand, Rows(expanded), [Rows(expanded), rows, places, starts, Slot(owner), Slot(row), order]);
+
+        // The rows and what they expand to are merged, and every thread takes an equal share of both together.
+        var (total, shares) = (NewCount(), NewCount());
+        Add(Step.Add, total, rows, Rows(expanded));
+        Add(Step.Divide, shares, total, GpuCommands.StepsInShare);
+        Run(GpuCommands.Expand, shares, [shares, rows, places, starts, Slot(owner), Slot(row), total]);
         yield return default;
     }
 
@@ -506,25 +511,9 @@ sealed class GpuRecording
             }
 
             case Expand expand:
-                foreach (var pause in Expand(Slot(expand.Start), Slot(expand.Count), Rows(expand.Rows), expand.Expanded, expand.Owner, expand.Row, 0))
+                foreach (var pause in Expand(Slot(expand.Start), Slot(expand.Count), Rows(expand.Rows), expand.Expanded, expand.Owner, expand.Row))
                     yield return pause;
                 break;
-
-            case Match match:
-            {
-                var (left, right) = (Rows(match.LeftRows), Rows(match.RightRows));
-                var (order, starts, sizes) = (NewSlot(), NewSlot(), NewSlot());
-                Place(order, right);
-                foreach (var pause in SortInto(match.Right, right, order)) yield return pause;
-                yield return default;
-                Place(starts, left);
-                Place(sizes, left);
-                Run(GpuCommands.Match, left, [left, right, order, starts, sizes, match.Left.Length, .. match.Left.Select(Slot), .. match.Right.Select(Slot)]);
-                yield return default;
-                foreach (var pause in Expand(starts, sizes, left, match.Matched, match.LeftIndex, match.RightIndex, order)) yield return pause;
-                finished.AddRange([order, starts, sizes]);
-                break;
-            }
 
             case Sort sort:
                 PlaceColumn(sort.Order, Rows(sort.Rows));

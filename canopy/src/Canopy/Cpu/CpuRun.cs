@@ -226,7 +226,6 @@ sealed class CpuRun
             case Expand expand:
                 Expand(columns.Narrow(expand.Start), columns.Narrow(expand.Count), counts[expand.Rows], expand.Expanded, expand.Owner, expand.Row);
                 break;
-            case Match match: Execute(match); break;
             case Sort sort:
                 var order = NewNarrow(sort.Order, counts[sort.Rows]);
                 SortInto([.. sort.Words.Select(columns.Narrow)], order, counts[sort.Rows]);
@@ -660,48 +659,6 @@ sealed class CpuRun
                 for (var j = 0; j < sizes[i]; j++, at++)
                     (owners[at], members[at]) = (i, starts[i] + j);
         });
-    }
-
-    void Execute(Match match)
-    {
-        var (leftRows, rightRows) = (counts[match.LeftRows], counts[match.RightRows]);
-        int[][] left = [.. match.Left.Select(columns.Narrow)], right = [.. match.Right.Select(columns.Narrow)];
-        var order = Narrow(rightRows);
-        SortInto(right, order, rightRows);
-        var (starts, sizes) = (Narrow(leftRows), Narrow(leftRows));
-        workers.For(leftRows, (_, from, to) =>
-        {
-            for (var i = from; i < to; i++)
-            {
-                starts[i] = Bound(i, 0);
-                sizes[i] = Bound(i, 1) - starts[i];
-            }
-        });
-        Expand(starts, sizes, leftRows, match.Matched, match.LeftIndex, match.RightIndex);
-        var members = columns.Narrow(match.RightIndex);
-        workers.For(counts[match.Matched], (_, from, to) =>
-        {
-            for (var i = from; i < to; i++) members[i] = order[members[i]];
-        });
-        Return(order);
-        Return(starts);
-        Return(sizes);
-
-        // The first right row whose key is at least the left row's or, with one, greater.
-        int Bound(int row, int after)
-        {
-            var (low, high) = (0, rightRows);
-            while (low < high)
-            {
-                var middle = (int)(((uint)low + (uint)high) / 2);
-                var c = 0;
-                for (var w = 0; w < left.Length && c == 0; w++) c = ((uint)right[w][order[middle]]).CompareTo((uint)left[w][row]);
-                if (c < after) low = middle + 1;
-                else high = middle;
-            }
-
-            return low;
-        }
     }
 
     /// <summary>Sorts by one byte of one word at a time, from the last to the first.</summary>

@@ -128,27 +128,6 @@ public class CommandTests
             [new Expand(table[0], table[1], rows, expanded, owner, row)], [[all.Select(p => p.i).ToArray(), all.Select(p => p.Item2).ToArray()]]);
     }
 
-    [Theory, MemberData(nameof(Sizes))]
-    public void Match(int size)
-    {
-        var random = new Random(size);
-        foreach (var (leftSize, rightSize) in ((int, int)[])[(size, size), (size, 3), (3, size)])
-        {
-            var bench = new Bench();
-            var range = Math.Max(rightSize / 3, 2);
-            int[] a = Numbers(random, leftSize, 0, 2), b = Numbers(random, leftSize, -range, range);
-            int[] c = Numbers(random, rightSize, 0, 2), d = Numbers(random, rightSize, -range, range);
-            var (left, leftTable) = bench.Input(a, b);
-            var (right, rightTable) = bench.Input(c, d);
-            var (matched, i, j) = (bench.Count(), bench.Column(), bench.Column());
-            bench.Output(matched, i, j);
-            var others = Enumerable.Range(0, rightSize).ToLookup(k => (c[k], d[k]));
-            var pairs = Enumerable.Range(0, leftSize).SelectMany(k => others[(a[k], b[k])].Select(o => (k, o))).ToList();
-            bench.Check(
-                [new Match(leftTable, left, rightTable, right, matched, i, j)], [[pairs.Select(p => p.k).ToArray(), pairs.Select(p => p.o).ToArray()]]);
-        }
-    }
-
     /// <summary>Graphics cards sort long inputs by digits. Here they do it at every size.</summary>
     [Fact]
     public void Sort_by_digits() => Devices.WithOwn(library =>

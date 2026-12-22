@@ -50,7 +50,6 @@ static class Levels
         Apply c => ([c.Rows, .. c.Counts], []),
         Keep c => ([c.Rows], [c.Kept]),
         Expand c => ([c.Rows], [c.Expanded]),
-        Match c => ([c.LeftRows, c.RightRows], [c.Matched]),
         Sort c => ([c.Rows], []),
         Divide c => ([c.Rows], [c.Groups]),
         Pick c => ([c.Groups], []),

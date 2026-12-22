@@ -492,6 +492,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             Line("made++;");
         }
 
+        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => new(
+            Let($"{Access}.Bucket({words.Aggregate("0u", (hash, word) => $"{Access}.Hash({hash}, (int){word.Text})")}, {buckets.Text})", Primitive.I32), Primitive.I32);
+
         protected override string HeadOf(int heads, IReadOnlyList<Leaf> words)
         {
             OwnReads.Add(heads);

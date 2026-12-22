@@ -49,6 +49,8 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     protected override Leaf Has(int grown, IReadOnlyList<Leaf> words) => throw new NoVectorForm();
 
+    public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => throw new NoVectorForm();
+
     protected override Leaf LoadBit(int column, Leaf row) => throw new NoVectorForm();
 
     public override void SetBit(Leaf condition, int column, Leaf row) => throw new NoVectorForm();

@@ -550,46 +550,32 @@ static class GpuCommands
     // Rows, flags, places, index.
     public static readonly string Keep = ForEach("if (heap[at(1u) + row] != 0u) { heap[at(3u) + heap[at(2u) + row]] = row; }");
 
-    // New rows, old rows, places, starts, owner, row, order.
+    /// <summary>How many steps one thread takes along the merged rows. More than any logarithm of a row count, so that finding where to begin costs less than going on.</summary>
+    public const int StepsInShare = 32;
+
+    // Shares, old rows, places, starts, owner, row, total. Each step gives the current row one more of its own, or goes on
+    // to the next row (Green, McColl and Bader, "GPU Merge Path", 2012).
     public static readonly string Expand = ForEach("""
         let places = at(2u);
+        let rows = at(1u);
+        let first = row * 32u;
         var low = 0u;
-        var high = at(1u);
+        var high = min(rows, first);
         while (low < high) {
             let middle = (low + high) / 2u;
-            if (heap[places + middle] <= row) { low = middle + 1u; } else { high = middle; }
+            if (heap[places + middle + 1u] + middle < first) { low = middle + 1u; } else { high = middle; }
         }
-        let owner = low - 1u;
-        var place = heap[at(3u) + owner] + row - heap[places + owner];
-        if (script[6] != 0u) { place = heap[at(6u) + place]; }
-        heap[at(4u) + row] = owner;
-        heap[at(5u) + row] = place;
-        """);
-
-    // Left rows, right rows, order of the right, starts, sizes, words, left words, right words.
-    public static readonly string Match = ForEach("""
-        let start = bound(row, 0i);
-        heap[at(3u) + row] = start;
-        heap[at(4u) + row] = bound(row, 1i) - start;
-        """, """
-        fn bound(row: u32, after: i32) -> u32 {
-            let words = script[5];
-            var low = 0u;
-            var high = at(1u);
-            while (low < high) {
-                let middle = (low + high) / 2u;
-                let other = heap[at(2u) + middle];
-                var order = 0i;
-                for (var i = 0u; i < words && order == 0i; i++) {
-                    let x = heap[at(6u + words + i) + other];
-                    let y = heap[at(6u + i) + row];
-                    order = select(select(0i, 1i, x > y), -1i, x < y);
-                }
-                if (order < after) { low = middle + 1u; } else { high = middle; }
+        var owner = low;
+        var next = first - low;
+        for (var step = first; step < min(first + 32u, at(6u)); step++) {
+            if (owner < rows && next < heap[places + owner + 1u]) {
+                heap[at(4u) + next] = owner;
+                heap[at(5u) + next] = heap[at(3u) + owner] + next - heap[places + owner];
+                next += 1u;
+            } else {
+                owner += 1u;
             }
-            return low;
         }
-
         """);
 
     // Rows, order, flags, words.
@@ -735,7 +721,7 @@ static class GpuCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Match, Begins, Starts, Pick, GroupTotal,
+        Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
         Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
     ];
 }

@@ -78,9 +78,6 @@ public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 /// <summary>Gives each row as many rows as its count says, numbered from its start.</summary>
 public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row) : Command;
 
-/// <summary>Pairs all rows whose keys are equal, word by word.</summary>
-public sealed record Match(int[] Left, int LeftRows, int[] Right, int RightRows, int Matched, int LeftIndex, int RightIndex) : Command;
-
 /// <summary>Puts rows in the order of their words, first to last, each unsigned. Equal rows stay in order.</summary>
 public sealed record Sort(int[] Words, int Rows, int Order) : Command;
 

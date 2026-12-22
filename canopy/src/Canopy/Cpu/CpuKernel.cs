@@ -89,6 +89,10 @@ public sealed class CpuColumns
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Slot(uint hash, int length) => (int)((hash ^ (hash >> 15)) & (uint)(length - 1));
 
+    /// <summary>The bucket of a hash among any number of them.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Bucket(uint hash, int buckets) => (int)((hash ^ (hash >> 15)) % (uint)Math.Max(buckets, 1));
+
     internal CpuColumns(int count, int[] counts) => (columns, this.counts) = (new Array?[count], counts);
 
     internal Array? this[int column]

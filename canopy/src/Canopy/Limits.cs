@@ -51,7 +51,6 @@ static class Limits
         Collapse when !isGpu => ("look at each row and each link once", "rounds on every core, and one walk through whatever is left", Standing.BestKnown),
         Collapse => ("look at each row and each link once", "every link in every round until nobody learns more, as ECL-SCC does it. No method with less work is known to be faster on a graphics card", Standing.BestKnown),
         Sort => (EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them", Standing.Proven),
-        Match => ("look at each row and each match once", "sorting one side and searching it for each row of the other. A hash table would need neither", Standing.Improvable),
         Push => ("look at each row once for each fact it waits for", "exactly that, over all rounds together", Standing.Proven),
         Loop { IsInInput: true } => (EachRow, "each round doubles the distance for every row. Contracting the tree would look at each row a constant number of times", Standing.Improvable),
         Loop { Limit: 0 } => ("as many rounds as facts must wait for each other", "one round for each step of the longest wait. How few rounds could do without more work is an open problem", Standing.BestKnown),
