@@ -204,7 +204,12 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
         {
             var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
-            Assert.True(Limits.Of(command, false) is not null && Limits.Of(command, true) is not null, $"{type.Name} has no limit.");
+            foreach (var isGpu in (bool[])[false, true])
+            {
+                var limit = Limits.Of(command, isGpu);
+                Assert.True(limit is not null, $"{type.Name} has no limit.");
+                Assert.True(limit.Value.Standing == Standing.Proven || limit.Value.Source is not null, $"Nothing says that {type.Name} is the best that is known.");
+            }
         }
     }
 }

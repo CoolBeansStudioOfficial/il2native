@@ -8,11 +8,8 @@ public enum Standing
     /// <summary>No method can do with less than a constant factor of its work.</summary>
     Proven,
 
-    /// <summary>Whether there is a better one is an open question.</summary>
+    /// <summary>No better one was found, and neither was a proof that there is none.</summary>
     BestKnown,
-
-    /// <summary>A better one is known, and Canopy does not have it yet.</summary>
-    Improvable,
 }
 
 /// <summary>One kind of operation that a run was made of, and how close it is to the least work that could do it.</summary>
@@ -20,7 +17,8 @@ public enum Standing
 /// <param name="Times">How many of them the program has. Those in a repeat count once.</param>
 /// <param name="Least">The least that any method has to do.</param>
 /// <param name="Method">What this one does.</param>
-public sealed record Operation(string Name, int Times, string Least, string Method, Standing Standing);
+/// <param name="Source">Where the limit or the method was proven or measured, unless it is plain to see.</param>
+public sealed record Operation(string Name, int Times, string Least, string Method, Standing Standing, string? Source);
 
 static class Limits
 {
@@ -28,35 +26,58 @@ static class Limits
 
     public static IReadOnlyList<Operation> Of(Schedule schedule, bool isGpu) =>
         [.. All(schedule.Commands).Select(c => (Name: c.GetType().Name, Limit: Of(c, isGpu))).Where(c => c.Limit is not null).GroupBy(c => c)
-            .Select(g => new Operation(g.Key.Name, g.Count(), g.Key.Limit!.Value.Least, g.Key.Limit.Value.Method, g.Key.Limit.Value.Standing))
+            .Select(g => new Operation(g.Key.Name, g.Count(), g.Key.Limit!.Value.Least, g.Key.Limit.Value.Method, g.Key.Limit.Value.Standing, g.Key.Limit.Value.Source))
             .OrderByDescending(o => o.Standing).ThenBy(o => o.Name, StringComparer.Ordinal)];
 
     static IEnumerable<Command> All(IEnumerable<Command> commands) => commands.SelectMany(c => c is Loop loop ? All(loop.Body).Prepend(c) : [c]);
 
+    // Rounds. Every known way to need fewer of them adds links that skip some, and that alone cannot make them few.
+    const string FewerRounds =
+        "The fewest rounds known for about linear work are the square root of the number of rows: Jambulapati, Liu and Sidford, arXiv 1905.08841, and arXiv 2605.03892 for dense graphs. "
+        + "Added links alone cannot bring them below its 2/9th power, as arXiv 2605.03892 cites. No proof was found for all methods";
+
+    const string LocalSearch = ". Letting each thread go on for several steps is the fastest known in practice: Dong, Gu, Sun and Wang, arXiv 2404.17101";
+
     /// <summary>The limit of a command, or null for one that only keeps books.</summary>
-    public static (string Least, string Method, Standing Standing)? Of(Command command, bool isGpu) => command switch
+    public static (string Least, string Method, Standing Standing, string? Source)? Of(Command command, bool isGpu)
     {
-        Along => (EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows", Standing.Proven),
-        Fold => (EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads", Standing.Proven),
-        Apply or Count or Mark => (EachRow, "one look at each row", Standing.Proven),
-        Produce => ("look at each row and each match once", "one loop inside another. Joins happen in the order the rule gives, which is not always the best", Standing.BestKnown),
-        Emplace => ("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice", Standing.Proven),
-        Update => (EachRow, "each row is changed once, on a climb of 32 steps on average", Standing.Proven),
-        Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => ("read each row and write each result once", "a total of the sizes, and then every row in its place", Standing.Proven),
-        Divide or GroupTotal or RunningTotal => (EachRow, "a total, combined up a tree", Standing.Proven),
-        Gather => (EachRow, "a count for each key, a total of the counts, and every row in its place", Standing.Proven),
-        Prefer => ("go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores. How few rounds could do without more work is an open problem", Standing.BestKnown),
-        Chain or Merge => (EachRow, "a look in a hash table for each row, which takes a constant number of steps on average", Standing.Proven),
-        Climb => (EachRow, "each row is solved once. Several cores gain nothing on one long chain", Standing.Proven),
-        Rise => (EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter", Standing.Proven),
-        Ascend => (EachRow, "each row is solved once, after its children. Several cores gain nothing on one long chain", Standing.Proven),
-        Walk => (EachRow, "each row is marked once, by whichever core comes first", Standing.Proven),
-        Collapse when !isGpu => ("look at each row and each link once", "rounds on every core, and one walk through whatever is left", Standing.BestKnown),
-        Collapse => ("look at each row and each link once", "every link in every round until nobody learns more, as ECL-SCC does it. No method with less work is known to be faster on a graphics card", Standing.BestKnown),
-        Sort => (EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them", Standing.Proven),
-        Push => ("look at each row once for each fact it waits for", "exactly that, over all rounds together", Standing.Proven),
-        Loop { Rounds: not Rounds.Waits } => (EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row", Standing.Proven),
-        Loop => ("as many rounds as facts must wait for each other", "one round for each step of the longest wait. How few rounds could do without more work is an open problem", Standing.BestKnown),
-        _ => null,
-    };
+        return command switch
+        {
+            Along => Proven(EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
+            Fold => Proven(EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
+            Apply or Count or Mark => Proven(EachRow, "one look at each row"),
+            Produce => BestKnown(
+                "look at each row and each match once, or what a circle of joins can have at most",
+                "no row is gone over that leads to nothing, and in a circle each row takes the shorter way. That is proven to be the least where joins form no circle, and for the worst case of a single one. For inputs with few results in a circle, better may be possible",
+                "Yannakakis, VLDB 1981, without circles. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with them"),
+            Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
+            Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
+            Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
+            Divide or GroupTotal or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
+            Gather => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place"),
+            Prefer => BestKnown(
+                "go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores",
+                "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+            Chain or Merge => Proven(EachRow, "a look in a hash table for each row, which takes a constant number of steps on average"),
+            Climb => Proven(EachRow, "each row is solved once. A chain that would keep one core busy too long is divided at rows picked at random"),
+            Rise => Proven(EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),
+            Ascend => Proven(EachRow, "each row is solved once, after its children"),
+            Walk => Proven(EachRow, "each row is marked once, by whichever core comes first"),
+            Collapse when !isGpu => BestKnown(
+                "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then split what is left in rounds as long as that is faster",
+                "Tarjan 1972 for one core. " + FewerRounds + LocalSearch),
+            Collapse => BestKnown(
+                "look at each row and each link once", "every link in every round until nobody learns more",
+                "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
+            Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
+            Push => Proven("look at each row once for each fact it waits for", "exactly that, over all rounds together"),
+            Loop { Rounds: not Rounds.Waits } => Proven(EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),
+            Loop => BestKnown("as many rounds as facts must wait for each other", "one round for each step of the longest wait, in which a thread follows chains to their end", FewerRounds + LocalSearch),
+            _ => null,
+        };
+
+        static (string, string, Standing, string?)? Proven(string least, string method, string? source = null) => (least, method, Standing.Proven, source);
+
+        static (string, string, Standing, string?)? BestKnown(string least, string method, string source) => (least, method, Standing.BestKnown, source);
+    }
 }
