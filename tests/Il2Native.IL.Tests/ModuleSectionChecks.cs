@@ -71,18 +71,25 @@ static class ModuleSectionChecks
             !wrongWidth.Success && wrongWidth.Diagnostics.Single().Id == "IL2N0007" &&
             wrongWidth.Diagnostics.Single().Message.Contains("memory64"));
         var blank = new Il2Native.IL.Ir.LowModule { MemoryShared = false };
+        var mutableInput = new Il2Native.IL.Ir.LowModule { RequiredMemoryBytes = 32 };
+        var handedOff = mutableInput.ForEncoding();
+        mutableInput.AddFunction("not in the published module", new([], []));
+        mutableInput.Files.Add("not in the published source map");
+        mutableInput.RequiredMemoryBytes = 64;
+        c.True("later edits cannot change the published module's membership, source files or layout",
+            handedOff.Functions.IsEmpty && handedOff.Files.IsEmpty && handedOff.RequiredMemoryBytes == 32);
         var required = new WasmTarget(features: new(Exceptions: WasmFeaturePolicy.Required, BulkMemory: WasmFeaturePolicy.Required));
-        var unused = required.Compile(blank, new());
+        var unused = required.Compile(blank.ForEncoding(), new());
         c.True("unused required capabilities are a host contract, not invented operations",
             unused.Diagnostics.Count == 0 && FeatureText(Parse(unused.Bytes)) ==
                 "host js\nwidth 32\nrequired exceptions,bulk-memory\nused \n");
         var forbidden = new WasmTarget(features: new(Threads: WasmFeaturePolicy.Forbidden));
         var shared = new Il2Native.IL.Ir.LowModule { MemoryShared = true };
-        var blocked = forbidden.Compile(shared, new() { SourceMapUrl = "not-published" });
+        var blocked = forbidden.Compile(shared.ForEncoding(), new() { SourceMapUrl = "not-published" });
         c.True("the backend identifies a forbidden feature's witness and publishes nothing",
             blocked.Bytes.Length == 0 && blocked.SourceMap == null && blocked.Diagnostics.Single().Id == "IL2N0007" &&
             blocked.Diagnostics.Single().Message.Contains("shared memory import"));
-        var permissible = forbidden.Compile(blank, new());
+        var permissible = forbidden.Compile(blank.ForEncoding(), new());
         c.True("a feature that is forbidden but absent does not block emission",
             permissible.Diagnostics.Count == 0 && FeatureText(Parse(permissible.Bytes)) ==
                 "host js\nwidth 32\nrequired \nused \n");
@@ -98,7 +105,7 @@ static class ModuleSectionChecks
             contract.Split('\n')[3]["used ".Length..].Split(',').Contains("bulk-memory"));
         c.True("the writer applies its configured maximum to the binary import", mod.Memory is (256, 32768));
         var oversized = new Il2Native.Wasm.WasmTarget(maxMemoryPages: 256).Compile(
-            new Il2Native.IL.Ir.LowModule { RequiredMemoryBytes = 256L * 65536 + 1 },
+            new Il2Native.IL.Ir.LowModule { RequiredMemoryBytes = 256L * 65536 + 1 }.ForEncoding(),
             new Il2Native.IL.Ir.BackEndOptions { SourceMapUrl = "must-not-be-published" });
         c.True("the writer rejects a layout one byte above the maximum without publishing bytes",
             oversized.Bytes.Length == 0 && oversized.SourceMap == null && oversized.Files.Count == 0 &&

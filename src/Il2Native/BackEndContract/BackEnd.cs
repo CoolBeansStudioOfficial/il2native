@@ -9,7 +9,7 @@ public interface IBackEnd
 {
     /// <summary>Resolve this backend's options before the front end opens the program.</summary>
     BackEndConfiguration Configure();
-    BackEndOutput Compile(LowModule module, BackEndOptions options);
+    BackEndOutput Compile(LowModuleView module, BackEndOptions options);
     /// <summary>The native libraries' builds for the target in the directory (and where the target's packages put
     /// them under it), with the host code of host-import modules.</summary>
     NativeLibraryFiles FindNativeLibraries(string dir);

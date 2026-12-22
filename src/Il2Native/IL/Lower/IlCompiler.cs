@@ -562,7 +562,9 @@ public sealed partial class IlCompiler
         Module.Canon = null;
         Module.LeafDestroy = null;
         Module.FlatDestroy = null;
-        return new(Module, optimize);
+        var published = Module.ForEncoding();
+        PhaseLog.Mark($"r{_round} publish low IR");
+        return new(published, optimize);
     }
 
     internal TargetCapabilities Target => _attempt.Target;

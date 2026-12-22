@@ -162,6 +162,7 @@ public sealed class LowSection(string name, ImmutableArray<byte> data)
 /// a back end reads.</summary>
 public sealed class LowModule
 {
+    public LowModuleView ForEncoding() => new(this);
     public readonly List<LowFunction> Functions = [];
     public readonly List<LowGlobal> Globals = [];
     public readonly List<LowTag> Tags = [];

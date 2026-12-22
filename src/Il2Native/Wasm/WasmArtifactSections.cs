@@ -20,7 +20,7 @@ internal static class WasmArtifactSections
         return plus < 0 ? version : version[..plus];
     }
 
-    internal static void Write(WasmModule module, LowModule input, List<Diagnostic> diagnostics)
+    internal static void Write(WasmModule module, LowModuleView input, List<Diagnostic> diagnostics)
     {
         WriteLinkage(module, input.Linkage, input.HostBindings);
         module.CustomSections.Add(new CustomSection("il2native.version",

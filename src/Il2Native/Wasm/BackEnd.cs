@@ -38,7 +38,7 @@ public sealed class WasmOutput
 /// (WasmDebugSections.cs). The encoder's passes run on the translated module as they did on the module lowering made.</summary>
 public static class WasmBackEnd
 {
-    public static WasmOutput Compile(LowModule m, WasmOptions o)
+    public static WasmOutput Compile(LowModuleView m, WasmOptions o)
     {
         var output = new WasmOutput();
         if (WasmFeatureContract.Resolve(o.HostAbi, o.Features, out var contract) is { } badPolicy)
@@ -65,7 +65,7 @@ public static class WasmBackEnd
             foreach (var f in m.Functions)
             {
                 if (f.IsImport || f.Body == null) continue;
-                if (LowVerifier.Check(f, m) is { } problem && n++ < 60) output.ValidationProblems.Add("invalid low code (back end): " + problem);
+                if (m.CheckBody(f) is { } problem && n++ < 60) output.ValidationProblems.Add("invalid low code (back end): " + problem);
             }
             if (output.ValidationProblems.Count > 0) return output;
         }
@@ -91,7 +91,6 @@ public static class WasmBackEnd
 /// one, the module's facts and hooks through the maps, and each body translated (LowStructure.cs).</summary>
 internal sealed class LowTranslation
 {
-    public readonly LowModule Low;
     public readonly WasmModule Wasm = new();
     public readonly Dictionary<LowFunction, WasmFunction> Functions = [];
     readonly Dictionary<LowFunction, WasmFunction> _holders = [];
@@ -100,7 +99,6 @@ internal sealed class LowTranslation
     public readonly Dictionary<LowData, DataSegment> Data = [];
     readonly Dictionary<LowSig, FuncType> _types = [];
 
-    LowTranslation(LowModule low) { Low = low; }
 
     public static ValType Val(VK k) => k switch
     {
@@ -140,9 +138,9 @@ internal sealed class LowTranslation
         return w;
     }
 
-    public static LowTranslation Run(LowModule m)
+    public static LowTranslation Run(LowModuleView m)
     {
-        var t = new LowTranslation(m);
+        var t = new LowTranslation();
         var w = t.Wasm;
         w.MemoryShared = m.MemoryShared;
         // (the function table and the stack pointer under the names WASM's dynamic-linking ABI gives them, as a side
@@ -193,7 +191,7 @@ internal sealed class LowTranslation
         }
         foreach (var f in m.Functions) if (f.ForwardTo != null) t.Fn(f).ForwardTo = t.Fn(f.ForwardTo);
         foreach (var f in m.Table) w.Table.Add(t.Fn(f));
-        for (int i = 1; i < m.InlineScopes.Count; i++)
+        for (int i = 1; i < m.InlineScopes.Length; i++)
         {
             var (parent, fn, pos) = m.InlineScopes[i];
             w.InlineScopes.Add((parent, t.Holder(fn), pos));
@@ -266,7 +264,7 @@ public sealed class WasmTarget(string hostAbi = "js", int maxMemoryPages = 0, Wa
             WasmMemoryLimits.CheckMaximum(maxMemoryPages) ?? WasmFeatureContract.Resolve(hostAbi, features, out _));
     }
     public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);
-    public BackEndOutput Compile(LowModule module, BackEndOptions options)
+    public BackEndOutput Compile(LowModuleView module, BackEndOptions options)
     {
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize, MaxMemoryPages = maxMemoryPages, HostAbi = hostAbi, Features = features });
         if (o.Bytes.Length == 0)
