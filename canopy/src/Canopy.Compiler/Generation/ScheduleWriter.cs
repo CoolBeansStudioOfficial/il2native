@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
@@ -78,11 +80,18 @@ static class ScheduleWriter
             code.Close(divided == cuda ? "}" : "},");
         }
 
+        // Packed, because all strings of an assembly together may only have so many characters.
         void Kernels(DividedPipeline divided)
         {
-            code.Line("[");
-            foreach (var kernel in divided.Card) code.Line($"@\"{kernel.Replace("\"", "\"\"")}\",");
-            code.Line("],");
+            var packed = new MemoryStream();
+            using (var deflated = new DeflateStream(packed, CompressionLevel.Optimal, leaveOpen: true))
+                foreach (var kernel in divided.Card)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(kernel + "\0");
+                    deflated.Write(bytes, 0, bytes.Length);
+                }
+
+            code.Line($"new {Parallel}.PackedKernels(static () => \"{System.Convert.ToBase64String(packed.ToArray())}\"u8),");
         }
 
         void List(string name, IEnumerable<string> items)
