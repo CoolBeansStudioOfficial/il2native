@@ -114,6 +114,8 @@ static class GpuCommands
             state[2] = used;
         }
 
+        const none = 0xffffffffu;
+
         @compute @workgroup_size(1)
         fn main() {
             var next = 0u;
@@ -162,9 +164,10 @@ static class GpuCommands
                     }
                     case 10u: { hand(a, b); }
                     case 11u: { state[1] = select(0u, 1u, state[a] == 0u); }
-                    // Exchanges what two slots have, if a digit differs somewhere.
+                    // Exchanges what two slots have, if a digit differs somewhere or, without a digit, if a number is not zero.
                     case 14u: {
-                        if (((state[c] >> d) & 15u) == 0u) { continue; }
+                        if (d == none && state[c] == 0u) { continue; }
+                        if (d != none && ((state[c] >> d) & 15u) == 0u) { continue; }
                         exchange(a, b);
                     }
                     // Rows, if a digit differs somewhere.
@@ -198,8 +201,9 @@ static class GpuCommands
                         }
                     }
                     case 20u: { state[a] = state[b] - state[c]; }
-                    // One number if another one is not zero.
-                    case 21u: { state[a] = select(0u, state[b], state[c] != 0u); }
+                    // One number if another one is not zero, and otherwise a third or zero.
+                    case 21u: { state[a] = select(select(0u, state[d], d != 0u), state[b], state[c] != 0u); }
+                    case 22u: { state[a] = select(0u, state[b], state[c] == 0u); }
                     case 13u: {
                         state[a] = heap[state[b] + c];
                         heap[state[b] + c] = 0u;
@@ -736,6 +740,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Match, Begins, Starts, Pick, GroupTotal,
-        Take, Append, Fill, Scatter, ScatterWide, Claim, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All,
+        Take, Append, Fill, Scatter, ScatterWide, Claim, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
     ];
 }

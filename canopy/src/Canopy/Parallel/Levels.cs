@@ -16,7 +16,7 @@ static class Levels
         foreach (var command in commands)
         {
             // Nothing moves across the end of a round, or across what is handed to the next.
-            var isBoundary = command is Break or Carry or Loop;
+            var isBoundary = command is Break or Carry or Loop or Collapse;
             var (reads, writes) = Needs(command);
             var level = isBoundary ? levels.Count : first;
             foreach (var read in reads) level = Math.Max(level, readable.GetValueOrDefault(read));

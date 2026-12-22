@@ -28,7 +28,7 @@ foreach (var device in (Device[])[.. args.Contains("parallel") || args.Contains(
     Time("reachability", () => Reachable.Run(reachable, device), runs, o => o.Reached.Select(r => r.Method.Index), reached);
     Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
     Time("ownership by tree", () => OwnedByTree.Run(byTree, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    if (device is not GpuDevice) Time("ownership by group", () => OwnedByGroup.Run(byGroup, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
+    Time("ownership by group", () => OwnedByGroup.Run(byGroup, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
     Time("one chain of 1M", () => OwnedByTree.Run(chain, device), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
     Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true, Memory = Large }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
     Time("10M ops solved", () => Encoded.Run(encoded, device, new() { Memory = Large }), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);

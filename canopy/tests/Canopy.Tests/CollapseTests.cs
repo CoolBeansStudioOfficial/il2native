@@ -25,7 +25,7 @@ public class CollapseTests
             var input = Graph(nodes, Enumerable.Range(0, random.Next(20)).Select(_ => (random.Next(nodes), random.Next(nodes))), seed);
             var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
             Agreement.Check(typeof(Collapsed), expected, seed);
-            foreach (var device in Devices.On(null)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"seed {seed}, {device.Name}");
+            foreach (var device in Devices.Parallel) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"seed {seed}, {device.Name}");
         }
     }
 
@@ -51,6 +51,6 @@ public class CollapseTests
         };
         var input = Graph(Nodes, links, 2);
         var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
-        foreach (var device in Devices.On(null).Append(Device.Cores)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"{shape}, {device.Name}");
+        foreach (var device in Devices.Parallel.Append(Device.Cores)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"{shape}, {device.Name}");
     }
 }

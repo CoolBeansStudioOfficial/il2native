@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -63,9 +63,10 @@ sealed class GpuRecording
         {
             var ended = Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy);
             position += level.Count;
-            if (level is [Loop loop])
+            if (level is [Loop or Collapse])
             {
-                Record(loop);
+                if (level[0] is Loop loop) Record(loop);
+                else Record((Collapse)level[0]);
                 finished.AddRange(ended.Select(Slot));
                 ReleaseFinished();
             }
@@ -382,11 +383,100 @@ sealed class GpuRecording
         }
 
         rule = -1;
+        Repeat(first, count, loop.Limit == 0 ? times : 0);
+        foreach (var column in loop.Own) Add(Step.Release, Slot(column));
+    }
+
+    /// <summary>How many rounds each loop without a limit took: where the state counts them, and how many one of them stands for.</summary>
+    public IReadOnlyList<(int Count, int Times)> LoopRounds => loopRounds;
+
+    readonly List<(int, int)> loopRounds = [];
+
+    /// <summary>Repeats the steps since one, which are the first round.</summary>
+    /// <param name="times">How many rounds each of them stands for, or zero if it is no failure to need more.</param>
+    void Repeat(int first, int count, int times)
+    {
+        if (times > 0)
+        {
+            var taken = NewCount();
+            Add(Step.Add, taken, taken, Rows(Schedule.One));
+            loopRounds.Add((taken, times));
+        }
+
         Flush();
         var round = steps.GetRange(first, steps.Count - first);
         for (var i = 1; i < count; i++) steps.AddRange(round);
-        Add(Step.EndLoop, loop.Limit == 0 ? 1 : 0);
-        foreach (var column in loop.Own) Add(Step.Release, Slot(column));
+        Add(Step.EndLoop, times > 0 ? 1 : 0);
+    }
+
+    void Record(Collapse collapse)
+    {
+        rule = collapse.Rule;
+        Flush();
+        var (links, rows) = (Rows(collapse.Links), Rows(collapse.Rows));
+        var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
+        var (above, below, flags, left, next, changed) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var (count, ends, vertices) = (NewCount(), NewCount(), NewCount());
+        PlaceColumn(collapse.Group, rows);
+        foreach (var slot in new[] { above, below }) Place(slot, rows);
+        foreach (var slot in new[] { flags, left, next }) Place(slot, links);
+        Place(changed, Rows(Schedule.One));
+        Run(GpuCommands.Fill, rows, [rows, group, 0]);
+        Run(GpuComponents.Exists, links, [links, from, to, rows, flags]);
+        Flush();
+        Compact(links, 0);
+
+        // Rounds until nobody learns more, and then the next phase, are all the same round here. A phase begins if the last
+        // one ended, and ends if nothing changed. In between its kernels have no rows.
+        Add(Step.Scale, ends, Rows(Schedule.One), 1);
+        Flush();
+        var first = steps.Count;
+        Add(Step.If, vertices, rows, ends);
+        Run(GpuComponents.Begin, vertices, [vertices, above, below, group]);
+        Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), changed, 0]);
+        for (var i = 0; i < 2; i++)
+        {
+            Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed]);
+            Run(GpuComponents.Shorten, rows, [rows, above, below, group, changed]);
+        }
+
+        Flush();
+        var (news, active) = (NewCount(), NewCount());
+        Add(Step.Hear, news, changed);
+        Add(Step.IfNot, ends, Rows(Schedule.One), news);
+        Add(Step.IfNot, active, count, news);
+        Add(Step.IfNot, vertices, rows, news);
+        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags]);
+        Run(GpuComponents.Assign, vertices, [vertices, above, below, group]);
+        Flush();
+        var kept = NewCount();
+        Compact(active, left, kept);
+        Add(Step.If, count, kept, ends, count);
+        Add(Step.Break, count);
+        Repeat(first, rounds, 1);
+
+        var lowest = above;
+        Run(GpuCommands.Fill, rows, [rows, lowest, -1]);
+        Flush();
+        Run(GpuComponents.First, rows, [rows, group, lowest]);
+        Flush();
+        Run(GpuComponents.Name, rows, [rows, group, lowest]);
+        finished.AddRange([above, below, flags, left, next, changed]);
+        Flush();
+        rule = -1;
+
+        // Keeps the links that have a flag. The kernels always read from the same list, so the two lists change places.
+        void Compact(int all, int list, int result = -1)
+        {
+            var places = TotalsOf(flags, all);
+            Flush();
+            finished.Add(places);
+            Add(Step.Read, result < 0 ? count : result, places, all);
+            if (list == 0) Run(GpuCommands.Keep, all, [all, flags, places, left]);
+            else Run(GpuComponents.Compact, all, [all, left, flags, places, next]);
+            Flush();
+            if (list != 0) Add(Step.Exchange, left, next, ends, -1);
+        }
     }
 
     int SlotOrNone(int column) => column < 0 ? 0 : Slot(column);

@@ -117,8 +117,7 @@ public sealed record Scatter(int At, int Value, int Rows, int Places, int Result
 public sealed record Claim(int At, int Rows, int Result) : Command;
 
 /// <summary>
-/// Gives each row the first row of its group. Rows that lead to each other along links are in one group. Only the CPU back
-/// end has this command so far.
+/// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
 public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
 

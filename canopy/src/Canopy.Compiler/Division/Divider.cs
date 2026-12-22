@@ -120,7 +120,6 @@ sealed partial class Divider
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
         isGpu && !CanFold(plan, layouts) ? "maps with so many states"
-        : isGpu && Nodes.All(plan.Contents).Any(n => n is Collapse) ? "collapsing groups"
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>

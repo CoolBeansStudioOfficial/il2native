@@ -390,7 +390,9 @@ sealed unsafe class GpuSession : IDisposable
             }
 
             learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
-            rounds[program] = Math.Min(RoundsFor(costs.Select(c => c.Rounds).DefaultIfEmpty().Max()), granted.GetValueOrDefault(program, firstRounds));
+            var taken = 0;
+            foreach (var (count, stands) in recording.LoopRounds) taken = Math.Max(taken, (int)final[count] * stands);
+            rounds[program] = Math.Min(RoundsFor(taken), granted.GetValueOrDefault(program, firstRounds));
             var size = 0L;
             foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
             results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, MostResults);
