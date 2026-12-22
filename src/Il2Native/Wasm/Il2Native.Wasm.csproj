@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The WASM back end (SPEC 2, 11.1): it reads only the IR's low stage (../Core, Ir/Low) and does what is WASM's own:
+  <!-- The WASM back end (SPEC 2, 11.1): it reads only the IR's low stage (../IR/Low) and does what is WASM's own:
        instruction selection, control-flow structure, the exception mechanism (try_table), locals, its own peephole
        cleanup, the binary format and its debug sections and source map. -->
   <PropertyGroup>
@@ -9,7 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../BackEndContract/Il2Native.BackEndContract.csproj" />
-    <ProjectReference Include="../Core/Il2Native.Core.csproj" />
     <InternalsVisibleTo Include="Il2Native.IL.Tests" />
   </ItemGroup>
 </Project>

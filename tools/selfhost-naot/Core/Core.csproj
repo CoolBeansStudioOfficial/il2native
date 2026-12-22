@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- src/Il2Native/Core/Il2Native.Core.csproj (the IR, the type system) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
+  <!-- src/Il2Native/Core/Il2Native.Core.csproj (the type system and shared input types) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Il2Native.IL</RootNamespace>

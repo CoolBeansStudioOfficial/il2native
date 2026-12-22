@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- The front end and the middle end (SPEC 2): the IL importer to the IR's high stage, reachability and the
        whole-program analyses, the plugin passes, the memory plan, and the lowering of the IR in stages to its low stage
-       (../Core, Ir/Low), with every target-independent optimization. Nothing here knows a target. Roslyn is referenced
+       (../IR/Low), with every target-independent optimization. Nothing here knows a target. Roslyn is referenced
        for one thing: the C# sources a plugin adds to the program (Plugins/Changes.cs, SPEC 12.1). -->
   <PropertyGroup>
     <RootNamespace>Il2Native.IL</RootNamespace>
@@ -16,7 +16,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <ProjectReference Include="../Front/Il2Native.Front.csproj" />
-    <ProjectReference Include="../Core/Il2Native.Core.csproj" />
+    <ProjectReference Include="../IR/Il2Native.IR.csproj" />
     <InternalsVisibleTo Include="Il2Native.Driver" />
     <InternalsVisibleTo Include="Il2Native.IL.Tests" />
   </ItemGroup>
