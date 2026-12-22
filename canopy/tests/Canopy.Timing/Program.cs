@@ -7,19 +7,21 @@ using CanopyTests;
 
 // Times reachability and ownership over Roslyn's call graph, from giving the inputs to having the outputs. Every answer is
 // compared with the one found one step at a time. The example of CANOPY.md section 3.2 runs solved and unsolved.
-//   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, to leave out scalar and the graphics cards, or parallel, to leave out scalar only] [the number of copies of the graph]
+//   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, to leave out scalar and the graphics cards, cards, to have only those, or parallel, to leave out scalar only] [the number of copies of the graph]
 var warm = args.Length > 0 ? int.Parse(args[0]) : 9;
 var copies = args.Length > 2 ? int.Parse(args[2]) : 1;
 var graph = new CallGraphRuns();
 Console.WriteLine(graph.Size);
 var (reachable, inRounds, byTree) = (graph.Reachable(copies), graph.InRounds(copies), graph.ByTree(copies));
 var chain = CallGraphRuns.Chain(1_000_000);
+// Ten million operations with their results are more than a graphics card gives a run unasked.
+const long Large = 1L << 30;
 var (encoded, places) = Encoding(10_000_000);
 int[] reached = [], owned = [];
 Simple("reachability", () => reached = Copied(graph.Reach().Reached, graph.Methods));
 Simple("ownership", () => owned = Copied(graph.Own(), graph.Parameters));
 using var library = args.Contains("cpu") ? null : WebGpuLibrary.Open(Devices.LibraryPath);
-foreach (var device in (Device[])[.. args.Contains("parallel") || library is null ? (Device[])[] : [Device.Scalar], Device.SingleCore, Device.Cores, .. library?.Devices ?? []])
+foreach (var device in (Device[])[.. args.Contains("parallel") || args.Contains("cards") || library is null ? (Device[])[] : [Device.Scalar], .. args.Contains("cards") ? (Device[])[] : [Device.SingleCore, Device.Cores], .. library?.Devices ?? []])
 {
     Console.WriteLine($"\n{device.Name}");
     var runs = device == Device.Scalar ? 1 : warm;
@@ -27,8 +29,8 @@ foreach (var device in (Device[])[.. args.Contains("parallel") || library is nul
     Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
     Time("ownership by tree", () => OwnedByTree.Run(byTree, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
     Time("one chain of 1M", () => OwnedByTree.Run(chain, device), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
-    Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
-    Time("10M ops solved", () => Encoded.Run(encoded, device), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);
+    Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true, Memory = Large }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
+    Time("10M ops solved", () => Encoded.Run(encoded, device, new() { Memory = Large }), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);
 }
 
 // The answer for every copy of the graph.
@@ -71,7 +73,13 @@ void Time<O>(string name, Func<RunResult<O>> run, int runs, Func<O, IEnumerable<
     RunResult<O> result;
     var tries = 0;
     do (result, tries) = (run(), tries + 1);
-    while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom);
+    while (result.Status is RunStatus.NeedsMoreRounds);
+
+    if (result.Status != RunStatus.Done)
+    {
+        Console.WriteLine($"  {name,-20} {result.Status}: {result.Problem}");
+        return;
+    }
 
     var first = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     var times = new double[runs];
