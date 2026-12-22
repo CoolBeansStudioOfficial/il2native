@@ -55,6 +55,22 @@ public sealed record Join(Relation Left, Relation Right, Seq<Expr> LeftKeys, Seq
     public override Form Form => Form.Join;
 }
 
+/// <summary>The rows of the input for which another relation has at least one row with equal keys.</summary>
+public sealed record Exists(Relation Input, Relation Other, Seq<Expr> Keys, Seq<Expr> OtherKeys) : Relation
+{
+    public override Form Form => Form.Join;
+}
+
+/// <summary>
+/// The rows of the input that would meet no more rows of one relation than of another, or with <paramref name="IsFirst"/>
+/// false all the others. A back end may count roughly, but the same way for both.
+/// </summary>
+public sealed record Fewer(
+    Relation Input, Relation One, Seq<Expr> OneKeys, Seq<Expr> KeysOfOne, Relation Two, Seq<Expr> TwoKeys, Seq<Expr> KeysOfTwo, bool IsFirst) : Relation
+{
+    public override Form Form => Form.Join;
+}
+
 /// <summary>One row for each distinct key.</summary>
 public sealed record Group(Relation Input, Seq<Local> Keys, Seq<Expr> KeyValues, Seq<Total> Totals) : Relation
 {

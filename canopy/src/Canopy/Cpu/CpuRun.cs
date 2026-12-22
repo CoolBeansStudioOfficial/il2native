@@ -725,7 +725,8 @@ sealed class CpuRun
 
     void Execute(Gather gather)
     {
-        var (rows, places) = (counts[gather.Rows], counts[gather.Places]);
+        // There is always a place to look in, even if it is empty.
+        var (rows, places) = (counts[gather.Rows], Math.Max(counts[gather.Places], 1));
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
         Lists.Make(keys, values, rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);

@@ -12,7 +12,7 @@ namespace CanopyTests;
 public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
 {
     /// <summary>Solves a plan for some of its outputs, and requires the same tables and bytes as without solving.</summary>
-    static Pipeline Check(Pipeline plan, Dictionary<string, List<Cells>> inputs, IEnumerable<string> outputs, string where)
+    internal static Pipeline Check(Pipeline plan, Dictionary<string, List<Cells>> inputs, IEnumerable<string> outputs, string where)
     {
         var asked = plan with { Outputs = outputs.ToSeq() };
         var solved = Solver.Solve(asked);

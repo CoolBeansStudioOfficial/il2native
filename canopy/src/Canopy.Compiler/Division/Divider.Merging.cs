@@ -60,7 +60,7 @@ sealed partial class Divider
     static bool IsRoute(Relation relation) => relation switch
     {
         Let let => IsRoute(let.Input),
-        Filter or Present or Plan.Expand or Members or Join => true,
+        Filter or Present or Plan.Expand or Members or Join or Exists or Fewer => true,
         _ => false,
     };
 
@@ -140,32 +140,64 @@ sealed partial class Divider
                 var (driverKeys, otherKeys) = isSwapped ? (join.RightKeys, join.LeftKeys) : (join.LeftKeys, join.RightKeys);
                 var route = RouteOf(driver, With(needed, [.. driverKeys]));
                 var side = SideOf(other, otherKeys, With(needed, [.. otherKeys]));
-                IReadOnlyList<Leaf> WordsOf(KernelWriter w) => [.. driverKeys.SelectMany(k => w.Words(w.Evaluate(k)))];
                 void Attach(KernelWriter w, Leaf row, bool isRun)
                 {
                     if (side.Start >= 0) row = w.ColumnAt(side.Members, row);
+
+                    // A bucket has only rows that meet their conditions.
                     if (isRun)
                     {
-                        var words = WordsOf(w);
+                        var words = WordsOf(w, driverKeys);
                         for (var i = 0; i < words.Count; i++) w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, words[i])));
                     }
 
                     w.Attach(side.Route.From.Variables, row);
-                    foreach (var step in side.Route.Steps) (isRun ? step.Run! : step.Define!)(w);
+                    foreach (var step in side.Route.Steps) (isRun && side.Start < 0 ? step.Run! : step.Define!)(w);
                 }
 
                 route.Steps.Add(new(new Goes(
-                    side.Start < 0 ? null : w => BucketOf(w, side.Start, w.Bucket(WordsOf(w), w.RowCount(side.Route.From.Rows))),
-                    side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w)),
+                    side.Start < 0 ? null : w => BucketOf(w, side.Start, w.Bucket(WordsOf(w, driverKeys), w.RowCount(side.Route.From.Rows))),
+                    side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w, driverKeys)),
                     (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false))));
                 route.Variables.AddRange(side.Route.Variables);
                 route.Variables.AddRange(side.Route.From.Variables.Select(v => new Local(v.Value.Type, v.Key)));
                 return route;
             }
 
+            case Exists exists:
+            {
+                var route = RouteOf(exists.Input, With(needed, [.. exists.Keys]));
+                var side = SideOf(exists.Other, exists.OtherKeys, VariablesOf([exists.Other]));
+                route.Steps.Add(new(w =>
+                {
+                    var words = WordsOf(w, exists.Keys);
+                    var (start, count) = BucketOf(w, side.Start, w.Bucket(words, w.RowCount(side.Route.From.Rows)));
+                    var (at, end, isThere) = (w.Declare(start), w.Keep(w.Op(BinaryKind.Add, start, count)), w.Declare(w.Bool(false)));
+                    w.Repeat(() => w.Op(BinaryKind.And, w.Op(BinaryKind.Less, at, end), w.Not(isThere)), () =>
+                    {
+                        var row = w.ColumnAt(side.Members, w.Keep(at));
+                        w.Assign(isThere, words.Select((word, i) => w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, word))).Aggregate((a, b) => w.Op(BinaryKind.And, a, b)));
+                        w.Assign(at, w.Op(BinaryKind.Add, at, w.Int(1)));
+                    });
+                    w.Require(isThere);
+                }, _ => { }));
+                return route;
+            }
+
+            case Fewer fewer:
+            {
+                var route = RouteOf(fewer.Input, With(needed, [.. fewer.OneKeys, .. fewer.TwoKeys]));
+                var (one, two) = (SideOf(fewer.One, fewer.KeysOfOne, With(needed, [.. fewer.KeysOfOne])), SideOf(fewer.Two, fewer.KeysOfTwo, With(needed, [.. fewer.KeysOfTwo])));
+                Leaf CountOf(KernelWriter w, Side side, Seq<Expr> keys) => BucketOf(w, side.Start, w.Bucket(WordsOf(w, keys), w.RowCount(side.Route.From.Rows))).Count;
+                route.Steps.Add(new(w => w.Require(w.Op(fewer.IsFirst ? BinaryKind.LessOrEqual : BinaryKind.Greater, CountOf(w, one, fewer.OneKeys), CountOf(w, two, fewer.TwoKeys))), _ => { }));
+                return route;
+            }
+
             default: return new(Rows(relation, needed), [], []);
         }
     }
+
+    static IReadOnlyList<Leaf> WordsOf(KernelWriter w, Seq<Expr> keys) => [.. keys.SelectMany(k => w.Words(w.Evaluate(k)))];
 
     static (Leaf Start, Leaf Count) BucketOf(KernelWriter w, int start, Leaf bucket)
     {
@@ -245,17 +277,27 @@ sealed partial class Divider
             var route = RouteOf(relation, needed);
             if (route.Steps.Any(s => s.Goes is not null)) route = new(Rows(relation, needed), [], []);
             drive = begun;
-            if (isGpu && isFixed)
+            if (isFixed)
             {
                 // The rows of a bucket are next to each other, so threads can share them out evenly.
                 var stored = Enumerable.Range(0, keys.Sum(k => WordCount(k.Type))).Select(_ => Column()).ToList();
                 var (bucket, start, members) = (Column(), Column(), Column());
-                Apply(route.From, [.. stored, bucket], w =>
+                void Store(KernelWriter w)
                 {
-                    foreach (var step in route.Steps) step.Define!(w);
-                    var values = keys.SelectMany(k => w.Words(w.Evaluate(k))).ToList();
+                    var values = WordsOf(w, keys);
                     for (var i = 0; i < values.Count; i++) w.Store(stored[i], values[i]);
                     w.Store(bucket, w.Bucket(values, w.RowCount(route.From.Rows)));
+                }
+
+                if (route.Steps.Any(s => s.Run != s.Define)) ApplyToSome(route.From, [bucket, .. stored], w => w.Store(bucket, w.Int(-1)), w =>
+                {
+                    foreach (var step in route.Steps) step.Run!(w);
+                    Store(w);
+                });
+                else Apply(route.From, [.. stored, bucket], w =>
+                {
+                    foreach (var step in route.Steps) step.Define!(w);
+                    Store(w);
                 });
                 Command("Gather", bucket, RowNumber, route.From.Rows, route.From.Rows, start, members);
                 return new(route, stored, -1, -1, start, members);
@@ -268,6 +310,20 @@ sealed partial class Divider
             }, keys.Sum(k => WordCount(k.Type)));
             return new(route, words, heads, next);
         }
+    }
+
+    /// <summary>Fills columns for rows that meet some conditions. The others get only what is stored at first.</summary>
+    void ApplyToSome(Frame rows, IReadOnlyList<int> writes, Action<KernelWriter> atFirst, Action<KernelWriter> body)
+    {
+        void Bound(KernelWriter w)
+        {
+            w.Bind(rows.Variables);
+            atFirst(w);
+            body(w);
+        }
+
+        var (reads, looked) = isGpu ? webGpu.AddStage(Bound, writes, -1, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true);
+        Command("Apply", kernels++, rows.Rows, 1, reads, looked, writes);
     }
 
     (IReadOnlyList<int> Words, int Heads, int Next) Chain(Frame rows, Func<KernelWriter, IReadOnlyList<Leaf>> words, int count)

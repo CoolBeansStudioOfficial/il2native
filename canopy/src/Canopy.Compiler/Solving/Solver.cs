@@ -382,7 +382,7 @@ sealed class Solver
             var groups = new List<List<General>>();
             foreach (var step in level)
             {
-                if (step.General is not { } general) solved.Add(step.Plan);
+                if (step.General is not { } general) solved.AddRange(step.Plan is RunRule run ? Joins.Plan(run.Rule, run.Rule.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum).Select(r => new RunRule(r)) : [step.Plan]);
                 else if (groups.FirstOrDefault(g => HaveSameRows(g[0], general)) is { } group) group.Add(general);
                 else groups.Add([general]);
             }

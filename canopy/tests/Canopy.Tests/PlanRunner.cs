@@ -284,6 +284,12 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
             case Join join:
                 var right = Rows(join.Right).ToLookup(row => new Cells([.. join.RightKeys.Select(k => Eval(k, row))]));
                 return Rows(join.Left).SelectMany(row => right[new([.. join.LeftKeys.Select(k => Eval(k, row))])].Select(other => new Dictionary<int, object?>(row.Concat(other))));
+            case Exists exists:
+                var others = Rows(exists.Other).Select(row => new Cells([.. exists.OtherKeys.Select(k => Eval(k, row))])).ToHashSet();
+                return Rows(exists.Input).Where(row => others.Contains(new([.. exists.Keys.Select(k => Eval(k, row))])));
+            case Fewer fewer:
+                var (one, two) = (Rows(fewer.One).ToLookup(row => new Cells([.. fewer.KeysOfOne.Select(k => Eval(k, row))])), Rows(fewer.Two).ToLookup(row => new Cells([.. fewer.KeysOfTwo.Select(k => Eval(k, row))])));
+                return Rows(fewer.Input).Where(row => one[new([.. fewer.OneKeys.Select(k => Eval(k, row))])].Count() <= two[new([.. fewer.TwoKeys.Select(k => Eval(k, row))])].Count() == fewer.IsFirst);
             case Group group:
                 return Rows(group.Input).GroupBy(row => new Cells([.. group.KeyValues.Select(k => Eval(k, row))])).Select(g =>
                 {

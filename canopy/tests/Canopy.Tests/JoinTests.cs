@@ -1,0 +1,123 @@
+using System.Text;
+using Canopy;
+using Canopy.Compiler.Plan;
+using Canopy.Compiler.Solving;
+
+namespace CanopyTests;
+
+/// <summary>
+/// Rules that join several tables in random ways: in a row, all with one, and in circles. Solving puts these joins in
+/// another order, leaves some out and splits some, and none of that may change a result.
+/// </summary>
+public class JoinTests
+{
+    const string Tables = """
+        [Table] public readonly partial record struct N(int X);
+        [Table] public readonly partial record struct P(int A, int B, Ref<N> N);
+        [Table] public readonly partial record struct Q(int A, int B, Ref<N> N);
+        [Table] public readonly partial record struct R(int A, int B, Ref<N> N);
+
+        """;
+
+    static string Program(Random random, int rules)
+    {
+        var (facts, body) = (new StringBuilder(), new StringBuilder());
+        for (var i = 0; i < rules; i++)
+        {
+            string[] tables = [.. Enumerable.Range(0, random.Next(2, 5)).Select(_ => "PQR"[random.Next(3)].ToString())];
+            string Column(int last) => $"t{random.Next(last)}.{"AB"[random.Next(2)]}";
+            var query = new StringBuilder($"from t0 in t{tables[0].ToLowerInvariant()}");
+            for (var j = 1; j < tables.Length; j++)
+            {
+                var both = random.Next(2) == 0;
+                var name = $"t{tables[j].ToLowerInvariant()}";
+                query.Append(both
+                    ? $" join t{j} in {name} on new {{ X = {Column(j)}, Y = {Column(j)} }} equals new {{ X = t{j}.A, Y = t{j}.B }}"
+                    : $" join t{j} in {name} on {Column(j)} equals t{j}.{"AB"[random.Next(2)]}");
+                if (random.Next(4) == 0) query.Append($" let v{j} = {Column(j + 1)} + 1 where v{j} != {random.Next(4)}");
+                if (random.Next(3) == 0) query.Append($" where {Column(j + 1)} {(random.Next(2) == 0 ? "!=" : "<=")} {(random.Next(2) == 0 ? Column(j + 1) : random.Next(5))}");
+            }
+
+            string Any() => Column(tables.Length);
+            var (combine, columns, values) = random.Next(5) switch
+            {
+                0 => ("Any", "int A", Any()),
+                1 => ("Any", "int A, int B", $"{Any()}, {Any()}"),
+                2 => ("Max", "int A, int B", $"{Any()}, {Any()}"),
+                3 => ("Min", "Ref<N> N, int B", $"t{random.Next(tables.Length)}.N, {Any()}"),
+                _ => ("Sum", "Ref<N> N, long B", $"t{random.Next(tables.Length)}.N, {Any()}"),
+            };
+            facts.Append($"[Fact(Combine.{combine})] public readonly partial record struct F{i}({columns});\n");
+            body.Append($"    [Rule] static Facts<F{i}> Rule{i}(Table<P> tp, Table<Q> tq, Table<R> tr) => {query} select new F{i}({values});\n");
+        }
+
+        // A rule may be given only what it reads.
+        foreach (var name in "PQR")
+            body = new(string.Join("\n", body.ToString().Split('\n').Select(line => line.Contains($"in t{char.ToLowerInvariant(name)}") ? line : line.Replace($"Table<{name}> t{char.ToLowerInvariant(name)}, ", "").Replace($", Table<{name}> t{char.ToLowerInvariant(name)}", ""))));
+        return Tables + facts + "static class Rules\n{\n" + body + "}\n"
+            + "[Stage(Reads = [typeof(P), typeof(Q), typeof(R)], Rules = [typeof(Rules)])] public static class S;\n"
+            + $"[Pipeline(Inputs = [typeof(N), typeof(P), typeof(Q), typeof(R)], Stages = [typeof(S)], Outputs = [{string.Join(", ", Enumerable.Range(0, rules).Select(i => $"typeof(F{i})"))}])] public static partial class Joined;\n"
+            + """
+            public static class Host
+            {
+                public static object Fill(int seed, int rows, int values)
+                {
+                    var random = new Random(seed);
+                    var input = new Joined.Input();
+                    var ns = input.N.AddRange([.. Enumerable.Range(0, 5).Select(i => new N(i))]);
+                    for (var i = random.Next(rows + 1); i > 0; i--) input.P.Add(new(random.Next(values), random.Next(values), ns[random.Next(5)]));
+                    for (var i = random.Next(rows + 1); i > 0; i--) input.Q.Add(new(random.Next(values), random.Next(values), ns[random.Next(5)]));
+                    for (var i = random.Next(rows + 1); i > 0; i--) input.R.Add(new(random.Next(values), random.Next(values), ns[random.Next(5)]));
+                    return input;
+                }
+            }
+            """.Replace("Enumerable", "System.Linq.Enumerable").Replace(".Select(i => new N(i))", ".ToArray()").Replace("[.. System.Linq.Enumerable.Range(0, 5).ToArray()]", "[new(0), new(1), new(2), new(3), new(4)]");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Random_joins_agree(int part)
+    {
+        for (var seed = 10 * part; seed < 10 * part + (Devices.Parallel.Count() > 2 ? 3 : 10); seed++)
+        {
+            var source = Program(new Random(seed), 6);
+            var assembly = Build.Load(source);
+            var pipeline = assembly.GetType("Joined")!;
+            var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+            for (var run = 0; run < 4; run++)
+            {
+                var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [seed + run, run * 12, 2 + run * 2])!;
+                var expected = Agreement.Run(pipeline, input, Device.Scalar);
+                SolverTests.Check(plan, Agreement.Inputs(pipeline, plan, expected), plan.Outputs, $"seed {seed}, run {run}\n{source}");
+                foreach (var device in Devices.Parallel) Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}\n{source}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Joins_go_over_no_more_than_they_must()
+    {
+        Pipeline Solve(string rule, string fact = "[Fact(Combine.Any)] public readonly partial record struct F(int A);") => Solver.Solve(PlanText.Read<Pipeline>((string)Build.Load(Tables + $$"""
+            {{fact}}
+            static class Rules { [Rule] static Facts<F> Rule(Table<P> ps, Table<Q> qs, Table<R> rs) => {{rule}}; }
+            [Stage(Reads = [typeof(P), typeof(Q), typeof(R)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N), typeof(P), typeof(Q), typeof(R)], Stages = [typeof(S)], Outputs = [typeof(F)])] public static partial class Joined;
+            """).GetType("Joined")!.GetField("Plan")!.GetValue(null)!));
+        (int Joins, int Asked, int Rules) Of(Pipeline plan)
+        {
+            var steps = plan.Contents.Stages[0].Steps.OfType<RunRule>().Select(r => r.Rule).ToList();
+            return (steps.Sum(r => Nodes.All(r).OfType<Join>().Count()), steps.Sum(r => Nodes.All(r).OfType<Exists>().Count()), steps.Count);
+        }
+
+        // Nothing uses the rows of the others but that they are there.
+        Assert.Equal((0, 2, 1), Of(Solve("from p in ps join q in qs on p.A equals q.A join r in rs on p.B equals r.B select new F(p.A)")));
+
+        // Every row that is gone over leads to a fact.
+        Assert.Equal((2, 1, 1), Of(Solve("from p in ps join q in qs on p.A equals q.A join r in rs on q.B equals r.A select new F(p.A + q.B + r.B)")));
+
+        // In a circle, each row takes the shorter way.
+        Assert.Equal(2, Of(Solve("from p in ps join q in qs on p.B equals q.A join r in rs on new { X = q.B, Y = p.A } equals new { X = r.A, Y = r.B } select new F(p.A + q.B)")).Rules);
+    }
+}
