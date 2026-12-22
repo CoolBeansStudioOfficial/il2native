@@ -135,12 +135,14 @@ public sealed partial class IlCompiler
             ArtifactSections = artifactSections;
         }
         internal readonly AttemptFeatureFacts FeatureFacts = new();
+        internal readonly ReflectionThunk.Table ReflectionThunks = new();
         internal readonly Il2Native.IL.Memory.ProgramState SolveState = new();
         internal PreinitManager? Preinit;
         internal Il2Native.IL.Reach.ImportCache? CompletedImports;
     }
 
     readonly BuildAttempt _attempt;
+    internal ReflectionThunk.Table ReflectionThunks => _attempt.ReflectionThunks;
     Il2Native.IL.Memory.ProgramState? _pluginSolveState;
     Il2Native.IL.Memory.ProgramState? Il2Native.IL.Memory.IReachHost.SolveState => _pluginSolveState ?? _attempt.SolveState;
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
@@ -288,6 +290,7 @@ public sealed partial class IlCompiler
     {
         cache.HasPlugins = Plugins.Count > 0;
         cache.PluginConfig = DataflowImportConfig();
+        cache.ReflectionThunks = ReflectionThunks;
     }
 
     /// <summary>An intrinsic another shift lowers in a file of its own (Rt.LocalLock in Lower/MonitorElision.cs), after the

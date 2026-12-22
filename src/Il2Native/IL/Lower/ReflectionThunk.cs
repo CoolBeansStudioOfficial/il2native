@@ -34,26 +34,27 @@ sealed class ReflectionThunk : ILStubMethod
         _sig = new MethodSignature(MethodSignatureFlags.Static, 0, obj, [obj, obj.MakeArrayType()]);
     }
 
-    // (one per member in a context: the rounds of a compilation share them, so a round's seeds name the next round's methods)
-    sealed class Made { public readonly Dictionary<object, ReflectionThunk> ByMember = new(); }
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, Made> s_made = new();
-
-    public static ReflectionThunk ForField(FieldDesc f)
+    /// <summary>One attempt's reflection symbols, used by declarations,
+    /// generation and cache decoding. Sharing metadata does not share thunks.</summary>
+    internal sealed class Table
     {
-        var made = s_made.GetOrCreateValue(f.Context);
-        lock (made) { if (!made.ByMember.TryGetValue(f, out var t)) made.ByMember[f] = t = new(f.IsLiteral ? Kind.Literal : Kind.Field, f.OwningType, f, null); return t; }
-    }
+        readonly Dictionary<(object Member, Kind Kind), ReflectionThunk> _members = new();
 
-    public static ReflectionThunk ForMethod(MethodDesc m)
-    {
-        var made = s_made.GetOrCreateValue(m.Context);
-        lock (made) { if (!made.ByMember.TryGetValue(m, out var t)) made.ByMember[m] = t = new(Kind.Method, m.OwningType, null, m); return t; }
-    }
+        ReflectionThunk Intern(object member, Kind kind, TypeDesc owner)
+        {
+            var key = (member, kind);
+            lock (_members)
+            {
+                if (!_members.TryGetValue(key, out var thunk))
+                    _members[key] = thunk = new(kind, owner, member as FieldDesc, member as MethodDesc);
+                return thunk;
+            }
+        }
 
-    public static ReflectionThunk ForCtor(MethodDesc c)
-    {
-        var made = s_made.GetOrCreateValue(c.Context);
-        lock (made) { if (!made.ByMember.TryGetValue(c, out var t)) made.ByMember[c] = t = new(Kind.Ctor, c.OwningType, null, c); return t; }
+        internal ReflectionThunk ForField(FieldDesc f) =>
+            Intern(f, f.IsLiteral ? Kind.Literal : Kind.Field, f.OwningType);
+        internal ReflectionThunk ForMethod(MethodDesc m) => Intern(m, Kind.Method, m.OwningType);
+        internal ReflectionThunk ForCtor(MethodDesc c) => Intern(c, Kind.Ctor, c.OwningType);
     }
 
     public override TypeSystemContext Context => _owner.Context;

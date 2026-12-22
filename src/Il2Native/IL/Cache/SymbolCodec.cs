@@ -30,7 +30,15 @@ public sealed class SymbolCodec
     Dictionary<Guid, string>? _nameOfMvid;
     string? _frameworkDir;
 
-    public SymbolCodec(Il2Native.IL.Types.IlContext ctx) { _ctx = ctx; }
+    readonly ReflectionThunk.Table _reflectionThunks;
+
+    public SymbolCodec(Il2Native.IL.Types.IlContext ctx) : this(ctx, new()) { }
+
+    internal SymbolCodec(Il2Native.IL.Types.IlContext ctx, ReflectionThunk.Table reflectionThunks)
+    {
+        _ctx = ctx;
+        _reflectionThunks = reflectionThunks;
+    }
 
     /// <summary>Which modules are the framework's (default: those in the system module's directory).</summary>
     public Func<EcmaModule, bool>? IsFrameworkModule { get; init; }
@@ -205,9 +213,9 @@ public sealed class SymbolCodec
                         var what = (ReflectionThunk.Kind)r.Byte();
                         return what switch
                         {
-                            ReflectionThunk.Kind.Field or ReflectionThunk.Kind.Literal => ReflectionThunk.ForField(ReadField(ref r)),
-                            ReflectionThunk.Kind.Ctor => ReflectionThunk.ForCtor(ReadMethod(ref r)),
-                            ReflectionThunk.Kind.Method => ReflectionThunk.ForMethod(ReadMethod(ref r)),
+                            ReflectionThunk.Kind.Field or ReflectionThunk.Kind.Literal => _reflectionThunks.ForField(ReadField(ref r)),
+                            ReflectionThunk.Kind.Ctor => _reflectionThunks.ForCtor(ReadMethod(ref r)),
+                            ReflectionThunk.Kind.Method => _reflectionThunks.ForMethod(ReadMethod(ref r)),
                             _ => throw new CacheFormatException($"reflection thunk kind {what}"),
                         };
                     }
