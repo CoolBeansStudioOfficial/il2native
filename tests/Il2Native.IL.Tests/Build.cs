@@ -25,10 +25,21 @@ static class Build
     }
 
     /// <summary>Compiles sources to Dir/name.dll (or another directory's, `dir`) with its portable PDB and returns the path.</summary>
-    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null)
+    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null, string phase = "roslyn")
     {
         dir ??= Dir;
         Directory.CreateDirectory(dir);
+        // (IL2NATIVE_TEST_CACHE: Roslyn's assembly for the same inputs, from an earlier run, Serve.cs TestCache)
+        var key = TestCache.AssemblyKey(name, sources, references, $"lib={library};debug={debug};lang={s_parse.LanguageVersion}");
+        var dllOut = Path.Combine(dir, name + ".dll");
+        if (TestCache.Dir != null && Phases.Time(phase, () => TestCache.TryAssembly(key, dllOut, Path.Combine(dir, name + ".pdb")))) return dllOut;
+        Phases.Time(phase, () => CompileCore(name, sources, references, library, debug, dir));
+        TestCache.StoreAssembly(key, dllOut, Path.Combine(dir, name + ".pdb"));
+        return dllOut;
+    }
+
+    static string CompileCore(string name, string[] sources, string[] references, bool library, bool debug, string dir)
+    {
         var trees = sources.Select((s, i) => CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(s, System.Text.Encoding.UTF8), s_parse, path: $"{name}{i}.cs")).ToArray();
         var refs = references.Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
         var opts = new CSharpCompilationOptions(library ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication,
@@ -46,6 +57,12 @@ static class Build
         return dll;
     }
 
+    sealed class PhaseScope(string phase) : IDisposable
+    {
+        readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
+        public void Dispose() => Phases.Ms[phase] = Phases.Ms.GetValueOrDefault(phase) + _sw.ElapsedMilliseconds;
+    }
+
     /// <summary>A program against the stub CoreLib.</summary>
     public static string Program(string name, params string[] sources) => Compile(name, sources, [CoreLib()]);
 
@@ -56,7 +73,17 @@ static class Build
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         // (the program's own name, as il2native's build of it has: what it prints of its assembly (Exception.Source, Assembly.GetName) and
         // its source files' names are the same; in a directory of its own, beside il2native's build)
-        var dll = Compile(name, sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray(), dir: Path.Combine(Dir, "oracle"));
+        return TestCache.Oracle("in-process", name, sources, () => OracleCore(name, sources, tpa));
+    }
+
+    static string OracleCore(string name, string[] sources, string[] tpa)
+    {
+        var dll = Compile(name, sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray(), dir: Path.Combine(Dir, "oracle"), phase: "oracle-roslyn");
+        return Phases.Time("oracle-run", () => OracleRun(name, sources, dll));
+    }
+
+    static string OracleRun(string name, string[] sources, string dll)
+    {
         var alc = new System.Runtime.Loader.AssemblyLoadContext(name, isCollectible: true);
         var asm = alc.LoadFromAssemblyPath(dll);
         var old = Console.Out;
@@ -88,8 +115,16 @@ static class Build
     /// exit code. Its output: stdout, then stderr without the report's stack (whose frames are no part of what is compared).</summary>
     public static (string Output, int ExitCode) OracleProcess(string name, params string[] sources)
     {
+        var r = TestCache.Oracle("process", name, sources, () => { var (o, x) = OracleProcessCore(name, sources); return x + "\n" + o; });
+        int nl = r.IndexOf('\n');
+        return (r[(nl + 1)..], int.Parse(r[..nl]));
+    }
+
+    static (string Output, int ExitCode) OracleProcessCore(string name, string[] sources)
+    {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
-        var dll = Compile(name + ".proc", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());
+        var dll = Compile(name + ".proc", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray(), phase: "oracle-roslyn");
+        using var _ = new PhaseScope("oracle-run");
         // (the runtime this process runs on, by its exact version)
         var v = Environment.Version;
         File.WriteAllText(Path.ChangeExtension(dll, ".runtimeconfig.json"),

@@ -39,7 +39,7 @@ static class RuntimePrograms
         var entry = ctx.Load(name).EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = isChecked };
         if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
-        var bytes = comp.Compile(entry);
+        var bytes = Phases.Time("compile", () => comp.Compile(entry));
         warnings?.AddRange(comp.Warnings);
         return EndToEnd.Dump("rt." + name + (isChecked ? ".checked" : ""), bytes);
     }

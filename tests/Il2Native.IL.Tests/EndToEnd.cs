@@ -34,7 +34,7 @@ static class EndToEnd
         var entry = m.EntryPoint ?? throw new Exception(name + " has no entry point");
         var c = new IlCompiler(ctx) { Checked = s_checked };
         c.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
-        var bytes = c.Compile(entry);
+        var bytes = Phases.Time("compile", () => c.Compile(entry));
         warnings?.AddRange(c.Warnings);
         return Dump(name, bytes);
     }
@@ -44,7 +44,9 @@ static class EndToEnd
 
     /// <summary>noBlock: the host of a browser page's main thread (host/run.mjs --no-block: the host's event loop drives the
     /// module, Boundary/EventLoop.cs).</summary>
-    public static string Run(byte[] wasm, string name, bool live = true, bool noBlock = false)
+    public static string Run(byte[] wasm, string name, bool live = true, bool noBlock = false) => Phases.Time("node", () => RunCore(wasm, name, live, noBlock));
+
+    static string RunCore(byte[] wasm, string name, bool live, bool noBlock)
     {
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
@@ -126,13 +128,18 @@ static class EndToEnd
         c.Section("end to end: programs from IL under host/run.mjs, against .NET");
         var dir = Build.Here("Programs");
         foreach (var file in Directory.GetFiles(dir, "*.cs").OrderBy(f => f, StringComparer.Ordinal))
+            if (c.WantsProgram(Path.GetFileNameWithoutExtension(file))) RunOne(c, file);
+    }
+
+    /// <summary>One program of Programs/*.cs (Run's body; tools/test.mjs's workers run it by name, Serve.cs).</summary>
+    public static void RunOne(Checks c, string file)
+    {
         {
             var name = Path.GetFileNameWithoutExtension(file);
-            if (!c.WantsProgram(name)) continue;
             var src = File.ReadAllText(file);
             string expected, actual;
             try { expected = Build.Oracle(name, src); }
-            catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
+            catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); return; }
             // the leak check: what the program's statics (or an exception that escaped) keep, as its "// live: n" says
             int expectLive = src.Split('\n').FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : 0;
             int live = -1;
@@ -171,10 +178,12 @@ static class EndToEnd
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
+        var loadSw = Stopwatch.StartNew();
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var module = ctx.Load(name);
+        Phases.Ms["load"] = Phases.Ms.GetValueOrDefault("load") + loadSw.ElapsedMilliseconds;
         var entry = module.EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
@@ -194,7 +203,7 @@ static class EndToEnd
         // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
         bool oldMemStats = Il2Native.IL.Ir.Constants.MemStats;
         if (LeakCheckOn) Il2Native.IL.Ir.Constants.MemStats = true;
-        try { bytes = Dump("fw." + name, comp.Compile(entry)); }
+        try { bytes = Dump("fw." + name, Phases.Time("compile", () => comp.Compile(entry))); }
         finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
@@ -240,13 +249,25 @@ static class EndToEnd
             if (only.Length > 0 && !name.StartsWith(only)) continue;
             if (all && !Checks.InShard(name)) continue;
             if (all && Environment.GetEnvironmentVariable("IL2NATIVE_ONLY") is { Length: > 0 } onlyEnv && !onlyEnv.Split(',').Any(o => name.StartsWith(o))) continue;
+            RunProgram(c, dirName, name, programTypes);
+        }
+    }
+
+    /// <summary>One program of a directory run like FrameworkPrograms (RunPrograms's body; tools/test.mjs's workers run it by
+    /// name, Serve.cs).</summary>
+    public static void RunProgram(Checks c, string dirName, string name, bool programTypes)
+    {
+        var fw = FrameworkDir();
+        if (fw == null) { c.Info("no framework (node tools/build-corelib.mjs, or IL2NATIVE_FRAMEWORK): skipped"); return; }
+        var file = Path.Combine(Build.Here(dirName), name + ".cs");
+        {
             var src = File.ReadAllText(file);
             // (a program that reads IL2NATIVE_TEST_SERVER talks to tools/net-test-server.mjs: started for it, once)
             if (src.Contains("IL2NATIVE_TEST_SERVER", StringComparison.Ordinal)) NetTestServer.Ensure();
             // ("// plan: only": a program whose output depends on the memory model's plan; the naive plan
             // (IL2NATIVE_MEM_NAIVE=1) is the baseline that leaks there. "// live: n": with the plan, the objects live at exit, counted)
             var lines = src.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
-            if (lines.Contains("// plan: only") && !Il2Native.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2NATIVE_MEM_NAIVE=1): skipped"); continue; }
+            if (lines.Contains("// plan: only") && !Il2Native.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2NATIVE_MEM_NAIVE=1): skipped"); return; }
             int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
             // ("// live-uncounted: A, B": the program's types whose objects live at exit are reported but not counted in "// live: n",
             // because their number is not the same on every run (a merge timed by threads); the test that expects
@@ -265,7 +286,7 @@ static class EndToEnd
                 else if (byProcess) (expected, expectedExit) = Build.OracleProcess(name, src);
                 else expected = Build.Oracle(name, src);
             }
-            catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
+            catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); return; }
             int live = -1;
             try
             {

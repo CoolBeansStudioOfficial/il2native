@@ -43,6 +43,12 @@ if (args.Length == 2 && args[0] == "preinit-scan")
     foreach (var line in Il2Native.IL.Lower.IlCompiler.PreinitScan(fctx, (Internal.TypeSystem.Ecma.EcmaModule)fctx.SystemModule)) Console.WriteLine(line);
     return 0;
 }
+// (the worker of tools/test.mjs: jobs by name on stdin, one process for many, Serve.cs)
+if (args.Length == 1 && args[0] == "serve")
+{
+    try { return Serve.Run(); }
+    finally { if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_KEEP") != "1") try { Directory.Delete(Build.Dir, true); } catch { } }
+}
 var filter = args.Length > 0 ? args[0] : "";
 var c = new Checks(filter);
 try
