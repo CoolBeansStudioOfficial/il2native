@@ -381,6 +381,9 @@ public sealed partial class IlCompiler
     {
         var r = new List<(DepNode, string)>();
         var seen = new HashSet<DepNode>();
+        bool attributeFactoryCaller = b.Method.GetName() == "Attributes" &&
+            b.Method.OwningType is MetadataType type && type.Module == _ctx.SystemModule &&
+            type.GetName() == "Meta" && type.GetNamespace() == "Il2Native.Runtime";
         void H(string ns, string type, string name, string why)
         {
             if (HelperMethod(ns, type, name) is { } m && seen.Add(new RuntimeHelperNode(m))) r.Add((new RuntimeHelperNode(m), why));
@@ -389,10 +392,21 @@ public sealed partial class IlCompiler
             foreach (var n in bl.Code)
             {
                 if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc table &&
-                    table.GetName() == "AssemblyAttributeRows" && table.OwningType is MetadataType owner &&
-                    owner.Module == _ctx.SystemModule && IntrinsicKey(table) == "TypeInfo.AssemblyAttributeRows" &&
-                    seen.Add(AssemblyAttributeRowsNode.Instance))
-                    r.Add((AssemblyAttributeRowsNode.Instance, "an assembly attribute table lookup"));
+                    table.GetName() is "AssemblyAttributeRows" or "AssemblyAttributeDataRows" &&
+                    table.OwningType is MetadataType owner && owner.Module == _ctx.SystemModule)
+                {
+                    var rows = IntrinsicKey(table) switch
+                    {
+                        "TypeInfo.AssemblyAttributeRows" => AssemblyAttributeRowsNode.Factories,
+                        "TypeInfo.AssemblyAttributeDataRows" => AssemblyAttributeRowsNode.Metadata,
+                        _ => null,
+                    };
+                    if (rows != null && seen.Add(rows)) r.Add((rows, "an assembly attribute table lookup"));
+                }
+                if (attributeFactoryCaller && n.Op == Il2Native.IL.Ir.Opc.Call &&
+                    n.X is MethodDesc invoke && IntrinsicKey(invoke) == "TypeInfo.Invoke" &&
+                    seen.Add(AttributeInstantiationNode.Instance))
+                    r.Add((AttributeInstantiationNode.Instance, "runtime code invokes an attribute factory"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate. IL2NATIVE_NO_SCAN_DELEGATE_NULL=1: not declared)
                 if (n.Op == Il2Native.IL.Ir.Opc.NewObj && !s_noScanDelegateNull && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2

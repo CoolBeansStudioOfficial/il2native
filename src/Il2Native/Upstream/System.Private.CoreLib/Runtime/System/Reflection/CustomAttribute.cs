@@ -74,6 +74,18 @@ namespace System.Reflection
         /// <summary>il2native: where the compiler's reflection record keeps a provider's attributes.</summary>
         static (int count, int addr) AttributeList(ICustomAttributeProvider obj)
         {
+            if (obj is RuntimeAssembly assembly)
+            {
+                int table = Il2Native.Runtime.TypeInfo.AssemblyAttributeRows();
+                int n = Il2Native.Runtime.Meta.I(table, 0);
+                return (Il2Native.Runtime.Meta.I(table, 1 + n + 2 * assembly.Index),
+                    Il2Native.Runtime.Meta.I(table, 2 + n + 2 * assembly.Index));
+            }
+            return MemberAttributeList(obj);
+        }
+
+        static (int count, int addr) MemberAttributeList(ICustomAttributeProvider obj)
+        {
             switch (obj)
             {
                 case RuntimeType t:
@@ -86,12 +98,7 @@ namespace System.Reflection
                 case RuntimeFieldInfo f: return (Il2Native.Runtime.Meta.I((int)f.FieldHandle.Value, 5), Il2Native.Runtime.Meta.I((int)f.FieldHandle.Value, 6));
                 case RuntimePropertyInfo p: return (Il2Native.Runtime.Meta.I((int)p.prop, 6), Il2Native.Runtime.Meta.I((int)p.prop, 7));
                 case RuntimeParameterInfo pi: return (pi.attrCount, pi.attrList);
-                case RuntimeAssembly asm:
-                    {
-                        // the assembly table: count, the names, then (attribute count, list) per assembly
-                        int table = Il2Native.Runtime.TypeInfo.AssemblyAttributeRows(), n = Il2Native.Runtime.Meta.I(table, 0);
-                        return (Il2Native.Runtime.Meta.I(table, 1 + n + 2 * asm.Index), Il2Native.Runtime.Meta.I(table, 2 + n + 2 * asm.Index));
-                    }
+
                 default: return (0, 0);
             }
         }
@@ -356,8 +363,19 @@ namespace System.Reflection
         [DynamicDependency("#ctor(System.Type,System.Object)", typeof(CustomAttributeTypedArgument))]
         private static CustomAttributeData[] GetCustomAttributesDataInternal(ICustomAttributeProvider obj)
         {
-            // il2native: the data of the attributes the program keeps (Lower/AttributeData.cs)
-            var (n, a) = AttributeList(obj);
+            // Reading attachment metadata cannot invoke its constructor or setters.
+            if (obj is RuntimeAssembly asm)
+            {
+                int table = Il2Native.Runtime.TypeInfo.AssemblyAttributeDataRows();
+                int count = Il2Native.Runtime.Meta.I(table, 1 + 2 * asm.Index);
+                int rows = Il2Native.Runtime.Meta.I(table, 2 + 2 * asm.Index);
+                var data = new CustomAttributeData[count];
+                for (int i = 0; i < count; i++)
+                    data[i] = new Il2NativeCustomAttributeData(Il2Native.Runtime.Meta.I(rows, i));
+                return data;
+            }
+            // Non-assembly providers use the metadata records attached to member rows.
+            var (n, a) = MemberAttributeList(obj);
             var list = new CustomAttributeData[n];
             for (int i = 0; i < n; i++)
             {

@@ -52,6 +52,35 @@ public sealed partial class IlCompiler
         return any;
     }
 
+    void NeedAttributeSource(AttributeSource source)
+    {
+        var (_, ctor, v) = source;
+        NeedAttributeType(ctor.OwningType);
+        foreach (var p in ctor.Signature) NeedAttributeType(p);
+        foreach (var a in v.FixedArguments) NeedAttributeValue(a);
+        foreach (var a in v.NamedArguments) NeedAttributeValue(new CustomAttributeTypedArgument<TypeDesc>(a.Type, a.Value));
+    }
+
+    void EmitAssemblyAttributeDataTable(Func<TypeDesc, int> final)
+    {
+        var words = new List<int> { _assemblyList.Count };
+        var relocs = new List<(int, IAddress)>();
+        foreach (var module in _assemblyList)
+        {
+            var records = _assemblyAttributeData.GetValueOrDefault(module);
+            words.Add(records?.Count ?? 0);
+            if (records is { Count: > 0 })
+            {
+                var rows = new List<(int, IAddress)>();
+                foreach (var (_, ctor, value) in records)
+                    rows.Add((4 * rows.Count, AttributeRecord(ctor, value, final)));
+                relocs.Add((words.Count * 4, DataBlob(new byte[4 * rows.Count], 4, rows)));
+            }
+            words.Add(0);
+        }
+        _assemblyMetadataTable = DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
+    }
+
     void NeedAttributeType(TypeDesc t)
     {
         if (t is ParameterizedType pt) NeedAttributeType(pt.ParameterType);

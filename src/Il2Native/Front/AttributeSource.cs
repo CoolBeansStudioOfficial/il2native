@@ -7,6 +7,30 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Types;
 
+/// <summary>A lexical definition with an opaque metadata identity. An inventory does not decode payloads
+/// or resolve unrelated constructors: a query can first inspect identity and constructor, then read values.</summary>
+internal sealed class AttributeDefinition
+{
+    readonly EcmaModule _module;
+    readonly CustomAttributeHandle _handle;
+    readonly Lazy<MethodDesc?> _constructor;
+    readonly Lazy<AttributeSource> _source;
+
+    internal AttributeDefinition(EcmaModule module, CustomAttributeHandle handle)
+    {
+        _module = module;
+        _handle = handle;
+        _constructor = new(() => _module.GetObject(Metadata.Constructor, NotFoundBehavior.ReturnNull) as MethodDesc);
+        _source = new(() => AttributeSource.Read(_module, Metadata, Constructor ??
+            throw new BadImageFormatException($"Attribute {_handle} has no resolved constructor.")));
+    }
+
+    CustomAttribute Metadata => _module.MetadataReader.GetCustomAttribute(_handle);
+    internal EcmaModule Module => _module;
+    internal MethodDesc? Constructor => _constructor.Value;
+    internal AttributeSource Read() => _source.Value;
+}
+
 /// <summary>An attribute already bound to its constructor and typed values, not to metadata blob bytes.</summary>
 internal readonly record struct AttributeSource(EcmaModule Module, MethodDesc Constructor, CustomAttributeValue<TypeDesc> Arguments)
 {
