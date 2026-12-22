@@ -136,7 +136,7 @@ public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags,
 
 /// <summary>Runs a merged kernel: a whole chain of steps over rows, which makes any number of rows from each.</summary>
 /// <param name="Made">The row count of what it makes.</param>
-public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes) : Command;
+public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet) : Command;
 
 /// <summary>
 /// Runs the general form. What is carried along the rows is the same however the rows are divided, because doing one row

@@ -20,10 +20,10 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
     const long LeastRoom = 1 << 22, FirstGuess = 8;
 
     /// <summary>
-    /// The most recordings that are kept. A program has one for inputs of about the same size and for each number of rounds,
-    /// and each takes memory that nobody sees.
+    /// How many steps the kept recordings may have together. A program has a recording for inputs of about the same size and
+    /// for each number of rounds, and each step of one takes some memory that nobody sees.
     /// </summary>
-    const int MostPrepared = 24;
+    const int MostSteps = 1 << 14;
 
     protected sealed record Prepared(GpuRecording Recording, K Kernels, uint Results)
     {
@@ -66,6 +66,9 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
     /// <summary>Gives back what a recording has for itself.</summary>
     protected abstract void Drop(K kernels);
 
+    /// <summary>Gives back a program's kernels.</summary>
+    protected abstract void Forget(ParallelProgram program);
+
     /// <summary>Runs everything at once, with the inputs where the state says.</summary>
     protected abstract DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] state, long room, Action? afterSubmit, Finish finish);
 
@@ -89,14 +92,23 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
             return known;
         }
 
-        if (programs.Count == MostPrepared)
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, Alignment, room, given, recorded, doublings, digitsFrom);
+        while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
-            Drop(oldest.Value.Kernels);
             programs.Remove(oldest.Key);
+            Drop(oldest.Value.Kernels);
+            var other = oldest.Key.Item1;
+            if (ReferenceEquals(other, program) || programs.Keys.Any(k => ReferenceEquals(k.Item1, other))) continue;
+
+            // Nothing of that program is left, so its kernels go too, and what was learned of it.
+            Forget(other);
+            foreach (var isCaptured in (bool[])[false, true]) results.Remove((other, isCaptured));
+            rounds.Remove(other);
+            granted.Remove(other);
+            learned.Remove(other);
         }
 
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, Alignment, room, given, recorded, doublings, digitsFrom);
         return programs[key] = new(recording, Make(program, recording, windows), given) { LastUse = uses };
     }
 

@@ -119,7 +119,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
     readonly int processors;
     readonly long mostWords;
     readonly Dictionary<string, (nint, int)> commands = [];
-    readonly Dictionary<ParallelProgram, IReadOnlyList<(nint, int)>> programs = [];
+    readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> programs = [];
     readonly Memory heap = new(), state = new(), arguments = new(), nothing = new();
     readonly List<nint> marks = [];
 
@@ -133,7 +133,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         Check(Driver.DeviceTotalMemory(&memory, device));
         (processors, mostWords) = (count, (long)Math.Min(memory / 4, 1u << 31));
         var all = GpuCommands.All;
-        foreach (var (text, kernel) in all.Zip(Translate(all))) commands.Add(text, kernel);
+        foreach (var (text, kernel) in all.Zip(Translate(all).Kernels)) commands.Add(text, kernel);
         Reserve(nothing, 4096);
     }
 
@@ -149,29 +149,33 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         if (result != 0) throw new DeviceLostException($"The card's driver reported error {result} for {call}.");
     }
 
-    /// <summary>Has the driver translate kernels, several at a time.</summary>
-    IReadOnlyList<(nint Function, int GroupSize)> Translate(IReadOnlyList<string> texts)
+    /// <summary>Has the driver translate kernels. It takes one module at a time, and much longer for many small ones.</summary>
+    static (IReadOnlyList<(nint Function, int GroupSize)> Kernels, IReadOnlyList<nint> Modules) Translate(IReadOnlyList<string> texts)
     {
-        var made = new (nint, int)[texts.Count];
-        System.Threading.Tasks.Parallel.For(0, texts.Count, i =>
+        const int ErrorLog = 5, ErrorLogSize = 6, Room = 4096, InModule = 64;
+        var (made, modules) = (new List<(nint, int)>(), new List<nint>());
+        var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
+        var log = stackalloc byte[Room];
+        var values = stackalloc void*[2] { log, (void*)Room };
+        foreach (var part in texts.Select((t, i) => (Text: t, Name: $"kernel{i}")).Chunk(InModule))
         {
-            const int ErrorLog = 5, ErrorLogSize = 6, Room = 4096;
-            Check(Driver.ContextSetCurrent(context));
-            var (code, size) = PtxWriter.Write(texts[i]);
-            var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
-            var log = stackalloc byte[Room];
+            var kernels = part.AsParallel().AsOrdered().Select(k => PtxWriter.Write(k.Text, k.Name)).ToList();
+            var code = PtxWriter.Header + string.Concat(kernels.Select(k => k.Text));
+            nint module;
             log[0] = 0;
-            var values = stackalloc void*[2] { log, (void*)Room };
-            nint module, function;
-            fixed (byte* image = Encoding.ASCII.GetBytes(code + "\0"), main = "main\0"u8)
+            fixed (byte* image = Encoding.ASCII.GetBytes(code + "\0"))
+                if (Driver.ModuleLoad(&module, image, 2, names, values) != 0)
+                    throw new InvalidOperationException($"A kernel was rejected. {Marshal.PtrToStringUTF8((nint)log)}\n{code}");
+            modules.Add(module);
+            for (var i = 0; i < part.Length; i++)
             {
-                if (Driver.ModuleLoad(&module, image, 2, names, values) != 0) throw new InvalidOperationException($"A kernel was rejected. {Marshal.PtrToStringUTF8((nint)log)}\n{code}");
-                Check(Driver.ModuleGetFunction(&function, module, main));
+                nint function;
+                fixed (byte* name = Encoding.ASCII.GetBytes(part[i].Name + "\0")) Check(Driver.ModuleGetFunction(&function, module, name));
+                made.Add((function, kernels[i].GroupSize));
             }
+        }
 
-            made[i] = (function, size);
-        });
-        return made;
+        return (made, modules);
     }
 
     /// <summary>Makes memory at least so large. Much more than a run needs goes back to the card, where others may want it.</summary>
@@ -203,11 +207,12 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
     {
         Check(Driver.ContextSetCurrent(context));
         if (!programs.TryGetValue(program, out var kernels)) programs[program] = kernels = Translate(program.WebGpu);
-        var loaded = new Loaded(kernels);
-        ulong script;
-        Check(Driver.Allocate(&script, (nuint)recording.Script.Length * 4));
-        loaded.Script = script;
-        Write<uint>(script, recording.Script);
+        var loaded = new Loaded(kernels.Kernels);
+        var script = recording.Script;
+        ulong address;
+        Check(Driver.Allocate(&address, (nuint)script.Length * 4));
+        loaded.Script = address;
+        Write<uint>(address, script);
         return loaded;
     }
 
@@ -227,6 +232,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         var given = stackalloc uint[PtxWriter.WordsGiven];
         for (var i = 0; i < 10; i++) parameters[i] = &values[i];
         parameters[10] = given;
+        var script = recording.Script;
         (values[0], values[1]) = (heap.Address, heap.Size / 4 - 1);
         (values[2], values[3]) = (state.Address, (ulong)recording.StateSize - 1);
         for (var i = 0; i < recording.Steps.Count; i++)
@@ -238,7 +244,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
             (values[4], values[5]) = (loaded.Script + (ulong)step.Script * 4, (ulong)recording.PartSize - 1);
             (values[6], values[7]) = (second.Address, second.Size / 4 - 1);
             (values[8], values[9]) = (state.Address + 4UL * (ulong)(recording.StateSize + i), step.Work < 0 ? 0 : arguments.Address + (ulong)step.Work * 12);
-            for (var j = 0; j < PtxWriter.WordsGiven; j++) given[j] = step.Script + j < recording.Script.Length ? recording.Script[step.Script + j] : 0;
+            for (var j = 0; j < PtxWriter.WordsGiven; j++) given[j] = step.Script + j < script.Length ? script[step.Script + j] : 0;
             var kernel = new Driver.KernelNode
             {
                 Function = function, ThreadsX = (uint)size, ThreadsY = 1, ThreadsZ = 1,
@@ -276,6 +282,13 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         Check(Driver.ContextSetCurrent(context));
         Disconnect(kernels);
         Check(Driver.Free(kernels.Script));
+    }
+
+    protected override void Forget(ParallelProgram program)
+    {
+        if (programs.Remove(program, out var known))
+            foreach (var module in known.Modules)
+                Check(Driver.ModuleUnload(module));
     }
 
     static void Disconnect(Loaded loaded)

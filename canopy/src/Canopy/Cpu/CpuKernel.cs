@@ -64,9 +64,61 @@ public sealed class CpuRows
 
     public long[] Wide(int column) => (long[])Columns[column];
 
-    /// <summary>Makes room for more rows, and keeps those there are.</summary>
+    /// <summary>Whether a row that is there twice counts once.</summary>
+    internal bool IsSet { get; init; }
+
+    /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
+    const int Many = 1 << 16;
+
+    int nextLook = Many;
+
+    /// <summary>
+    /// Leaves out rows that are there already. Where few are, it takes longer until the next look, so that all looks together
+    /// see each row about once.
+    /// </summary>
+    void LeaveOut()
+    {
+        var slots = arrays?.Rent<int>(4 * Size) ?? new int[4 * Size];
+        var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Size)) - 1;
+        Array.Fill(slots, -1, 0, mask + 1);
+        var kept = 0;
+        for (var i = 0; i < Size; i++)
+        {
+            var hash = 0u;
+            foreach (var column in Columns) hash = column is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])column)[i]), (int)(((long[])column)[i] >> 32));
+            var at = (int)(hash ^ hash >> 15) & mask;
+            while (slots[at] >= 0 && !IsSame(slots[at], i)) at = (at + 1) & mask;
+            if (slots[at] >= 0) continue;
+            slots[at] = kept;
+            if (kept != i)
+                foreach (var column in Columns)
+                {
+                    if (column is int[] narrow) narrow[kept] = narrow[i];
+                    else ((long[])column)[kept] = ((long[])column)[i];
+                }
+
+            kept++;
+        }
+
+        arrays?.Return(slots);
+        nextLook = kept > Size / 2 ? 8 * Size : Many;
+        Count = kept;
+
+        bool IsSame(int a, int b)
+        {
+            foreach (var column in Columns)
+                if (column is int[] narrow ? narrow[a] != narrow[b] : ((long[])column)[a] != ((long[])column)[b])
+                    return false;
+            return true;
+        }
+    }
+
+    /// <summary>Makes room for more rows after it is full, and keeps those there are. Afterwards <see cref="Count"/> says how many that is.</summary>
     public void Grow()
     {
+        Count = Size;
+        if (IsSet && Size >= nextLook) LeaveOut();
+        if (Count <= Size / 2) return;
         var larger = checked(2 * Size);
         for (var i = 0; i < Columns.Length; i++)
         {

@@ -654,7 +654,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
         public void Make(IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
         {
-            Line($"if (made == o.Size) {{ o.Grow(); {string.Concat(writes.Select((w, i) => $"o{i} = o.{kernels.Accessor(w)}({i}); "))}}}");
+            Line($"if (made == o.Size) {{ o.Grow(); made = o.Count; {string.Concat(writes.Select((w, i) => $"o{i} = o.{kernels.Accessor(w)}({i}); "))}}}");
             for (var i = 0; i < writes.Count; i++) Line($"o{i}[made] = {Stored(values[i], StorageOf(writes[i]) == 'w')};");
             Line("made++;");
         }

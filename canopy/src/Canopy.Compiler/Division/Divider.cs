@@ -316,7 +316,7 @@ sealed partial class Divider
                 route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Less, w.ColumnAt(index, w.Evaluate(emit.Columns[0]).Only), w.Int(0))), _ => { }));
             }
 
-            var made = Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c))));
+            var made = Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c))), isSet: IsSolved && fact.Combine != Combining.Sum && route.Steps.Any(s => s.Goes is not null));
             enough.Clear();
             return (made, writes);
         }

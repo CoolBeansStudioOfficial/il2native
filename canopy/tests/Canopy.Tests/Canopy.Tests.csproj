@@ -20,4 +20,8 @@
     <!-- Canopy has a [Fact] too. In the tests the attribute is xunit's. -->
     <Using Include="Xunit.FactAttribute" Alias="FactAttribute" />
   </ItemGroup>
+  <!-- Most tests wait for a graphics card, and each that waits holds the memory of its programs. -->
+  <ItemGroup>
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -347,7 +347,8 @@ sealed partial class Divider
 
     /// <summary>Runs a route as one kernel that makes some columns.</summary>
     /// <param name="changes">On the CPU, columns in which it changes something besides.</param>
-    int Make(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values, IReadOnlyList<int>? changes = null)
+    /// <param name="isSet">Whether a row that is made twice counts once.</param>
+    int Make(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values, IReadOnlyList<int>? changes = null, bool isSet = false)
     {
         if (isGpu) return MakeInStages(route, writes, values);
         var made = Count();
@@ -362,7 +363,7 @@ sealed partial class Divider
 
             return [.. values(w)];
         }, writes, changes ?? []);
-        Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes, changes ?? []);
+        Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes, changes ?? [], isSet);
         return made;
     }
 

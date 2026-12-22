@@ -212,6 +212,15 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
 
     protected override void Drop(Loaded kernels) => Free(kernels.Script);
 
+    protected override void Forget(ParallelProgram program)
+    {
+        foreach (var key in kernels.Keys.Where(k => ReferenceEquals(k.Item1, program)).ToList())
+        {
+            foreach (var pipeline in kernels[key]) native.PipelineRelease(pipeline);
+            kernels.Remove(key);
+        }
+    }
+
     protected override DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] initial, long room, Action? afterSubmit, Finish finish)
     {
         signals.Error = null;

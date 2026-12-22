@@ -55,11 +55,14 @@ sealed class PtxWriter
 
     PtxWriter(KernelText kernel) => this.kernel = kernel;
 
-    /// <summary>A module with one kernel named main, and how many threads work together in it.</summary>
-    public static (string Text, int GroupSize) Write(string text)
+    /// <summary>What every module begins with.</summary>
+    public const string Header = ".version 7.0\n.target sm_60\n.address_size 64\n";
+
+    /// <summary>A kernel for a module, and how many threads work together in it.</summary>
+    public static (string Text, int GroupSize) Write(string text, string name)
     {
         var kernel = new KernelText(text);
-        return (new PtxWriter(kernel).Write(), kernel.GroupSize);
+        return (new PtxWriter(kernel).Write(name), kernel.GroupSize);
     }
 
     /// <summary>How many words of its part of the script a kernel gets with its launch. Reading those costs nothing.</summary>
@@ -77,17 +80,17 @@ sealed class PtxWriter
 
     void At(string label) => code.Append(label).Append(":\n");
 
-    string Write()
+    string Write(string name)
     {
         var isAlone = kernel.GroupSize == 1;
-        foreach (var (name, number) in kernel.Buffers) global.Add(name, new Place.Buffer(number));
+        foreach (var (buffer, number) in kernel.Buffers) global.Add(buffer, new Place.Buffer(number));
         var sharedWords = 0;
-        foreach (var (name, type) in kernel.Shared)
+        foreach (var (shared, type) in kernel.Shared)
         {
             var address = Long();
-            memory.Append($"    .shared .align 4 .b8 {name}_[{4 * type.Leaves.Count}];\n");
-            Line($"mov.u64 {address}, {name}_");
-            global.Add(name, new Place.Memory(type, "shared", address, 0));
+            memory.Append($"    .shared .align 4 .b8 {shared}_[{4 * type.Leaves.Count}];\n");
+            Line($"mov.u64 {address}, {shared}_");
+            global.Add(shared, new Place.Memory(type, "shared", address, 0));
             sharedWords += type.Leaves.Count;
         }
 
@@ -140,11 +143,11 @@ sealed class PtxWriter
         Line($"setp.ge.u32 {isDone}, {group}, {all}");
         Line($"@{isDone} bra {end}");
         Clear(thread, sharedWords);
-        foreach (var (name, (type, value)) in kernel.Own)
+        foreach (var (own, (type, value)) in kernel.Own)
         {
             // Every group begins anew, but the registers stay.
-            if (global.Find(name) is null) global.Add(name, NewVariable(type));
-            Store((Place)global.Find(name)!, value is null ? Zero(type) : Evaluate(value, global));
+            if (global.Find(own) is null) global.Add(own, NewVariable(type));
+            Store((Place)global.Find(own)!, value is null ? Zero(type) : Evaluate(value, global));
         }
 
         var (x, y, z) = (Word(), Word(), Word());
@@ -155,14 +158,14 @@ sealed class PtxWriter
         Line($"mov.b32 {z}, 0");
         var main = kernel.Functions["main"];
         var inner = new Scope(global);
-        foreach (var (name, type) in main.Parameters)
-            inner.Add(name, type is KernelType.Vector ? new Value(type, [x, y, z]) : new Value(type, [thread]));
+        foreach (var (parameter, type) in main.Parameters)
+            inner.Add(parameter, type is KernelType.Vector ? new Value(type, [x, y, z]) : new Value(type, [thread]));
         returning = (null, begin);
         Write(main.Body, inner);
         Line($"bra {begin}");
         At(end);
         Line("ret");
-        var text = new StringBuilder(".version 7.0\n.target sm_60\n.address_size 64\n.visible .entry main(");
+        var text = new StringBuilder($".visible .entry {name}(");
         foreach (var buffer in BufferNames) text.Append($".param .u64 {buffer}, .param .u32 {buffer}Last, ");
         text.Append($".param .u64 counter, .param .u64 work, .param .align 4 .b8 given[{4 * WordsGiven}])\n{{\n");
         foreach (var buffer in BufferNames) text.Append($"    .reg .b64 %{buffer};\n    .reg .b32 %{buffer}Last;\n");

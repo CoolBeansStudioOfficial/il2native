@@ -22,7 +22,7 @@ static class Devices
 
     static readonly Lazy<WebGpuLibrary> Library = new(Open);
 
-    static readonly SemaphoreSlim Turns = new(4);
+    static readonly SemaphoreSlim Turns = new(3);
 
     /// <summary>
     /// Opens the graphics cards for one program, and closes them after it. A card keeps the kernels and the memory of
@@ -40,13 +40,18 @@ static class Devices
         try
         {
             using var library = Open();
+            using var cuda = own = OpenCuda();
             run(library);
         }
         finally
         {
+            own = null;
             Turns.Release();
         }
     }
+
+    [ThreadStatic]
+    static CudaDriver? own;
 
     static WebGpuLibrary Open()
     {
@@ -72,13 +77,15 @@ static class Devices
 
     /// <summary>The same devices, with the cards as this library opened them, if they take part.</summary>
     public static IEnumerable<Device> On(WebGpuLibrary? library) =>
-        [Device.SingleCore, FineGrained, .. library is null || Environment.GetEnvironmentVariable("CANOPY_CARDS") == "cuda" ? [] : Found(library), .. HasCards ? Cuda.Value.Devices : []];
+        [Device.SingleCore, FineGrained, .. library is null || Environment.GetEnvironmentVariable("CANOPY_CARDS") == "cuda" ? [] : Found(library), .. HasCards ? (own ?? Cuda.Value).Devices : []];
 
-    /// <summary>NVIDIA's cards through their own driver, if there are any. Its kernels stay for the whole run of the tests, and take little.</summary>
-    static readonly Lazy<CudaDriver> Cuda = new(() =>
+    /// <summary>NVIDIA's cards through their own driver, if there are any.</summary>
+    static readonly Lazy<CudaDriver> Cuda = new(OpenCuda);
+
+    static CudaDriver OpenCuda()
     {
         var driver = CudaDriver.Open();
         foreach (var card in driver.Devices.Cast<CudaDevice>()) card.FirstRounds = 6;
         return driver;
-    });
+    }
 }
