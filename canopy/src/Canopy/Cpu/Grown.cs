@@ -76,8 +76,9 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         Cover();
 
         // Each core goes over all candidates and takes its own. A few are looked at by one core.
-        var owners = shares.Length == 1 ? [] : new int[candidates];
-        if (shares.Length > 1)
+        var isPlain = isDirect && !isSet && values.Length == 0 && candidates < WorthDividing;
+        var owners = shares.Length == 1 || isPlain ? [] : new int[candidates];
+        if (owners.Length > 0)
             workers.For(candidates, (_, from, to) =>
             {
                 for (var i = from; i < to; i++) owners[i] = ShareOf(HashOf(given, i, merge.KeyWords));
@@ -89,7 +90,19 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
             share.Before = share.Count;
         }
 
-        if (shares.Length == 1 || candidates < WorthDividing)
+        if (isDirect && !isSet && values.Length == 0 && (shares.Length == 1 || candidates < WorthDividing))
+        {
+            // Only whether the fact is there matters, so one core needs no more than a look at each.
+            var (index, added) = (columns.Narrow(merge.Index), shares[0].Added);
+            for (var i = 0; i < candidates; i++)
+            {
+                ref var place = ref index[keys[i]];
+                if (place != -1) continue;
+                added.Add(i);
+                place = -1 - added.Count;
+            }
+        }
+        else if (shares.Length == 1 || candidates < WorthDividing)
             for (var i = 0; i < candidates; i++) Look(shares[shares.Length == 1 ? 0 : owners[i]], i);
         else
             workers.Each(shares.Length, s =>

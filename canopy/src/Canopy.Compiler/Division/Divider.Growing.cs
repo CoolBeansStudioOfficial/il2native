@@ -132,13 +132,7 @@ sealed partial class Divider
             {
                 if (isMerged && fact.Fact.AtMostOnePerRow)
                 {
-                    // Going over the rows that facts are about gives the facts in their order.
-                    var place = layouts.Tables[fact.Fact.Name].Index;
-                    var flat = fact.Known.Columns;
-                    var inOrder = flat.Select(c => Column(storage[c])).ToList();
-                    var made = Make(new(new(KeyRows(fact.Fact), NoVariables), [new(w => w.Require(IsRow(w, w.Column(place))), null)], []), inOrder,
-                        w => flat.Select(c => w.ColumnAt(c, w.Column(place), storage[c] == 'w' ? Primitive.I64 : Primitive.I32)));
-                    produced[fact.Fact.Name] = [(made, inOrder)];
+                    produced[fact.Fact.Name] = [InOrder(fact.Fact, layouts.Tables[fact.Fact.Name].Index, fact.Known.Columns)];
                     finished.Add(fact.Fact.Name);
                     continue;
                 }
@@ -164,6 +158,31 @@ sealed partial class Divider
                 if (IsAboutRow(fact.Fact) && growing.ContainsKey(((RefType)fact.Fact.Columns[0].Type).Table))
                     Command("Cover", layouts.Tables[fact.Fact.Name].Grown, KeyRows(fact.Fact), PlacesOf(fact.Fact));
         }
+    }
+
+    /// <summary>Goes over the rows that facts are about, which gives the facts in their order.</summary>
+    (int Rows, IReadOnlyList<int> Columns) InOrder(FactTable fact, int index, IReadOnlyList<int> columns)
+    {
+        var inOrder = columns.Select(c => Column(storage[c])).ToList();
+        var made = Make(
+            new(new(KeyRows(fact), NoVariables), [new(w => w.Require(IsRow(w, w.Column(index))), null)], []), inOrder,
+            w => columns.Select(c => w.ColumnAt(c, w.Column(index), storage[c] == 'w' ? Primitive.I64 : Primitive.I32)));
+        return (made, inOrder);
+    }
+
+    /// <summary>
+    /// Finishes a fact about a row. Each candidate goes to the place of its row, where the best one stays. That takes one
+    /// look at each and needs no sorting.
+    /// </summary>
+    void FinishByRow(FactTable fact, int rows, IReadOnlyList<int> flat)
+    {
+        var growing = new Growing(fact) { Known = (Count(), [.. flat.Select(c => Column(storage[c]))]), New = (Count(), Column()), Changed = (Count(), Column()), Candidates = (rows, flat) };
+        var layout = new TableLayout(fact, growing.Known.Rows, [.. SourcesOf(fact, growing.Known.Columns).Select(s => s.Columns)]) { Grown = grownFacts++, Index = Column() };
+        layouts.Tables.Add(fact.Name, layout);
+        Merge(growing);
+        layouts.Tables.Remove(fact.Name);
+        var (made, columns) = InOrder(fact, layout.Index, growing.Known.Columns);
+        Find(Place(fact, made, columns), columns[0]);
     }
 
     static bool IsAboutRow(FactTable fact) => fact.Keys == 1 && fact.Columns[0].Type is RefType;

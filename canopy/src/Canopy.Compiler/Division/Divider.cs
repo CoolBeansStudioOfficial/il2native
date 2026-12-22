@@ -279,7 +279,15 @@ sealed partial class Divider
         if (isMerged && IsRoute(step.Rows))
         {
             var writes = ColumnsFor(fact).SelectMany(c => c).ToList();
-            return (Make(RouteOf(step.Rows, VariablesOf(emit.Columns)), writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))), writes);
+            var route = RouteOf(step.Rows, VariablesOf(emit.Columns));
+            if (repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
+            {
+                // A fact that is there already need not be made again. A reference that is missing is dropped before.
+                var index = layouts.Tables[fact.Name].Index;
+                route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Less, w.ColumnAt(index, w.Evaluate(emit.Columns[0]).Only), w.Int(0))), null));
+            }
+
+            return (Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))), writes);
         }
 
         var rows = Rows(step.Rows, VariablesOf(emit.Columns));
@@ -563,6 +571,12 @@ sealed partial class Divider
         {
             rows = Count();
             Command("Concat", parts.Select(p => p.Rows), parts.Select(p => p.Columns), rows, flat);
+        }
+
+        if (isMerged && fact.AtMostOnePerRow && fact.Combine != Combining.Sum && fact.Nesting == 0)
+        {
+            FinishByRow(fact, rows, flat);
+            return;
         }
 
         // The words of the key come first.
