@@ -1,7 +1,8 @@
 # Canopy specification
 
-Canopy is a rule language in C# and the compiler for it. A program written in Canopy is a set of rules over tables.
-Canopy turns the whole set into kernels for a GPU or SIMD code for a CPU, and runs it as one operation.
+Canopy is a rule language in C# and the solver for it. A program written in Canopy is a set of rules over tables. The
+rules are equations and the facts are their unknowns. Canopy solves the whole set when it is built, into one **general
+form** that a GPU or a CPU runs as one operation.
 
 IL2Native is written in Canopy. Sections 0 (how to read), 16 (testing) and 17 (development) of IL2Native's
 specification apply here too. If the two documents conflict, IL2Native's wins and the conflict is reported.
@@ -182,53 +183,76 @@ was not given.
 
 ---
 
-## 3. From rules to kernels
-
-**Canopy solves rules; it does not translate them.** All rules of a pipeline form one system of equations over its
-facts. Canopy solves that system when the pipeline is built, eliminating every fact that is neither an output nor needed
-by a part that must wait. The result is the **general form**: uniform operations over flat arrays, in dense or packed
-blocks. Only what provably cannot be solved in advance remains as rounds. Back ends start from the general form, never
-from single rules.
-
-**Combining kernels means combining equations.** Several general forms over the same rows compose into one, and that one
-is a single operation.
+## 3. From rules to the general form
 
 ```text
-rules (C#) → plan → division into kernels ─┬→ WebGPU
-                                           ├→ CUDA
-                                           └→ CPU
+rules (C#) → plan → general form ─┬→ WebGPU
+                                  ├→ CUDA
+                                  └→ CPU
 ```
+
+**Canopy solves rules; it does not translate them.** All rules of a pipeline, across all its stages, form one system of
+equations over its facts. The rules are known when the pipeline is built and only the data changes from run to run, so
+the system is solved then. What is left of the rules at run time is their solution.
 
 ### 3.1 The plan
 
-The **plan** is the whole pipeline in the five general forms: lookup, join, tree, rounds and placement. It is the
-only thing the back ends share.
+The **plan** is the whole pipeline in the five general forms: lookup, join, tree, rounds and placement. It is what
+the solver starts from.
 
 - **It keeps full meaning.** Types are exact, 64-bit integers included. A sort is a sort, and a repeat is a repeat.
 - **It records what is known**, such as "this column is unique", "already sorted", "only grows", "has four states"
   or "at most one per method". Canopy works these out from the rules. Any back end may use or ignore them.
 - **It contains nothing about a device.** A property that only makes sense for one device does not belong in it.
-- **There is no common shader language.** Each back end makes its own decisions from the plan, and none works from
-  another's output. Nothing is reduced to what the weakest device can do.
+- **There is no common shader language.** Each back end makes its own decisions from the general form, and none works
+  from another's output. Nothing is reduced to what the weakest device can do.
 
 All the rules of a pipeline are read together, across projects. A rule library ships its plan beside its assembly,
 so that another project can build on it without its source.
 
-### 3.2 Dividing the plan
+### 3.2 The general form
 
-Each back end divides the plan into kernels for its device.
+The general form is to a rule what a matrix is to a linear equation: one kind of object that every rule becomes.
 
-1. **Unmerged:** one step, one kernel. Always correct, always available, and built first.
-2. **Merged:** the back end joins steps where measurement shows it is faster. It may:
-   - run consecutive steps on the same rows together;
-   - never store a table that only passes between merged steps;
-   - run several repeats, or several rounds, in one kernel;
-   - start a step for every candidate before the choice is known, and drop what is not needed.
+- **It is uniform.** Every row becomes the same small object, and every thread does the same arithmetic on it. What a rule
+  decides is data in that object, never a branch.
+- **It is flat.** Objects lie in contiguous arrays, dense where the data is dense and packed where it is sparse. Nothing
+  is reached by following pointers from one row to the next.
+- **It is closed.** Combining two general forms gives a general form. Combining is associative, so any number of rows, and
+  any number of rules, can be combined in any grouping and therefore all at once.
+- **It has the fewest parts known.** Where a smallest form provably exists, such as for steps over a finite state or for
+  joins with conditions, Canopy uses it.
+- **It is not one shape forced on everything.** A form that would need more memory or more work than the parts it was made
+  from is kept in parts.
 
-Merging never changes a result. It stops at a sort, join or total that needs all its input, and at the device's
-limits on size, memory and bindings.
+```text
+Three rules: is an operation inside a try; its size depends on that; its position is the total of the sizes before it.
+Each operation becomes one matrix over (outside, inside, total). The answer to all three is one running product.
+```
 
-### 3.3 When kernels are made
+### 3.3 Solving
+
+- **Facts are eliminated.** A fact that is neither an output nor needed by a part that must wait is replaced by what
+  defines it, and is never computed or stored.
+- **Combining kernels means combining equations.** Several general forms over the same rows compose into one, and that one
+  is a single operation. It does not matter which rules or stages they came from.
+- **Repeats are solved as far as they can be.** Repeats that can share their rounds become one. What provably cannot be
+  solved in advance, such as facts that each need two others, remains as rounds, and as few facts as possible take part.
+- **Real waits remain.** Something that needs all of its input, such as the absence of a fact, waits for it. The depth of
+  a pipeline is its longest chain of such waits and not its number of rules.
+- **Solving never changes a result.** The unsolved form, one step and one kernel at a time, is always available for
+  debugging, and tests compare the two.
+
+Each back end then divides the general form into kernels in the way its device runs best, within the device's limits on
+size, memory and bindings.
+
+### 3.4 As good as can be
+
+- For every operation, Canopy records the least work and depth that could do it, the method it uses, and whether that
+  method is **proven** to reach the limit or is only the **best known**. It never calls the second the first.
+- What cannot be proven, such as the best way to group operations into kernels, is decided by measurement.
+
+### 3.5 When kernels are made
 
 Kernels are generated when a pipeline is built, not on a user's machine. A few variants may cover different device
 limits. The device's driver still translates them when first used. That time counts as part of a build, is spread
@@ -306,7 +330,7 @@ total, sort, remove duplicates, combine by key, follow references, repeat, and w
 
 ### 5.3 Agreement
 
-Every back end gives the same bytes for the same input, merged or unmerged. Scalar is the reference. Floating-point
+Every back end gives the same bytes for the same input, solved or unsolved. Scalar is the reference. Floating-point
 operations that devices round differently are not available to rules.
 
 ---
@@ -325,7 +349,7 @@ operations that devices round differently are not available to rules.
 
 ## 7. Testing
 
-- **Random programs.** Generated rules and tables run on every back end, merged and unmerged, and must agree.
+- **Random programs.** Generated rules and tables run on every back end, solved and unsolved, and must agree.
 - **Order.** Shuffled inputs, work sizes and schedules give the same bytes.
 - **Failure.** Forced memory exhaustion, too few rounds and device loss each give the right result and no output.
 - **Commands** are tested alone against the scalar version, at sizes around every device limit.
@@ -337,9 +361,11 @@ operations that devices round differently are not available to rules.
 
 ## 8. Performance
 
+- **Both the CPU and the GPU run the general form as well as their hardware allows.** The measure is the proven limit of
+  section 3.4 and not the other device. The GPU's higher ceiling is a consequence.
 - **Target:** each hand-written command takes at most twice the time of the best published library for that device.
-- **Target:** merged kernels are never slower than unmerged ones on IL2Native's pipeline. Where they are, the
-  division is wrong.
+- **Target:** the solved form is never slower than the unsolved one on IL2Native's pipeline. Where it is, the solution
+  is wrong.
 - The cost of preparing kernels is measured with a cold and a warm cache, and reported with every result.
 - Time is measured from giving inputs to receiving outputs. The speed of one kernel proves nothing on its own.
 
@@ -347,14 +373,15 @@ operations that devices round differently are not available to rules.
 
 ## 9. Order of work
 
-All of it falls within IL2Native's gate 0.
+All of it falls within IL2Native's gate 0. In every step the language and the CPU come before the GPU, because they are
+quicker to get right.
 
 | Step | Delivers | Done when |
 |---|---|---|
 | **1. Language** | Tables, facts, rules, the plan, scalar | The examples in this document run and can be stepped through |
 | **2. Parallel** | CPU and WebGPU, unmerged, one submission | Random programs agree on every device |
 | **3. Hard problems** | Trees and repeats | Reachability and ownership over Roslyn's call graph are correct and timed on every device |
-| **4. Merging** | Merged kernels | Gains are measured on the same problems |
+| **4. Solving** | The general form, and both back ends running it | Solved and unsolved agree. Limits and gains are recorded on the same problems |
 | **5. CUDA** | The third back end | The same problems are timed against WebGPU on the same card |
 
 ## 10. Unproven
@@ -362,7 +389,8 @@ All of it falls within IL2Native's gate 0.
 | Believed | If it fails |
 |---|---|
 | Queries give enough information for good kernels | The author states more about the data, never about the device |
+| Most of a compiler's rules can be solved in advance | What cannot is counted, and brought to the owner with its cost |
 | Placing tables as sizes become known costs little | Tables with predictable sizes are placed in advance |
-| Merging across stages is a large gain | Kernels follow steps, and nothing else changes |
+| Combining equations across stages is a large gain | Kernels follow steps, and nothing else changes |
 | Preparing kernels stays quick with a whole compiler's worth of them | Fewer, more general kernels, or running on the CPU until they are ready |
 | CUDA clearly beats WebGPU on the same card | CUDA is removed |
