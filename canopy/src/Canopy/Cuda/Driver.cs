@@ -95,6 +95,9 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuEventCreate")]
     public static partial int EventCreate(nint* made, uint flags);
 
+    [LibraryImport(Name, EntryPoint = "cuEventDestroy_v2")]
+    public static partial int EventDestroy(nint when);
+
     [LibraryImport(Name, EntryPoint = "cuEventElapsedTime")]
     public static partial int EventElapsed(float* milliseconds, nint start, nint end);
 }

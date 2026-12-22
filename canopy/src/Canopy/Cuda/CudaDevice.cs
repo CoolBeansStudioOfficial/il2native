@@ -123,6 +123,9 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
     readonly Memory heap = new(), state = new(), arguments = new(), nothing = new();
     readonly List<nint> marks = [];
 
+    /// <summary>The modules of the commands.</summary>
+    readonly IReadOnlyList<nint> own;
+
     public CudaSession(int device, int firstRounds) : base(firstRounds)
     {
         const uint WaitsByLooking = 1;
@@ -133,7 +136,8 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         Check(Driver.DeviceTotalMemory(&memory, device));
         (processors, mostWords) = (count, (long)Math.Min(memory / 4, 1u << 31));
         var all = GpuCommands.All;
-        foreach (var (text, kernel) in all.Zip(Translate(all).Kernels)) commands.Add(text, kernel);
+        (var kernels, own) = Translate(all);
+        foreach (var (text, kernel) in all.Zip(kernels)) commands.Add(text, kernel);
         Reserve(nothing, 4096);
     }
 
@@ -364,5 +368,23 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         return columns;
     }
 
-    public void Dispose() => Driver.ContextDestroy(context);
+    /// <summary>
+    /// Gives everything back one by one, because the driver keeps what a context still has when it is destroyed. If the card
+    /// is gone, none of that works, and nothing more can be done.
+    /// </summary>
+    public void Dispose()
+    {
+        Driver.ContextSetCurrent(context);
+        foreach (var loaded in AllKernels)
+        {
+            Driver.GraphRunDestroy(loaded.Run);
+            Driver.GraphDestroy(loaded.Graph);
+            Driver.Free(loaded.Script);
+        }
+
+        foreach (var module in programs.Values.SelectMany(p => p.Modules).Concat(own)) Driver.ModuleUnload(module);
+        foreach (var memory in (Memory[])[heap, state, arguments, nothing]) Driver.Free(memory.Address);
+        foreach (var mark in marks) Driver.EventDestroy(mark);
+        Driver.ContextDestroy(context);
+    }
 }
