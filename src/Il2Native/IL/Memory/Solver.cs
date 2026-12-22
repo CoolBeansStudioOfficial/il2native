@@ -335,7 +335,7 @@ public sealed partial class Solver
         bool skip = !state.DependentsSeen && state.Solves > 0;
         state.Solves++;
         _skipDependents = skip;
-        var sol = new ProgramSolution(_host)
+        var sol = new ProgramSolution(_host, state.CloneAudit)
         {
             Entry = Entry, FinalRound = _host.FinalRound, ResourcePolicy = _resources, Sources = _sources,
             DependentsReleased = !skip, DependentHandlesSeen = state.DependentsSeen,
@@ -461,7 +461,8 @@ public sealed partial class ProgramSolution
     internal DefinitionSources? Sources { get; init; }
     internal Body ImportForAnalysis(MethodDesc method, Internal.IL.MethodIL il) =>
         Importer.Import(method, il, Sources?.Read(il) ?? MethodSourceShape.Read(il), null, ResourcePolicy);
-    internal ProgramSolution(IReachHost host) { _host = host; }
+    internal CloneAuditState CloneAudit { get; }
+    internal ProgramSolution(IReachHost host, CloneAuditState cloneAudit) { _host = host; CloneAudit = cloneAudit; }
 
     /// <summary>The late-imported seeds with their requesters (IReachHost.SeedNeeds).</summary>
     internal Dictionary<MethodDesc, MethodDesc[]?>? SeedNeeds => _host.SeedNeeds;
@@ -1816,16 +1817,31 @@ public sealed partial class ProgramSolution
     }
 }
 
-/// <summary>What the rounds of one program's compilation share (they share its type system context): how many solves
-/// ran, and whether a dependent handle's setter was ever reached or imported late.</summary>
+/// <summary>Private progress of one compilation attempt's legacy rounds. Sharing
+/// type metadata with a different attempt cannot share these decisions.</summary>
 sealed class ProgramState
 {
     public int Solves;
     public bool DependentsSeen;
+    internal CloneAuditState CloneAudit { get; } = new();
 
     /// <summary>WeakSlots.LinkDependent or ExchangeDependent: the only ways a dependent comes to exist.</summary>
     public static bool IsDependentSetter(MethodDesc m) => m.GetName() is "LinkDependent" or "ExchangeDependent"
         && m.OwningType is MetadataType t && t.GetName() == "WeakSlots" && t.GetNamespace() == "Il2Native.Runtime";
+}
+
+/// <summary>Call-site exclusions observed by this attempt's clone audits. An
+/// exclusion loses a proof, never gains one. Do not use another attempt's
+/// decisions even when its type-system metadata is identical.</summary>
+internal sealed class CloneAuditState
+{
+    HashSet<(MethodDesc Caller, MethodDesc Callee, int Position)>? _rejected;
+
+    internal bool Rejected((MethodDesc Caller, MethodDesc Callee, int Position) site) =>
+        _rejected?.Contains(site) == true;
+
+    internal void Reject((MethodDesc Caller, MethodDesc Callee, int Position) site) =>
+        (_rejected ??= []).Add(site);
 }
 
 /// <summary>A dispatch slot's implementations on an exact type, for the solve. A slot whose owner is canonical (shared code's

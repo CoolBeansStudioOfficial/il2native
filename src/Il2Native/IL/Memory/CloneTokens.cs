@@ -93,13 +93,6 @@ public sealed partial class ProgramSolution
     readonly HashSet<int> _literalIds = new();
     /// <summary>The fresh call sites in registration order (SiteTokens.RegisterTokens), for the clones' numbering.</summary>
     readonly List<(MethodDesc Caller, Node Call, MethodDesc Callee)> _freshCalls = [];
-    /// <summary>The clones the audit turned off, kept across the solve's reruns (by caller and call node).</summary>
-    /// <summary>The clones the audit turned off, by caller, callee and the call's place among the caller's calls of it: kept for
-    /// the compile's later rounds (one type system), which then need no second solve for them. A clone turned off is only less
-    /// precise, never unsound, and the rounds run in one order, so the bytes stay the same from build to build.</summary>
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, HashSet<(MethodDesc, MethodDesc, int)>> s_clonesOff = new();
-    HashSet<(MethodDesc, MethodDesc, int)> ClonesOff => s_clonesOff.GetValue(_all![0].Context, _ => new());
-
     (MethodDesc, MethodDesc, int) OffKey(Clone c)
     {
         int k = 0;
@@ -158,7 +151,7 @@ public sealed partial class ProgramSolution
             // (roots are arrays of references: their elements are written only by element stores, the array model and addresses)
             if (!roots.All(r => TypeOfId(r) is ArrayType { ElementType.IsValueType: false })) continue;
             var c = new Clone { Caller = caller, Call = call, Callee = callee, Roots = roots };
-            if (ClonesOff.Contains(OffKey(c))) { c.Off = true; c.Why = "turned off by the audit (this round or one before)"; }
+            if (CloneAudit.Rejected(OffKey(c))) { c.Off = true; c.Why = "turned off by the audit (this round or one before)"; }
             // (the chain, in a fixed order: the callee, then its links' callees depth first)
             var chain = new List<MethodDesc>();
             void Walk(MethodDesc f, int depth)
@@ -643,7 +636,7 @@ public sealed partial class ProgramSolution
             if (FlowsToAddress(c.Caller, body, c.Call, 0, memo) is { } why)
             {
                 c.Off = true; c.Why = "predicted: " + why;
-                ClonesOff.Add(OffKey(c));
+                CloneAudit.Reject(OffKey(c));
                 if (s_cloneTrace) Console.Error.WriteLine("clones: off before the solve: " + c.Callee + " in " + c.Caller + ": " + why);
             }
         }
@@ -766,7 +759,7 @@ public sealed partial class ProgramSolution
         {
             if (c.Off) continue;
             c.Off = true; c.Why = why; any = true;
-            ClonesOff.Add(OffKey(c));
+            CloneAudit.Reject(OffKey(c));
             if (s_cloneTrace) Console.Error.WriteLine("clones: off: " + c.Callee + " in " + c.Caller + ": " + why);
         }
         return any;

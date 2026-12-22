@@ -131,6 +131,18 @@ static class TypeSystemChecks
         var secondTarget = TestConfiguration.BuildTarget(secondWriter);
         var first = new Il2Native.IL.Lower.IlCompiler(ctx, firstTarget);
         var second = new Il2Native.IL.Lower.IlCompiler(ctx, secondTarget);
+        Il2Native.IL.Memory.ProgramSolution Solve(Il2Native.IL.Lower.IlCompiler compiler)
+        {
+            var solver = new Il2Native.IL.Memory.Solver(compiler);
+            solver.Root(loaded.Entry!);
+            solver.Reach();
+            return solver.Solve();
+        }
+        var firstSolution = Solve(first);
+        var site = (loaded.Entry!, loaded.Entry!, 0);
+        firstSolution.CloneAudit.Reject(site);
+        c.True("a legacy retry reuses the clone audit only within its own attempt",
+            Solve(first).CloneAudit.Rejected(site) && !Solve(second).CloneAudit.Rejected(site));
         c.True("each compilation receives only its own target description",
             ReferenceEquals(first.Target, firstTarget) && ReferenceEquals(second.Target, secondTarget) &&
             !ReferenceEquals(first.Target, second.Target));
