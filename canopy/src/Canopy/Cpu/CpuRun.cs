@@ -531,18 +531,31 @@ sealed class CpuRun
         var (rows, places) = (counts[gather.Rows], counts[gather.Places]);
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
-        Array.Clear(starts);
-        for (var i = 0; i < rows; i++)
-            if ((uint)keys[i] < (uint)places)
-                starts[keys[i]]++;
+        workers.For(places + 1, (_, from, to) => Array.Clear(starts, from, to - from));
+        var isDivided = !gather.IsOrdered && workers.PartsOf(rows) > 1;
+        workers.In(isDivided).For(rows, (_, from, to) =>
+        {
+            for (var i = from; i < to; i++)
+            {
+                if ((uint)keys[i] >= (uint)places) continue;
+                if (isDivided) Interlocked.Increment(ref starts[keys[i]]);
+                else starts[keys[i]]++;
+            }
+        });
         var total = 0;
         for (var i = 0; i <= places; i++) (starts[i], total) = (total, total + starts[i]);
         var members = NewNarrow(gather.Members, starts[places]);
 
         // Each key's rows are placed at its start, which moves on. Afterwards every start is the next one's, so all move back.
-        for (var i = 0; i < rows; i++)
-            if ((uint)keys[i] < (uint)places)
-                members[starts[keys[i]]++] = values is null ? i : values[i];
+        workers.In(isDivided).For(rows, (_, from, to) =>
+        {
+            for (var i = from; i < to; i++)
+            {
+                if ((uint)keys[i] >= (uint)places) continue;
+                var at = isDivided ? Interlocked.Increment(ref starts[keys[i]]) - 1 : starts[keys[i]]++;
+                members[at] = values is null ? i : values[i];
+            }
+        });
         for (var i = places; i > 0; i--) starts[i] = starts[i - 1];
         starts[0] = 0;
     }

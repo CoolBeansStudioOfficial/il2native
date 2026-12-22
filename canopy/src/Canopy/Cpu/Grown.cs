@@ -69,6 +69,12 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     public void Add(Merge now)
     {
         merge = now;
+        if (isDirect && !isSet && merge.ValueWords == 0 && merge.Nesting == 0 && workers.PartsOf(counts[merge.Rows]) > 1)
+        {
+            AddTogether();
+            return;
+        }
+
         var (candidates, before) = (counts[merge.Rows], counts[merge.KnownRows]);
         given = [.. merge.Words.Select(columns.Narrow)];
         keys = isDirect ? columns.Narrow(merge.From[0]) : [];
@@ -128,6 +134,45 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
 
         Report(before, after);
         if (merge.First >= 0) Pool(before, after);
+    }
+
+    /// <summary>
+    /// Adds facts that only say that something is so of a row. Whichever core claims a row first adds it, so cores need
+    /// nothing else from each other.
+    /// </summary>
+    void AddTogether()
+    {
+        var (candidates, before) = (counts[merge.Rows], counts[merge.KnownRows]);
+        keys = columns.Narrow(merge.From[0]);
+        Cover();
+        var index = columns.Narrow(merge.Index);
+        var parts = workers.PartsOf(candidates);
+        var claimed = new int[parts][];
+        var places = new long[parts];
+        workers.For(candidates, (part, from, to) =>
+        {
+            var (own, count) = (new int[to - from], 0);
+            for (var i = from; i < to; i++)
+            {
+                ref var place = ref index[keys[i]];
+                if (place == -1 && Interlocked.CompareExchange(ref place, -2, -1) == -1) own[count++] = keys[i];
+            }
+
+            (claimed[part], places[part]) = (own, count);
+        });
+        var sizes = places.ToArray();
+        var after = counts[merge.KnownRows] = checked(before + (int)Workers.Accumulate(places));
+        Grow(merge.Known[0], before, after);
+        var (known, isNew, changed) = (columns.Narrow(merge.Known[0]), (int[])(columns[merge.New] = make(merge.New, after - before)), (int[])(columns[merge.Changed] = make(merge.Changed, after - before)));
+        workers.Each(parts, part =>
+        {
+            for (var k = 0; k < sizes[part]; k++)
+            {
+                var (at, row) = ((int)places[part] + k, claimed[part][k]);
+                (known[before + at], isNew[at], changed[at], index[row]) = (row, before + at, row, before + at);
+            }
+        });
+        counts[merge.NewRows] = counts[merge.ChangedRows] = after - before;
     }
 
     void CheckNesting(int candidates)

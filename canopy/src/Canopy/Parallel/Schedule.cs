@@ -122,10 +122,11 @@ public sealed record Claim(int At, int Rows, int Result) : Command;
 /// </summary>
 public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
 
-/// <summary>Puts rows with equal keys together, in any order. Rows whose key is not a place are left out.</summary>
+/// <summary>Puts rows with equal keys together. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
 /// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
-public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members) : Command;
+/// <param name="IsOrdered">Whether rows with one key stay in order. Otherwise they may be in any.</param>
+public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, bool IsOrdered = false) : Command;
 
 /// <summary>
 /// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.

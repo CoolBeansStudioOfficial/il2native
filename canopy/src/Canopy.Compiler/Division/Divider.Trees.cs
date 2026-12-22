@@ -282,7 +282,7 @@ sealed partial class Divider
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
         var (start, members, order, loops) = (Column(), Column(), Column(), Count());
-        Command("Gather", link, RowNumber, rows.Rows, rows.Rows, start, members);
+        Command("Gather", link, RowNumber, rows.Rows, rows.Rows, start, members, true);
         var (before, after) = StatesOf(rows, needed, up.Before, up.After);
         Value Of(IReadOnlyList<Leaf> leaves) => new(up.Start.Type, leaves);
         var (reads, looked) = cpu.AddDescend(
