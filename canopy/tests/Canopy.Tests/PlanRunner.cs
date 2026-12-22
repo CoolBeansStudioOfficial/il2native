@@ -466,6 +466,13 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
             case RangeContains contains:
                 var (range, member) = ((Span)Of(contains.Range)!, (long)Of(contains.Row)!);
                 return member >= range.Start && member < range.Start + range.Count;
+            case RangeIndex place:
+                var (within, one) = ((Span)Of(place.Range)!, (long)Of(place.Row)!);
+                return one >= within.Start && one < within.Start + within.Count ? one - within.Start : null;
+            case RangePart part:
+                var (all, first) = ((Span)Of(part.Range)!, (long)Of(part.From)!);
+                first = Math.Clamp(first, 0, all.Count);
+                return new Span(all.Start + first, Math.Clamp((long)Of(part.Count)!, 0, all.Count - first));
             case SetIsUnknown set: return ((SetValue)Of(set.Set)!).Unknown;
             case SetContains set:
                 var members = (SetValue)Of(set.Set)!;

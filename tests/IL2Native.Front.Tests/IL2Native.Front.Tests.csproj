@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.3" />
+    <!-- The program that the front end is measured on. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <ProjectReference Include="../../canopy/src/Canopy/Canopy.csproj" />
+    <ProjectReference Include="../../src/IL2Native.Front/IL2Native.Front.csproj" />
+    <!-- Made by canopy/tools/dawn/get-dawn.ps1. -->
+    <AssemblyMetadata Include="WebGpu" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../.local/dawn/webgpu_dawn.dll'))" />
+    <Using Include="Xunit" />
+    <!-- Canopy has a [Fact] too. In the tests the attribute is xunit's. -->
+    <Using Include="Xunit.FactAttribute" Alias="FactAttribute" />
+  </ItemGroup>
+</Project>

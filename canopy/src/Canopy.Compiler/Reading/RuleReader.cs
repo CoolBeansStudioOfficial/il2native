@@ -356,6 +356,20 @@ sealed partial class RuleReader(Model model, IMethodSymbol method)
                     Bool, range, ReadAs(new RefType(((RangeType)range.Type).Table), call.Arguments[0].Value)));
             }
 
+            if (container.Is("Range") && target.Name == "IndexOf")
+            {
+                var range = ReadExpr(instance);
+                return new Single(new RangeIndex(
+                    new OptionalType(I32), range, ReadAs(new RefType(((RangeType)range.Type).Table), call.Arguments[0].Value)));
+            }
+
+            if (container.Is("Range") && target.Name == "Part")
+            {
+                var range = ReadExpr(instance);
+                var values = Arguments(call.Arguments).ConvertAll(a => ((Single)a).Expr);
+                return new Single(new RangePart(range.Type, range, values[0], values[1]));
+            }
+
             if (container.Is("Set") && target.Name == "Contains")
             {
                 var set = ReadExpr(instance);

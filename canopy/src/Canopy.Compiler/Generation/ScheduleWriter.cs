@@ -41,10 +41,10 @@ static class ScheduleWriter
         code.Close();
         code.Line();
 
-        // A rule may compare a value with itself, which only NaN makes false.
-        code.Line("#pragma warning disable CS1718");
+        // A rule may compare a value with itself, which only NaN makes false. And it may not need all of what a condition decides.
+        code.Line("#pragma warning disable CS1718, CS0219");
         foreach (var line in cpu.Cpu.Split('\n')) code.Line(line.TrimEnd());
-        code.Line("#pragma warning restore CS1718");
+        code.Line("#pragma warning restore CS1718, CS0219");
         code.Close();
         return $"{name}.Program";
 

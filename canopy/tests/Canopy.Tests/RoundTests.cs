@@ -80,6 +80,17 @@ public class RoundTests
         [Stage(Reads = [typeof(N), typeof(M), typeof(NM), typeof(MN), typeof(Both)], Rules = [typeof(Turns)])] static class TurnStage;
         [Pipeline(Inputs = [typeof(N), typeof(M), typeof(NM), typeof(MN), typeof(Both)], Stages = [typeof(TurnStage)], Outputs = [typeof(A), typeof(B), typeof(C)])] public static partial class TurnRun;
 
+        [Fact(Combine.Max)] public readonly partial record struct Widest(Ref<N> N, Mood Is);
+        [Repeat(BoundedBy = "the longest path")]
+        static class Widening
+        {
+            [Rule] static Facts<Widest> Own(Table<N> ns) => from n in ns.Rows where n.X < 3 select new Widest(n, (Mood)n.X);
+            [Rule] static Facts<Widest> Next(Table<L> ls) => from l in ls from w in l.From.Widest select new Widest(l.To, w);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Widening)])] static class WideStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(WideStage)], Outputs = [typeof(Widest)])] public static partial class WideRun;
+
         [Stage(Reads = [typeof(N)], Rules = [typeof(Trees)])] static class TreeStage;
         [Stage(Reads = [typeof(N)], Rules = [typeof(Visits)])] static class VisitStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Paths)])] static class PathStage;
@@ -221,6 +232,15 @@ public class RoundTests
                     var expected = Agreement.Run(type, input, Device.Scalar);
                     foreach (var device in Devices.For(size)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{size} rows, circle {isCircle}, {others} others, {device.Name}");
                 }
+    }
+
+    /// <summary>So many rows with so few different values that whatever waits for its turn cannot be divided evenly.</summary>
+    [Fact]
+    public void Many_rows_with_few_values_agree()
+    {
+        var random = new Random(4);
+        foreach (var size in (int[])[3000, 60_000])
+            Assert.Equal(RunStatus.Done, Compare("WideRun", [.. Enumerable.Repeat(-1, size)], $"{size} rows", links: [.. Enumerable.Range(0, 3 * size).Select(_ => (random.Next(size), random.Next(size)))]));
     }
 
     [Fact]

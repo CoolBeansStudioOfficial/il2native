@@ -34,6 +34,7 @@ public readonly record struct Flags(bool Seen, Level Level);
 [Fact(Combine.Any)] public readonly partial record struct Siblings(Ref<Node> First, Ref<Node> Second);
 [Fact(Combine.Any)] public readonly partial record struct Unreached(Ref<Node> Node);
 [Fact(Combine.Any)] public readonly partial record struct Vowel(Ref<Node> Node, bool Upper);
+[Fact(Combine.Any)] public readonly partial record struct Middle(Ref<Node> Node, int At, byte Letter, int Other);
 
 [Stage(Reads = [typeof(Node), typeof(Edge), typeof(byte)])]
 public static class Facts
@@ -66,6 +67,12 @@ public static class Facts
     [Rule] static Facts<Offset> Offsets(Table<Node> nodes) =>
         from place in (from node in nodes.Rows orderby node select node).RunningTotal(node => node.Name.Count)
         select new Offset(place.Row, place.Before);
+
+    // Where the part is not all there, only what is there counts.
+    [Rule] static Facts<Middle> Middles(Table<Node> nodes) =>
+        from node in nodes.Rows
+        from letter in node.Name.Part(node.Weight % 7 - 2, 3).Rows
+        select new Middle(node, node.Name.IndexOf(letter) ?? -1, letter.Value, node.Name.Part(2, 1).IndexOf(letter) ?? -1);
 
     [Rule] static Facts<Vowel> Vowels(Table<Node> nodes) =>
         from node in nodes.Rows

@@ -59,6 +59,9 @@ sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, 
             if (now > 0 && (now >= Few * workers.Count || next.Count < Together || workers.Count == 1)) break;
             buckets.RemoveAt(0);
             var count = next.Count;
+
+            // Dividing a bucket may leave a part of it empty.
+            if (count == 0) continue;
             if (count > 2 * Few && Limits(next, count) is { Count: > 1 } limits)
             {
                 buckets.InsertRange(0, limits.Select(NewBucket));

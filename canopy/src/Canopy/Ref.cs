@@ -64,6 +64,16 @@ public sealed class Range<T> : IEquatable<Range<T>>, IComparable<Range<T>> where
     public Ref<T>? At(int position) =>
         position >= 0 && position < Count ? new Ref<T>(Store!, Start + position) : null;
 
+    /// <summary>The position of a row in the range, or none if it is not one of these.</summary>
+    public int? IndexOf(Ref<T> row) => Contains(row) ? row.Index - Start : null;
+
+    /// <summary>Some of the rows, from a position on. Positions that the range does not have are left out.</summary>
+    public Range<T> Part(int from, int count)
+    {
+        var first = Math.Clamp(from, 0, Count);
+        return new(Store, Start + first, Math.Clamp(count, 0, Count - first));
+    }
+
     /// <summary>Whether a row is one of these.</summary>
     public bool Contains(Ref<T> row) => row.Index >= Start && row.Index - Start < Count;
 

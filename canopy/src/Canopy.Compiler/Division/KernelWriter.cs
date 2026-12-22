@@ -498,6 +498,21 @@ abstract class KernelWriter(Layouts layouts)
                     Op(BinaryKind.GreaterOrEqual, from0, Int(0)), Op(BinaryKind.Less, from0, range.Leaves[1]))]);
             }
 
+            case RangeIndex index:
+            {
+                var range = Evaluate(index.Range);
+                var from0 = Op(BinaryKind.Subtract, Evaluate(index.Row).Only, range.Leaves[0]);
+                return new(expr.Type, [Op(BinaryKind.And, Op(BinaryKind.GreaterOrEqual, from0, Int(0)), Op(BinaryKind.Less, from0, range.Leaves[1])), from0]);
+            }
+
+            case RangePart part:
+            {
+                var range = Evaluate(part.Range);
+                var from0 = Op(BinaryKind.Min, Op(BinaryKind.Max, Evaluate(part.From).Only, Int(0)), range.Leaves[1]);
+                var left = Op(BinaryKind.Subtract, range.Leaves[1], from0);
+                return new(expr.Type, [Op(BinaryKind.Add, range.Leaves[0], from0), Op(BinaryKind.Min, Op(BinaryKind.Max, Evaluate(part.Count).Only, Int(0)), left)]);
+            }
+
             case SetIsUnknown unknown: return new(expr.Type, [Op(BinaryKind.Less, Evaluate(unknown.Set).Leaves[1], Int(0))]);
             case SetContains contains: return new(expr.Type, [Contains(Evaluate(contains.Set), Evaluate(contains.Member))]);
             case Choose choose: return Choice(choose);

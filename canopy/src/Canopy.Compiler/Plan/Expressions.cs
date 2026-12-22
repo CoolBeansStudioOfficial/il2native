@@ -81,6 +81,12 @@ public sealed record RangeAt(PlanType Type, Expr Range, Expr Position) : Expr(Ty
 
 public sealed record RangeContains(PlanType Type, Expr Range, Expr Row) : Expr(Type);
 
+/// <summary>The position of a row in a range, or none.</summary>
+public sealed record RangeIndex(PlanType Type, Expr Range, Expr Row) : Expr(Type);
+
+/// <summary>The rows of a range from a position on, at most so many. Positions that it does not have are left out.</summary>
+public sealed record RangePart(PlanType Type, Expr Range, Expr From, Expr Count) : Expr(Type);
+
 /// <summary>Whether a set contains a member. An unknown set contains every one.</summary>
 public sealed record SetContains(PlanType Type, Expr Set, Expr Member) : Expr(Type);
 
