@@ -50,4 +50,11 @@ public sealed record Library(
     Seq<TypeDeclaration> Types, Seq<TableDeclaration> Tables, Seq<Function> Functions, Seq<Description> Descriptions, Seq<Stage> Stages);
 
 /// <summary>A whole pipeline. This is the only thing back ends share, and it says nothing about any device.</summary>
-public sealed record Pipeline(string Name, Seq<string> Inputs, Seq<string> Outputs, Library Contents);
+/// <param name="Assumes">What a solved plan takes for granted. Without it, the unsolved plan must run.</param>
+public sealed record Pipeline(string Name, Seq<string> Inputs, Seq<string> Outputs, Library Contents, Seq<Tiling> Assumes);
+
+/// <summary>
+/// Says that the ranges in a column cover the rows of another table exactly: each begins where the one before it ended,
+/// from the first row to the last. Then going through each range in turn is going through the table.
+/// </summary>
+public sealed record Tiling(string Owner, string Column, string Table);

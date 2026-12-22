@@ -219,7 +219,7 @@ sealed class ProgramReader
 
         var plan = new Pipeline(
             Names.Of(type), inputs.Select(i => i.Name).ToSeq(), outputs.ToSeq(),
-            model.Contents(stages, inputs.Select(i => i.Name).Concat(outputs)));
+            model.Contents(stages, inputs.Select(i => i.Name).Concat(outputs)), Seq<Tiling>.Empty);
         return new(type, plan);
 
         static string? Repeated(IEnumerable<string> names) =>

@@ -31,6 +31,7 @@ sealed class Solver
     readonly Pipeline plan;
     readonly Dictionary<string, TableDeclaration> tables;
     readonly Dictionary<string, Function> functions;
+    readonly List<Tiling> assumed = [];
     List<Step> steps;
 
     Solver(Pipeline plan)
@@ -44,6 +45,7 @@ sealed class Solver
     public static Pipeline Solve(Pipeline plan)
     {
         var solver = new Solver(plan);
+        solver.Tile();
         solver.Eliminate();
         return solver.Combined();
     }
@@ -64,6 +66,43 @@ sealed class Solver
         (step.General is { } general ? [general.Output] : RulesOf(step.Plan).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct();
 
     IEnumerable<string> Reads(Step step) => PartsOf(step).SelectMany(p => Dependencies.TablesReadBy(p, f => functions[f], t => tables[t])).Distinct();
+
+    // Rows.
+
+    /// <summary>
+    /// Where rules go through each range of a column and others go through the whole table, lets all of them do the first.
+    /// That is the same if the ranges cover the table exactly, which is then assumed.
+    /// </summary>
+    void Tile()
+    {
+        foreach (var table in tables.Values.OfType<InputTable>())
+        {
+            if (steps.Select(s => s.General?.Rows).OfType<Expand>().FirstOrDefault(e => TilingOf(e) is { } t && t.Table == table.Name) is not { } along) continue;
+            var whole = steps.Where(s => s.General is { Rows: Scan scan } && scan.Table == table.Name).ToList();
+            if (whole.Count == 0 && !steps.Any(s => Reads(s).Any(f => tables[f] is FactTable fact && fact.AtMostOnePerRow && ((RefType)fact.Columns[0].Type).Table == table.Name))) continue;
+            var tiling = TilingOf(along)!;
+            assumed.Add(tiling);
+            foreach (var step in whole)
+            {
+                var general = step.General!;
+                var owner = new Numbers([general.Rows, .. general.Parts, general.Condition, general.Output]).New(new RefType(tiling.Owner));
+                general.Rows = new Expand(new Scan(tiling.Owner, owner), ((ColumnOf)along.Range) with { Row = owner }, ((Scan)general.Rows).Row);
+            }
+        }
+    }
+
+    Tiling? TilingOf(Expand along) =>
+        along is { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row) && tables[owner.Table] is InputTable && tables[rows] is InputTable
+            ? new(owner.Table, column.Name, rows)
+            : null;
+
+    /// <summary>The variable that goes through each row of a table once and in order, and the table, if there is one.</summary>
+    (Local Row, string Table)? Whole(Relation rows) => rows switch
+    {
+        Scan scan => (scan.Row, scan.Table),
+        Expand expand when TilingOf(expand) is { } tiling && assumed.Contains(tiling) => (expand.Row, tiling.Table),
+        _ => null,
+    };
 
     // Elimination.
 
@@ -86,8 +125,8 @@ sealed class Solver
     }
 
     /// <summary>Whether each definition gives at most one fact for each row of the table the fact is about, in that order.</summary>
-    static bool IsAboutOwnRow(General definition) =>
-        definition.Rows is Scan scan && definition.Output is Emit { Columns: [var key, ..] } && (key.Equals(scan.Row) || (definition.Inline(key)?.Equals(scan.Row) ?? false));
+    bool IsAboutOwnRow(General definition) =>
+        Whole(definition.Rows) is var (row, _) && definition.Output is Emit { Columns: [var key, ..] } && (key.Equals(row) || (definition.Inline(key)?.Equals(row) ?? false));
 
     bool CanReplaceAll(Step step, FactTable fact, List<General> definitions)
     {
@@ -124,11 +163,16 @@ sealed class Solver
         // A state cannot use what is computed from itself before it is there.
         if (carrier is not null && Nodes.All(read.Row).Contains(carrier.Before)) return false;
         var size = definitions.Sum(d => d.Parts.Concat<object>([d.Condition, d.Output]).Sum(p => Nodes.All(p).Count(n => n is Expr) + Nodes.All(p).Count(n => n is Call) * Small));
-        var isOwn = reader.Rows is Scan own && read.Row is Local row && row.Equals(own.Row) && definitions.All(d => ((Scan)d.Rows).Table == own.Table);
-        if (isOwn) return true;
-        return endsStorage && definitions.All(d => !d.Carries) && size <= Small
+        if (IsOwn(reader, read) && definitions.All(d => HaveSameRows(d, reader))) return true;
+
+        // Computed at another row, it can use nothing but that row.
+        return endsStorage && definitions.All(d => d.Rows is Scan || !d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All).Contains(d.RowVariables[0]))
+            && definitions.All(d => !d.Carries) && size <= Small
             && definitions.SelectMany(d => d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All)).Where(n => n is ColumnOf or FactOf).Distinct().Count() <= FewColumns;
     }
+
+    /// <summary>Whether a rule reads a fact of the row it is at.</summary>
+    bool IsOwn(General reader, FactOf read) => Whole(reader.Rows) is var (row, _) && read.Row.Equals(row);
 
     /// <summary>Puts a fact's definition wherever a rule reads it through a row.</summary>
     void Replace(General reader, FactTable fact, List<General> definitions, bool isStored)
@@ -150,13 +194,14 @@ sealed class Solver
         Expr Define(FactOf read)
         {
             var row = read.Row as Local ?? Name(read.Row);
-            var all = definitions.ConvertAll(d => d.Renamed(numbers, [row]));
+            var isOwn = IsOwn(reader, read);
+            var all = definitions.ConvertAll(d => d.Renamed(numbers, isOwn && HaveSameRows(d, reader) ? [.. reader.RowVariables] : d.Rows is Scan ? [row] : [numbers.New(d.RowVariables[0].Type), row]));
             foreach (var definition in all) parts.AddRange(definition.Parts);
             var values = all.ConvertAll(d => (Exists: d.Condition, Value: fact.HasValue ? ((Emit)d.Output).Columns[fact.Keys] : General.True));
             var type = fact.HasValue ? fact.Columns[fact.Keys].Type : Bool;
             Expr Not(Expr value) => new Unary(Bool, UnaryKind.Not, value);
             Expr Both(BinaryKind kind, Expr a, Expr b) => new Binary(a.Type, kind, a, b);
-            return Name(Simplify.All(fact.Combine switch
+            return Known(Simplify.All(fact.Combine switch
             {
                 Combining.Any => values.Select(v => General.And(v.Exists, v.Value)).Aggregate((a, b) => Both(BinaryKind.Or, a, b)),
                 Combining.All => values.Select(v => Both(BinaryKind.Or, Not(v.Exists), v.Value)).Aggregate((a, b) => Both(BinaryKind.And, a, b)),
@@ -174,6 +219,9 @@ sealed class Solver
                     second);
             }
         }
+
+        // What is certain about a value stays visible to whoever uses it.
+        Expr Known(Expr value) => value is Const or Local or None ? value : value is Some some ? some with { Value = Known(some.Value) } : Name(value);
 
         static Expr Wide(Expr value) => value.Type.Equals(I64) ? value : new Plan.Convert(I64, value);
 
@@ -262,6 +310,7 @@ sealed class Solver
         var stage = new Stage("solved", plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), solved.ToSeq());
         return plan with
         {
+            Assumes = assumed.ToSeq(),
             Contents = plan.Contents with
             {
                 Tables = plan.Contents.Tables.Where(t => t is InputTable || made.Contains(t.Name) || plan.Outputs.Contains(t.Name)).ToSeq(),

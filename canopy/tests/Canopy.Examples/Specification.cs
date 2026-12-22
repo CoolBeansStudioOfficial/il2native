@@ -73,3 +73,33 @@ public static class SpecificationStage;
     Stages = [typeof(SpecificationStage)],
     Outputs = [typeof(Live), typeof(Protected), typeof(LocalWidth)])]
 public static partial class Specification;
+
+// The example of section 3.2: whether each operation is inside a try, its size, which depends on that, and where it goes.
+
+[Fact(Combine.Only)] public readonly partial record struct EncodedSize(Ref<Op> Op, int Bytes);
+
+[Fact(Combine.Only)] public readonly partial record struct EncodedAt(Ref<Op> Op, long Offset);
+
+[Stage(Reads = [typeof(Method), typeof(Op)])]
+public static class Encoding
+{
+    [Rule] static Facts<Protected> InsideTry(Table<Op> ops) =>
+        from step in ops.SolveSequence(Inside.No, (Op op, Inside state) => op.Kind switch
+        {
+            OpKind.EnterTry => Inside.Yes,
+            OpKind.LeaveTry => Inside.No,
+            _               => state,
+        })
+        where step.Before == Inside.Yes
+        select new Protected(step.Row);
+
+    [Rule] static Facts<EncodedSize> Sizes(Table<Op> ops) =>
+        from op in ops.Rows select new EncodedSize(op, op.Protected ? 3 : 1);
+
+    [Rule] static Facts<EncodedAt> Places(Table<Op> ops) =>
+        from placed in (from op in ops.Rows orderby op select op).RunningTotal(op => op.EncodedSize ?? 0)
+        select new EncodedAt(placed.Row, placed.Before);
+}
+
+[Pipeline(Inputs = [typeof(Method), typeof(Op)], Stages = [typeof(Encoding)], Outputs = [typeof(EncodedAt)])]
+public static partial class Encoded;

@@ -16,6 +16,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     {
         var asked = plan with { Outputs = outputs.ToSeq() };
         var solved = Solver.Solve(asked);
+        foreach (var tiling in solved.Assumes) Assert.True(Holds(tiling), $"{where}: {tiling} does not hold.");
         var (expected, actual) = (new PlanRunner(plan, inputs, 1), new PlanRunner(PlanText.Read<Pipeline>(PlanText.Write(solved)), inputs, 2));
         expected.Run();
         actual.Run();
@@ -30,6 +31,34 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         Assert.Equal(expected.Written.Keys.Order(), actual.Written.Keys.Order());
         foreach (var (rule, bytes) in expected.Written) Assert.True(bytes.SequenceEqual(actual.Written[rule]), $"{where}: the bytes of {rule} differ.");
         return solved;
+
+        // The inputs of these tests are made one range after another.
+        bool Holds(Tiling tiling)
+        {
+            var at = plan.Contents.Tables.First(t => t.Name == tiling.Owner).Columns.Select(c => c.Name).ToList().IndexOf(tiling.Column);
+            var next = 0L;
+            foreach (var row in inputs[tiling.Owner])
+            {
+                var range = (Span)row.Items[at]!;
+                if (range.Count > 0 && range.Start != next) return false;
+                next += range.Count;
+            }
+
+            return next == inputs[tiling.Table].Count;
+        }
+    }
+
+    [Fact]
+    public void Rules_that_pass_facts_on_become_one_operation()
+    {
+        var plan = PlanText.Read<Pipeline>(Encoded.Plan);
+        var solved = Solver.Solve(plan);
+        var one = Assert.IsType<Solved>(Assert.Single(Assert.Single(solved.Contents.Stages).Steps));
+        Assert.Single(one.Parts.OfType<CarriedState>());
+        Assert.Single(one.Parts.OfType<CarriedTotal>());
+        Assert.Single(one.Results);
+        Assert.Equal(3, plan.Contents.Tables.OfType<FactTable>().Count());
+        Assert.Single(solved.Contents.Tables.OfType<FactTable>());
     }
 
     static int Facts(Pipeline plan) => plan.Contents.Tables.OfType<FactTable>().Count();
