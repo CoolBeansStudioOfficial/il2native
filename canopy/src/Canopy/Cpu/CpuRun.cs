@@ -332,14 +332,22 @@ sealed class CpuRun
         foreach (var column in climb.Writes) New(column, rows);
         Array.Clear(NewNarrow(climb.Done, rows));
         var kernel = program.Cpu[climb.Kernel];
-        var loops = 0;
-        workers.For(rows, (_, from, to) =>
+        var isLeft = workers.PartsOf(rows) == 1;
+        if (!isLeft)
         {
-            var result = new CpuRows("");
-            kernel(columns, from, to, result);
-            if (result.Count != 0) Volatile.Write(ref loops, 1);
-        });
-        counts[climb.Loops] = loops;
+            // Cores that climb the same long chain would all do the same work, so they leave it to one of them.
+            const int Furthest = 1 << 10;
+            workers.For(rows, (_, from, to) =>
+            {
+                var result = new CpuRows("") { Furthest = Furthest };
+                kernel(columns, from, to, result);
+                if (result.IsLeft) Volatile.Write(ref isLeft, true);
+            });
+        }
+
+        var last = new CpuRows("");
+        if (isLeft) kernel(columns, 0, rows, last);
+        counts[climb.Loops] = last.Count;
     }
 
     void Execute(Descend descend)

@@ -171,6 +171,11 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
                             path[length++] = above;
                             above = c{{link}}[above];
+                            if (length < o.Furthest) continue;
+
+                            // The rows after this one are likely to be on the same chain.
+                            o.IsLeft = true;
+                            return;
                         }
 
                         if (length == 0) continue;

@@ -14,6 +14,12 @@ public sealed class CpuRows(string kinds)
 {
     const int First = 64;
 
+    /// <summary>For climbing a tree: how many rows to go up before leaving the rest for later.</summary>
+    public int Furthest { get; internal init; } = int.MaxValue;
+
+    /// <summary>For climbing a tree: whether rows were left.</summary>
+    public bool IsLeft { get; set; }
+
     /// <summary>For the general form: the rows of each result, and the bytes of each that writes some.</summary>
     public CpuRows[] Results { get; internal init; } = [];
 

@@ -166,7 +166,8 @@ public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every);
 
 /// <summary>
 /// Solves a tree from its roots down. From each row it climbs to the first one above that is solved, and solves everything
-/// on the way back, so each row is solved once however deep the tree is. Cores that meet do the same work twice at most.
+/// on the way back, so each row is solved once however deep the tree is. One core finishes what lies under very long
+/// chains, because several would all do the same work there.
 /// </summary>
 /// <param name="Link">The parent of each row, or -1.</param>
 /// <param name="Done">Whether each row is solved. A column of its own.</param>
