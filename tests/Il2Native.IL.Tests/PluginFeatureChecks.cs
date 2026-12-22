@@ -86,6 +86,9 @@ static class PluginFeatureChecks
             c.CloneWithSuppressedImports(workExport, [notify], "work_quiet");
             c.Export(work, "work_raw");
             c.AddCustomSection("il2native.test", [1, 2, 3, 4]);
+            byte[] temporary = [0, 127, 200, 255];
+            c.AddCustomSection("il2native.transferred", temporary);
+            Array.Fill(temporary, (byte)42);
             c.Report(PluginSeverity.Warning, "T001", "a call to the host", work, notifyCall);
 
             // what the analyses say
@@ -233,6 +236,9 @@ static class PluginFeatureChecks
             RunExport("work"), "wrote 9 static\nbefore 7\n[engine] host.notify(0)\nwrote 9 static\nbefore 7\n[engine] host.notify(1)\nwrote 9 static\nbefore 7\n[engine] host.notify(2)\nsum 9 area 4\n");
         var text = Encoding.Latin1.GetString(wasm);
         c.True("the custom section is in the module", text.Contains("il2native.test"));
+        byte[] expectedSection = [.. Encoding.UTF8.GetBytes("il2native.transferred"), 0, 127, 200, 255];
+        c.True("the published section retains its declared bytes after the plugin reuses its buffer",
+            wasm.AsSpan().IndexOf(expectedSection) >= 0);
         c.True("an existing method exported under a name", text.Contains("work_raw"));
         int line = Program.Split('\n').ToList().FindIndex(l => l.Contains("Notify(i);")) + 1;
         c.True($"the warning carries the source position (got: {string.Join(" | ", pc.Warnings.Where(w => w.Contains("T001")))})", pc.Warnings.Any(w => w.Contains("T001") && w.Contains($"plugfeat0.cs({line},")));
