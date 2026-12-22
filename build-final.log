@@ -1,0 +1,13 @@
+C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\WaveChecks.cs(8,7): warning CS0105: The using directive for 'Il2Native.IL.Ir' appeared previously in this namespace [C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Il2Native.IL.Tests.csproj]
+C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\LowChecksChecks.cs(451,66): warning CS8602: Dereference of a possibly null reference. [C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Il2Native.IL.Tests.csproj]
+C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Build.cs(160,17): warning CS8602: Dereference of a possibly null reference. [C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Il2Native.IL.Tests.csproj]
+
+Build succeeded.
+
+C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\WaveChecks.cs(8,7): warning CS0105: The using directive for 'Il2Native.IL.Ir' appeared previously in this namespace [C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Il2Native.IL.Tests.csproj]
+C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\LowChecksChecks.cs(451,66): warning CS8602: Dereference of a possibly null reference. [C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Il2Native.IL.Tests.csproj]
+C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Build.cs(160,17): warning CS8602: Dereference of a possibly null reference. [C:\Users\Levi\Documents\GitHub\il2native\artifacts\reflective-vector-scan-2786\tests\Il2Native.IL.Tests\Il2Native.IL.Tests.csproj]
+    3 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.52

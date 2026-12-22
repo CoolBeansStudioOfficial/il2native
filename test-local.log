@@ -1,0 +1,67 @@
+dataflow: batch 50 at 0.5 s: 11 nodes (9 imports, 704 in all), 474 marked, 69 queued
+dataflow: batch 100 at 0.7 s: 1 nodes (1 imports, 1094 in all), 695 marked, 22 queued
+dataflow: batch 150 at 0.9 s: 58 nodes (58 imports, 1767 in all), 1042 marked, 37 queued
+dataflow: batch 200 at 1.1 s: 2 nodes (2 imports, 2116 in all), 1196 marked, 5 queued
+dataflow: run 1: 1197 nodes marked, 1198 in all; 206 batches, 2432 processed, 1234 redone, 0 cut off; 1056 ms
+dataflow: fixed point: 1034 methods (1027 live), 63 constructed types, 12 slots; 2115 imports, 1234 redone, 206 batches, 0 not monotone; at 1072 ms
+mem 125
+dataflow: run 2: 241 nodes marked, 1454 in all; 223 batches, 2891 processed, 1437 redone, 0 cut off; 1144 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 14 nodes): 1237 methods (1230 live), 67 constructed types, 12 slots; 2506 imports, 1437 redone, 223 batches, 0 not monotone; at 2469 ms
+mem 167
+mem 197
+mem 216
+dataflow: lowered after 1 resumes, 867 functions: 1237 methods (1230 live), 67 constructed types, 12 slots; 2506 imports, 1437 redone, 223 batches, 0 not monotone; at 7641 ms
+   ok   f174_array_createinstance_setvalue: every live object is reachable from the statics at exit
+   f174_array_createinstance_setvalue: 242716 bytes
+   ok   f174_array_createinstance_setvalue
+time 755 8998 103
+end 2 0 9966 242
+mem 202
+dataflow: batch 50 at 10.1 s: 13 nodes (11 imports, 962 in all), 685 marked, 91 queued
+dataflow: batch 100 at 10.3 s: 10 nodes (10 imports, 1512 in all), 961 marked, 56 queued
+dataflow check: method [S.P.CoreLib]System.Type.get_IsByRef(): value rise downstream of a lost replacement: r [S.P.CoreLib]System.Type.get_IsByRef() went from Bottom to Top
+dataflow check: method [S.P.CoreLib]System.Type.get_HasElementType(): value rise downstream of a lost replacement: r [S.P.CoreLib]System.Type.get_HasElementType() went from Bottom to Top
+dataflow: batch 150 at 10.7 s: 17 nodes (14 imports, 2119 in all), 1264 marked, 18 queued
+dataflow: run 1: 1341 nodes marked, 1342 in all; 192 batches, 3051 processed, 1709 redone, 0 cut off; 1150 ms
+dataflow: fixed point: 1071 methods (1061 live), 69 constructed types, 33 slots; 2294 imports, 1709 redone, 192 batches, 0 not monotone; at 1152 ms
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+dataflow: batch 200 at 11.1 s: 1 nodes (1 imports, 2448 in all), 1529 marked, 117 queued
+mem 332
+dataflow: run 2: 237 nodes marked, 1594 in all; 209 batches, 3521 processed, 1927 redone, 0 cut off; 515 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 14 nodes): 1271 methods (1261 live), 72 constructed types, 33 slots; 2679 imports, 1927 redone, 209 batches, 0 not monotone; at 1922 ms
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+mem 273
+dataflow:   lowering miss: constructed [S.P.CoreLib]System.Collections.Generic.List`1<int32>[] <-  constructed (gen IlCompiler.RequestArrayTypes < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1271 methods (1261 live), 72 constructed types, 33 slots; 2679 imports, 1927 redone, 209 batches, 0 not monotone; at 4103 ms
+dataflow: run 3: 0 nodes marked, 1595 in all; 211 batches, 3555 processed, 1960 redone, 0 cut off; 0 ms
+dataflow: resume 2 (boxes from type ids: 0 types, lowered constructions: 1): 1271 methods (1261 live), 73 constructed types, 33 slots; 2679 imports, 1960 redone, 211 batches, 0 not monotone; at 4107 ms
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+mem 322
+mem 329
+dataflow: lowered after 2 resumes, 875 functions: 1271 methods (1261 live), 73 constructed types, 33 slots; 2679 imports, 1960 redone, 211 batches, 0 not monotone; at 7782 ms
+   ok   f822_get_type_generic_names: every live object is reachable from the statics at exit
+   f822_get_type_generic_names: 264953 bytes
+   ok   f822_get_type_generic_names
+time 341 8951 103
+end 2 0 9552 347
+mem 371
+dataflow check: method string.JoinCore<int32>(ReadOnlySpan`1<char>,IEnumerable`1<int32>): value rise downstream of a lost replacement: r string.JoinCore<int32>(ReadOnlySpan`1<char>,IEnumerable`1<int32>) went from Typed string to Top
+dataflow: batch 50 at 19.5 s: 34 nodes (34 imports, 1311 in all), 911 marked, 174 queued
+dataflow: batch 100 at 19.7 s: 2 nodes (2 imports, 1865 in all), 1055 marked, 8 queued
+dataflow: run 1: 1098 nodes marked, 1099 in all; 139 batches, 2261 processed, 1162 redone, 0 cut off; 612 ms
+dataflow: fixed point: 934 methods (928 live), 60 constructed types, 16 slots; 1942 imports, 1162 redone, 139 batches, 0 not monotone; at 613 ms
+dataflow: batch 150 at 20.0 s: 16 nodes (16 imports, 2155 in all), 1253 marked, 51 queued
+dataflow: run 2: 168 nodes marked, 1268 in all; 156 batches, 2570 processed, 1302 redone, 0 cut off; 410 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 0 nodes): 1080 methods (1074 live), 60 constructed types, 16 slots; 2228 imports, 1302 redone, 156 batches, 0 not monotone; at 1126 ms
+mem 451
+dataflow: lowered after 1 resumes, 735 functions: 1080 methods (1074 live), 60 constructed types, 16 slots; 2228 imports, 1302 redone, 156 batches, 0 not monotone; at 3347 ms
+   ok   f110_preinit_data: every live object is reachable from the statics at exit
+   f110_preinit_data: 215578 bytes
+   ok   f110_preinit_data
+time 278 4035 97
+mem 263
+end 2 0 4551 476

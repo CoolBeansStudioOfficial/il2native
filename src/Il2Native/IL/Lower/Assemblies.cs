@@ -120,8 +120,7 @@ public sealed partial class IlCompiler
         var kept = new List<TypeDesc>();
         foreach (var t in elements.ToList())
         {
-            if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
-                || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+            if (!CanCreateClosedArrayOf(t)) continue;
             kept.Add(t);
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;
@@ -145,6 +144,25 @@ public sealed partial class IlCompiler
     internal static readonly bool s_noUnknownArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNKNOWN_ARRAYS") == "1";
 
     static readonly bool s_noReflectedArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTED_ARRAYS") == "1";
+
+    static bool CanCreateClosedArrayOf(TypeDesc t) =>
+        !t.IsByRef && !t.IsFunctionPointer && !t.IsVoid && !t.IsGenericDefinition &&
+        !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) &&
+        t is not MetadataType { IsByRefLike: true } && !t.IsCanonicalSubtype(CanonicalFormKind.Any);
+
+    /// <summary>A reachable Array.CreateInstance(Type, int) with a known element
+    /// and a length that can succeed constructs this vector. Looking up an array
+    /// Type, taking a method address, and naming a collection interface are not such sites.</summary>
+    internal static ArrayType? KnownVectorConstruction(MethodDesc call, Il2Native.IL.Reach.Val element, Il2Native.IL.Reach.Val length)
+    {
+        if (s_noReflectedArrays || call.GetName() != "CreateInstance" || !call.Signature.IsStatic ||
+            !call.OwningType.IsWellKnownType(WellKnownType.Array) || call.Signature.Length != 2 ||
+            !call.Signature[1].IsWellKnownType(WellKnownType.Int32) ||
+            element is not { State: Il2Native.IL.Reach.Val.S.NonNull, Obj: TypeDesc type } ||
+            !CanCreateClosedArrayOf(type) || length.IsInt(out _, out long maximum) && maximum < 0)
+            return null;
+        return type.MakeArrayType();
+    }
 
     static bool IsSubclassOf(TypeDesc t, TypeDesc baseType)
     {

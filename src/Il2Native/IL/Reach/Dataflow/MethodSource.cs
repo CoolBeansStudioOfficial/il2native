@@ -125,7 +125,7 @@ public sealed class MethodSource : IDependencySource
     /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
     /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
     /// read, written or addressed (StaticsRead, StaticsWritten).
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Analysis)? first, IFactView facts)
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics, List<ArrayType>? ReflectedVectors) ExecutableCalls(Body body, (Body Body, Sccp Analysis)? first, IFactView facts)
     {
         var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Analysis : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
@@ -134,6 +134,7 @@ public sealed class MethodSource : IDependencySource
         HashSet<TypeDesc> made = [], inits = [];
         HashSet<FieldDesc> statics = [];
         var meets = new List<(MethodDesc, Val[])>();
+        List<ArrayType>? reflectedVectors = null;
         // (what MethodSummary.Edges records, block by block, kept only for the executable blocks: declared means "the final
         // body makes it in executable code", and absent counts as unexecutable.)
         foreach (var b in body.Blocks)
@@ -168,6 +169,8 @@ public sealed class MethodSource : IDependencySource
                     if (!md.IsStaticConstructor && (md.Signature.IsStatic || md.IsConstructor || md.OwningType.IsValueType) && md.OwningType is MetadataType { IsBeforeFieldInit: false } it) inits.Add(it);
                     var ops = new Val[n.A.Length];
                     for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
+                    if (ops.Length == 2 && Il2Native.IL.Lower.IlCompiler.KnownVectorConstruction(md, ops[0], ops[1]) is { } vector)
+                        (reflectedVectors ??= []).Add(vector);
                     meets.Add((md, ops));
                 }
                 else if (n.Op == Opc.NewObj)
@@ -179,7 +182,7 @@ public sealed class MethodSource : IDependencySource
                 }
             }
         }
-        return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
+        return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains, reflectedVectors);
     }
 
     // SCCP may see Top when the receiver's constructed-class inventory is
@@ -233,7 +236,12 @@ public sealed class MethodSource : IDependencySource
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
-        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, observations?.FirstAnalysis, facts);
+        List<ArrayType>? reflectedVectors = null;
+        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic, reflectedVectors) =
+            ExecutableCalls(u.Body, observations?.FirstAnalysis, facts);
+        if (reflectedVectors != null)
+            foreach (var vector in reflectedVectors)
+                sink.Replacement(new ConstructedNode(vector), "call with a known reflective vector element");
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>();
         foreach (var x in meets) met.Add(x.Callee);

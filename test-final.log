@@ -1,0 +1,102 @@
+== lowering's dependencies declared to the dataflow engine
+   ok   scan declares concrete group helper identities without making them live
+   ok   legacy activation uses precisely the declared identities and leaves the predecessor unchanged
+mem 130
+mem 167
+mem 197
+mem 211
+   ok   768 a vector element flowing through a Type parameter needs no late allocation or dispatch request
+   ok   768 reflective vector creation and enumeration match .NET
+   ok   768 an actual vector allocation has a typed witness; metadata lookup and guaranteed failure do not
+   ok   759 the configured keeper family needs no return from solve to scan
+mem 359
+   ok   760 every helper the IR's shape asks for is declared (0 misses)
+   ok   760 the program prints what .NET prints
+mem 285
+   ok   761 with no lowering needs declared the check finds the requests (34 by marked code or generated parts, in any lowering: the engine resumes from some)
+mem 350
+   ok   762 the plan's helpers are roots after the solve: the engine resumed (1) and nothing was missed
+   ok   762 the program prints what .NET prints
+mem 365
+   ok   763 a callee that never returns: the code a branch on its return guards is not lowered ([n763]P.Fail(string), [n763]P.Main(), [n763]P.Run())
+   ok   763 the program prints what .NET prints
+mem 345
+mem 389
+mem 417
+mem 488
+mem 505
+mem 503
+mem 532
+mem 552
+   ok   764 f794 lowered from the fixed point compiles
+   ok   764 f794 lowered from the fixed point prints what .NET prints
+mem 558
+   ok   765 a method returning null or a delegate's return compiles with the check
+   ok   765 the delegate's return is not folded to null
+end 17 0 35133 590
+== dataflow engine
+   ok   scan handoff carries managed flow and external obligations independently of diagnostic labels
+   ok   750 a web entered only through its own fact is not marked
+   ok   750 the argument stays the constant
+   ok   750 the web entered from outside is marked
+   ok   751 a twelve-link chain of returns settles in one run
+   ok   751 the last return is the first's constant
+   ok   752 a slot's implementation on a type constructed later is marked
+   ok   752 no implementation on a type never constructed
+   ok   753 a descending range is widened and the run ends
+   ok   754 the check finds a source that is not monotone
+dataflow: 47 methods (47 live), 2 constructed types, 0 slots, 2 initializers marked; 95 imports (0 kept, 95 made), 103 processed, 51 redone, 0 cut off, 27 batches, 0 nodes not monotone, 0 value rises; 33 ms
+   ok   solve inputs preserve the scan's callable methods, constructions and external entry
+   ok   755 ReadOnlySpan<char>.ToString needs string.Ctor (newobj string: the constructor target), and is monotone
+dataflow: 473 methods (469 live), 30 constructed types, 6 slots, 21 initializers marked; 1005 imports (10 kept, 989 made), 1124 processed, 593 redone, 0 cut off, 69 batches, 0 nodes not monotone, 0 value rises; 238 ms
+   ok   755 a call only the final body makes passes the final body's arguments
+dataflow: 12 methods (12 live), 3 constructed types, 1 slots, 0 initializers marked; 29 imports (0 kept, 29 made), 35 processed, 18 redone, 0 cut off, 14 batches, 0 nodes not monotone, 1 value rises; 6 ms
+   ok   755 a devirtualized call lost when the receiver's types grow is an allowed loss (a call the facts introduced)
+dataflow: 3 methods (3 live), 1 constructed types, 0 slots, 1 initializers marked; 6 imports (0 kept, 6 made), 9 processed, 3 redone, 0 cut off, 5 batches, 0 nodes not monotone, 0 value rises; 0 ms
+   ok   755 an instance method called on null is imported (its `this` is Null, not Top)
+mem 274
+dataflow: 726 methods (719 live), 57 constructed types, 28 slots, 35 initializers marked; 1588 imports (24 kept, 1557 made), 2078 processed, 1230 redone, 1 cut off, 76 batches, 0 nodes not monotone, 0 value rises; 483 ms
+dataflow: 586 methods (582 live), 39 constructed types, 7 slots, 29 initializers marked; 1259 imports (14 kept, 1238 made), 1399 processed, 737 redone, 0 cut off, 66 batches, 0 nodes not monotone, 1 value rises; 318 ms
+   ok   759 a known Type object weakens to its RuntimeType without losing the class
+   ok   759 a value rise downstream of a lost replacement is accepted and counted, not a node not monotone
+   ok   755 a marked instance method no way in passes a receiver to is not imported, and what it would call is not marked
+dataflow: 637 methods (630 live), 42 constructed types, 13 slots, 29 initializers marked; 1289 imports (11 kept, 1273 made), 1461 processed, 739 redone, 0 cut off, 170 batches, 0 nodes not monotone, 1 value rises; 401 ms
+   ok   755 the return after a call to an intrinsic expanded where it is called is not Top
+   ok   755 the same graph gives the same nodes, ids and edges
+   ok   756 a node that read a cell another node of its batch changes runs again
+   ok   756 the order a batch's sources run in does not change the graph (the web, the chain, the batch)
+   ok   757 a coarse read runs its reader again when its answer changes (none, one, many)
+   ok   757 and not when the set grows with the same answer (a third type: still many)
+   ok   757 the read's answer is recorded as its text
+   ok   758 a resumed run reaches what the new root makes reachable
+   ok   758 a resumed run gives the same nodes and facts as one with every root from the start
+   ok   758 adding a root does not mutate a published result's identities
+   ok   758 old and new publications have independent facts and graph edges
+   ok   759 the reads of a node in order, with their answers
+   ok   759 a node marked earlier and no longer depended on is not live (its contributions stay)
+   ok   759 the check accepts a call folded on its callee's known return, and no other loss of a call
+   ok   759 the check accepts losing a fact-guarded replacement once a cell the node read changed
+   ok   759 every source that handles a node runs for it
+   ok   759 a changed answer to a second question of one cell is a changed read
+   ok   759 the check accepts a callee's argument meet that narrows when one of its calls folded
+   ok   759 the check sees a type-set contribution that narrows
+end 37 0 1868 590
+mem 262
+mem 316
+   ok   f174_array_createinstance_setvalue: every live object is reachable from the statics at exit
+   f174_array_createinstance_setvalue: 242716 bytes
+   ok   f174_array_createinstance_setvalue
+time 77 3660 95
+end 2 0 3953 590
+mem 398
+mem 391
+   ok   f822_get_type_generic_names: every live object is reachable from the statics at exit
+   f822_get_type_generic_names: 264953 bytes
+   ok   f822_get_type_generic_names
+time 87 4086 99
+end 2 0 4402 590
+mem 327
+   ok   exports: add runs
+   ok   exports: an exception that escapes is reported with its type, message and trace (got: failing | Unhandled exception. System.InvalidOperationException: boom from export |    at Program.Fail() in r00_exports0.cs:line 9 | )
+== runtime: programs on the IL CoreLib under host/run.mjs, against .NET
+end 2 0 1007 590

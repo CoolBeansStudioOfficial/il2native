@@ -1,0 +1,31 @@
+dataflow: batch 50 at 0.6 s: 13 nodes (11 imports, 958 in all), 682 marked, 91 queued
+dataflow: batch 100 at 0.8 s: 10 nodes (10 imports, 1508 in all), 958 marked, 56 queued
+mem 122
+dataflow: batch 150 at 1.1 s: 17 nodes (14 imports, 2115 in all), 1261 marked, 18 queued
+dataflow: run 1: 1338 nodes marked, 1339 in all; 192 batches, 3046 processed, 1707 redone, 0 cut off; 1222 ms
+dataflow: fixed point: 1069 methods (1061 live), 68 constructed types, 33 slots; 2290 imports, 1707 redone, 192 batches; at 1238 ms
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+dataflow: batch 200 at 1.6 s: 1 nodes (1 imports, 2444 in all), 1526 marked, 117 queued
+dataflow: run 2: 237 nodes marked, 1591 in all; 209 batches, 3516 processed, 1925 redone, 0 cut off; 1404 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 14 nodes): 1269 methods (1261 live), 71 constructed types, 33 slots; 2675 imports, 1925 redone, 209 batches; at 2911 ms
+mem 150
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+mem 177
+dataflow:   lowering miss: constructed [S.P.CoreLib]System.Collections.Generic.List`1<int32>[] <-  constructed (gen IlCompiler.RequestArrayTypes < IlCompiler.LowerPhase < IlCompiler.CompileDataflow): 1269 methods (1261 live), 71 constructed types, 33 slots; 2675 imports, 1925 redone, 209 batches; at 6384 ms
+dataflow: run 3: 0 nodes marked, 1592 in all; 211 batches, 3550 processed, 1958 redone, 0 cut off; 0 ms
+dataflow: resume 2 (boxes from type ids: 0 types, lowered constructions: 1): 1269 methods (1261 live), 72 constructed types, 33 slots; 2675 imports, 1958 redone, 211 batches; at 6388 ms
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.SafeGPtrArrayHandle..ctor(native int) 1
+dataflow: lowering reads Top as Bottom: a [S.P.CoreLib]Mono.RuntimeGPtrArrayHandle..ctor(native int) 1
+mem 213
+mem 223
+dataflow: lowered after 2 resumes, 875 functions: 1269 methods (1261 live), 72 constructed types, 33 slots; 2675 imports, 1958 redone, 211 batches; at 10945 ms
+mem 232
+   ok   f822_get_type_generic_names: every live object is reachable from the statics at exit
+   f822_get_type_generic_names: 264953 bytes
+   ok   f822_get_type_generic_names
+time 871 12398 112
+end 2 0 13520 242
