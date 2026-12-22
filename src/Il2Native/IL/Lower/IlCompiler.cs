@@ -1339,6 +1339,12 @@ public sealed partial class IlCompiler
                 if (_scanReachInputs is { AssemblyAttributeRows: false })
                     throw new InvalidOperationException($"{fl.Method}: assembly attribute table lookup was not declared in scan.");
                 goto case "TypeInfo.AssemblyNames";
+            case "TypeInfo.AssemblyAttributeDataRows":
+                if (_scanReachInputs is { AssemblyAttributeDataRows: false })
+                    throw new InvalidOperationException($"{fl.Method}: assembly attribute metadata lookup was not declared in scan.");
+                _assembliesWanted = _assemblyMetadataWanted = true;
+                e.I32Addr(new LateAddr(() => _assemblyMetadataTable!.Address));
+                fl.SetResult(n); return true;
             case "TypeInfo.AssemblyNames": _assembliesWanted = true; e.I32Addr(new LateAddr(() => _assemblyTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.ManifestResources": _assembliesWanted = true; _resourcesWanted = true; e.I32Addr(new LateAddr(() => _resourceTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.FieldPlans":

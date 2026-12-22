@@ -33,7 +33,11 @@ public sealed partial class IlCompiler
     EcmaModule? _programModule;
     readonly List<EcmaModule> _assemblyList = [];
     readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction Factory)>> _assemblyAttributes = new();
-    readonly HashSet<(EcmaModule, CustomAttributeHandle)> _attributesDone = [];
+    readonly HashSet<AttributeDefinition> _attributesDone = [];
+    readonly HashSet<AttributeDefinition> _assemblyAttributeDataDone = [];
+    readonly Dictionary<EcmaModule, List<AttributeSource>> _assemblyAttributeData = new();
+    bool _assemblyMetadataWanted;
+    Blob? _assemblyMetadataTable;
     Blob? _assemblyTable, _resourceTable;
     LowFunction? _resourceInit, _resourceUnpack;
     LowData? _resourceSegment;
@@ -94,8 +98,13 @@ public sealed partial class IlCompiler
         // queries name (ProgramFacts.AttributeQueryTypes), or every attribute type when a query's type is not known)
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         bool anyAttribute = NoFactsGathered() || Facts.AttributeQueryUnknownType;
-        IEnumerable<TypeDesc> attributeArrays = Facts.AttributeQueryTypes.Where(x => attributeType != null && IsSubclassOf(x, attributeType));
-        if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
+        IEnumerable<TypeDesc> attributeArrays = [];
+        if (_scanReachInputs is not { AttributeInstantiation: false })
+        {
+            attributeArrays = Facts.AttributeQueryTypes.Where(x => attributeType != null && IsSubclassOf(x, attributeType));
+            if (anyAttribute && attributeType != null)
+                attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
+        }
         // (each delegate type's invocation lists are arrays of the type itself, Delegate.NewList: the type sets then see that a delegate's
         // list holds delegates of its own type and no other)
         if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is not null)
@@ -263,45 +272,58 @@ public sealed partial class IlCompiler
         bool any = false;
         if (_assemblyList.Count == 0 && _programModule != null) _assemblyList.Add(_programModule);
         foreach (var m in _ctx.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal).ToList()) AssemblyIndex(m);
-        // Older boundary assemblies use the name-table operation for both demands.
-        // With separate operations the frozen scan tells whether rows can be read.
-        if (_scanReachInputs is { AssemblyAttributeRows: false } &&
-            HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyAttributeRows") != null)
-            return false;
+        // Older boundary assemblies use their name table for the factory rows too.
+        bool wantFactories = _scanReachInputs is not { AssemblyAttributeRows: false } ||
+            HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyAttributeRows") == null;
+        if (!wantFactories && !_assemblyMetadataWanted) return false;
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType) || Il2Native.IL.Reach.ProgramFacts.Off;
         foreach (var m in _assemblyList.ToList())
         {
-            if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];
-            var md = m.MetadataReader;
-            foreach (var h in md.GetAssemblyDefinition().GetCustomAttributes())
+            foreach (var definition in _attempt.Sources.ReadModule(m).AssemblyAttributes)
             {
-                if (_attributesDone.Contains((m, h))) continue;
-                var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { _attributesDone.Add((m, h)); continue; }
+                bool factory = wantFactories && !_attributesDone.Contains(definition);
+                bool metadata = _assemblyMetadataWanted && !_assemblyAttributeDataDone.Contains(definition);
+                if ((!factory && !metadata) || definition.Constructor is not { } ctor) continue;
                 var at = ctor.OwningType;
-                bool wanted = all;
-                wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
-                if (!wanted) continue;
-                _attributesDone.Add((m, h));
-                var f = PrepareAttributeFactory(m, ca, ctor);
-                if (f == null) continue;
-                list.Add((at, f));
-                any = true;
+                if (!all && !Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType)) continue;
+                if (metadata && _assemblyAttributeDataDone.Add(definition))
+                {
+                    if (ReadAttributeSource(m, ctor, definition.Read) is { } source)
+                    {
+                        if (!_assemblyAttributeData.TryGetValue(m, out var records)) _assemblyAttributeData[m] = records = [];
+                        records.Add(source);
+                        NeedAttributeSource(source);
+                        any = true;
+                    }
+                }
+                if (factory && _attributesDone.Add(definition) && PrepareAttributeFactory(m, ctor, definition.Read) is { } f)
+                {
+                    if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];
+                    list.Add((at, f));
+                    any = true;
+                }
             }
         }
         return any;
     }
 
-    LowFunction? PrepareAttributeFactory(EcmaModule module, CustomAttribute attribute, MethodDesc constructor)
+    LowFunction? PrepareAttributeFactory(EcmaModule module, CustomAttribute attribute, MethodDesc constructor) =>
+        PrepareAttributeFactory(module, constructor, () => AttributeSource.Read(module, attribute, constructor));
+
+    AttributeSource? ReadAttributeSource(EcmaModule module, MethodDesc constructor, Func<AttributeSource> read)
     {
-        AttributeSource source;
-        try { source = AttributeSource.Read(module, attribute, constructor); }
+        try { return read(); }
         catch (Exception e) when (e is BadImageFormatException or TypeSystemException)
         {
             Warn(DiagnosticIds.AttributeNotKept, $"the attribute {constructor.OwningType} of {module.Assembly.GetName().Name} cannot be decoded ({e.GetType().Name}): not kept");
             return null;
         }
+    }
+
+    LowFunction? PrepareAttributeFactory(EcmaModule module, MethodDesc constructor, Func<AttributeSource> read)
+    {
+        if (ReadAttributeSource(module, constructor, read) is not { } source) return null;
         if (BindAttributeFactory(source) is not { } recipe)
         {
             Warn(DiagnosticIds.AttributeNotKept, $"the attribute {constructor.OwningType} of {module.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
@@ -440,6 +462,7 @@ public sealed partial class IlCompiler
             relocs.Add((words.Count * 4, lb)); words.Add(0);
         }
         _assemblyTable = DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
+        if (_assemblyMetadataWanted) EmitAssemblyAttributeDataTable(final);
         if (!_resourcesWanted) return;
         // the resources of the assemblies a type the program can see is in
         var seen = new HashSet<EcmaModule>();

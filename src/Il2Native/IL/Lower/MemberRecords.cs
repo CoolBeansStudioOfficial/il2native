@@ -243,6 +243,11 @@ public sealed partial class IlCompiler
             foreach (var (af, (actor, _)) in _attributeValues)
                 if (_attributeDataIds.Contains(af) && actor.OwningType is MetadataType amt && !amt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
                 { Reflectable(amt); NoteTypeOf(amt); queries.Add(new MemberQuery(amt, QKind.Member, null, QInstance | QPublic | QNonPublic)); }
+        if (_assemblyMetadataWanted)
+            foreach (var attrs in _assemblyAttributeData.Values)
+                foreach (var source in attrs)
+                    if (source.Constructor.OwningType is MetadataType amt && !amt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+                    { Reflectable(amt); NoteTypeOf(amt); queries.Add(new MemberQuery(amt, QKind.Member, null, QInstance | QPublic | QNonPublic)); }
         if (queries.Count == 0) return made;
         _ = 0;
         if (s_traceMembers && (_memberQueries == null || _memberQueries.Count != queries.Count))

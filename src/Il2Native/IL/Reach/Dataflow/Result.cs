@@ -9,10 +9,16 @@ namespace Il2Native.IL.Reach.Dataflow;
 internal enum ReadKind : byte { Value, Types, Set, Marked, Ask }
 internal readonly record struct ScanRead(Cell Cell, ReadKind Kind, object? Answer, int Count = 0);
 internal enum DependencyOrigin : byte { ExternalObligation, ManagedFlow }
-internal sealed record AssemblyAttributeRowsNode : DepNode
+internal sealed record AttributeInstantiationNode : DepNode
 {
-    internal static readonly AssemblyAttributeRowsNode Instance = new();
-    public override string ToString() => "assembly attribute rows";
+    internal static readonly AttributeInstantiationNode Instance = new();
+    public override string ToString() => "attribute factory invocation";
+}
+internal sealed record AssemblyAttributeRowsNode(bool MetadataOnly) : DepNode
+{
+    internal static readonly AssemblyAttributeRowsNode Factories = new(false);
+    internal static readonly AssemblyAttributeRowsNode Metadata = new(true);
+    public override string ToString() => MetadataOnly ? "assembly attribute metadata rows" : "assembly attribute factory rows";
 }
 internal readonly struct ScanDependency
 {
@@ -42,7 +48,7 @@ internal sealed class ScanReachInputs
 {
     internal readonly IReadOnlyList<MethodDesc> Methods;
     internal readonly IReadOnlyList<TypeDesc> Constructed;
-    internal readonly bool AssemblyAttributeRows;
+    internal readonly bool AssemblyAttributeRows, AssemblyAttributeDataRows, AttributeInstantiation;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan)
@@ -57,7 +63,9 @@ internal sealed class ScanReachInputs
                 _external.Add(method.Method);
         Methods = methods.AsReadOnly();
         Constructed = types.AsReadOnly();
-        AssemblyAttributeRows = scan.IsLive(AssemblyAttributeRowsNode.Instance);
+        AssemblyAttributeRows = scan.IsLive(AssemblyAttributeRowsNode.Factories);
+        AssemblyAttributeDataRows = scan.IsLive(AssemblyAttributeRowsNode.Metadata);
+        AttributeInstantiation = scan.IsLive(AttributeInstantiationNode.Instance);
     }
 
     internal bool IsExternal(MethodDesc method) => _external.Contains(method);
