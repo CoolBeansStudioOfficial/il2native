@@ -101,10 +101,10 @@ static class ValuesDataflowChecks
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         var casts = new Dictionary<(string, int), bool>();
         var old = Console.Error;
-        Console.SetError(new StringWriter());
+        // Keep stderr for the scratch reproduction.
         Sccp.CastObserver = (m, at, proved) => { lock (casts) casts[(m.ToString()!, at)] = proved; };
         Result r;
-        try { r = MethodSource.Probe(comp, [entry], options: new EngineOptions { Check = true, CheckLog = true, CheckPrint = false }); }
+        try { r = MethodSource.Probe(comp, [entry], options: new EngineOptions { Check = true, CheckLog = true, CheckPrint = true }); }
         finally { Sccp.CastObserver = null; Console.SetError(old); }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_VALUES_TESTS_SHOW") is { Length: > 0 } show)
             foreach (var n in r.NodesOf<MethodNode>().Where(n => n.Method.ToString()!.Contains(show, StringComparison.Ordinal)))

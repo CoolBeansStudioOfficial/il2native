@@ -151,6 +151,9 @@ public sealed class RoundFacts
                 return Coarse.Single(two);
             }, AskHint.Single);
             if (one.Count == 0) return Val.Top;
+            // The first known constructed class is not a call-site witness.
+            // Keep general dispatch in scan; planning may use the closed set.
+            if (Optimistic) return Val.NonNull;
             if (s_exactThisBreak && !owner.IsAbstract && !v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.Exact(owner);
             if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o), AskHint.Contains(o))) return Val.Exact(o);
             return Val.NonNull;
