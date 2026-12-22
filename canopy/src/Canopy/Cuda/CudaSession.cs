@@ -149,7 +149,7 @@ sealed unsafe class CudaSession : IDisposable
             foreach (var module in gone.Modules) Check(Driver.ModuleUnload(module));
         }
 
-        if (!kernels.ContainsKey(program)) kernels.Add(program, Translate(program.Cuda));
+        if (!kernels.ContainsKey(program)) kernels.Add(program, Translate([.. program.Cuda]));
         ulong script;
         Check(Driver.Allocate(&script, (nuint)recording.Script.Length * 4));
         Write<uint>(script, recording.Script);

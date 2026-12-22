@@ -196,7 +196,7 @@ sealed unsafe partial class GpuSession : IDisposable
     Loaded Make(ParallelProgram program, GpuRecording recording, int windows)
     {
         var view = ViewsOf(windows);
-        if (!kernels.TryGetValue((program, windows), out var made)) kernels[(program, windows)] = made = Pipelines(program.WebGpu, windows, view.PipelineLayout);
+        if (!kernels.TryGetValue((program, windows), out var made)) kernels[(program, windows)] = made = Pipelines([.. program.WebGpu], windows, view.PipelineLayout);
         var script = new Buffer();
         Reserve(script, (ulong)recording.Script.Length * 4, Storage | CopyTarget);
         Write<uint>(script.Handle, 0, recording.Script);
