@@ -25,10 +25,15 @@ public abstract class Device
 
     internal virtual bool IsScalar => false;
 
-    /// <summary>Whether it is a graphics card.</summary>
-    internal virtual bool IsGpu => false;
+    /// <summary>Which back end runs it.</summary>
+    internal virtual Backend Backend => Backend.Cpu;
 
-    internal Schedule ScheduleOf(ParallelProgram program) => IsGpu ? program.WebGpuSchedule : program.CpuSchedule;
+    internal Schedule ScheduleOf(ParallelProgram program) => Backend switch
+    {
+        Backend.WebGpu => program.WebGpuSchedule,
+        Backend.Cuda => program.CudaSchedule,
+        _ => program.CpuSchedule,
+    };
 
     /// <summary>Whether it runs solved programs. Otherwise it runs rules one by one.</summary>
     internal virtual bool RunsSolutions => false;
@@ -55,6 +60,8 @@ public abstract class Device
             throw new InvalidOperationException("Scalar runs rules, not schedules.");
     }
 }
+
+enum Backend { Cpu, WebGpu, Cuda }
 
 /// <summary>How a pipeline is run. Nothing here changes a result.</summary>
 public sealed record RunOptions

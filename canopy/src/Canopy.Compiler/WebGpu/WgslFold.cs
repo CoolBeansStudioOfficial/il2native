@@ -23,27 +23,18 @@ sealed partial class WgslKernels
     /// <summary>The most memory a workgroup has on every device, in words.</summary>
     const int WordsInGroup = 4096;
 
-    /// <summary>The sizes that a recording needs to know of a fold.</summary>
-    /// <param name="GroupRows">How many rows one workgroup takes.</param>
-    /// <param name="MapWords">How many words a map has.</param>
-    /// <param name="StartWords">How many words say what is carried to a row: the state, and each total.</param>
-    public sealed record FoldShape(int GroupRows, int MapWords, int StartWords);
-
-    /// <summary>The shape of a fold, or null if a workgroup has no room for its maps.</summary>
-    /// <param name="totals">For each total whether it has 64 bits.</param>
-    public static FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals)
+    public override FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals)
     {
         var start = 1 + totals.Sum(isWide => isWide ? 2 : 1);
         var threads = new[] { 256, 64 }.FirstOrDefault(t => t * (states * start + start) <= WordsInGroup);
         return threads == 0 ? null : new(threads * RowsInThread, states * start, start);
     }
 
-    /// <summary>Adds the three kernels of a fold: over rows, over workgroups, and over rows again to make the results.</summary>
-    /// <param name="start">The state carried to the first row, as a number.</param>
-    /// <param name="advance">Computes the next state and the amounts, from the number of the state.</param>
-    /// <param name="finish">Makes a row's results too, from the state and the totals before it.</param>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddFold(
-        int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, Func<KernelWriter, Leaf> start,
+    /// <summary>Over rows, over workgroups, and over rows again to make the results.</summary>
+    public override int KernelsInFold => 3;
+
+    public override KernelReads AddFold(
+        int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish)
     {
@@ -233,7 +224,7 @@ sealed partial class WgslKernels
 
             """.Replace("\r", ""), 0));
         WgslWriter[] all = [begin, moving, making];
-        return ([.. all.SelectMany(w => w.Reads).Distinct()], [.. all.SelectMany(w => w.Counts).Append(rows).Distinct()]);
+        return new([.. all.SelectMany(w => w.Reads).Distinct()], [.. all.SelectMany(w => w.Counts).Append(rows).Distinct()]);
 
         string Returned((Leaf State, IReadOnlyList<Leaf> Amounts) result) =>
             $"bitcast<u32>({result.State.Text}), " + Each(i => totals[i] ? $"{result.Amounts[i].Text}, " : $"bitcast<u32>({result.Amounts[i].Text}), ");

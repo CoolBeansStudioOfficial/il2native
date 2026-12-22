@@ -1,4 +1,5 @@
 using Canopy.Compiler.Cpu;
+using Canopy.Compiler.Cuda;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.WebGpu;
 
@@ -9,7 +10,7 @@ namespace Canopy.Compiler.Division;
 /// <param name="Reads">How many tables of the input are not bytes.</param>
 sealed record DividedPipeline(
     string Columns, int Counts, IReadOnlyList<TableLayout> Inputs, IReadOnlyList<TableLayout> Facts,
-    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, string Cpu, IReadOnlyList<string> WebGpu);
+    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, string Cpu, IReadOnlyList<string> Card);
 
 /// <summary>
 /// Divides a plan the unmerged way: one step, one kernel. What a step gives the next is stored in columns, and only
@@ -24,7 +25,7 @@ sealed partial class Divider
 
     readonly Pipeline plan;
 
-    /// <summary>Whether this is the WebGPU back end's division, or else the CPU's.</summary>
+    /// <summary>Whether this is a division for a graphics card, or else the CPU's.</summary>
     readonly bool isGpu;
     readonly Layouts layouts;
     readonly List<char> storage = [];
@@ -33,7 +34,10 @@ sealed partial class Divider
     readonly Dictionary<string, List<(int Rows, IReadOnlyList<int> Columns)>> produced = [];
     readonly HashSet<string> readThroughRow;
     readonly CSharpKernels cpu;
-    readonly WgslKernels webGpu;
+
+    /// <summary>The kernels for a graphics card, in the language of the one back end that this is for.</summary>
+    readonly CardKernels card;
+    readonly CudaKernels? cuda;
     int counts = 1;
 
     /// <summary>A row count that is always zero.</summary>
@@ -41,17 +45,18 @@ sealed partial class Divider
     int kernels;
     int rule = -1;
 
-    Divider(Pipeline plan, bool isGpu, bool isMerged)
+    Divider(Pipeline plan, Target target, bool isMerged)
     {
-        (this.plan, this.isGpu, this.isMerged) = (plan, isGpu, isMerged);
+        (this.plan, isGpu, this.isMerged) = (plan, target != Target.Cpu, isMerged);
         layouts = new(plan.Contents);
         cpu = new(layouts, storage);
-        webGpu = new(layouts, storage);
+        cuda = target == Target.Cuda ? new(layouts, storage) : null;
+        card = cuda ?? (CardKernels)new WgslKernels(layouts, storage);
         never = Count();
         readThroughRow = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
     }
 
-    public static DividedPipeline Divide(Pipeline plan, bool isGpu, bool isMerged) => new Divider(plan, isGpu, isMerged).Divide();
+    public static DividedPipeline Divide(Pipeline plan, Target target, bool isMerged) => new Divider(plan, target, isMerged).Divide();
 
     DividedPipeline Divide()
     {
@@ -114,12 +119,12 @@ sealed partial class Divider
 
         return new(
             new string([.. storage]), counts, [.. plan.Inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, cpu.Text, webGpu.Finish(counts));
+            rules, commands, kernels, cpu.Text, card.Finish(counts));
     }
 
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
-        isGpu && !CanFold(plan, layouts) ? "maps with so many states"
+        isGpu && !CanFold() ? "maps with so many states"
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
@@ -160,7 +165,7 @@ sealed partial class Divider
             body(writer);
         }
 
-        var (reads, looked) = isGpu ? webGpu.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes);
+        var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes).AsReads();
         Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes);
     }
 

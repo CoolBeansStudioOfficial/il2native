@@ -34,7 +34,7 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     /// <summary>For tests: takes the device away.</summary>
     internal void Lose() => session!.Destroy();
 
-    internal override bool IsGpu => true;
+    internal override Backend Backend => Backend.WebGpu;
 
     internal override bool RunsSolutions => true;
 
@@ -69,8 +69,6 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
         lock (turn) session?.Dispose();
     }
 }
-
-sealed class DeviceLostException(string message) : Exception(message);
 
 /// <summary>What Canopy keeps on a device from one run to the next. After the device is lost, a new one is needed.</summary>
 sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable

@@ -1,0 +1,77 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Division;
+
+/// <summary>Whose kernels and commands a division makes.</summary>
+enum Target { Cpu, WebGpu, Cuda }
+
+/// <summary>What a kernel reads: columns and row counts.</summary>
+readonly record struct KernelReads(IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts);
+
+static class KernelReadsOfPairs
+{
+    public static KernelReads AsReads(this (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) pair) => new(pair.Columns, pair.Counts);
+}
+
+/// <summary>The sizes that a recording needs to know of a fold.</summary>
+/// <param name="GroupRows">How many rows a group of threads takes together.</param>
+/// <param name="MapWords">How many words a map has.</param>
+/// <param name="StartWords">How many words say what is carried to a row: the state, and each total.</param>
+sealed record FoldShape(int GroupRows, int MapWords, int StartWords);
+
+/// <summary>
+/// The kernels of a back end for graphics cards, each of which writes them in its own language and its own way. The divider
+/// says only what they have to do.
+/// </summary>
+abstract class CardKernels
+{
+    /// <summary>Adds a kernel that computes columns row by row.</summary>
+    public abstract KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows);
+
+    /// <summary>
+    /// Adds a kernel that may stop early at a row, or go over others for it. Without doing so, the row leaves nothing.
+    /// </summary>
+    /// <param name="writes">The columns with one entry for each row, which are zero unless the body stores something.</param>
+    /// <param name="changes">Columns that exist already, in which the body changes something.</param>
+    /// <param name="isShared">Whether threads work with what others change.</param>
+    public abstract KernelReads AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows, IReadOnlyList<int>? changes = null, bool isShared = false);
+
+    /// <summary>Adds the kernels that make any number of rows from each: first how many, and then the rows.</summary>
+    /// <param name="sizes">A column for how many, or for where they begin.</param>
+    public abstract (KernelReads Counting, KernelReads Storing) AddEmplace(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int sizes, int rows);
+
+    /// <summary>Whether a body may leave out rows, or go over others.</summary>
+    public abstract (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body);
+
+    /// <summary>Adds a kernel that makes rows findable by the words of a key. The script says how many rows and which is the first.</summary>
+    public abstract KernelReads AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next);
+
+    /// <summary>Adds a kernel that goes over the rows of several parts, and counts for each those that its body finds something true of.</summary>
+    public abstract KernelReads AddCount(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, int numbers, int rows);
+
+    /// <summary>Adds a kernel that marks what is so before anything spreads.</summary>
+    public abstract KernelReads AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts, int changed, int rows);
+
+    /// <summary>Adds a kernel that lets what is new spread to the rows that wait for it.</summary>
+    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed);
+
+    /// <summary>The shape of a fold, or null if this device has no room for its maps.</summary>
+    /// <param name="totals">For each total whether it has 64 bits.</param>
+    public abstract FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals);
+
+    /// <summary>How many kernels a fold has.</summary>
+    public abstract int KernelsInFold { get; }
+
+    /// <summary>Adds the kernels of a fold.</summary>
+    /// <param name="start">The state carried to the first row, as a number.</param>
+    /// <param name="advance">Computes the next state and the amounts, from the number of the state.</param>
+    /// <param name="finish">Makes a row's results too, from the state and the totals before it.</param>
+    /// <param name="counted">For each result, which total counts its rows, or -1.</param>
+    public abstract KernelReads AddFold(
+        int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
+        Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
+        Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish);
+
+    /// <summary>The finished kernels, once it is known how many row counts there are.</summary>
+    public abstract IReadOnlyList<string> Finish(int counts);
+}

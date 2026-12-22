@@ -1,15 +1,14 @@
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
-using Canopy.Compiler.WebGpu;
 
 namespace Canopy.Compiler.Division;
 
-/// <summary>The WebGPU back end's division of the general form: one fold over the rows, for all its rules.</summary>
+/// <summary>The division of the general form for graphics cards: one fold over the rows, for all its rules.</summary>
 sealed partial class Divider
 {
-    /// <summary>Whether every solved step has maps small enough for a workgroup's memory.</summary>
-    static bool CanFold(Pipeline plan, Layouts layouts) => plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>().All(solved =>
-        WgslKernels.ShapeOf(StatesOf(solved, layouts), [.. solved.Parts.OfType<CarriedTotal>().Select(_ => true), .. solved.Results.Where(r => IsCounted(solved, r)).Select(_ => false)]) is not null);
+    /// <summary>Whether every solved step has maps small enough for this device.</summary>
+    bool CanFold() => plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>().All(solved =>
+        card.ShapeOf(StatesOf(solved, layouts), [.. solved.Parts.OfType<CarriedTotal>().Select(_ => true), .. solved.Results.Where(r => IsCounted(solved, r)).Select(_ => false)]) is not null);
 
     static int StatesOf(Solved solved, Layouts layouts) =>
         solved.Parts.OfType<CarriedState>().Aggregate(1, (all, s) => Math.Min(all * new States(layouts, s.Before.Type).Count, 1 << 16));
@@ -126,16 +125,16 @@ sealed partial class Divider
 
         var kinds = states.ConvertAll(s => new States(layouts, s.Before.Type));
         var all = StatesOf(solved, layouts);
-        var shape = WgslKernels.ShapeOf(all, totals)!;
+        var shape = card.ShapeOf(all, totals)!;
         List<int> writes = [.. made.SelectMany(m => m.Columns), .. made.Select(m => m.Flags).Where(f => f >= 0)];
-        var (reads, looked) = webGpu.AddFold(
-            rows.Rows, all, totals, writes,
+        var (reads, looked) = card.AddFold(
+            rows.Rows, all, totals, writes, [.. made.Select(m => m.Counted)],
             w => states.Select((s, i) => kinds[i].NumberOf(w, w.Evaluate(s.Start))).Zip(Bases(), (n, b) => w.Op(BinaryKind.Multiply, n, w.Int(b))).Aggregate(w.Int(0), (a, b) => w.Op(BinaryKind.Add, a, b)),
             (w, state) => Along(w, state, null), (w, state, before) => Along(w, state, before));
         Command(
             "Fold", kernels, rows.Rows, reads, looked, shape.GroupRows, shape.MapWords, shape.StartWords,
             $"[{string.Join(", ", made.Select(m => $"new({m.Rows}, {Text(m.Columns)}, {(m.Every >= 0 || m.Flags >= 0 ? -1 : 1 + totals.Take(m.Counted).Sum(isWide => isWide ? 2 : 1))}, {m.Flags}, {m.Scale})"))}]");
-        kernels += 3;
+        kernels += card.KernelsInFold;
         foreach (var finish in after) finish();
 
         IEnumerable<int> Bases()

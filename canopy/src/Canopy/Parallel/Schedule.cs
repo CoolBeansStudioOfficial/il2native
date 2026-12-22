@@ -188,7 +188,8 @@ public sealed record Walk(int From, int Link, int Rows, int Marks, int Loops) : 
 /// <summary>Runs a merged kernel that makes any number of rows from each, once it is known how many each makes.</summary>
 /// <param name="Sizes">How many rows each row makes.</param>
 /// <param name="Made">The row count of what it makes.</param>
-public sealed record Emplace(int Kernel, int Rows, int[] Reads, int[] Counts, int Sizes, int Made, int[] Writes) : Command;
+/// <param name="FindsSizes">Whether it has a kernel before that one, which finds where the rows of each begin.</param>
+public sealed record Emplace(int Kernel, int Rows, int[] Reads, int[] Counts, int Sizes, int Made, int[] Writes, bool FindsSizes) : Command;
 
 /// <summary>
 /// Makes rows findable by the words of a key. Each row leads to another one with the same hash. In a loop, only rows that
@@ -198,6 +199,13 @@ public sealed record Emplace(int Kernel, int Rows, int[] Reads, int[] Counts, in
 /// <param name="Heads">The first row of each list, or -1.</param>
 /// <param name="Next">The row after each row, or -1.</param>
 public sealed record Chain(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Words, int Heads, int Next) : Command;
+
+/// <summary>
+/// Runs a merged kernel that makes at most one row from each, in one pass. Only where a block may wait for the one before it,
+/// which WebGPU does not promise.
+/// </summary>
+/// <param name="Made">The row count of what it makes.</param>
+public sealed record Compact(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes) : Command;
 
 // A fact that a repeat produces is a table that only gets longer.
 

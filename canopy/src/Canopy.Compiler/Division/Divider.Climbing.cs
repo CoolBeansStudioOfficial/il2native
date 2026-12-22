@@ -214,7 +214,7 @@ sealed partial class Divider
             body(w);
         }
 
-        var (reads, looked) = isGpu ? webGpu.AddStage(Bound, [], -1, rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true);
+        var (reads, looked) = isGpu ? card.AddStage(Bound, [], rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true).AsReads();
         return [kernels++, rows.Rows, reads, looked, changes];
     }
 

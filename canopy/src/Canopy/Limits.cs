@@ -24,8 +24,8 @@ static class Limits
 {
     const string EachRow = "look at each row once, because any of them could change the result";
 
-    public static IReadOnlyList<Operation> Of(Schedule schedule, bool isGpu) =>
-        [.. All(schedule.Commands).Select(c => (Name: c.GetType().Name, Limit: Of(c, isGpu))).Where(c => c.Limit is not null).GroupBy(c => c)
+    public static IReadOnlyList<Operation> Of(Schedule schedule, Backend on) =>
+        [.. All(schedule.Commands).Select(c => (Name: c.GetType().Name, Limit: Of(c, on))).Where(c => c.Limit is not null).GroupBy(c => c)
             .Select(g => new Operation(g.Key.Name, g.Count(), g.Key.Limit!.Value.Least, g.Key.Limit.Value.Method, g.Key.Limit.Value.Standing, g.Key.Limit.Value.Source))
             .OrderByDescending(o => o.Standing).ThenBy(o => o.Name, StringComparer.Ordinal)];
 
@@ -39,7 +39,7 @@ static class Limits
     const string LocalSearch = ". Letting each thread go on for several steps is the fastest known in practice: Dong, Gu, Sun and Wang, arXiv 2404.17101";
 
     /// <summary>The limit of a command, or null for one that only keeps books.</summary>
-    public static (string Least, string Method, Standing Standing, string? Source)? Of(Command command, bool isGpu)
+    public static (string Least, string Method, Standing Standing, string? Source)? Of(Command command, Backend on)
     {
         return command switch
         {
@@ -51,6 +51,7 @@ static class Limits
                 "no row is gone over that leads to nothing, and in a circle each row takes the shorter way. That is proven to be the least where joins form no circle, and for the worst case of a single one. For inputs with few results in a circle, better may be possible",
                 "Yannakakis, VLDB 1981, without circles. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with them"),
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
+            Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
             Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
             Divide or GroupTotal or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
@@ -63,14 +64,14 @@ static class Limits
             Rise => Proven(EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),
             Ascend => Proven(EachRow, "each row is solved once, after its children"),
             Walk => Proven(EachRow, "each row is marked once, by whichever core comes first"),
-            Collapse when !isGpu => BestKnown(
+            Collapse when on == Backend.Cpu => BestKnown(
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. " + FewerRounds + LocalSearch),
             Collapse => BestKnown(
                 "look at each row and each link once", "every link in every round until nobody learns more",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
-            Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => isGpu
+            Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",
                     "Davidson and others, IPDPS 2014, wait with worse values and save work. Over 9 million links that could save 14 to 30 % here at most, and where rounds are many it costs more than it saves. " + FewerRounds)

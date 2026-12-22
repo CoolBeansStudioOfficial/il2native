@@ -9,7 +9,7 @@ namespace Canopy.Compiler.WebGpu;
 /// counts, and where each column is and how many words it has.
 /// </summary>
 /// <param name="storage">How each column is stored.</param>
-sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
+sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) : CardKernels
 {
     /// <summary>Where row counts begin in the state. <c>Canopy.WebGpu.State</c> has the same number.</summary>
     const int FirstCount = 16;
@@ -20,8 +20,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
     StringBuilder called = new();
     int names;
 
-    /// <summary>Adds a kernel, and returns the columns and the row counts it reads.</summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
+    public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
     {
         functions = [];
         called = new();
@@ -35,14 +34,14 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         foreach (var column in writer.Checked) text.Append($"    let n{column} = {Size(column)};\n");
         foreach (var line in writer.Body) text.Append("    ").Append(line).Append('\n');
         kernels.Add((text.Append("}\n").ToString(), rows));
-        return (writer.Reads, writer.Counts);
+        return new(writer.Reads, writer.Counts);
     }
 
     /// <summary>
     /// Adds a kernel that goes over the rows of several parts. Rows read what others mark meanwhile, so all it does with
     /// the heap is atomic.
     /// </summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddSweep(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<int> marks, int rows, bool isCount, Action<StringBuilder>? before = null)
+    KernelReads AddSweep(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<int> marks, int rows, bool isCount, Action<StringBuilder>? before = null)
     {
         functions = [];
         called = new();
@@ -78,34 +77,44 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
 
         kernels.Add((Shared + text, rows));
-        return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
+        return new([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
     }
 
-    /// <summary>
-    /// Adds a kernel that may stop early at a row, or go over others for it. Without doing so, the row leaves nothing.
-    /// </summary>
-    /// <param name="writes">The columns with one entry for each row, which are zero unless the body stores something.</param>
+    public override KernelReads AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows, IReadOnlyList<int>? changes = null, bool isShared = false) =>
+        AddStage(body, writes, -1, rows, changes, isShared);
+
     /// <param name="made">If the body counts what it makes: the column for that.</param>
-    /// <param name="changes">Columns that exist already, in which the body changes something.</param>
-    /// <param name="isShared">Whether threads work with what others change, so that all they do with the heap is atomic.</param>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows, IReadOnlyList<int>? changes = null, bool isShared = false)
+    KernelReads AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows, IReadOnlyList<int>? changes = null, bool isShared = false)
     {
+        // Where threads work with what others change, all they do with the heap is atomic.
         var writer = Stage(body, [.. writes, .. changes ?? []]);
         called.Append(Main(rows));
         foreach (var column in writes) called.Append($"    heap[{Place(column)} + row] = 0u;\n");
         called.Append("    each(bitcast<i32>(row));\n");
         if (made >= 0) called.Append($"    heap[{Place(made)} + row] = made;\n");
         kernels.Add(((isShared ? Shared : "") + called.Append("}\n"), rows));
-        return (writer.Reads, writer.Counts);
+        return new(writer.Reads, writer.Counts);
     }
 
-    /// <summary>Adds a kernel that makes any number of rows from each, from the place that the script says on.</summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddEmplace(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
+    public override (KernelReads Counting, KernelReads Storing) AddEmplace(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int sizes, int rows)
     {
-        var writer = Stage(body, writes);
+        var counting = AddStage(
+            w =>
+            {
+                body(w);
+                w.CountMade();
+            }, [], sizes, rows);
+
+        // Each row stores from the place that the script says on.
+        var writer = Stage(
+            w =>
+            {
+                w.StoreMade(writes, body(w));
+                w.CountMade();
+            }, writes);
         called.Insert(0, "@group(0) @binding(2) var<storage, read> script: array<u32>;\n");
         kernels.Add((called.Append(Main(rows)).Append("    made = heap[state[script[0]] + row];\n    each(bitcast<i32>(row));\n}\n").ToString(), rows));
-        return (writer.Reads, writer.Counts);
+        return (counting, new(writer.Reads, writer.Counts));
     }
 
     static string Main(int rows) => "@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n"
@@ -126,21 +135,17 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         return writer;
     }
 
-    /// <summary>Whether a body may leave out rows or go over others.</summary>
-    public bool IsPartial(Action<KernelWriter> body)
+    public override (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body)
     {
         var (before, text) = (functions, called);
         (functions, called) = ([], new());
         var writer = new WgslWriter(layouts, this);
         body(writer);
         (functions, called) = (before, text);
-        return writer.HasRequired || writer.IsInLoop;
+        return (writer.HasRequired, writer.IsInLoop);
     }
 
-    /// <summary>
-    /// Adds a kernel that makes rows findable by the words of a key. The script says how many rows and which is the first.
-    /// </summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next)
+    public override KernelReads AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next)
     {
         functions = [];
         called = new("@group(0) @binding(2) var<storage, read> script: array<u32>;\n");
@@ -155,7 +160,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         foreach (var line in writer.Body) text.Append("    ").Append(line).Append('\n');
         text.Append($"    let before = atomicExchange(&heap[{Place(heads)} + {hash} % {Size(heads)}], row);\n    atomicStore(&heap[{Place(next)} + row], before);\n}}\n");
         kernels.Add((Shared + text, 0));
-        return (writer.Reads, writer.Counts);
+        return new(writer.Reads, writer.Counts);
     }
 
     const string Shared = "// shared\n";
@@ -192,8 +197,9 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
     }
 
-    /// <summary>Adds a kernel that marks what is so before anything spreads.</summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddFirst(
+    public override KernelReads AddCount(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, int numbers, int rows) => AddSweep(parts, [numbers], rows, isCount: true);
+
+    public override KernelReads AddFirst(
         IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts, int changed, int rows) =>
         AddSweep(parts, [], rows, isCount: false, text =>
         {
@@ -206,7 +212,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// shares that out evenly among its members. Where only one row waits for what a thread just found, the thread goes on
     /// with that one at once, so a chain does not need a round for each of its steps.
     /// </summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddPush(IReadOnlyList<Spreading> given, int changed)
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed)
     {
         functions = [];
         called = new();
@@ -363,7 +369,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
 
             """.Replace("\r", ""));
         kernels.Add((Shared + text, 0));
-        return (reads, looked);
+        return new(reads, looked);
     }
 
     /// <summary>The same text with every read of the heap atomic.</summary>
@@ -393,8 +399,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         return result.Append(text, at, text.Length - at).ToString().Replace("heap: array<u32>", "heap: array<atomic<u32>>");
     }
 
-    /// <summary>The finished kernels, once it is known how many row counts there are.</summary>
-    public IReadOnlyList<string> Finish(int counts)
+    public override IReadOnlyList<string> Finish(int counts)
     {
         var header = $$"""
             @group(0) @binding(0) var<storage, read_write> heap: array<u32>;

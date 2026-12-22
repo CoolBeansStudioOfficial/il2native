@@ -4,75 +4,93 @@ using System.Text;
 namespace Canopy.Cuda;
 
 /// <summary>
-/// Writes a kernel as PTX, which NVIDIA's driver translates for the card. Calls are written where they happen, so values stay
-/// in registers. Only arrays that are too long for that have memory.
+/// Writes a CUDA kernel as PTX, which NVIDIA's driver translates for the card. Calls are written where they happen, so values
+/// stay in registers. Only arrays that are too long for that have memory.
 /// </summary>
 /// <remarks>
-/// A step of a run has the same number of blocks however much there is to do, and blocks take one group after another until
-/// none is left. So nobody has to know in advance how much there is, and none waits for another.
+/// Every kernel is launched with the same things: where the run's state, its script, the status of chained tiles and the
+/// kernel's own counter are, the handle of the loop it may end, its rule, and the first numbers of its part of the script.
 /// </remarks>
 sealed class PtxWriter
 {
     /// <summary>The most numbers of an array that registers hold. An index that is not known then chooses among all of them.</summary>
-    const int InRegisters = 12;
+    const int InRegisters = 16;
 
-    static readonly string[] BufferNames = ["heap", "state", "script", "second"];
+    /// <summary>How many numbers of its part of the script a kernel gets with its launch. Reading those costs nothing.</summary>
+    public const int NumbersGiven = 48;
 
-    const int Script = 2;
+    /// <summary>
+    /// What every module begins with. Volta was the first with operations that wait for a whole warp and with an order of
+    /// memory that threads can rely on.
+    /// </summary>
+    public const string Header = ".version 7.0\n.target sm_70\n.address_size 64\n.extern .func cudaGraphSetConditional (.param .b64 handle, .param .b32 value)\n";
 
     /// <summary>A value: a register or a constant for each number.</summary>
-    sealed record Value(KernelType Type, IReadOnlyList<string> Parts);
-
-    /// <summary>Where something can be stored.</summary>
-    abstract record Place(KernelType Type)
+    sealed record Value(CudaType Type, IReadOnlyList<string> Parts)
     {
-        public sealed record Registers(KernelType Type, IReadOnlyList<string> Parts) : Place(Type);
+        public string Only => Parts[0];
+
+        public char Kind => KindOf(Type);
+    }
+
+    abstract record Place(CudaType Type)
+    {
+        public sealed record Registers(CudaType Type, IReadOnlyList<string> Parts) : Place(Type);
 
         /// <summary>An element of an array in registers.</summary>
-        public sealed record Chosen(KernelType Type, IReadOnlyList<string> Parts, string Index) : Place(Type);
+        public sealed record Chosen(CudaType Type, IReadOnlyList<string> Parts, string Index) : Place(Type);
 
-        public sealed record Memory(KernelType Type, string Space, string Address, int Offset) : Place(Type);
-
-        /// <summary>One of the run's buffers, of which only single words are used.</summary>
-        public sealed record Buffer(int Number) : Place(KernelType.Unsigned);
+        public sealed record Memory(CudaType Type, string Space, string Address, long Offset) : Place(Type);
     }
 
     sealed class Scope(Scope? outer)
     {
-        readonly Dictionary<string, object> names = [];
+        readonly Dictionary<string, Place> names = [];
 
-        public object? Find(string name) => names.TryGetValue(name, out var known) ? known : outer?.Find(name);
+        public Place? Find(string name) => names.TryGetValue(name, out var known) ? known : outer?.Find(name);
 
-        public void Add(string name, object what) => names[name] = what;
+        public void Add(string name, Place what) => names[name] = what;
     }
 
-    readonly KernelText kernel;
+    readonly CudaText kernel;
     readonly StringBuilder code = new(), memory = new();
     readonly Scope global = new(null);
     readonly Stack<string> breaks = new(), continues = new();
     int words, truths, longs, labels, arrays;
-    (Place.Registers? Result, string End) returning;
+    (Place? Result, string End) returning;
 
-    PtxWriter(KernelText kernel) => this.kernel = kernel;
+    PtxWriter(CudaText kernel) => this.kernel = kernel;
 
-    /// <summary>What every module begins with.</summary>
-    public const string Header = ".version 7.0\n.target sm_60\n.address_size 64\n";
-
-    /// <summary>A kernel for a module, and how many threads work together in it.</summary>
-    public static (string Text, int GroupSize) Write(string text, string name)
+    /// <summary>A kernel for a module, and how many threads its blocks have.</summary>
+    public static (string Text, int Threads) Write(string text, string name)
     {
-        var kernel = new KernelText(text);
-        return (new PtxWriter(kernel).Write(name), kernel.GroupSize);
+        var kernel = new CudaText(text);
+        return (new PtxWriter(kernel).Write(name), kernel.Threads);
     }
 
-    /// <summary>How many words of its part of the script a kernel gets with its launch. Reading those costs nothing.</summary>
-    public const int WordsGiven = 32;
+    // Registers hold bits, and each instruction says what they mean.
+
+    static char KindOf(CudaType type) => type switch { CudaType.Number number => number.Kind, CudaType.Pointer => 'p', _ => '?' };
+
+    static bool IsWide(char kind) => kind is 'l' or 'm' or 'd' or 'p';
+
+    static bool IsWhole(char kind) => kind is 'i' or 'u' or 'l' or 'm';
+
+    static string Name(char kind) => kind switch
+    {
+        'i' => "s32", 'u' => "u32", 'l' => "s64", 'm' or 'p' => "u64", 'f' => "f32", 'd' => "f64", 'c' => "s8", 'h' => "u8", 's' => "s16", 't' => "u16",
+        _ => throw new NotSupportedException($"A kernel computes with a {kind}."),
+    };
+
+    static string Bits(char kind) => IsWide(kind) ? "b64" : "b32";
 
     string Word() => $"%r{words++}";
 
     string Truth() => $"%p{truths++}";
 
     string Long() => $"%d{longs++}";
+
+    string Register(char kind) => kind == 'b' ? Truth() : IsWide(kind) ? Long() : Word();
 
     string Label() => $"L{labels++}";
 
@@ -82,123 +100,75 @@ sealed class PtxWriter
 
     string Write(string name)
     {
-        var isAlone = kernel.GroupSize == 1;
-        foreach (var (buffer, number) in kernel.Buffers) global.Add(buffer, new Place.Buffer(number));
-        var sharedWords = 0;
         foreach (var (shared, type) in kernel.Shared)
         {
             var address = Long();
-            memory.Append($"    .shared .align 4 .b8 {shared}_[{4 * type.Leaves.Count}];\n");
+            memory.Append($"    .shared .align 8 .b8 {shared}_[{type.Size}];\n");
             Line($"mov.u64 {address}, {shared}_");
             global.Add(shared, new Place.Memory(type, "shared", address, 0));
-            sharedWords += type.Leaves.Count;
         }
 
-        // The buffers, the group's thread, and how much there is to do.
-        for (var i = 0; i < 4; i++)
-        {
-            Line($"ld.param.u64 %{BufferNames[i]}, [{BufferNames[i]}]");
-            Line($"ld.param.u32 %{BufferNames[i]}Last, [{BufferNames[i]}Last]");
-        }
-
-        var (thread, counter, work, all, across, up) = (Word(), Long(), Long(), Word(), Word(), Word());
+        Given("state", new CudaType.Pointer(CudaType.ULong, "global"));
+        Given("script", new CudaType.Pointer(CudaType.UInt, "global"));
+        Given("status", new CudaType.Pointer(CudaType.ULong, "global"));
+        Given("counter", new CudaType.Pointer(CudaType.UInt, "global"));
+        Given("handle", CudaType.ULong);
+        Given("rule", CudaType.UInt);
+        var (thread, lane, warp) = (Word(), Word(), Word());
         Line($"mov.u32 {thread}, %tid.x");
-        Line($"ld.param.u64 {counter}, [counter]");
-        Line($"ld.param.u64 {work}, [work]");
-        Line($"mov.b32 {all}, 1");
-        Line($"mov.b32 {across}, 1");
-        Line($"mov.b32 {up}, 1");
-        var (isOnce, begin, end) = (Truth(), Label(), Label());
-        Line($"setp.eq.u64 {isOnce}, {work}, 0");
-        Line($"@{isOnce} bra {begin}");
-        var deep = Word();
-        Line($"ld.global.u32 {across}, [{work}]");
-        Line($"ld.global.u32 {up}, [{work}+4]");
-        Line($"ld.global.u32 {deep}, [{work}+8]");
-        Line($"mul.lo.u32 {all}, {across}, {up}");
-        Line($"mul.lo.u32 {all}, {all}, {deep}");
-        At(begin);
-
-        // One thread takes a group for all.
-        var (taken, group) = (Word(), Word());
-        if (isAlone)
+        Line($"and.b32 {lane}, {thread}, 31");
+        Line($"shr.u32 {warp}, {thread}, 5");
+        global.Add("tid", new Place.Registers(CudaType.UInt, [thread]));
+        global.Add("lane", new Place.Registers(CudaType.UInt, [lane]));
+        global.Add("warp", new Place.Registers(CudaType.UInt, [warp]));
+        var (block, blocks) = (Word(), Word());
+        Line($"mov.u32 {block}, %ctaid.x");
+        Line($"mov.u32 {blocks}, %nctaid.x");
+        global.Add("block", new Place.Registers(CudaType.UInt, [block]));
+        global.Add("blocks", new Place.Registers(CudaType.UInt, [blocks]));
+        foreach (var (own, type) in kernel.Own)
         {
-            Line($"atom.global.add.u32 {group}, [{counter}], 1");
-        }
-        else
-        {
-            var (isFirst, wait) = (Truth(), Label());
-            memory.Append("    .shared .align 4 .b8 group_[4];\n");
-            Line("bar.sync 0");
-            Line($"setp.ne.u32 {isFirst}, {thread}, 0");
-            Line($"@{isFirst} bra {wait}");
-            Line($"atom.global.add.u32 {taken}, [{counter}], 1");
-            Line($"st.shared.u32 [group_], {taken}");
-            At(wait);
-            Line("bar.sync 0");
-            Line($"ld.shared.u32 {group}, [group_]");
+            var variable = NewVariable(type);
+            global.Add(own, variable);
+            Store(variable, Zero(type));
         }
 
-        var isDone = Truth();
-        Line($"setp.ge.u32 {isDone}, {group}, {all}");
-        Line($"@{isDone} bra {end}");
-        Clear(thread, sharedWords);
-        foreach (var (own, (type, value)) in kernel.Own)
-        {
-            // Every group begins anew, but the registers stay.
-            if (global.Find(own) is null) global.Add(own, NewVariable(type));
-            Store((Place)global.Find(own)!, value is null ? Zero(type) : Evaluate(value, global));
-        }
-
-        var (x, y, z) = (Word(), Word(), Word());
-        Line($"rem.u32 {x}, {group}, {across}");
-        Line($"div.u32 {y}, {group}, {across}");
-        Line($"rem.u32 {z}, {y}, {up}");
-        Line($"mov.b32 {y}, {z}");
-        Line($"mov.b32 {z}, 0");
-        var main = kernel.Functions["main"];
-        var inner = new Scope(global);
-        foreach (var (parameter, type) in main.Parameters)
-            inner.Add(parameter, type is KernelType.Vector ? new Value(type, [x, y, z]) : new Value(type, [thread]));
-        returning = (null, begin);
-        Write(main.Body, inner);
-        Line($"bra {begin}");
+        var end = Label();
+        returning = (null, end);
+        Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($".visible .entry {name}(");
-        foreach (var buffer in BufferNames) text.Append($".param .u64 {buffer}, .param .u32 {buffer}Last, ");
-        text.Append($".param .u64 counter, .param .u64 work, .param .align 4 .b8 given[{4 * WordsGiven}])\n{{\n");
-        foreach (var buffer in BufferNames) text.Append($"    .reg .b64 %{buffer};\n    .reg .b32 %{buffer}Last;\n");
+        var text = new StringBuilder($".visible .entry {name}(.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{{\n");
         text.Append($"    .reg .b32 %r<{words + 1}>;\n    .reg .pred %p<{truths + 1}>;\n    .reg .b64 %d<{longs + 1}>;\n");
         return text.Append(memory).Append(code).Append("}\n").ToString();
-    }
 
-    /// <summary>Sets the memory that a group shares to zero, as every group may expect.</summary>
-    void Clear(string thread, int count)
-    {
-        if (count == 0) return;
-        foreach (var (name, type) in kernel.Shared)
+        void Given(string parameter, CudaType type)
         {
-            var (place, isOver, address, top, end) = (Word(), Truth(), Long(), Label(), Label());
-            Line($"mov.b32 {place}, {thread}");
-            At(top);
-            Line($"setp.ge.u32 {isOver}, {place}, {type.Leaves.Count}");
-            Line($"@{isOver} bra {end}");
-            Line($"mad.wide.u32 {address}, {place}, 4, {((Place.Memory)global.Find(name)!).Address}");
-            Line($"st.shared.b32 [{address}], 0");
-            Line($"add.u32 {place}, {place}, {kernel.GroupSize}");
-            Line($"bra {top}");
-            At(end);
+            var register = Register(KindOf(type));
+            Line($"ld.param.{Name(KindOf(type))} {register}, [{parameter}]");
+            global.Add(parameter, new Place.Registers(type, [register]));
         }
-
-        if (kernel.GroupSize > 1) Line("bar.sync 0");
     }
 
     // Values.
 
-    static bool IsTruth(KernelType type) => type is KernelType.Number { Kind: 'b' };
+    static bool IsConstant(string part) => part[0] is not '%';
 
-    static string Constant(uint value, bool isSigned) => isSigned ? unchecked((int)value).ToString(CultureInfo.InvariantCulture) : value > int.MaxValue ? $"0x{value:X}" : value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>A constant as the bits of a kind.</summary>
+    static string Constant(string part, char kind)
+    {
+        var value = part[0] == '-' ? unchecked((ulong)long.Parse(part, CultureInfo.InvariantCulture)) : ulong.Parse(part, CultureInfo.InvariantCulture);
+        return kind switch
+        {
+            'i' => unchecked((int)value).ToString(CultureInfo.InvariantCulture),
+            'u' or 'f' => unchecked((uint)value).ToString(CultureInfo.InvariantCulture),
+            'l' => unchecked((long)value).ToString(CultureInfo.InvariantCulture),
+            _ => value.ToString(CultureInfo.InvariantCulture),
+        };
+    }
+
+    /// <summary>A constant as an instruction takes it.</summary>
+    static string Operand(string part) => IsConstant(part) && part.Length > 9 && part[0] != '-' ? $"0x{ulong.Parse(part, CultureInfo.InvariantCulture):X}U" : part;
 
     string TruthOf(bool value)
     {
@@ -207,25 +177,33 @@ sealed class PtxWriter
         return result;
     }
 
-    Value Zero(KernelType type) => new(type, [.. type.Leaves.Select(l => IsTruth(l) ? TruthOf(false) : "0")]);
+    Value Zero(CudaType type) => new(type, [.. type.Leaves.Select(l => KindOf(l) == 'b' ? TruthOf(false) : "0")]);
 
-    Place NewVariable(KernelType type)
+    Place NewVariable(CudaType type)
     {
         var leaves = type.Leaves;
-        if (leaves.Count <= InRegisters || type is not KernelType.Array) return new Place.Registers(type, [.. leaves.Select(l => IsTruth(l) ? Truth() : Word())]);
+        if (type is not CudaType.Array && !HasLongArray(type)) return new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]);
+        if (type is CudaType.Array && leaves.Count <= InRegisters) return new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]);
         var (name, address) = ($"array{arrays++}_", Long());
-        memory.Append($"    .local .align 4 .b8 {name}[{4 * leaves.Count}];\n");
+        memory.Append($"    .local .align 8 .b8 {name}[{type.Size}];\n");
         Line($"mov.u64 {address}, {name}");
         return new Place.Memory(type, "local", address, 0);
     }
 
-    void Move(string to, string from, bool isTruth)
+    static bool HasLongArray(CudaType type) => type switch
+    {
+        CudaType.Array array => array.Leaves.Count > InRegisters,
+        CudaType.Struct all => all.Fields.Any(f => HasLongArray(f.Type)),
+        _ => false,
+    };
+
+    void Move(string to, string from, char kind)
     {
         if (to == from) return;
-        Line(isTruth ? $"and.pred {to}, {from}, {from}" : $"mov.b32 {to}, {from}");
+        Line(kind == 'b' ? $"and.pred {to}, {from}, {from}" : $"mov.{Bits(kind)} {to}, {Operand(from)}");
     }
 
-    static string Address(Place.Memory memory, int leaf) => $"[{memory.Address}+{4 * (memory.Offset + leaf)}]";
+    static string Address(Place.Memory memory, int leaf) => $"[{memory.Address}+{memory.Offset + memory.Type.Offsets[leaf]}]";
 
     void Store(Place place, Value value)
     {
@@ -235,15 +213,15 @@ sealed class PtxWriter
             case Place.Registers registers:
                 // A value may be made of the very registers that change.
                 var from = value.Parts.ToList();
-                for (var i = 0; i < leaves.Count; i++)
-                    if (leaves.Count > 1 && registers.Parts.Contains(from[i]) && from[i] != registers.Parts[i])
+                for (var i = 0; i < leaves.Count && leaves.Count > 1; i++)
+                    if (from[i] != registers.Parts[i] && registers.Parts.Contains(from[i]))
                     {
-                        var kept = IsTruth(leaves[i]) ? Truth() : Word();
-                        Move(kept, from[i], IsTruth(leaves[i]));
+                        var kept = Register(KindOf(leaves[i]));
+                        Move(kept, from[i], KindOf(leaves[i]));
                         from[i] = kept;
                     }
 
-                for (var i = 0; i < leaves.Count; i++) Move(registers.Parts[i], from[i], IsTruth(leaves[i]));
+                for (var i = 0; i < leaves.Count; i++) Move(registers.Parts[i], from[i], KindOf(leaves[i]));
                 break;
 
             case Place.Chosen chosen:
@@ -251,32 +229,50 @@ sealed class PtxWriter
                 {
                     var isHere = Truth();
                     Line($"setp.eq.u32 {isHere}, {chosen.Index}, {at}");
-                    for (var i = 0; i < leaves.Count; i++) Select(chosen.Parts[at * leaves.Count + i], value.Parts[i], chosen.Parts[at * leaves.Count + i], isHere, IsTruth(leaves[i]));
+                    for (var i = 0; i < leaves.Count; i++) Select(chosen.Parts[at * leaves.Count + i], value.Parts[i], chosen.Parts[at * leaves.Count + i], isHere, KindOf(leaves[i]));
                 }
 
                 break;
 
             case Place.Memory memory:
-                for (var i = 0; i < leaves.Count; i++) Line($"st.{memory.Space}.b32 {Address(memory, i)}, {Whole(value.Parts[i], IsTruth(leaves[i]))}");
+                for (var i = 0; i < leaves.Count; i++) StoreAt(memory, i, value.Parts[i], "st");
                 break;
         }
     }
 
-    string Whole(string part, bool isTruth)
+    void StoreAt(Place.Memory memory, int leaf, string part, string how)
     {
-        if (!isTruth) return part;
+        var kind = KindOf(memory.Type.Leaves[leaf]);
+        if (IsConstant(part)) part = Moved(part, kind);
+        var bits = kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind);
+        Line($"{how}.{memory.Space}.{bits} {Address(memory, leaf)}, {(kind == 'b' ? Whole(part) : part)}");
+    }
+
+    string Moved(string part, char kind)
+    {
+        var register = Register(kind);
+        Move(register, part, kind);
+        return register;
+    }
+
+    string Whole(string truth)
+    {
         var word = Word();
-        Line($"selp.b32 {word}, 1, 0, {part}");
+        Line($"selp.b32 {word}, 1, 0, {truth}");
         return word;
     }
 
-    Value Load(Place place, bool isAtomic = false)
+    /// <summary>The kind that a number in memory has in a register.</summary>
+    static CudaType Widened(CudaType type) => KindOf(type) switch { 'c' or 's' => CudaType.Int, 'h' or 't' => CudaType.UInt, _ => type };
+
+    Value Load(Place place, string how = "ld")
     {
         var leaves = place.Type.Leaves;
         switch (place)
         {
             case Place.Registers registers: return new(place.Type, registers.Parts);
             case Place.Chosen chosen:
+            {
                 var parts = chosen.Parts.Take(leaves.Count).ToList();
                 for (var at = 1; at < chosen.Parts.Count / leaves.Count; at++)
                 {
@@ -284,33 +280,35 @@ sealed class PtxWriter
                     Line($"setp.eq.u32 {isHere}, {chosen.Index}, {at}");
                     for (var i = 0; i < leaves.Count; i++)
                     {
-                        var result = IsTruth(leaves[i]) ? Truth() : Word();
-                        Select(result, chosen.Parts[at * leaves.Count + i], parts[i], isHere, IsTruth(leaves[i]));
+                        var result = Register(KindOf(leaves[i]));
+                        Select(result, chosen.Parts[at * leaves.Count + i], parts[i], isHere, KindOf(leaves[i]));
                         parts[i] = result;
                     }
                 }
 
                 return new(place.Type, parts);
+            }
 
             case Place.Memory memory:
-                return new(place.Type, [.. leaves.Select((leaf, i) =>
+                return new(Widened(place.Type), [.. leaves.Select((leaf, i) =>
                 {
-                    var word = Word();
-                    Line($"ld{(isAtomic ? ".volatile" : "")}.{memory.Space}.b32 {word}, {Address(memory, i)}");
-                    if (!IsTruth(leaf)) return word;
+                    var kind = KindOf(leaf);
+                    var register = Register(kind == 'b' ? 'u' : kind);
+                    Line($"{how}.{memory.Space}.{(kind == 'b' ? "b32" : kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind))} {register}, {Address(memory, i)}");
+                    if (kind != 'b') return register;
                     var truth = Truth();
-                    Line($"setp.ne.u32 {truth}, {word}, 0");
+                    Line($"setp.ne.u32 {truth}, {register}, 0");
                     return truth;
                 })]);
             default: throw new NotSupportedException(place.GetType().Name);
         }
     }
 
-    void Select(string result, string ifTrue, string ifFalse, string condition, bool isTruth)
+    void Select(string result, string ifTrue, string ifFalse, string condition, char kind)
     {
-        if (!isTruth)
+        if (kind != 'b')
         {
-            Line($"selp.b32 {result}, {ifTrue}, {ifFalse}, {condition}");
+            Line($"selp.{Bits(kind)} {result}, {Operand(ifTrue)}, {Operand(ifFalse)}, {condition}");
             return;
         }
 
@@ -322,58 +320,84 @@ sealed class PtxWriter
     }
 
     /// <summary>A value in registers of its own, which nothing changes.</summary>
-    Value Kept(Value value)
+    Value Kept(Value value) => new(value.Type, [.. value.Parts.Select((part, i) => IsConstant(part) ? part : Moved(part, KindOf(value.Type.Leaves[i])))]);
+
+    Value Convert(Value value, CudaType? to)
     {
-        var leaves = value.Type.Leaves;
-        return new(value.Type, [.. value.Parts.Select((part, i) =>
+        if (to is null || value.Type == to || value.Type is not (CudaType.Number or CudaType.Pointer)) return value;
+        var (from, kind, part) = (value.Kind, KindOf(to), value.Only);
+
+        // Small numbers have 32 bits in registers.
+        if (kind is 'c' or 'h' or 's' or 't')
         {
-            if (!part.StartsWith('%')) return part;
-            var kept = IsTruth(leaves[i]) ? Truth() : Word();
-            Move(kept, part, IsTruth(leaves[i]));
-            return kept;
-        })]);
+            var small = Convert(value, CudaType.UInt).Only;
+            var cut = Word();
+            Line(kind is 'c' or 's' ? $"bfe.s32 {cut}, {Operand(small)}, 0, {(kind == 'c' ? 8 : 16)}" : $"and.b32 {cut}, {Operand(small)}, {(kind == 'h' ? 255 : 65535)}");
+            return new(Widened(to), [cut]);
+        }
+
+        if (from == 'b')
+        {
+            var whole = new Value(CudaType.UInt, [Whole(part)]);
+            return Convert(whole, to);
+        }
+
+        if (kind == 'b')
+        {
+            var truth = Truth();
+            Line(from is 'f' or 'd' ? throw new NotSupportedException("A number with a fraction as a condition.") : $"setp.ne.{Name(from)} {truth}, {(IsConstant(part) ? Moved(part, from) : part)}, 0");
+            return new(to, [truth]);
+        }
+
+        if (IsConstant(part) && (IsWhole(kind) || kind == 'p')) return new(to, [Constant(part, kind)]);
+        if (IsConstant(part)) part = Moved(part, from);
+        if (kind == 'p' || from == 'p')
+        {
+            if (IsWide(from) && IsWide(kind)) return new(to, [part]);
+            throw new NotSupportedException("A pointer from fewer than 64 bits.");
+        }
+
+        if (IsWhole(from) && IsWhole(kind) && IsWide(from) == IsWide(kind)) return new(to, [part]);
+        var result = Register(kind);
+        if (IsWhole(from) && IsWhole(kind)) Line(IsWide(kind) ? $"cvt.{Name(from == 'i' ? 'l' : 'm')}.{Name(from)} {result}, {part}" : $"cvt.u32.u64 {result}, {part}");
+        else Line($"cvt.{(IsWhole(kind) ? "rzi." : from == 'f' && kind == 'd' ? "" : "rn.")}{Name(kind)}.{Name(from)} {result}, {part}");
+        return new(to, [result]);
     }
 
     // Statements.
 
-    void Write(KernelStatement statement, Scope scope)
+    void Write(CudaStatement statement, Scope scope)
     {
         switch (statement)
         {
-            case KernelStatement.Block block:
+            case CudaStatement.Block block:
                 var inner = new Scope(scope);
                 foreach (var one in block.Statements) Write(one, inner);
                 break;
 
-            case KernelStatement.Declare declare:
+            case CudaStatement.Declare declare:
             {
-                var value = declare.Value is null ? null : Evaluate(declare.Value, scope, declare.Type);
-                var type = declare.Type ?? (value!.Type == KernelType.Plain ? KernelType.Signed : value.Type);
-                if (!declare.IsVariable && type is not KernelType.Array)
-                {
-                    scope.Add(declare.Name, Kept(value! with { Type = type }));
-                    break;
-                }
-
-                var variable = NewVariable(type);
-                Store(variable, value ?? Zero(type));
+                var value = declare.Value is null ? null : Convert(Evaluate(declare.Value, scope), declare.Type);
+                var variable = NewVariable(declare.Type is { } type ? Widened(type) : value!.Type);
+                Store(variable, value ?? Zero(variable.Type));
                 scope.Add(declare.Name, variable);
                 break;
             }
 
-            case KernelStatement.Assign assign:
+            case CudaStatement.Assign assign:
             {
                 var place = PlaceOf(assign.Target, scope);
-                var value = Evaluate(assign.Value, scope, place.Type);
-                Store(place, assign.Operator == "" ? value : Operate(assign.Operator, Load(place), value));
+                var value = Evaluate(assign.Value, scope);
+                if (assign.Operator != "") value = Operate(assign.Operator, Load(place), value);
+                Store(place, Convert(value, Widened(place.Type)));
                 break;
             }
 
-            case KernelStatement.Do run: Evaluate(run.Call, scope); break;
+            case CudaStatement.Do run: Evaluate(run.Value, scope); break;
 
-            case KernelStatement.If choice:
+            case CudaStatement.If choice:
             {
-                var (condition, otherwise, end) = (Evaluate(choice.Condition, scope).Parts[0], Label(), Label());
+                var (condition, otherwise, end) = (Condition(choice.Condition, scope), Label(), Label());
                 Line($"@!{condition} bra {otherwise}");
                 Write(choice.Then, scope);
                 if (choice.Else is not null) Line($"bra {end}");
@@ -384,13 +408,13 @@ sealed class PtxWriter
                 break;
             }
 
-            case KernelStatement.Loop loop:
+            case CudaStatement.Loop loop:
             {
                 var outer = new Scope(scope);
                 if (loop.First is not null) Write(loop.First, outer);
                 var (top, next, end) = (Label(), Label(), Label());
                 At(top);
-                if (loop.Condition is not null) Line($"@!{Evaluate(loop.Condition, outer).Parts[0]} bra {end}");
+                if (loop.Condition is not null) Line($"@!{Condition(loop.Condition, outer)} bra {end}");
                 breaks.Push(end);
                 continues.Push(next);
                 Write(loop.Body, outer);
@@ -403,88 +427,55 @@ sealed class PtxWriter
                 break;
             }
 
-            case KernelStatement.Switch choice:
-            {
-                var (value, end) = (Evaluate(choice.Value, scope).Parts[0], Label());
-                var parts = choice.Parts.Select(p => (p.Cases, p.Body, Label: Label())).ToList();
-                foreach (var part in parts)
-                    foreach (var one in part.Cases)
-                    {
-                        var isIt = Truth();
-                        Line($"setp.eq.u32 {isIt}, {value}, {Evaluate(one, scope).Parts[0]}");
-                        Line($"@{isIt} bra {part.Label}");
-                    }
-
-                Line($"bra {parts.FirstOrDefault(p => p.Cases.Count == 0).Label ?? end}");
-                breaks.Push(end);
-                foreach (var part in parts)
-                {
-                    At(part.Label);
-                    Write(part.Body, scope);
-                    Line($"bra {end}");
-                }
-
-                breaks.Pop();
-                At(end);
-                break;
-            }
-
-            case KernelStatement.Return end:
-                if (end.Value is not null) Store(returning.Result!, Evaluate(end.Value, scope, returning.Result!.Type));
+            case CudaStatement.Return end:
+                if (end.Value is not null) Store(returning.Result!, Convert(Evaluate(end.Value, scope), returning.Result!.Type));
                 Line($"bra {returning.End}");
                 break;
-            case KernelStatement.Break: Line($"bra {breaks.Peek()}"); break;
-            case KernelStatement.Continue: Line($"bra {continues.Peek()}"); break;
+            case CudaStatement.Break: Line($"bra {breaks.Peek()}"); break;
+            case CudaStatement.Continue: Line($"bra {continues.Peek()}"); break;
             default: throw new NotSupportedException(statement.GetType().Name);
         }
     }
 
+    string Condition(CudaExpr expr, Scope scope) => Convert(Evaluate(expr, scope), CudaType.Truth).Only;
+
     // Expressions.
 
-    Place PlaceOf(KernelExpr expr, Scope scope)
+    Place PlaceOf(CudaExpr expr, Scope scope)
     {
         switch (expr)
         {
-            case KernelExpr.Name name:
-                return scope.Find(name.Text) switch
-                {
-                    Place place => place,
-                    Value value => new Place.Registers(value.Type, value.Parts),
-                    _ => throw new NotSupportedException($"A kernel uses {name.Text}, which it does not have."),
-                };
+            case CudaExpr.Name name when scope.Find(name.Text) is { } known: return known;
+            case CudaExpr.Name name when !kernel.Constants.ContainsKey(name.Text): throw new NotSupportedException($"A kernel uses {name.Text}, which it does not have.");
 
-            case KernelExpr.Field field:
+            case CudaExpr.Unary { Operator: '*' } behind: return Behind(Evaluate(behind.Value, scope), new(CudaType.Int, ["0"]));
+
+            case CudaExpr.Field field:
             {
                 var of = PlaceOf(field.Of, scope);
-                var (type, first) = FieldOf(of.Type, field.Text);
-                return Part(of, type, first);
+                var (type, first, offset) = FieldOf(of.Type, field.Text);
+                return of switch
+                {
+                    Place.Registers registers => new Place.Registers(type, [.. registers.Parts.Skip(first).Take(type.Leaves.Count)]),
+                    Place.Memory memory => memory with { Type = type, Offset = memory.Offset + offset },
+                    Place.Chosen chosen => new Place.Chosen(type, [.. chosen.Parts.Chunk(chosen.Type.Leaves.Count).SelectMany(p => p.Skip(first).Take(type.Leaves.Count))], chosen.Index),
+                    _ => throw new NotSupportedException(of.GetType().Name),
+                };
             }
 
-            case KernelExpr.Index index:
+            case CudaExpr.Index index:
             {
                 var of = PlaceOf(index.Of, scope);
-                var at = Evaluate(index.At, scope).Parts[0];
-                if (of is Place.Buffer { Number: Script } && int.TryParse(at, out var known) && known < WordsGiven) return new Place.Memory(KernelType.Unsigned, "param", "given", known);
-                if (of is Place.Buffer buffer)
-                {
-                    // What lies outside is taken to be the last word, as everywhere.
-                    var (inside, address) = (Word(), Long());
-                    Line($"min.u32 {inside}, {at}, %{BufferNames[buffer.Number]}Last");
-                    Line($"mad.wide.u32 {address}, {inside}, 4, %{BufferNames[buffer.Number]}");
-                    return new Place.Memory(KernelType.Unsigned, "global", address, 0);
-                }
-
-                var (element, count) = of.Type is KernelType.Array array ? (array.Of, array.Count) : (KernelType.Unsigned, ((KernelType.Vector)of.Type).Count);
-                var size = element.Leaves.Count;
-                if (!at.StartsWith('%')) return Part(of, element, (int)Math.Min(ulong.Parse(at, CultureInfo.InvariantCulture), (ulong)count - 1) * size);
+                var at = Evaluate(index.At, scope);
+                if (of.Type is CudaType.Pointer) return Behind(Load(of), at);
+                var array = (CudaType.Array)of.Type;
+                var size = array.Of.Leaves.Count;
                 switch (of)
                 {
-                    case Place.Memory memory:
-                        var (within, place) = (Word(), Long());
-                        Line($"min.u32 {within}, {at}, {count - 1}");
-                        Line($"mad.wide.u32 {place}, {within}, {4 * size}, {memory.Address}");
-                        return memory with { Type = element, Address = place };
-                    case Place.Registers registers: return new Place.Chosen(element, registers.Parts, at);
+                    case Place.Memory memory: return Behind(new(new CudaType.Pointer(array.Of, memory.Space), [memory.Address]), at, memory.Offset);
+                    case Place.Registers registers when IsConstant(at.Only):
+                        return new Place.Registers(array.Of, [.. registers.Parts.Skip(int.Parse(at.Only, CultureInfo.InvariantCulture) * size).Take(size)]);
+                    case Place.Registers registers: return new Place.Chosen(array.Of, registers.Parts, at.Only);
                     default: throw new NotSupportedException("An array of arrays in registers.");
                 }
             }
@@ -495,311 +486,426 @@ sealed class PtxWriter
         }
     }
 
-    static Place Part(Place of, KernelType type, int first) => of switch
+    /// <summary>What a pointer leads to, some elements further.</summary>
+    Place.Memory Behind(Value pointer, Value at, long offset = 0)
     {
-        Place.Registers registers => new Place.Registers(type, [.. registers.Parts.Skip(first).Take(type.Leaves.Count)]),
-        Place.Memory memory => memory with { Type = type, Offset = memory.Offset + first },
-        Place.Chosen chosen => new Place.Chosen(type, [.. chosen.Parts.Chunk(chosen.Type.Leaves.Count).SelectMany(p => p.Skip(first).Take(type.Leaves.Count))], chosen.Index),
-        _ => throw new NotSupportedException(of.GetType().Name),
-    };
+        var type = (CudaType.Pointer)pointer.Type;
+        var size = type.Of.Size;
+        if (IsConstant(at.Only)) return new(type.Of, type.Space, pointer.Only, offset + long.Parse(Constant(at.Only, 'l'), CultureInfo.InvariantCulture) * size);
+        var address = Long();
+        if (IsWide(at.Kind)) Line($"mad.lo.s64 {address}, {at.Only}, {size}, {pointer.Only}");
+        else Line($"mad.wide.{Name(at.Kind)} {address}, {at.Only}, {size}, {pointer.Only}");
+        return new(type.Of, type.Space, address, offset);
+    }
 
-    static (KernelType Type, int First) FieldOf(KernelType type, string name)
+    static (CudaType Type, int First, int Offset) FieldOf(CudaType type, string name)
     {
-        if (type is KernelType.Vector) return (KernelType.Unsigned, "xyzw".IndexOf(name[0]));
         var first = 0;
-        foreach (var field in ((KernelType.Struct)type).Fields)
+        foreach (var field in ((CudaType.Struct)type).Fields)
         {
-            if (field.Name == name) return (field.Type, first);
+            if (field.Name == name) return (field.Type, first, type.Offsets[first]);
             first += field.Type.Leaves.Count;
         }
 
         throw new NotSupportedException($"A kernel uses the field {name}, which {type} does not have.");
     }
 
-    static Value As(Value value, KernelType? type) => type is not null && value.Type == KernelType.Plain && type is KernelType.Number ? value with { Type = type } : value;
-
-    Value Evaluate(KernelExpr expr, Scope scope, KernelType? wanted = null) => As(Evaluated(expr, scope), wanted);
-
-    Value Evaluated(KernelExpr expr, Scope scope)
+    Value Evaluate(CudaExpr expr, Scope scope)
     {
         switch (expr)
         {
-            case KernelExpr.Literal literal:
-                return new(literal.Type, [IsTruth(literal.Type) ? TruthOf(literal.Value != 0) : Constant(literal.Value, literal.Type == KernelType.Signed)]);
+            case CudaExpr.Literal literal: return new(literal.Type, [literal.Type == CudaType.Truth ? TruthOf(literal.Value == "1") : Constant(literal.Value, literal.Type.Kind)]);
+            case CudaExpr.Name name when scope.Find(name.Text) is null && kernel.Constants.TryGetValue(name.Text, out var constant): return Evaluate(constant, global);
+            case CudaExpr.Name or CudaExpr.Field or CudaExpr.Index or CudaExpr.Unary { Operator: '*' }: return Load(PlaceOf(expr, scope));
+            case CudaExpr.Cast cast: return Convert(Evaluate(cast.Value, scope), cast.Type);
 
-            case KernelExpr.Name name when scope.Find(name.Text) is null && kernel.Constants.TryGetValue(name.Text, out var constant): return Evaluated(constant, global);
-
-            case KernelExpr.Field { Text.Length: > 1 } swizzle when PlaceOf(swizzle.Of, scope) is { Type: KernelType.Vector } of && swizzle.Text.All(c => "xyzw".Contains(c)):
-                var from = Load(of);
-                return new(new KernelType.Vector(swizzle.Text.Length), [.. swizzle.Text.Select(c => from.Parts["xyzw".IndexOf(c)])]);
-
-            case KernelExpr.Name or KernelExpr.Field or KernelExpr.Index: return Load(PlaceOf(expr, scope));
-
-            case KernelExpr.Unary unary:
+            case CudaExpr.Unary { Operator: '&' } address:
             {
-                var value = Evaluated(unary.Value, scope);
-                return new(value.Type, [.. value.Parts.Select(part =>
+                var memory = (Place.Memory)PlaceOf(address.Value, scope);
+                var type = new CudaType.Pointer(memory.Type, memory.Space);
+                if (memory.Offset == 0) return new(type, [memory.Address]);
+                var result = Long();
+                Line($"add.s64 {result}, {memory.Address}, {memory.Offset}");
+                return new(type, [result]);
+            }
+
+            case CudaExpr.Unary unary:
+            {
+                var value = Evaluate(unary.Value, scope);
+                if (unary.Operator == '!')
                 {
-                    var result = IsTruth(value.Type) ? Truth() : Word();
-                    Line(unary.Operator switch
-                    {
-                        '!' => $"not.pred {result}, {part}",
-                        '~' => $"not.b32 {result}, {part}",
-                        _ => $"neg.s32 {result}, {part}",
-                    });
+                    var not = Truth();
+                    Line($"not.pred {not}, {Convert(value, CudaType.Truth).Only}");
+                    return new(CudaType.Truth, [not]);
+                }
+
+                if (IsConstant(value.Only))
+                {
+                    var number = unchecked((ulong)long.Parse(Constant(value.Only, 'l'), CultureInfo.InvariantCulture));
+                    number = unary.Operator == '-' ? unchecked(0 - number) : ~number;
+                    return new(value.Type, [Constant(number.ToString(CultureInfo.InvariantCulture), value.Kind)]);
+                }
+
+                var result = Register(value.Kind);
+                Line(unary.Operator == '~' ? $"not.{Bits(value.Kind)} {result}, {value.Only}"
+                    : value.Kind is 'f' or 'd' ? $"xor.{Bits(value.Kind)} {result}, {value.Only}, {(value.Kind == 'f' ? "0x80000000" : "0x8000000000000000")}"
+                    : $"neg.{(IsWide(value.Kind) ? "s64" : "s32")} {result}, {value.Only}");
+                return new(value.Type, [result]);
+            }
+
+            case CudaExpr.Binary { Operator: "&&" or "||" } both when CanWait(both.Right):
+            {
+                // The right side costs something or is not allowed, and so is done only if it is needed.
+                var (result, end) = (Truth(), Label());
+                Move(result, Condition(both.Left, scope), 'b');
+                Line($"@{(both.Operator == "&&" ? "!" : "")}{result} bra {end}");
+                Move(result, Condition(both.Right, scope), 'b');
+                At(end);
+                return new(CudaType.Truth, [result]);
+            }
+
+            case CudaExpr.Binary binary:
+            {
+                // What the left side read must not change while the right side is found.
+                var left = Evaluate(binary.Left, scope);
+                if (HasEffect(binary.Right)) left = Kept(left);
+                return Operate(binary.Operator, left, Evaluate(binary.Right, scope));
+            }
+
+            case CudaExpr.Choice choice when CanWait(choice.IfTrue) || CanWait(choice.IfFalse):
+            {
+                // Which kind the result has is known only from both sides, so each side is written apart first.
+                var condition = Condition(choice.Condition, scope);
+                var (otherwise, end, start) = (Label(), Label(), code.Length);
+                var ifTrue = Evaluate(choice.IfTrue, scope);
+                var first = code.ToString(start, code.Length - start);
+                code.Length = start;
+                var ifFalse = Evaluate(choice.IfFalse, scope);
+                var second = code.ToString(start, code.Length - start);
+                code.Length = start;
+                var type = Common(ifTrue, ifFalse);
+                var result = new Place.Registers(type, [.. type.Leaves.Select(l => Register(KindOf(l)))]);
+                Line($"@!{condition} bra {otherwise}");
+                code.Append(first);
+                Store(result, Convert(ifTrue, type));
+                Line($"bra {end}");
+                At(otherwise);
+                code.Append(second);
+                Store(result, Convert(ifFalse, type));
+                At(end);
+                return Load(result);
+            }
+
+            case CudaExpr.Choice choice:
+            {
+                var condition = Condition(choice.Condition, scope);
+                var (ifTrue, ifFalse) = (Evaluate(choice.IfTrue, scope), Evaluate(choice.IfFalse, scope));
+                var type = Common(ifTrue, ifFalse);
+                (ifTrue, ifFalse) = (Convert(ifTrue, type), Convert(ifFalse, type));
+                return new(type, [.. type.Leaves.Select((leaf, i) =>
+                {
+                    var result = Register(KindOf(leaf));
+                    Select(result, ifTrue.Parts[i], ifFalse.Parts[i], condition, KindOf(leaf));
                     return result;
                 })]);
             }
 
-            case KernelExpr.Binary { Operator: "&&" or "||" } both when CanWait(both.Right):
-            {
-                // The right side has an effect, and may have it only if it is needed.
-                var (result, end) = (Truth(), Label());
-                Move(result, Evaluate(both.Left, scope).Parts[0], true);
-                Line($"@{(both.Operator == "&&" ? "!" : "")}{result} bra {end}");
-                Move(result, Evaluate(both.Right, scope).Parts[0], true);
-                At(end);
-                return new(KernelType.Truth, [result]);
-            }
-
-            case KernelExpr.Binary binary:
-            {
-                // What the left side read must not change while the right side is found.
-                var left = Evaluated(binary.Left, scope);
-                if (CanWait(binary.Right)) left = Kept(left);
-                return Operate(binary.Operator, left, Evaluated(binary.Right, scope));
-            }
-
-            case KernelExpr.Call call: return Call(call, scope);
+            case CudaExpr.Call call: return Call(call, scope);
             default: throw new NotSupportedException(expr.GetType().Name);
         }
     }
 
-    /// <summary>Whether an expression calls a function of the kernel or changes something.</summary>
-    bool CanWait(KernelExpr expr) => expr switch
+    /// <summary>Whether an expression is better not computed unless it is needed.</summary>
+    static bool CanWait(CudaExpr expr) => expr switch
     {
-        KernelExpr.Call call => kernel.Functions.ContainsKey(call.Function) || (call.Function.StartsWith("atomic", StringComparison.Ordinal) && call.Function != "atomicLoad") || call.Arguments.Any(CanWait),
-        KernelExpr.Binary binary => CanWait(binary.Left) || CanWait(binary.Right),
-        KernelExpr.Unary unary => CanWait(unary.Value),
-        KernelExpr.Field field => CanWait(field.Of),
-        KernelExpr.Index index => CanWait(index.Of) || CanWait(index.At),
+        CudaExpr.Index or CudaExpr.Unary { Operator: '*' } => true,
+        CudaExpr.Call call => call.Function is not ("min" or "max" or "popc" or "clz" or "ctz") || call.Arguments.Any(CanWait),
+        CudaExpr.Binary binary => CanWait(binary.Left) || CanWait(binary.Right),
+        CudaExpr.Choice choice => CanWait(choice.Condition) || CanWait(choice.IfTrue) || CanWait(choice.IfFalse),
+        CudaExpr.Unary unary => CanWait(unary.Value),
+        CudaExpr.Cast cast => CanWait(cast.Value),
+        CudaExpr.Field field => CanWait(field.Of),
         _ => false,
     };
 
+    bool HasEffect(CudaExpr expr) => expr switch
+    {
+        CudaExpr.Call call => kernel.Functions.ContainsKey(call.Function) || call.Arguments.Any(HasEffect),
+        CudaExpr.Binary binary => HasEffect(binary.Left) || HasEffect(binary.Right),
+        CudaExpr.Choice choice => HasEffect(choice.Condition) || HasEffect(choice.IfTrue) || HasEffect(choice.IfFalse),
+        CudaExpr.Unary unary => HasEffect(unary.Value),
+        CudaExpr.Cast cast => HasEffect(cast.Value),
+        CudaExpr.Field field => HasEffect(field.Of),
+        CudaExpr.Index index => HasEffect(index.Of) || HasEffect(index.At),
+        _ => false,
+    };
+
+    /// <summary>The type of two values together, as C has it.</summary>
+    static CudaType Common(Value left, Value right)
+    {
+        if (left.Type == right.Type || left.Type is not CudaType.Number || right.Type is not CudaType.Number) return left.Type;
+        const string Order = "biulmfd";
+        return Order.IndexOf(left.Kind) >= Order.IndexOf(right.Kind) ? left.Type : right.Type;
+    }
+
     Value Operate(string operation, Value left, Value right)
     {
-        // A vector and a number together are done number by number.
-        var type = left.Type is KernelType.Vector ? left.Type : right.Type is KernelType.Vector ? right.Type : operation is "<<" or ">>" || left.Type != KernelType.Plain ? left.Type : right.Type;
-        var isCompared = operation is "==" or "!=" or "<" or "<=" or ">" or ">=";
-        var suffix = type == KernelType.Signed || type == KernelType.Plain ? "s32" : "u32";
-        var parts = Enumerable.Range(0, type.Leaves.Count).Select(i =>
+        if (left.Type is CudaType.Pointer pointer && operation is "+" or "-" && right.Type is CudaType.Number)
         {
-            var (a, b) = (left.Parts[left.Parts.Count == 1 ? 0 : i], right.Parts[right.Parts.Count == 1 ? 0 : i]);
-            var result = isCompared || IsTruth(type) ? Truth() : Word();
-            if (IsTruth(type))
+            if (operation == "-") right = Operate("-", new(CudaType.Long, ["0"]), right);
+            var to = Behind(left, right);
+            if (to.Offset == 0) return new(left.Type, [to.Address]);
+            var further = Long();
+            Line($"add.s64 {further}, {to.Address}, {to.Offset}");
+            return new(pointer, [further]);
+        }
+
+        var isCompared = operation is "==" or "!=" or "<" or "<=" or ">" or ">=";
+        if (operation is "<<" or ">>")
+        {
+            var by = Convert(right, CudaType.UInt);
+            var shifted = Register(left.Kind);
+            if (left.Kind == 'b') throw new NotSupportedException("A condition that is shifted.");
+            Line($"{(operation == "<<" ? $"shl.{Bits(left.Kind)}" : $"shr.{Name(left.Kind)}")} {shifted}, {(IsConstant(left.Only) ? Moved(left.Only, left.Kind) : left.Only)}, {by.Only}");
+            return new(left.Type, [shifted]);
+        }
+
+        var type = operation is "&&" or "||" ? CudaType.Truth : Common(left, right);
+        var (a, b) = (Convert(left, type).Only, Convert(right, type).Only);
+        var kind = KindOf(type);
+        var result = isCompared || kind == 'b' ? Truth() : Register(kind);
+        if (kind == 'b')
+        {
+            switch (operation)
             {
-                if (operation is "==")
-                {
+                case "==":
                     var differs = Truth();
                     Line($"xor.pred {differs}, {a}, {b}");
                     Line($"not.pred {result}, {differs}");
-                }
-                else
-                {
-                    Line($"{(operation switch { "&" or "&&" => "and", "|" or "||" => "or", _ => "xor" })}.pred {result}, {a}, {b}");
-                }
-
-                return result;
+                    break;
+                case "&" or "&&": Line($"and.pred {result}, {a}, {b}"); break;
+                case "|" or "||": Line($"or.pred {result}, {a}, {b}"); break;
+                case "^" or "!=": Line($"xor.pred {result}, {a}, {b}"); break;
+                default: throw new NotSupportedException($"Conditions with {operation}.");
             }
 
-            if (operation is "<<" or ">>" && b.StartsWith('%'))
-            {
-                var count = Word();
-                Line($"and.b32 {count}, {b}, 31");
-                b = count;
-            }
+            return new(CudaType.Truth, [result]);
+        }
 
-            Line(operation switch
-            {
-                "+" => $"add.{suffix} {result}, {a}, {b}",
-                "-" => $"sub.{suffix} {result}, {a}, {b}",
-                "*" => $"mul.lo.{suffix} {result}, {a}, {b}",
-                "/" => $"div.{suffix} {result}, {a}, {b}",
-                "%" => $"rem.{suffix} {result}, {a}, {b}",
-                "&" => $"and.b32 {result}, {a}, {b}",
-                "|" => $"or.b32 {result}, {a}, {b}",
-                "^" => $"xor.b32 {result}, {a}, {b}",
-                "<<" => $"shl.b32 {result}, {a}, {b}",
-                ">>" => $"shr.{suffix} {result}, {a}, {b}",
-                _ => $"setp.{operation switch { "==" => "eq", "!=" => "ne", "<" => "lt", "<=" => "le", ">" => "gt", _ => "ge" }}.{suffix} {result}, {a}, {b}",
-            });
-            return result;
-        }).ToList();
-        return new(isCompared ? KernelType.Truth : type, parts);
+        // Two constants are never both in one instruction, and those with a fraction are given as bits.
+        if (IsConstant(a)) a = Moved(a, kind);
+        if (IsConstant(b) && kind is 'f' or 'd') b = Moved(b, kind);
+        b = Operand(b);
+        var name = Name(kind);
+        var isFraction = kind is 'f' or 'd';
+        Line(operation switch
+        {
+            "+" => $"add{(isFraction ? ".rn" : "")}.{name} {result}, {a}, {b}",
+            "-" => $"sub{(isFraction ? ".rn" : "")}.{name} {result}, {a}, {b}",
+            "*" => $"mul{(isFraction ? ".rn" : ".lo")}.{name} {result}, {a}, {b}",
+            "/" => $"div{(isFraction ? ".rn" : "")}.{name} {result}, {a}, {b}",
+            "%" => $"rem.{name} {result}, {a}, {b}",
+            "&" => $"and.{Bits(kind)} {result}, {a}, {b}",
+            "|" => $"or.{Bits(kind)} {result}, {a}, {b}",
+            "^" => $"xor.{Bits(kind)} {result}, {a}, {b}",
+
+            // Whatever is not a number differs from everything.
+            _ => $"setp.{operation switch { "==" => "eq", "!=" => isFraction ? "neu" : "ne", "<" => "lt", "<=" => "le", ">" => "gt", _ => "ge" }}.{name} {result}, {a}, {b}",
+        });
+        return new(isCompared ? CudaType.Truth : type, [result]);
     }
 
-    Value Call(KernelExpr.Call call, Scope scope)
+    static readonly Value Nothing = new(CudaType.Truth, []);
+
+    /// <summary>All threads of a warp.</summary>
+    const string Everyone = "-1";
+
+    Value Call(CudaExpr.Call call, Scope scope)
     {
         if (kernel.Functions.TryGetValue(call.Function, out var function)) return Call(function, call, scope);
-        if (call.Function.StartsWith("atomic", StringComparison.Ordinal)) return Change(call, scope);
+        if (call.Function == "arg") return Argument(Evaluate(call.Arguments[0], scope));
+        var values = call.Arguments.Select(a => Evaluate(a, scope)).ToList();
+        if (call.Function.StartsWith("atomic", StringComparison.Ordinal)) return Change(call.Function, values);
         switch (call.Function)
         {
-            case "workgroupBarrier" or "storageBarrier":
-                Line("membar.gl");
-                if (kernel.GroupSize > 1) Line("bar.sync 0");
-                return new(KernelType.Truth, []);
+            case "sync": Line("bar.sync 0"); return Nothing;
+            case "fence": Line("membar.gl"); return Nothing;
+            case "clock":
+            {
+                var now = Long();
+                Line($"mov.u64 {now}, %globaltimer");
+                return new(CudaType.ULong, [now]);
+            }
+
+            // Tells the driver whether the loop goes on.
+            case "goes_on":
+                var goes = Reg(Convert(values[0], CudaType.UInt));
+                code.Append($"    {{ .param .b64 a; .param .b32 b; st.param.b64 [a], {((Place.Registers)global.Find("handle")!).Parts[0]}; st.param.b32 [b], {goes}; call.uni cudaGraphSetConditional, (a, b); }}\n");
+                return Nothing;
+
+            case "shuffle":
+            {
+                var lane = Convert(values[1], CudaType.UInt).Only;
+                return new(values[0].Type, [.. values[0].Parts.Select((part, i) => Shuffled(part, KindOf(values[0].Type.Leaves[i]), lane))]);
+            }
+
+            case "ballot":
+            {
+                var mask = Word();
+                Line($"vote.sync.ballot.b32 {mask}, {Convert(values[0], CudaType.Truth).Only}, {Everyone}");
+                return new(CudaType.UInt, [mask]);
+            }
 
             case "any" or "all":
-                return new(KernelType.Truth, [Evaluate(call.Arguments[0], scope).Parts.Aggregate((a, b) =>
-                {
-                    var both = Truth();
-                    Line($"{(call.Function == "any" ? "or" : "and")}.pred {both}, {a}, {b}");
-                    return both;
-                })]);
-
-            case "workgroupUniformLoad":
             {
-                if (kernel.GroupSize > 1) Line("bar.sync 0");
-                var same = Load(PlaceOf(call.Arguments[0], scope), isAtomic: true);
-                if (kernel.GroupSize > 1) Line("bar.sync 0");
-                return same;
+                var result = Truth();
+                Line($"vote.sync.{call.Function}.pred {result}, {Convert(values[0], CudaType.Truth).Only}, {Everyone}");
+                return new(CudaType.Truth, [result]);
             }
 
-            case "":
+            case "match":
             {
-                // A new value from its parts, from one number for all of them, or a number from another.
-                var leaves = call.Type!.Leaves;
-                var given = call.Arguments.SelectMany(a => Evaluate(a, scope) is var value ? value.Parts.Zip(value.Type.Leaves, (p, t) => (Part: p, Type: t)) : []).ToList();
-                if (given.Count == 0) return Zero(call.Type);
-                if (call.Type is KernelType.Number to && !IsTruth(to) && IsTruth(given[0].Type)) return new(to, [Whole(given[0].Part, true)]);
-                return new(call.Type, [.. leaves.Select((_, i) => given[given.Count == 1 ? 0 : i].Part)]);
-            }
-
-            case "bitcast": return Evaluate(call.Arguments[0], scope) with { Type = call.Type! };
-
-            case "select":
-            {
-                var (ifFalse, ifTrue) = (Evaluate(call.Arguments[0], scope), Evaluate(call.Arguments[1], scope));
-                var condition = Evaluate(call.Arguments[2], scope).Parts[0];
-                var type = ifFalse.Type == KernelType.Plain ? ifTrue.Type : ifFalse.Type;
-                return new(type, [.. type.Leaves.Select((leaf, i) =>
-                {
-                    var result = IsTruth(leaf) ? Truth() : Word();
-                    Select(result, ifTrue.Parts[i], ifFalse.Parts[i], condition, IsTruth(leaf));
-                    return result;
-                })]);
+                var mask = Word();
+                Line($"match.any.sync.{Bits(values[0].Kind)} {mask}, {Reg(values[0])}, {Everyone}");
+                return new(CudaType.UInt, [mask]);
             }
 
             case "min" or "max":
             {
-                var (a, b, result) = (Evaluate(call.Arguments[0], scope), Evaluate(call.Arguments[1], scope), Word());
-                var type = a.Type == KernelType.Plain ? b.Type : a.Type;
-                Line($"{call.Function}.{(type == KernelType.Signed ? "s32" : "u32")} {result}, {a.Parts[0]}, {b.Parts[0]}");
+                var type = Common(values[0], values[1]);
+                var (a, b) = (Convert(values[0], type), Convert(values[1], type));
+                var result = Register(a.Kind);
+                Line($"{call.Function}.{Name(a.Kind)} {result}, {Reg(a)}, {Operand(b.Only)}");
                 return new(type, [result]);
             }
 
-            case "countOneBits" or "countLeadingZeros" or "countTrailingZeros" or "firstTrailingBit":
+            case "high":
             {
-                var (value, result) = (Evaluate(call.Arguments[0], scope), Word());
-                var part = value.Parts[0];
-                if (call.Function is "countTrailingZeros" or "firstTrailingBit")
+                var type = Common(values[0], values[1]);
+                var (a, b) = (Convert(values[0], type), Convert(values[1], type));
+                var result = Register(a.Kind);
+                Line($"mul.hi.{Name(a.Kind)} {result}, {Reg(a)}, {Operand(b.Only)}");
+                return new(type, [result]);
+            }
+
+            case "popc" or "clz" or "ctz":
+            {
+                var (part, bits, result) = (Reg(values[0]), Bits(values[0].Kind), Word());
+                if (call.Function == "ctz")
                 {
-                    var turned = Word();
-                    Line($"brev.b32 {turned}, {part}");
+                    var turned = Register(values[0].Kind);
+                    Line($"brev.{bits} {turned}, {part}");
                     part = turned;
                 }
 
-                Line($"{(call.Function == "countOneBits" ? "popc" : "clz")}.b32 {result}, {part}");
-                if (call.Function != "firstTrailingBit") return new(value.Type, [result]);
-
-                // Without any bit the answer is all ones.
-                var isNone = Truth();
-                Line($"setp.eq.u32 {isNone}, {part}, 0");
-                Line($"selp.b32 {result}, -1, {result}, {isNone}");
-                return new(value.Type, [result]);
+                Line($"{(call.Function == "popc" ? "popc" : "clz")}.{bits} {result}, {part}");
+                return new(CudaType.Int, [result]);
             }
 
-            case "extractBits":
+            case "read" or "acquire": return Load(Behind(values[0], new(CudaType.Int, ["0"])), call.Function == "read" ? "ld.volatile" : "ld.acquire.gpu");
+            case "write" or "release":
             {
-                var (value, result) = (Evaluate(call.Arguments[0], scope), Word());
-                Line($"bfe.{(value.Type == KernelType.Signed ? "s32" : "u32")} {result}, {value.Parts[0]}, {Evaluate(call.Arguments[1], scope).Parts[0]}, {Evaluate(call.Arguments[2], scope).Parts[0]}");
-                return new(value.Type, [result]);
+                var to = Behind(values[0], new(CudaType.Int, ["0"]));
+                StoreAt(to, 0, Convert(values[1], Widened(to.Type)).Only, call.Function == "write" ? "st.volatile" : "st.release.gpu");
+                return Nothing;
             }
 
-            default: throw new NotSupportedException($"The CUDA back end does not have {call.Function}.");
+            // The same bits as another kind of number.
+            case "as_double": return new(CudaType.Double, [Reg(Convert(values[0], CudaType.ULong))]);
+            case "as_float": return new(CudaType.Float, [Reg(Convert(values[0], CudaType.UInt))]);
+            case "as_ulong": return new(CudaType.ULong, values[0].Parts);
+            case "as_uint": return new(CudaType.UInt, values[0].Parts);
+            default: throw new NotSupportedException($"A CUDA kernel calls {call.Function}, which there is not.");
         }
     }
 
-    static readonly KernelType.Struct Swapped = new("Swapped", [("old_value", KernelType.Unsigned), ("exchanged", KernelType.Truth)]);
+    string Reg(Value value) => IsConstant(value.Only) ? Moved(value.Only, value.Kind) : value.Only;
 
-    Value Change(KernelExpr.Call call, Scope scope)
+    /// <summary>A number of the kernel's part of the script.</summary>
+    Value Argument(Value at)
     {
-        var place = PlaceOf(call.Arguments[0], scope);
-        if (call.Function == "atomicLoad") return Load(place, isAtomic: true);
-        var memory = (Place.Memory)place;
-        var values = call.Arguments.Skip(1).Select(a => Evaluate(a, scope, place.Type).Parts[0]).ToList();
-        if (call.Function == "atomicStore")
+        if (IsConstant(at.Only) && int.Parse(at.Only, CultureInfo.InvariantCulture) is < NumbersGiven and var known)
         {
-            Line($"st.volatile.{memory.Space}.b32 {Address(memory, 0)}, {values[0]}");
-            return new(KernelType.Truth, []);
+            var word = Word();
+            Line($"ld.param.u32 {word}, [given+{4 * known}]");
+            return new(CudaType.UInt, [word]);
         }
 
-        var result = Word();
-        if (call.Function == "atomicCompareExchangeWeak")
-        {
-            var isSwapped = Truth();
-            Line($"atom.{memory.Space}.cas.b32 {result}, {Address(memory, 0)}, {values[0]}, {values[1]}");
-            Line($"setp.eq.u32 {isSwapped}, {result}, {values[0]}");
-            return new(Swapped, [result, isSwapped]);
-        }
-
-        if (call.Function == "atomicSub")
-        {
-            var negative = Word();
-            Line($"neg.s32 {negative}, {values[0]}");
-            values[0] = negative;
-        }
-
-        Line($"atom.{memory.Space}.{call.Function switch
-        {
-            "atomicAdd" or "atomicSub" => "add.u32",
-            "atomicMax" => "max.u32",
-            "atomicMin" => "min.u32",
-            "atomicOr" => "or.b32",
-            "atomicAnd" => "and.b32",
-            "atomicExchange" => "exch.b32",
-            _ => throw new NotSupportedException($"The CUDA back end does not have {call.Function}."),
-        }} {result}, {Address(memory, 0)}, {values[0]}");
-        return new(place.Type, [result]);
+        return Load(Behind(Load(global.Find("script")!), at));
     }
 
-    Value Call(KernelFunction function, KernelExpr.Call call, Scope scope)
+    string Shuffled(string part, char kind, string lane)
+    {
+        if (IsConstant(part)) return part;
+        if (kind == 'b')
+        {
+            var truth = Truth();
+            Line($"setp.ne.u32 {truth}, {Shuffled(Whole(part), 'u', lane)}, 0");
+            return truth;
+        }
+
+        var result = Register(kind);
+        if (!IsWide(kind))
+        {
+            Line($"shfl.sync.idx.b32 {result}, {part}, {lane}, 31, {Everyone}");
+            return result;
+        }
+
+        var (low, high, first, second) = (Word(), Word(), Word(), Word());
+        Line($"mov.b64 {{{low}, {high}}}, {part}");
+        Line($"shfl.sync.idx.b32 {first}, {low}, {lane}, 31, {Everyone}");
+        Line($"shfl.sync.idx.b32 {second}, {high}, {lane}, 31, {Everyone}");
+        Line($"mov.b64 {result}, {{{first}, {second}}}");
+        return result;
+    }
+
+    /// <summary>Changes a number in memory at once, and gives what it was.</summary>
+    Value Change(string function, List<Value> values)
+    {
+        var to = Behind(values[0], new(CudaType.Int, ["0"]));
+        var kind = KindOf(to.Type);
+        var given = values.Skip(1).Select(v => Reg(Convert(v, to.Type))).ToList();
+        var result = Register(kind);
+        Line($"atom.{to.Space}.{function switch
+        {
+            "atomicAdd" => $"add.{(IsWide(kind) ? "u64" : "u32")}",
+            "atomicMin" => $"min.{Name(kind)}",
+            "atomicMax" => $"max.{Name(kind)}",
+            "atomicOr" => $"or.{Bits(kind)}",
+            "atomicAnd" => $"and.{Bits(kind)}",
+            "atomicExchange" => $"exch.{Bits(kind)}",
+            "atomicCas" => $"cas.{Bits(kind)}",
+            _ => throw new NotSupportedException($"A CUDA kernel calls {function}, which there is not."),
+        }} {result}, {Address(to, 0)}, {string.Join(", ", given)}");
+        return new(to.Type, [result]);
+    }
+
+    Value Call(CudaFunction function, CudaExpr.Call call, Scope scope)
     {
         var inner = new Scope(global);
         for (var i = 0; i < function.Parameters.Count; i++)
         {
             var (name, type) = function.Parameters[i];
-            var value = Kept(Evaluate(call.Arguments[i], scope, type)) with { Type = type };
-            if (type is KernelType.Array)
+            var value = Convert(Evaluate(call.Arguments[i], scope), type);
+
+            // A constant stays one, so that what it decides is decided now.
+            if (value.Parts.All(IsConstant) && !function.Changes.Contains(name))
             {
-                var array = NewVariable(type);
-                Store(array, value);
-                inner.Add(name, array);
+                inner.Add(name, new Place.Registers(type, value.Parts));
+                continue;
             }
-            else
-            {
-                inner.Add(name, value);
-            }
+
+            var parameter = NewVariable(type);
+            Store(parameter, value);
+            inner.Add(name, parameter);
         }
 
         var before = returning;
-        var (outerBreaks, outerContinues) = (breaks.Count, continues.Count);
-        var result = function.Result is null ? null : new Place.Registers(function.Result, [.. function.Result.Leaves.Select(l => IsTruth(l) ? Truth() : Word())]);
+        var result = function.Result is null ? null : NewVariable(function.Result);
         returning = (result, Label());
         Write(function.Body, inner);
         At(returning.End);
         returning = before;
-        System.Diagnostics.Debug.Assert(breaks.Count == outerBreaks && continues.Count == outerContinues);
-        return result is null ? new(KernelType.Truth, []) : new(result.Type, result.Parts);
+        return result is null ? Nothing : Load(result);
     }
 }

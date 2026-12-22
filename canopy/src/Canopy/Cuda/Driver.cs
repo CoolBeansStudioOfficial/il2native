@@ -18,7 +18,22 @@ static unsafe partial class Driver
         public nint Kernel, Context;
     }
 
+    /// <summary>A step of a graph that is a loop over the steps of another graph, which the driver makes.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    public struct LoopNode
+    {
+        [FieldOffset(0)] public int Kind;
+        [FieldOffset(16)] public ulong Handle;
+        [FieldOffset(24)] public int Condition;
+        [FieldOffset(28)] public uint Bodies;
+        [FieldOffset(32)] public nint* Made;
+        [FieldOffset(40)] public nint Context;
+    }
+
     public const int NoMemory = 2, SmCount = 16;
+
+    /// <summary>What <see cref="LoopNode"/> begins with, and that its body runs for as long as the condition holds.</summary>
+    public const int Conditional = 13, While = 1;
 
     [LibraryImport(Name, EntryPoint = "cuInit")]
     public static partial int Init(uint flags);
@@ -80,8 +95,17 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuGraphAddKernelNode_v2")]
     public static partial int GraphAddKernel(nint* node, nint graph, nint* after, nuint count, KernelNode* what);
 
-    [LibraryImport(Name, EntryPoint = "cuGraphAddEventRecordNode")]
-    public static partial int GraphAddMark(nint* node, nint graph, nint* after, nuint count, nint when);
+    [LibraryImport(Name, EntryPoint = LoopEntry)]
+    public static partial int GraphAddLoop(nint* node, nint graph, nint* after, nuint count, LoopNode* what);
+
+    /// <summary>The newest call that Canopy needs. A driver without it cannot run loops on the card.</summary>
+    public const string LoopEntry = "cuGraphAddNode";
+
+    [LibraryImport(Name, EntryPoint = "cuGraphConditionalHandleCreate")]
+    public static partial int GraphCreateHandle(ulong* handle, nint graph, nint context, uint first, uint flags);
+
+    [LibraryImport(Name, EntryPoint = "cuMemsetD8_v2")]
+    public static partial int Clear(ulong address, byte value, nuint count);
 
     [LibraryImport(Name, EntryPoint = "cuGraphInstantiateWithFlags")]
     public static partial int GraphInstantiate(nint* run, nint graph, ulong flags);
@@ -91,13 +115,4 @@ static unsafe partial class Driver
 
     [LibraryImport(Name, EntryPoint = "cuGraphLaunch")]
     public static partial int GraphLaunch(nint run, nint stream);
-
-    [LibraryImport(Name, EntryPoint = "cuEventCreate")]
-    public static partial int EventCreate(nint* made, uint flags);
-
-    [LibraryImport(Name, EntryPoint = "cuEventDestroy_v2")]
-    public static partial int EventDestroy(nint when);
-
-    [LibraryImport(Name, EntryPoint = "cuEventElapsedTime")]
-    public static partial int EventElapsed(float* milliseconds, nint start, nint end);
 }

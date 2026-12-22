@@ -122,7 +122,7 @@ sealed partial class Divider
         if (parts.Count > 1)
             foreach (var part in parts) Command("Tally", all, part.Rows);
         var bodies = parts.Select((p, i) => (p.Rows, (Action<KernelWriter>)(w => w.CountRow(p.Flag(w), numbers, i)))).ToList();
-        var (reads, looked) = isGpu ? webGpu.AddSweep(bodies, [numbers], all, isCount: true) : cpu.AddSweep(bodies, [numbers], isCount: true);
+        var (reads, looked) = isGpu ? card.AddCount(bodies, numbers, all) : cpu.AddSweep(bodies, [numbers], isCount: true).AsReads();
         Command("Count", kernels++, all, reads, looked, numbers, results);
         return results;
     }

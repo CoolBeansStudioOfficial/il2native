@@ -62,7 +62,7 @@ public class CommandTests
         public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null)
         {
             var schedule = Schedule(commands);
-            var program = new ParallelProgram(schedule, _ => { }, [], [], schedule);
+            var program = new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule);
             foreach (var device in devices ?? Devices.Parallel)
             {
                 var result = device.Run(program, given, new() { Memory = memory });

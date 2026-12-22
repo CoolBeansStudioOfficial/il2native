@@ -119,7 +119,7 @@ sealed partial class Divider
         {
             var all = Count();
             foreach (var part in first) Command("Tally", all, part.Rows);
-            var (reads, looked) = isGpu ? webGpu.AddFirst(first, spreading, changed, all) : cpu.AddFirst(first, spreading);
+            var (reads, looked) = isGpu ? card.AddFirst(first, spreading, changed, all) : cpu.AddFirst(first, spreading).AsReads();
             Command("Mark", kernels++, all, reads, looked, marks, changed);
         }
 
@@ -128,7 +128,7 @@ sealed partial class Divider
 
         void Go()
         {
-            var (reads, looked) = isGpu ? webGpu.AddPush(spreading, changed) : cpu.AddPush(spreading);
+            var (reads, looked) = isGpu ? card.AddPush(spreading, changed) : cpu.AddPush(spreading).AsReads();
             Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows})"))}]", preferred);
         }
 

@@ -322,7 +322,7 @@ sealed partial class Divider
             body(w);
         }
 
-        var (reads, looked) = isGpu ? webGpu.AddStage(Bound, writes, -1, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true);
+        var (reads, looked) = isGpu ? card.AddStage(Bound, writes, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true).AsReads();
         Command("Apply", kernels++, rows.Rows, 1, reads, looked, writes);
     }
 
@@ -336,11 +336,11 @@ sealed partial class Divider
             return words(w);
         }
 
-        var (reads, looked) = isGpu ? webGpu.AddChain(Bound, columns, heads, next) : cpu.Add(w =>
+        var (reads, looked) = isGpu ? card.AddChain(Bound, columns, heads, next) : cpu.Add(w =>
         {
             var values = Bound(w);
             for (var i = 0; i < values.Count; i++) w.Store(columns[i], values[i]);
-        }, columns);
+        }, columns).AsReads();
         Command("Chain", kernels++, rows.Rows, reads, looked, columns, heads, next);
         return (columns, heads, next);
     }
@@ -388,7 +388,7 @@ sealed partial class Divider
             if (goes.Range is { } range)
             {
                 var (start, count) = (Column(), Column());
-                Stage(w => { Begin(w, at); w.StoreAt([start, count], range(w) is var (s, c) ? [s, c] : [], w.Current); }, [start, count], -1);
+                Stage(w => { Begin(w, at); w.StoreAt([start, count], range(w) is var (s, c) ? [s, c] : [], w.Current); }, [start, count]);
                 (rows, owner, member) = Expand(start, count, rows);
             }
             else
@@ -415,28 +415,45 @@ sealed partial class Divider
 
         if (change is not null)
         {
-            var (read, counted) = webGpu.AddStage(w => { Begin(w, route.Steps.Count); change(w); }, [], -1, rows, writes, isShared: true);
+            var (read, counted) = card.AddStage(w => { Begin(w, route.Steps.Count); change(w); }, [], rows, writes, isShared: true);
             Command("Update", kernels++, rows, read, counted, writes);
             return -1;
         }
 
-        if (webGpu.IsPartial(w => Begin(w, route.Steps.Count))) return Emplace(Finish, writes);
-        var (reads, looked) = webGpu.Add(w => w.StoreAt(writes, Finish(w), w.Current), writes, rows);
+        var (leavesOut, goesOver) = card.IsPartial(w => Begin(w, route.Steps.Count));
+        if (cuda is not null && leavesOut && !goesOver)
+        {
+            var made = Count();
+            var (columns, counts) = cuda.AddCompact(Finish, writes, rows);
+            Command("Compact", kernels++, rows, columns, counts, made, writes);
+            return made;
+        }
+
+        if (leavesOut || goesOver) return Emplace(Finish, writes);
+        var (reads, looked) = card.Add(w => w.StoreAt(writes, Finish(w), w.Current), writes, rows);
         Command("Apply", kernels++, rows, 1, reads, looked, writes);
         return rows;
 
-        void Stage(Action<KernelWriter> body, IReadOnlyList<int> stored, int made)
+        void Stage(Action<KernelWriter> body, IReadOnlyList<int> stored)
         {
-            var (columns, counts) = webGpu.AddStage(body, stored, made, rows);
-            Command("Apply", kernels++, rows, 1, columns, counts, made < 0 ? stored : stored.Append(made));
+            var (columns, counts) = card.AddStage(body, stored, rows);
+            Command("Apply", kernels++, rows, 1, columns, counts, stored);
         }
 
         int Emplace(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> stored)
         {
             var (sizes, made) = (Column(), Count());
-            Stage(w => { body(w); w.CountMade(); }, [], sizes);
-            var (columns, counts) = webGpu.AddEmplace(w => { w.StoreMade(stored, body(w)); w.CountMade(); }, stored, rows);
-            Command("Emplace", kernels++, rows, columns, counts, sizes, made, stored);
+            var (counting, storing) = card.AddEmplace(body, stored, sizes, rows);
+            if (cuda is not null)
+            {
+                // Its first kernel finds where the rows of each begin, and not only how many there are.
+                Command("Emplace", kernels, rows, storing.Columns.Union(counting.Columns), storing.Counts.Union(counting.Counts), sizes, made, stored, true);
+                kernels += 2;
+                return made;
+            }
+
+            Command("Apply", kernels++, rows, 1, counting.Columns, counting.Counts, new List<int> { sizes });
+            Command("Emplace", kernels++, rows, storing.Columns, storing.Counts, sizes, made, stored, false);
             return made;
         }
 

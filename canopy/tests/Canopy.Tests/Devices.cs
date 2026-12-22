@@ -40,7 +40,7 @@ static class Devices
         try
         {
             using var library = Open();
-            using var cuda = own = OpenCuda();
+            using var cuda = own = CudaDriver.Open();
             run(library);
         }
         finally
@@ -80,12 +80,5 @@ static class Devices
         [Device.SingleCore, FineGrained, .. library is null || Environment.GetEnvironmentVariable("CANOPY_CARDS") == "cuda" ? [] : Found(library), .. library is not null ? (own ?? Cuda.Value).Devices : []];
 
     /// <summary>NVIDIA's cards through their own driver, if there are any.</summary>
-    static readonly Lazy<CudaDriver> Cuda = new(OpenCuda);
-
-    static CudaDriver OpenCuda()
-    {
-        var driver = CudaDriver.Open();
-        foreach (var card in driver.Devices.Cast<CudaDevice>()) card.FirstRounds = 6;
-        return driver;
-    }
+    static readonly Lazy<CudaDriver> Cuda = new(CudaDriver.Open);
 }

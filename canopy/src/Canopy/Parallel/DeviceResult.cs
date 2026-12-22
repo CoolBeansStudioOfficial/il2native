@@ -98,7 +98,7 @@ public static class PipelineRun
             Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start), result.Memory),
             Reasons = reasons,
             Computation = result.Computation,
-            Operations = Limits.Of(device.ScheduleOf(program), device.IsGpu),
+            Operations = Limits.Of(device.ScheduleOf(program), device.Backend),
         };
     }
 

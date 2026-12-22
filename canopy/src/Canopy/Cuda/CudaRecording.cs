@@ -1,0 +1,815 @@
+using Canopy.Parallel;
+
+namespace Canopy.Cuda;
+
+/// <summary>A part of what the card does: a kernel, or a loop over others.</summary>
+abstract record CudaNode;
+
+/// <summary>One kernel.</summary>
+/// <param name="Kernel">A kernel of the pipeline by number, or -1 for one of <see cref="CudaCommands"/>.</param>
+/// <param name="Command">The text of the command's kernel.</param>
+/// <param name="Script">Where its part of the script begins.</param>
+/// <param name="Rule">The rule it belongs to, or -1.</param>
+/// <param name="Counter">Its own counter, by number.</param>
+/// <param name="IsAlone">Whether one block does everything.</param>
+sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Counter, bool IsAlone) : CudaNode;
+
+/// <summary>Steps that the card goes over until the last of them finds that nothing is left to do.</summary>
+sealed record CudaLoop(IReadOnlyList<CudaNode> Body) : CudaNode;
+
+/// <summary>An output: where in the state its address and its row count are.</summary>
+sealed record CudaOutput(int Column, int Slot, int Rows);
+
+/// <summary>
+/// A schedule as one graph that the card runs by itself. It depends only on the schedule: how much there is to do, how often
+/// loops go round and where everything is are found on the card.
+/// </summary>
+sealed class CudaRecording
+{
+    enum Step
+    {
+        End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot,
+    }
+
+    readonly Schedule schedule;
+    readonly List<uint> script = [];
+    readonly List<string> promises = [];
+    readonly List<CudaOutput> outputs = [];
+    List<CudaNode> nodes = [];
+
+    // The preparation being written, the kernels that wait for it, and the places that are free after them.
+    readonly List<uint> preparation = [];
+    readonly List<(int Kernel, string? Command, int Script, int Rule, bool IsAlone)> waiting = [];
+    readonly List<int> finished = [];
+    int counters;
+    int counts;
+    int slots;
+    int rule = -1;
+
+    public CudaRecording(Schedule schedule, bool capture)
+    {
+        this.schedule = schedule;
+        var levels = Levels.Of(schedule.Commands);
+        var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
+        var position = 0;
+        foreach (var level in levels)
+        {
+            var ended = Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy);
+            position += level.Count;
+            if (level is [Loop or Collapse])
+            {
+                if (level[0] is Loop loop) Record(loop);
+                else Record((Collapse)level[0]);
+                finished.AddRange(ended.Select(Slot));
+                ReleaseFinished();
+            }
+            else
+            {
+                Record(level, ended);
+            }
+        }
+
+        rule = -1;
+        foreach (var table in schedule.Facts.Where(f => f.IsOutput || capture))
+        {
+            outputs.AddRange(table.Columns.Select(c => new CudaOutput(c, Slot(c), Rows(table.Rows))));
+            outputs.AddRange(table.Unknown.Select(c => new CudaOutput(c, Slot(c), Rows(table.UnknownRows))));
+        }
+
+        outputs.AddRange(schedule.Rules.Where(r => r.Bytes >= 0).Select(r => new CudaOutput(r.Bytes, Slot(r.Bytes), Rows(r.Rows))));
+
+        // The last preparation also notes when the last kernel ended.
+        ReleaseFinished();
+        Add(Step.Scale, NewCount(), Rows(Schedule.One), 1);
+        Flush();
+        PlacesStart = TemporaryCounts + counts;
+        TimesStart = PlacesStart + schedule.Columns.Length + slots;
+        StateSize = TimesStart + schedule.Rules.Count + 1;
+        script.AddRange(new uint[PtxWriter.NumbersGiven]);
+    }
+
+    const int MostTemporarySlots = 512;
+
+    int FirstSlot => CudaState.FirstCount + schedule.Counts;
+
+    int TemporarySlots => FirstSlot + 2 * schedule.Columns.Length;
+
+    int TemporaryCounts => TemporarySlots + 2 * MostTemporarySlots;
+
+    public uint[] Script => field ??= [.. script];
+
+    public IReadOnlyList<CudaNode> Nodes => nodes;
+
+    public IReadOnlyList<CudaOutput> Outputs => outputs;
+
+    /// <summary>What to say about each promise that may be broken.</summary>
+    public IReadOnlyList<string> Promises => promises;
+
+    /// <summary>Where the state's list of used places begins, and where the time that each rule took.</summary>
+    public int PlacesStart { get; }
+
+    public int TimesStart { get; }
+
+    public int StateSize { get; }
+
+    public int Counters => counters;
+
+    /// <summary>Where in the state the address and the bytes of a column are.</summary>
+    public int Slot(int column) => FirstSlot + 2 * column;
+
+    public static int Rows(int count) => CudaState.FirstCount + count;
+
+    /// <summary>The bytes that each row of a column has.</summary>
+    public static int SizeOf(char storage) => storage switch { 'w' => 8, 'b' or 's' => 1, _ => 4 };
+
+    int SizeOf(int column) => SizeOf(schedule.Columns[column]);
+
+    int NewCount() => TemporaryCounts + counts++;
+
+    readonly Stack<int> freeSlots = [];
+
+    /// <summary>A place for something that only this command needs.</summary>
+    int NewSlot()
+    {
+        if (freeSlots.TryPop(out var free)) return free;
+        if (slots == MostTemporarySlots) throw new InvalidOperationException("A command needs too many places.");
+        return TemporarySlots + 2 * slots++;
+    }
+
+    void Add(Step step, int a, int b = 0, int c = 0, int d = 0, int e = 0) =>
+        preparation.AddRange([(uint)step, (uint)a, (uint)b, (uint)c, (uint)d, (uint)e]);
+
+    /// <summary>Gives a place to rows of so many bytes, and to some bytes more.</summary>
+    void Place(int slot, int rows, int size = 4, int more = 0) => Add(Step.Place, slot, rows, size, more);
+
+    /// <param name="more">How many rows there are besides.</param>
+    void PlaceColumn(int column, int rows, int more = 0) => Place(Slot(column), rows, SizeOf(column), more * SizeOf(column));
+
+    /// <summary>Gives back what a column has beyond its rows, once a kernel found how many there are.</summary>
+    void TrimColumn(int column, int rows, int more = 0) => Add(Step.Trim, Slot(column), rows, SizeOf(column), more * SizeOf(column));
+
+    int Scaled(int count, int by, int more = 0)
+    {
+        var result = NewCount();
+        Add(Step.Scale, result, count, by, more);
+        return result;
+    }
+
+    /// <summary>Adds a kernel that starts once all that is being prepared is ready. The first number says how much there is to do.</summary>
+    void Run(string? command, int[] numbers, int kernel = -1, bool isAlone = false) =>
+        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), rule, isAlone));
+
+    /// <summary>Adds a kernel whose tiles wait for each other, and which so needs an epoch of its own.</summary>
+    void RunChain(string? command, int[] numbers, int kernel = -1) => Run(command, [waiting.Count, .. numbers], kernel);
+
+    int Write(IEnumerable<uint> numbers)
+    {
+        var start = script.Count;
+        script.AddRange(numbers);
+        return start;
+    }
+
+    /// <summary>Ends a preparation. What follows can use what its kernels write, and the room of what only they needed.</summary>
+    void Flush()
+    {
+        if (preparation.Count == 0 && waiting.Count == 0) return;
+        if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Count);
+        Add(Step.End, 0);
+        nodes.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
+        foreach (var (kernel, command, start, of, isAlone) in waiting) nodes.Add(new CudaStep(kernel, command, start, of, counters++, isAlone));
+        preparation.Clear();
+        waiting.Clear();
+        ReleaseFinished();
+    }
+
+    void ReleaseFinished()
+    {
+        foreach (var slot in finished)
+        {
+            Add(Step.Release, slot);
+            if (slot >= TemporarySlots) freeSlots.Push(slot);
+        }
+
+        finished.Clear();
+    }
+
+    // Commands.
+
+    /// <summary>Where a command waits for the kernels it has added, before it adds more.</summary>
+    readonly record struct Pause;
+
+    /// <summary>
+    /// Records commands that need nothing from each other. Each goes on to its next step together with the others, so
+    /// they share their preparations.
+    /// </summary>
+    /// <param name="ended">The columns that no later command needs.</param>
+    void Record(IEnumerable<Command> commands, IEnumerable<int> ended)
+    {
+        var running = commands.Select(c => (c.Rule, Steps: Record(c).GetEnumerator())).ToList();
+        while (true)
+        {
+            var next = running.Where(r =>
+            {
+                rule = r.Rule;
+                return r.Steps.MoveNext();
+            }).ToList();
+
+            // Commands that only prepare share the preparation of whatever comes next.
+            if (waiting.Count > 0) Flush();
+            if (next.Count == 0) break;
+            running = next;
+        }
+
+        finished.AddRange(ended.Select(Slot));
+        ReleaseFinished();
+    }
+
+    /// <summary>Records a loop. Every round uses the same places in the state, so one recording of it is enough.</summary>
+    void Record(Loop loop)
+    {
+        Repeat(loop.Limit, () =>
+        {
+            var levels = Levels.Of(loop.Body);
+            var ends = new Liveness(loop, [.. levels.SelectMany(l => l)]);
+            var position = 0;
+            foreach (var level in levels)
+            {
+                Record(level, Enumerable.Range(position, level.Count).SelectMany(ends.LastUsedBy));
+                position += level.Count;
+            }
+
+            rule = -1;
+        });
+        foreach (var column in loop.Own) Add(Step.Release, Slot(column));
+    }
+
+    void Repeat(int limit, Action body)
+    {
+        Flush();
+        var outer = nodes;
+        nodes = [];
+        body();
+        if (waiting.Count > 0) Flush();
+        Add(Step.EndRound, limit, NewCount());
+        Flush();
+        outer.Add(new CudaLoop(nodes));
+        nodes = outer;
+    }
+
+    void Record(Collapse collapse)
+    {
+        rule = collapse.Rule;
+        Flush();
+        var (links, rows) = (Rows(collapse.Links), Rows(collapse.Rows));
+        var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
+        var (learned, left, next, changed, lowest) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var (count, ends, vertices) = (NewCount(), NewCount(), NewCount());
+        PlaceColumn(collapse.Group, rows);
+        Place(learned, rows, 8);
+        Place(left, links);
+        Place(changed, Rows(Schedule.One));
+        Run(CudaCommands.Fill, [rows, group, 0, 4]);
+        RunChain(CudaComponents.Exists, [links, from, to, rows, left, count]);
+        Flush();
+        Add(Step.Trim, left, count, 4);
+        Place(next, count);
+
+        // Rounds until nobody learns more, and then the next phase, are all the same round here. A phase begins if the last
+        // one ended, and ends if nothing changed. In between its kernels have no rows.
+        Add(Step.Scale, ends, Rows(Schedule.One), 1);
+        Repeat(0, () =>
+        {
+            Add(Step.If, vertices, rows, ends);
+            Run(CudaComponents.Begin, [vertices, learned, group]);
+            Run(CudaCommands.Fill, [Rows(Schedule.One), changed, 0, 4]);
+            for (var i = 0; i < 4; i++)
+            {
+                Run(CudaComponents.Spread, [count, left, from, to, learned, changed]);
+                Run(CudaComponents.Shorten, [rows, learned, group, changed]);
+            }
+
+            Flush();
+            var (news, active, kept) = (NewCount(), NewCount(), NewCount());
+            Add(Step.Hear, news, changed);
+            Add(Step.IfNot, ends, Rows(Schedule.One), news);
+            Add(Step.IfNot, active, count, news);
+            Add(Step.IfNot, vertices, rows, news);
+            RunChain(CudaComponents.Stays, [active, left, from, to, learned, next, kept]);
+            Run(CudaComponents.Assign, [vertices, learned, group]);
+            Flush();
+            Add(Step.Exchange, left, next, ends);
+            Add(Step.If, count, kept, ends, count);
+            Add(Step.Break, count);
+        });
+        Place(lowest, rows);
+        Run(CudaCommands.Fill, [rows, lowest, -1, 4]);
+        Flush();
+        Run(CudaComponents.First, [rows, group, lowest]);
+        Flush();
+        Run(CudaComponents.Name, [rows, group, lowest]);
+        finished.AddRange([learned, left, next, changed, lowest]);
+        Flush();
+        rule = -1;
+    }
+
+    int SlotOrNone(int column) => column < 0 ? 0 : Slot(column);
+
+    /// <summary>Sorts by one word after another, from the last to the first. The rows are always in the same slot after each.</summary>
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order)
+    {
+        var (spare, keys, nextKeys, digits) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, rows);
+        var all = Scaled(Rows(Schedule.One), 1024);
+        var plan = NewCount();
+        for (var i = 1; i < 5; i++) NewCount();
+        for (var i = words.Count - 1; i >= 0; i--)
+        {
+            Place(digits, all);
+            Run(CudaCommands.Fill, [all, digits, 0, 4]);
+            yield return default;
+            Run(CudaCommands.SortLoad, [rows, Slot(words[i]), order, keys, digits, i == words.Count - 1 ? 1 : 0]);
+            yield return default;
+            Run(CudaCommands.SortPlan, [rows, digits, plan], isAlone: true);
+            for (var digit = 0; digit < 4; digit++) RunChain(CudaCommands.SortPass, [rows, keys, nextKeys, order, spare, digits, plan, digit]);
+            yield return default;
+            Add(Step.Exchange, order, spare, plan + 4);
+            Add(Step.Release, digits);
+        }
+
+        finished.AddRange([spare, keys, nextKeys, digits]);
+    }
+
+    /// <summary>Finds the total of the 32-bit numbers before each row, and after the last row that of all. The result is given a place.</summary>
+    /// <param name="total">Where the state gets the total of all.</param>
+    void Total(int source, int rows, int result, int total)
+    {
+        Place(result, rows, 4, 4);
+        RunChain(CudaCommands.Total, [rows, source, 0, result, total, 1]);
+    }
+
+    /// <summary>Adds the kernels of a command, pausing wherever one needs what another wrote.</summary>
+    IEnumerable<Pause> Record(Command command)
+    {
+        switch (command)
+        {
+            case Apply apply:
+            {
+                var entries = apply.Scale == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), apply.Scale);
+                foreach (var column in apply.Writes) PlaceColumn(column, entries);
+                Run(null, [], apply.Kernel);
+                break;
+            }
+
+            case Keep keep:
+                PlaceColumn(keep.Index, Rows(keep.Rows));
+                RunChain(CudaCommands.Keep, [Rows(keep.Rows), Slot(keep.Flags), Slot(keep.Index), Rows(keep.Kept)]);
+                yield return default;
+                TrimColumn(keep.Index, Rows(keep.Kept));
+                break;
+
+            case Expand expand:
+            {
+                var places = NewSlot();
+                Total(Slot(expand.Count), Rows(expand.Rows), places, Rows(expand.Expanded));
+                yield return default;
+                finished.Add(places);
+                PlaceColumn(expand.Owner, Rows(expand.Expanded));
+                PlaceColumn(expand.Row, Rows(expand.Expanded));
+
+                // The rows and what they expand to are merged, and every thread takes an equal share of both together.
+                var (total, shares) = (NewCount(), NewCount());
+                Add(Step.Add, total, Rows(expand.Rows), Rows(expand.Expanded));
+                Add(Step.Divide, shares, total, CudaCommands.StepsInShare);
+                Run(CudaCommands.Expand, [shares, Rows(expand.Rows), places, Slot(expand.Start), Slot(expand.Owner), Slot(expand.Row), total]);
+                break;
+            }
+
+            case Sort sort:
+                PlaceColumn(sort.Order, Rows(sort.Rows));
+                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
+                break;
+
+            case Divide divide:
+                PlaceColumn(divide.Start, Rows(divide.Rows), more: 1);
+                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot)]);
+                yield return default;
+                TrimColumn(divide.Start, Rows(divide.Groups), more: 1);
+                break;
+
+            case Pick pick:
+                PlaceColumn(pick.Row, Rows(pick.Groups));
+                Run(CudaCommands.Pick, [Rows(pick.Groups), SlotOrNone(pick.Order), Slot(pick.Start), pick.Last ? 1 : 0, Slot(pick.Row)]);
+                break;
+
+            case GroupTotal total:
+            {
+                var before = NewSlot();
+                Place(before, Rows(total.Rows), 8, 8);
+                TotalWide(Slot(total.Value), SlotOrNone(total.Order), Rows(total.Rows), before, hasTotal: true);
+                yield return default;
+                finished.Add(before);
+                PlaceColumn(total.Total, Rows(total.Groups));
+                Run(CudaCommands.GroupTotal, [Rows(total.Groups), before, Slot(total.Start), Slot(total.Total)]);
+                break;
+            }
+
+            case Parallel.RunningTotal running:
+                PlaceColumn(running.Before, Rows(running.Rows));
+                TotalWide(Slot(running.Amount), 0, Rows(running.Rows), Slot(running.Before), hasTotal: false);
+                break;
+
+            case Take take:
+                foreach (var column in take.To) PlaceColumn(column, Rows(take.Rows));
+                Run(CudaCommands.Take, [Rows(take.Rows), Slot(take.Index), take.From.Length, .. Copies(take.From, take.To)]);
+                break;
+
+            case Concat concat:
+            {
+                var before = new int[concat.Rows.Length + 1];
+                before[0] = NewCount();
+                for (var i = 0; i < concat.Rows.Length; i++)
+                    Add(Step.Add, before[i + 1] = i + 1 == concat.Rows.Length ? Rows(concat.Total) : NewCount(), before[i], Rows(concat.Rows[i]));
+                foreach (var column in concat.To) PlaceColumn(column, Rows(concat.Total));
+                for (var i = 0; i < concat.Rows.Length; i++)
+                    Run(CudaCommands.Append, [Rows(concat.Rows[i]), before[i], concat.To.Length, .. Copies(concat.From[i], concat.To)]);
+                break;
+            }
+
+            case Scatter scatter:
+            {
+                var size = SizeOf(scatter.Result);
+                if (scatter.Rest is { } rest)
+                {
+                    PlaceColumn(scatter.Result, Rows(scatter.Places));
+                    Run(CudaCommands.Fill, [Rows(scatter.Places), Slot(scatter.Result), rest, size]);
+                }
+
+                Run(CudaCommands.Scatter, [Rows(scatter.Rows), SlotOrNone(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result), size]);
+                break;
+            }
+
+            case Quotient quotient: Add(Step.Divide, Rows(quotient.Result), Rows(quotient.Rows), quotient.By); break;
+
+            case Gather gather:
+            {
+                var (rows, places, counted) = (Rows(gather.Rows), Rows(gather.Places), NewSlot());
+                Place(counted, places);
+                Run(CudaCommands.Fill, [places, counted, 0, 4]);
+                Run(CudaCommands.CountKeys, [rows, Slot(gather.Key), places, counted]);
+                yield return default;
+                var members = NewCount();
+                Total(counted, places, Slot(gather.Start), members);
+                yield return default;
+                PlaceColumn(gather.Members, members);
+                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                finished.Add(counted);
+                break;
+            }
+
+            case Push push:
+                for (var i = 0; i < push.Times; i++) Run(null, [i & 1], push.Kernel);
+                yield return default;
+                Add(Step.Hear, Rows(push.News), Slot(push.Changed));
+                Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
+                break;
+
+            case Unpack unpack:
+            {
+                var most = Scaled(Rows(unpack.Words), 32);
+                PlaceColumn(unpack.Index, most);
+                RunChain(CudaCommands.Unpack, [Rows(unpack.Words), Slot(unpack.Bits), Slot(unpack.Index), Rows(unpack.Kept)]);
+                yield return default;
+                TrimColumn(unpack.Index, Rows(unpack.Kept));
+                break;
+            }
+
+            case Fold fold:
+            {
+                // What is known at once of every tile: its map, and what is carried to the row after it.
+                var (blocks, maps) = (NewCount(), NewSlot());
+                Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
+                var isTwice = fold.Results.Any(r => r.Counted >= 0);
+                Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
+                if (isTwice)
+                {
+                    RunChain(null, [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))], fold.Kernel);
+                    yield return default;
+                }
+
+                foreach (var result in fold.Results)
+                {
+                    var entries = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                    foreach (var column in result.Columns) PlaceColumn(column, entries);
+                    if (result.Flags >= 0) PlaceColumn(result.Flags, Rows(fold.Rows));
+                }
+
+                RunChain(null, [maps], fold.Kernel + 1);
+                finished.Add(maps);
+                break;
+            }
+
+            case Compact compact:
+                foreach (var column in compact.Writes) PlaceColumn(column, Rows(compact.Rows));
+                RunChain(null, [Rows(compact.Made)], compact.Kernel);
+                yield return default;
+                foreach (var column in compact.Writes) TrimColumn(column, Rows(compact.Made));
+                break;
+
+            case Emplace emplace:
+            {
+                PlaceColumn(emplace.Sizes, Rows(emplace.Rows));
+                RunChain(null, [Rows(emplace.Made), Slot(emplace.Sizes)], emplace.Kernel);
+                yield return default;
+                foreach (var column in emplace.Writes) PlaceColumn(column, Rows(emplace.Made));
+                Run(null, [Slot(emplace.Sizes)], emplace.Kernel + 1);
+                break;
+            }
+
+            case Chain chain:
+            {
+                // Rows that are findable already stay so, unless there is no room for more.
+                var (rows, done, left, renewed) = (Rows(chain.Rows), NewCount(), NewCount(), NewCount());
+                foreach (var column in chain.Words.Append(chain.Next)) Add(Step.Renew, Slot(column), rows, 4, NewCount(), done);
+                var twice = Scaled(rows, 2);
+                Add(Step.Renew, Slot(chain.Heads), twice, 4, renewed, done);
+                Add(Step.Subtract, left, rows, done);
+                Run(CudaCommands.Fill, [renewed, Slot(chain.Heads), -1, 4]);
+                yield return default;
+                Run(null, [left, done], chain.Kernel);
+                yield return default;
+                Add(Step.Scale, done, rows, 1);
+                break;
+            }
+
+            case Merge merge:
+                foreach (var pause in Record(merge)) yield return pause;
+                break;
+
+            case Cover cover:
+            {
+                var adopt = CoverRows(covered[cover.Fact]);
+                yield return default;
+                adopt();
+                break;
+            }
+
+            case Count count:
+            {
+                PlaceColumn(count.Numbers, Rows(Schedule.One), more: count.Results.Length - 1);
+                var numbers = Scaled(Rows(Schedule.One), count.Results.Length);
+                Run(CudaCommands.Fill, [numbers, Slot(count.Numbers), 0, 4]);
+                Run(null, [], count.Kernel);
+                yield return default;
+                for (var i = 0; i < count.Results.Length; i++) Add(Step.Hear, Rows(count.Results[i]), Slot(count.Numbers), i);
+                break;
+            }
+
+            case Update update: Run(null, [], update.Kernel); break;
+
+            case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
+
+            case Mark mark: Run(null, [], mark.Kernel); break;
+
+            case MustEqual equal:
+                Add(Step.MustEqual, Rows(equal.Expected), Rows(equal.Actual), promises.Count);
+                promises.Add(equal.Problem);
+                break;
+
+            case Unsupported missing: throw new NotSupportedException($"The CUDA back end does not have {missing.What} yet.");
+
+            case Break ending:
+            {
+                var work = NewCount();
+                Add(Step.Scale, work, Rows(ending.Counts[0]), 1);
+                foreach (var count in ending.Counts.Skip(1)) Add(Step.Add, work, work, Rows(count));
+                Add(Step.Break, work);
+                break;
+            }
+
+            case Carry carry:
+                foreach (var (from, to) in carry.From.Zip(carry.To)) Add(Step.Move, Slot(to), Slot(from));
+                foreach (var (from, to) in carry.CountsFrom.Zip(carry.CountsTo)) Add(Step.Scale, Rows(to), Rows(from), 1);
+                break;
+
+            case Tally tally: Add(Step.Add, Rows(tally.Total), Rows(tally.Total), Rows(tally.Rows)); break;
+
+            case WriteBytes write:
+            {
+                var pieces = write.Pieces == 1 ? Rows(write.Rows) : Scaled(Rows(write.Rows), write.Pieces);
+                var places = NewSlot();
+                Total(Slot(write.Length), pieces, places, Rows(write.Size));
+                yield return default;
+                finished.Add(places);
+                var words = NewCount();
+                Add(Step.Divide, words, Rows(write.Size), 4);
+                Place(Slot(write.Output), words);
+                Run(CudaCommands.WriteBytes, [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
+                break;
+            }
+
+            default: throw new NotSupportedException(command.GetType().Name);
+        }
+    }
+
+    void TotalWide(int source, int order, int rows, int result, bool hasTotal)
+    {
+        var (tiles, sums) = (NewCount(), NewSlot());
+        Add(Step.Divide, tiles, rows, 2048);
+        Place(sums, tiles, 16, 16);
+        RunChain(CudaCommands.TotalWide, [rows, source, order, result, sums, hasTotal ? 1 : 0]);
+        finished.Add(sums);
+    }
+
+    /// <summary>The growing facts by number.</summary>
+    readonly Dictionary<int, Merge> covered = [];
+
+    /// <summary>Lets every row that facts are about have a place in what finds them. Returns what to do once that is written.</summary>
+    Action CoverRows(Merge merge)
+    {
+        var made = new List<(int Column, int Spare)>();
+        foreach (var (column, value) in new[] { (merge.Index, -1), (merge.First, -1), (merge.Count, 0), (merge.Stamps, 0) })
+        {
+            if (column < 0) continue;
+            var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
+            Add(Step.Grow, spare, Slot(column), Rows(merge.KeyRows), 4, size);
+            Run(CudaGrowing.Widen, [size, Slot(column), spare, size + 1, value]);
+            made.Add((column, spare));
+        }
+
+        return () =>
+        {
+            foreach (var (column, spare) in made)
+            {
+                Add(Step.Adopt, Slot(column), spare);
+                freeSlots.Push(spare);
+            }
+        };
+    }
+
+    IEnumerable<Pause> Record(Merge merge)
+    {
+        covered[merge.Fact] = merge;
+        var (candidates, known) = (Rows(merge.Rows), Rows(merge.KnownRows));
+        var (isSet, isDirect) = (merge.Combine == GrownCombine.Union, merge.KeyRows >= 0);
+        var held = merge.Held;
+        var identity = isSet ? merge.KeyWords + merge.ValueWords : merge.KeyWords;
+        Action? adopt = null;
+        var (total, twice, isNewTable) = (NewCount(), NewCount(), NewCount());
+        if (isDirect) adopt = CoverRows(merge);
+        if (merge.Slots >= 0)
+        {
+            // Every candidate could need a place of its own, and at most half of the places are used.
+            Add(Step.Add, total, known, candidates);
+            Add(Step.Scale, twice, total, 2);
+            Add(Step.Renew, Slot(merge.Slots), twice, 8, isNewTable);
+            Run(CudaCommands.Fill, [isNewTable, Slot(merge.Slots), -1, 8]);
+        }
+
+        yield return default;
+        adopt?.Invoke();
+        if (merge.Slots >= 0)
+        {
+            var again = NewCount();
+            Add(Step.If, again, known, isNewTable);
+            Run(CudaGrowing.Rehash, [again, Slot(merge.Slots), identity, .. held.Take(identity).Select(Slot)]);
+            yield return default;
+        }
+
+        var (places, found, added) = (NewSlot(), NewSlot(), NewCount());
+        Place(places, candidates);
+        Place(found, candidates);
+        var isWide = !isDirect || isSet;
+        var finder = isWide ? Slot(merge.Slots) : Slot(merge.Index);
+        if (!isWide)
+            RunChain(CudaGrowing.FindRow, [candidates, finder, places, found, Slot(merge.From[0]), 0, added]);
+        else
+            RunChain(
+                CudaGrowing.Find,
+                [
+                    candidates, finder, places, found, isDirect && merge.Limit > 0 ? Slot(merge.Count) : 0, isDirect ? Slot(merge.From[0]) : 0, added, identity,
+                    .. merge.Words.Take(identity).Select(Slot), .. held.Take(identity).Select(Slot),
+                ]);
+        yield return default;
+
+        // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
+        var (before, after, copied) = (NewCount(), NewCount(), NewCount());
+        Add(Step.Scale, before, known, 1);
+        Add(Step.Add, after, known, added);
+        List<(int Column, int Size)> grown = [.. merge.Known.Select(c => (c, SizeOf(c))), .. held.Append(merge.Next).Where(c => c >= 0).Select(c => (c, 4))];
+        var (spares, larger) = (grown.ConvertAll(_ => NewSlot()), 0);
+        for (var i = 0; i < grown.Count; i++)
+        {
+            (larger, _) = (NewCount(), NewCount());
+            Add(Step.Grow, spares[i], Slot(grown[i].Column), after, grown[i].Size, larger);
+        }
+
+        Add(Step.If, copied, before, larger);
+        Run(CudaCommands.Append, [copied, NewCount(), grown.Count, .. grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Size }).SelectMany(c => c)]);
+        yield return default;
+        for (var i = 0; i < grown.Count; i++)
+        {
+            Add(Step.Adopt, Slot(grown[i].Column), spares[i]);
+            freeSlots.Push(spares[i]);
+        }
+
+        List<int[]> columns = [.. merge.From.Zip(merge.Known, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) })];
+        List<int[]> words = [.. merge.Words.Zip(held, (a, b) => (a, b)).Where(p => p.b >= 0).Select(p => new[] { Slot(p.a), Slot(p.b), 4 })];
+        List<int[]> values = [.. columns.Concat(words)];
+        Run(CudaGrowing.Add, [candidates, places, found, finder, isWide ? 1 : 0, before, values.Count, .. values.SelectMany(c => c)]);
+        yield return default;
+        Add(Step.Scale, known, after, 1);
+        var keys = Slot(merge.Known[0]);
+        var changed = isDirect ? Slot(merge.Changed) : 0;
+        if (isSet)
+        {
+            if (merge.Next >= 0)
+            {
+                Run(CudaGrowing.Link, [added, before, keys, Slot(merge.First), Slot(merge.Next), Slot(merge.Count)]);
+                yield return default;
+                if (merge.Limit > 0) Run(CudaGrowing.Limit, [added, before, keys, Slot(merge.Count), merge.Limit]);
+            }
+
+            Add(Step.Scale, Rows(merge.NewRows), added, 1);
+            PlaceColumn(merge.New, added);
+            Run(CudaGrowing.ListNew, [added, before, Slot(merge.New), 0, 0]);
+            finished.AddRange([places, found]);
+            if (!isDirect) yield break;
+            PlaceColumn(merge.Changed, added);
+            RunChain(CudaGrowing.ListSets, [added, before, keys, Slot(merge.Stamps), changed, Rows(merge.ChangedRows)]);
+            yield return default;
+            TrimColumn(merge.Changed, Rows(merge.ChangedRows));
+            Run(CudaGrowing.Unstamp, [Rows(merge.ChangedRows), changed, Slot(merge.Stamps)]);
+            yield break;
+        }
+
+        if (merge.ValueWords == 0)
+        {
+            ListAll(added);
+            finished.AddRange([places, found]);
+            yield break;
+        }
+
+        var (best, broken) = (NewSlot(), NewSlot());
+        Place(best, after);
+        Place(broken, Rows(Schedule.One));
+        Run(CudaCommands.Fill, [after, best, -1, 4]);
+        Run(CudaCommands.Fill, [Rows(Schedule.One), broken, 0, 4]);
+        yield return default;
+        var isOnly = merge.Combine == GrownCombine.Only;
+        Run(
+            CudaGrowing.Best,
+            [
+                candidates, places, found, finder, isWide ? 1 : 0, best, merge.Combine == GrownCombine.Largest ? 1 : 0, isOnly ? broken : 0, merge.ValueWords,
+                .. merge.Words.Skip(merge.KeyWords).Select(Slot), .. held.Skip(merge.KeyWords).Select(Slot),
+            ]);
+        yield return default;
+        if (isOnly)
+        {
+            var isBroken = NewCount();
+            Add(Step.Hear, isBroken, broken);
+            Add(Step.MustEqual, NewCount(), isBroken, promises.Count);
+            promises.Add(merge.Problem);
+            ListAll(added);
+            finished.AddRange([places, found, best, broken]);
+            yield break;
+        }
+
+        // Only a candidate that is not new can be better, so both together are no more than the candidates.
+        var (count, all) = (NewCount(), NewCount());
+        PlaceColumn(merge.New, candidates);
+        if (isDirect) PlaceColumn(merge.Changed, candidates);
+        RunChain(
+            CudaGrowing.Improve,
+            [
+                candidates, places, found, finder, isWide ? 1 : 0, best, before, added, Slot(merge.New), changed, isDirect ? Slot(merge.From[0]) : 0, count, values.Count,
+                .. values.SelectMany(c => c),
+            ]);
+        Run(CudaGrowing.ListNew, [added, before, Slot(merge.New), changed, keys]);
+        yield return default;
+        Add(Step.Add, all, added, count);
+        Add(Step.Scale, Rows(merge.NewRows), all, 1);
+        TrimColumn(merge.New, all);
+        if (isDirect)
+        {
+            Add(Step.Scale, Rows(merge.ChangedRows), all, 1);
+            TrimColumn(merge.Changed, all);
+        }
+
+        finished.AddRange([places, found, best, broken]);
+
+        void ListAll(int rows)
+        {
+            Add(Step.Scale, Rows(merge.NewRows), rows, 1);
+            PlaceColumn(merge.New, rows);
+            if (isDirect)
+            {
+                Add(Step.Scale, Rows(merge.ChangedRows), rows, 1);
+                PlaceColumn(merge.Changed, rows);
+            }
+
+            Run(CudaGrowing.ListNew, [added, before, Slot(merge.New), changed, keys]);
+        }
+    }
+
+    IEnumerable<int> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) }).SelectMany(c => c);
+}

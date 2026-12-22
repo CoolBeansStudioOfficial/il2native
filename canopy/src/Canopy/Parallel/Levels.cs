@@ -78,6 +78,7 @@ static class Levels
         Walk c => ([c.Rows], [c.Loops]),
         Emplace c => ([c.Rows, .. c.Counts], [c.Made]),
         Produce c => ([c.Rows, .. c.Counts], [c.Made]),
+        Compact c => ([c.Rows, .. c.Counts], [c.Made]),
         Chain c => ([c.Rows, .. c.Counts], []),
         Quotient c => ([c.Rows], [c.Result]),
         Gather c => ([c.Rows, c.Places], []),

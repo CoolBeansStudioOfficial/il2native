@@ -13,18 +13,19 @@ static class ScheduleWriter
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
     public static string Write(CodeWriter code, Pipeline plan, Func<string, string> typeName, bool isMerged, string name)
     {
-        var cpu = Divider.Divide(plan, isGpu: false, isMerged);
-        var webGpu = Divider.Divide(plan, isGpu: true, isMerged);
+        var cpu = Divider.Divide(plan, Target.Cpu, isMerged);
+        var webGpu = Divider.Divide(plan, Target.WebGpu, isMerged);
+        var cuda = Divider.Divide(plan, Target.Cuda, isMerged);
         code.Line();
         code.Open($"static class {name}");
         code.Line($"public static {Parallel}.ParallelProgram Program {{ get; }} = new(");
         Schedule(cpu);
         code.Line("Tables,");
         code.Line($"[{string.Join(", ", Enumerable.Range(0, cpu.Kernels).Select(i => $"K{i}"))}],");
-        code.Line("[");
-        foreach (var kernel in webGpu.WebGpu) code.Line($"@\"{kernel.Replace("\"", "\"\"")}\",");
-        code.Line("],");
+        Kernels(webGpu);
         Schedule(webGpu);
+        Kernels(cuda);
+        Schedule(cuda);
         code.Line(")");
         code.Line("{");
         code.Line($"Assumes = [{string.Join(", ", plan.Assumes.Select(Assumed))}],");
@@ -74,7 +75,14 @@ static class ScheduleWriter
             List("Facts", divided.Facts.Select(t => Place(t, plan.Outputs.Contains(t.Table.Name))));
             List("Rules", divided.Rules.Select(r => $"new(\"{r.Name}\", {r.Rows}, {r.Bytes}, {r.Rounds}, {About(r.Name)})"));
             List("Commands", divided.Commands);
-            code.Close(divided == cpu ? "}," : "}");
+            code.Close(divided == cuda ? "}" : "},");
+        }
+
+        void Kernels(DividedPipeline divided)
+        {
+            code.Line("[");
+            foreach (var kernel in divided.Card) code.Line($"@\"{kernel.Replace("\"", "\"\"")}\",");
+            code.Line("],");
         }
 
         void List(string name, IEnumerable<string> items)
