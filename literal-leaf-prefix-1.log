@@ -1,0 +1,24 @@
+dataflow: batch 50 at 0.8 s: 2 nodes (2 imports, 1258 in all), 874 marked, 167 queued
+dataflow: batch 100 at 1.0 s: 3 nodes (3 imports, 1796 in all), 1010 marked, 1 queued
+dataflow: run 1: 1053 nodes marked, 1054 in all; 136 batches, 2178 processed, 1124 redone, 0 cut off; 1067 ms
+dataflow: fixed point: 892 methods (886 live), 59 constructed types, 16 slots; 1862 imports, 1124 redone, 136 batches; at 1082 ms
+groups: graph 59 types, 426 hubs (55 can close a cycle), 538 nodes, 894 edges; 901 bodies (0 past the flow's budget); 19 ms graph, 122 ms proofs, 9 ms components
+groups: 0 cycle-capable components, 0 types, largest ; on cycles of the graph 3 components, 3 types, largest 1, 1, 1
+groups: 317 store sites by reason: Acyclic 30 (9.5%), Owned 276 (87.1%), Down 2 (0.6%), FreshBelow 3 (0.9%), Null 5 (1.6%), Persistent 1 (0.3%)
+groups: Owned stores by case: Container 200, Construction 48, Parameter 28
+groups: by kind: Plain 317 (100.0%); fallback (Link, LinkAt, Move) 0.0%
+groups: in capable components 0 sites: 
+groups: up proof (measured, not applied): 3 part slots, 0 up slots (); removing them: cycle-capable types 0 -> 0, sites in capable components 0 -> 0
+groups: 26 owned array fields sealed of 40 candidates (0 unsealed: their arrays were on a capable component)
+groups: 0 stores through addresses of unknown origin placed by the solve (B9 rule 2)
+groups: 7 stores through addresses nothing places (1 of structs), 6 slots with escaped addresses; reflection sets fields: False
+groups: address sites: stores through parameters: placed on frames 8, caller's parameter 1; reference-slot writers' own stores left to their calls: 2
+groups: closing hubs of capable components by why: 
+groups: unproven stores on capable hubs: 0; by value: ; by container: 
+groups: unproven stores on capable hubs, top methods: 
+groups: stores through addresses nothing places: 7; by address: VarLd 2, ref return of M [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.Add<string>(string&,int32) 2, ref return of M [S.P.CoreLib]System.Runtime.CompilerServices.Unsafe.AsRef<object>(void*) 2, this 1; top methods: M [S.P.CoreLib]System.Buffer.Memmove<string>(string&,string&,native uint) 2, M [S.P.CoreLib]Il2Native.Runtime.Il2NativeArrays.SetBoxed(Array,int32,object) 1, M [S.P.CoreLib]Il2Native.Runtime.TypeInfo.Set(ObjectHandleOnStack,object) 1, M [S.P.CoreLib]System.Collections.Generic.ValueListBuilder`1<char>.Grow(int32) 1, M [S.P.CoreLib]System.RuntimeType.ByRefOf(int32) 1, M [S.P.CoreLib]System.RuntimeType.Make(int32) 1
+groups: site hubs per holder: 8 store sites narrowed to their receivers' holders; setter sites: 0 plain setters proven at 0 calls
+groups: 0 part pairs ()
+groups: 174 ms
+reflectable: 342 of 342 types; tables name,short_name,element,rank,flags,variance,base,interfaces,cor,flags2,generic_args,enum_info,nullable_info,box_offset,size,namespace
+dataflow: lowered after 0 resumes, 580 functions: 892 methods (886 live), 59 constructed types, 16 slots; 1862 imports, 1124 redone, 136 batches; at 4213 ms

@@ -1986,7 +1986,9 @@ public sealed partial class ProgramSolution
                 if (holds == null) return false;
                 for (int k = 0; k < holds.Length && k < v.A.Length; k++)
                 {
-                    if (holds[k] == 0) continue;
+                    // Null has no outgoing edge, and an interned string literal cannot reach
+                    // a container with a counted reference slot. Neither can close this cycle.
+                    if (holds[k] == 0 || v.A[k].Op == Opc.LdNull) continue;
                     int budget = 64;
                     int d = Steps(v.A[k], x, new HashSet<Node>(), ref budget);
                     if (d >= Inf || d < (holds[k] == 2 ? 1 : 0)) return false;

@@ -589,9 +589,19 @@ public sealed partial class IlCompiler
                 if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
                     int marked = e.NodeCount;
+                    var oldLive = r.LiveNodes.ToHashSet();
+                    var oldRead = r.LiveEdgesWithOrigins.ToHashSet();
                     foreach (var k in keys) e.Root(k, "the memory plan");
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
+                    if (trace)
+                    {
+                        foreach (var node in r.LiveNodes)
+                            if (!oldLive.Contains(node)) Console.Error.WriteLine($"family new live: {node.GetType().Name} {node}");
+                        foreach (var edge in r.LiveEdgesWithOrigins)
+                            if (!oldRead.Contains(edge) && !oldLive.Contains(edge.To))
+                                Console.Error.WriteLine($"family new edge: {edge.From} -> {edge.To} [{edge.Reason}] {edge.Origin}");
+                    }
                     if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
                     // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
                     if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
