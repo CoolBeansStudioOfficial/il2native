@@ -4,14 +4,15 @@ using Canopy.Parallel;
 namespace Canopy.WebGpu;
 
 /// <summary>
-/// What Canopy keeps on a graphics card from one run to the next: recordings of programs, and what it learned of how much
-/// memory and how many rounds they need. How kernels get onto the card is up to each back end.
+/// Runs of a program on one device: recordings of programs, and what was learned of how much memory and how many rounds they
+/// need.
 /// </summary>
-/// <typeparam name="K">What a back end makes of a recording.</typeparam>
-abstract unsafe class HeapSession<K>(int firstRounds) where K : class
+sealed unsafe partial class GpuSession
 {
+    readonly int firstRounds;
+
     /// <summary>The fewest and the most words of outputs that come back with the submission itself.</summary>
-    protected const uint FewestResults = 1 << 14, MostResults = 1 << 20;
+    const uint FewestResults = 1 << 14, MostResults = 1 << 20;
 
     /// <summary>What every browser provides, in bytes.</summary>
     const long UsualRoom = 128 << 20;
@@ -25,7 +26,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
     /// </summary>
     const int MostSteps = 1 << 14;
 
-    protected sealed record Prepared(GpuRecording Recording, K Kernels, uint Results)
+    sealed record Prepared(GpuRecording Recording, Loaded Kernels, uint Results)
     {
         public long LastUse { get; set; }
     }
@@ -33,7 +34,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
     long uses;
 
     /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs if they came along.</summary>
-    protected delegate DeviceResult? Finish(ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times, byte* outputs);
+    delegate DeviceResult? Finish(ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times, byte* outputs);
 
     readonly Dictionary<(ParallelProgram, bool, int, int, int, uint, int, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
@@ -45,35 +46,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
     /// <summary>How many words of memory a program took for each word of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
 
-    public int Submissions { get; protected set; }
-
-    /// <summary>The most words a run may have.</summary>
-    protected abstract long MostWords { get; }
-
-    /// <summary>What the start of each part of the script must be a multiple of, in words.</summary>
-    protected abstract int Alignment { get; }
-
-    /// <summary>Whether small outputs come back with the submission. Otherwise they are fetched when it is over.</summary>
-    protected abstract bool HasResults { get; }
-
-    protected IEnumerable<K> AllKernels => programs.Values.Select(p => p.Kernels);
-
-    /// <summary>Through how many bindings kernels see a heap of so many words.</summary>
-    protected virtual int WindowsOf(long room) => 1;
-
-    protected abstract K Make(ParallelProgram program, GpuRecording recording, int windows);
-
-    /// <summary>Gives back what a recording has for itself.</summary>
-    protected abstract void Drop(K kernels);
-
-    /// <summary>Gives back a program's kernels.</summary>
-    protected abstract void Forget(ParallelProgram program);
-
-    /// <summary>Runs everything at once, with the inputs where the state says.</summary>
-    protected abstract DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] state, long room, Action? afterSubmit, Finish finish);
-
-    /// <summary>Fetches outputs that did not come with the submission.</summary>
-    protected abstract Dictionary<int, Array> Fetch(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state);
+    public int Submissions { get; private set; }
 
     Prepared Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
     {
@@ -83,7 +56,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
         var doublings = BitOperations.Log2((uint)longest) + 1;
         var windows = WindowsOf(room);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
-        var given = HasResults ? results.GetValueOrDefault((program, capture), FewestResults) : 0;
+        var given = results.GetValueOrDefault((program, capture), FewestResults);
         var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows);
         uses++;
         if (programs.TryGetValue(key, out var known))
@@ -92,7 +65,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
             return known;
         }
 
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, Alignment, room, given, recorded, doublings, digitsFrom);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, doublings, digitsFrom);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
@@ -118,7 +91,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
         var words = WordsOf(schedule, input);
-        var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, MostWords);
+        var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
         var room = Math.Min(
             allowed,
             Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess))));
@@ -225,7 +198,7 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
         input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows)) + ((input.Bytes?.Length ?? 0) + 3L) / 4;
 
     /// <summary>The columns of the outputs, which follow one another.</summary>
-    protected static Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, byte* bytes)
+    static Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, byte* bytes)
     {
         var sizes = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes, r => GpuRecording.Rows(r.Rows));
         var columns = new Dictionary<int, Array>();

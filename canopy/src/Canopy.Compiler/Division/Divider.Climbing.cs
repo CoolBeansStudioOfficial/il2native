@@ -3,7 +3,7 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// Trees that several threads divide even if they are one long chain. The WebGPU back end always does it this way. The CPU
+/// Trees that several threads divide even if they are one long chain. Graphics cards always do it this way. The CPU
 /// back end does so from the roots down if a tree has a chain too long for one core. From the leaves up that has twice the
 /// steps and is no faster on 24 cores than one core that goes along the chain. One row of 32 is picked as if at random. Each picked row climbs to the next picked one, and
 /// what happens on the way becomes one step. These few rows are solved by doubling, where each round looks at all of them.

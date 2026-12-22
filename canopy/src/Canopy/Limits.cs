@@ -44,6 +44,7 @@ static class Limits
         return command switch
         {
             Along => Proven(EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
+            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries. Where a total decides the places of results, a pass before that finds it", "Merrill and Garland, NVR-2016-002"),
             Fold => Proven(EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
             Apply or Count or Mark => Proven(EachRow, "one look at each row"),
             Produce => BestKnown(
@@ -67,10 +68,16 @@ static class Limits
             Collapse when on == Backend.Cpu => BestKnown(
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. " + FewerRounds + LocalSearch),
+            Collapse when on == Backend.Cuda => BestKnown(
+                "look at each row and each link once", "rows in no circle are peeled off, then all that one row leads to and that leads to it is found, each with one look at every link. What is left learns through its links in rounds",
+                "Slota, Rajamanickam and Madduri, IPDPS 2014, for the first two. Alabandi, Sands, Biros and Burtscher, SC 2023, for the rest, where it was the fastest on graphics cards. " + FewerRounds),
             Collapse => BestKnown(
                 "look at each row and each link once", "every link in every round until nobody learns more",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
+            Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
+                "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
+                "Wang, Fussell and Lin, PPoPP 2021, where it was the fastest on graphics cards. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",

@@ -249,7 +249,7 @@ public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;
 /// <param name="Improving">The row count that is not zero if some value can lead to a better one after all.</param>
 public sealed record Prefer(int[] Facts, bool IsLargest, int Improving, int[] Lists) : Command;
 
-// Commands of the WebGPU back end's own division.
+// Commands of the divisions for graphics cards.
 
 /// <summary>Changes columns in place. Rows may see what others change meanwhile.</summary>
 public sealed record Update(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Changes) : Command;

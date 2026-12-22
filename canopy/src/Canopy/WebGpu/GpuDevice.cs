@@ -71,7 +71,7 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
 }
 
 /// <summary>What Canopy keeps on a device from one run to the next. After the device is lost, a new one is needed.</summary>
-sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
+sealed unsafe partial class GpuSession : IDisposable
 {
     const ulong MapRead = 1, CopySource = 4, CopyTarget = 8, Storage = 0x80, Indirect = 0x100, QueryResolve = 0x200;
 
@@ -114,9 +114,9 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
     readonly Dictionary<(ParallelProgram, int), IReadOnlyList<nint>> kernels = [];
     readonly Buffer heap = new(), state = new(), arguments = new(), result = new(), answer = new(), resolved = new();
 
-    public GpuSession(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice, int firstRounds, int mostBits) : base(firstRounds)
+    public GpuSession(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice, int firstRounds, int mostBits)
     {
-        (this.library, this.native) = (library, native);
+        (this.library, this.native, this.firstRounds) = (library, native, firstRounds);
         signalsHandle = GCHandle.Alloc(signals);
         var adapter = library.RequestAdapter(choice);
         if (adapter == 0) throw new DeviceLostException("The device is no longer there.");
@@ -190,15 +190,10 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
 
     public bool IsLost => signals.Lost is not null;
 
-    protected override long MostWords => mostWords;
+    /// <summary>Through how many bindings kernels see a heap of so many words.</summary>
+    int WindowsOf(long room) => (int)((room + (1L << windowBits) - 1) >> windowBits);
 
-    protected override int Alignment => (int)alignment;
-
-    protected override bool HasResults => true;
-
-    protected override int WindowsOf(long room) => (int)((room + (1L << windowBits) - 1) >> windowBits);
-
-    protected override Loaded Make(ParallelProgram program, GpuRecording recording, int windows)
+    Loaded Make(ParallelProgram program, GpuRecording recording, int windows)
     {
         var view = ViewsOf(windows);
         if (!kernels.TryGetValue((program, windows), out var made)) kernels[(program, windows)] = made = Pipelines(program.WebGpu, windows, view.PipelineLayout);
@@ -208,9 +203,11 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
         return new(script, view, windows, made);
     }
 
-    protected override void Drop(Loaded kernels) => Free(kernels.Script);
+    /// <summary>Gives back what a recording has for itself.</summary>
+    void Drop(Loaded kernels) => Free(kernels.Script);
 
-    protected override void Forget(ParallelProgram program)
+    /// <summary>Gives back a program's kernels.</summary>
+    void Forget(ParallelProgram program)
     {
         foreach (var key in kernels.Keys.Where(k => ReferenceEquals(k.Item1, program)).ToList())
         {
@@ -219,7 +216,8 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
         }
     }
 
-    protected override DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] initial, long room, Action? afterSubmit, Finish finish)
+    /// <summary>Runs everything at once, with the inputs where the state says.</summary>
+    DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] initial, long room, Action? afterSubmit, Finish finish)
     {
         signals.Error = null;
         var recording = prepared.Recording;
@@ -508,7 +506,7 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
     }
 
     /// <summary>Copies outputs out of the heap that were too large to come with the submission.</summary>
-    protected override Dictionary<int, Array> Fetch(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state)
+    Dictionary<int, Array> Fetch(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state)
     {
         var size = 0UL;
         foreach (var output in recording.Outputs) size += (ulong)state[output.Rows] * (uint)output.WordsPerRow * 4;
@@ -536,7 +534,7 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
 
     public void Dispose()
     {
-        foreach (var buffer in (Buffer[])[heap, state, arguments, result, answer, resolved, .. AllKernels.Select(k => k.Script)]) Free(buffer);
+        foreach (var buffer in (Buffer[])[heap, state, arguments, result, answer, resolved, .. programs.Values.Select(p => p.Kernels).Select(k => k.Script)]) Free(buffer);
         foreach (var pipeline in views.Values.SelectMany(v => v.Commands.Values).Concat(kernels.Values.SelectMany(k => k))) native.PipelineRelease(pipeline);
         if (times != 0) native.QuerySetRelease(times);
         foreach (var view in views.Values)
