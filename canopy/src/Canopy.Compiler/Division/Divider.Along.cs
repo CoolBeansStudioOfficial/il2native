@@ -24,6 +24,7 @@ sealed partial class Divider
         var writes = new List<IReadOnlyList<int>?>();
         var made = new List<string>();
         var inPlace = new HashSet<int>();
+        var toPlaces = new Dictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)>();
         var row = RowOf(solved);
         foreach (var result in solved.Results)
         {
@@ -31,6 +32,15 @@ sealed partial class Divider
             if (result.Output is Emit emit)
             {
                 var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
+                if (GoesToPlaces(fact) && !(IsOnlyRule(emit.Fact) && emit.Columns[0].Equals(row)))
+                {
+                    toPlaces.Add(writes.Count, ReducedOf(fact));
+                    writes.Add([]);
+                    made.Add($"new({count}, [], -1, {One})");
+                    rules.Add((result.Rule, -1, RowNumber, One));
+                    continue;
+                }
+
                 List<int> columns = [.. ColumnsFor(fact).SelectMany(c => c)];
                 writes.Add(columns);
                 var isEvery = row is not null && result.Condition.Equals(General.True) && emit.Columns[0].Equals(row);
@@ -49,6 +59,7 @@ sealed partial class Divider
             rules.Add((result.Rule, count, output, One));
         }
 
+        List<int> changes = [.. toPlaces.Values.SelectMany(p => ChangedBy(p.IsThere, p.Values))];
         var (reads, looked) = Add(solved.Results);
         var (kernel, measure) = (kernels++, -1);
         if (kinds.Count > 0)
@@ -62,7 +73,7 @@ sealed partial class Divider
             var values = new States(layouts, state.Before.Type).Values;
             return [.. before.SelectMany(b => values.Select(v => b + (b == "" ? "" : ", ") + string.Join(", ", v)))];
         });
-        Command("Along", kernel, measure, rows.Rows, reads, looked, $"[{string.Join(", ", all.Select(s => $"[{s}]"))}]", totals.Count, $"[{string.Join(", ", made)}]");
+        Command("Along", kernel, measure, rows.Rows, reads, looked, $"[{string.Join(", ", all.Select(s => $"[{s}]"))}]", totals.Count, $"[{string.Join(", ", made)}]", changes);
 
         (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) Add(IReadOnlyList<Result> results) => cpu.AddAlong(
             kinds,
@@ -83,10 +94,10 @@ sealed partial class Divider
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
                     ? own
                     : [.. carried.Skip(states.TakeWhile(s => s != state).Sum(s => layouts.Leaves(s.Before.Type).Count)).Take(layouts.Leaves(state.Before.Type).Count)],
-                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, row);
+                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, row);
             },
             results.Count == 0 ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
-            results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!)]);
+            results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes]);
     }
 
     /// <summary>What each tree or graph gave the rows of its table. Several steps may use one.</summary>
@@ -140,7 +151,7 @@ sealed partial class Divider
 
     static void Write(
         CSharpKernels.CSharpWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
-        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, Local? row)
+        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, Local? row)
     {
         // What several parts need is computed for all of them. What one needs is computed where it does.
         var uses = parts.Cast<object>().Concat(results.SelectMany(r => new object[] { r.Condition, r.Output }))
@@ -178,6 +189,7 @@ sealed partial class Divider
             w.When(w.Evaluate(result.Condition).Only, () =>
             {
                 if (inPlace.Contains(number)) w.StoreAt(writes[number]!, [.. ((Emit)result.Output).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], w.Evaluate(row!).Only);
+                else if (toPlaces.TryGetValue(number, out var places)) Reduce(w, places.IsThere, places.Values, w.Evaluate(((Emit)result.Output).Columns[0]).Only, [.. ((Emit)result.Output).Columns.Skip(1).Select(w.Evaluate)]);
                 else if (result.Output is Emit emit) w.Make(number, [.. emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], writes[number]!);
                 else w.Write(number, ((WriteBytes)result.Output).Pieces);
             });

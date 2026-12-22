@@ -18,6 +18,16 @@ sealed partial class Divider
     static bool IsCounted(Solved solved, Result result) =>
         !result.Condition.Equals(General.True) && !General.DependsOnTotal(solved.Parts, result.Condition);
 
+    bool IsForPlaces(Solved solved, Result result, Local? row)
+    {
+        if (result.Output is not Emit emit || !GoesToPlaces((FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact)) || (IsOnlyRule(emit.Fact) && emit.Columns[0].Equals(row))) return false;
+        var carried = new HashSet<int>(solved.Parts.Where(p => p is CarriedState or CarriedTotal).SelectMany(General.Defined).Select(v => v.Id));
+        foreach (var named in solved.Parts.OfType<Named>())
+            if (VariablesOf([named.Value]).Overlaps(carried))
+                carried.Add(named.Variable.Id);
+        return !VariablesOf([result.Condition, result.Output]).Overlaps(carried);
+    }
+
     void Fold(Solved solved)
     {
         var (owner, along) = solved.Rows is Expand expand ? ((Scan)expand.Input, expand) : ((Scan)solved.Rows, null);
@@ -58,6 +68,24 @@ sealed partial class Divider
 
         // Whoever goes over a table with a tree goes over all of its rows and in order.
         foreach (var value in Climb(solved)) rows.Variables[value.Key] = value.Value;
+
+        // What is given to other rows' places needs a pass of its own, unless it depends on what is carried.
+        foreach (var result in solved.Results.Where(r => IsForPlaces(solved, r, row)))
+        {
+            var emit = (Emit)result.Output;
+            var (isThere, places) = ReducedOf((FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact));
+            var changes = ChangedBy(isThere, places);
+            Command("Update", AddUpdate(rows, changes, w =>
+            {
+                foreach (var part in solved.Parts.OfType<Named>()) w.DefineLater(part.Variable.Id, part.Value);
+                w.Require(w.Evaluate(result.Condition).Only);
+                Reduce(w, isThere, places, w.Evaluate(emit.Columns[0]).Only, [.. emit.Columns.Skip(1).Select(w.Evaluate)]);
+            }, isShared: true));
+            rules.Add((result.Rule, -1, RowNumber, One));
+        }
+
+        solved = solved with { Results = solved.Results.Where(r => !IsForPlaces(solved, r, row)).ToSeq() };
+        if (solved.Results.Count == 0) return;
 
         // Where each result goes: every row has a place, or a total counts the places, or flags are gathered afterwards.
         var made = new List<(int Rows, IReadOnlyList<int> Columns, int Every, int Counted, int Flags, int Scale)>();

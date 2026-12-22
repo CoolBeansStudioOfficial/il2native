@@ -152,17 +152,20 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// Adds a merged kernel. Its body makes rows by giving a list of values for the columns that are written, inside
     /// whatever loops it began.
     /// </summary>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes)
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
     {
         var writer = new CSharpWriter(layouts, this);
         writer.Make(body(writer), writes);
         writer.CloseLoops();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var column in writer.OwnReads.Concat(changes).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
         for (var i = 0; i < writes.Count; i++) text.Append($"        var o{i} = o.{Accessor(writes[i])}({i});\n");
         text.Append("        var made = 0;\n        for (var i = from; i < to; i++)\n        {\n");
         foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
-        text.Append("        }\n\n        o.Count = made;\n    }\n}\n");
+        text.Append("        }\n\n        o.Count = made;\n");
+        foreach (var line in writer.Endings) text.Append("        ").Append(line).Append('\n');
+        text.Append("    }\n}\n");
         return (writer.Reads, writer.Counts);
     }
 
@@ -184,6 +187,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         writer.CloseLoops();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
         foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Concat(stored).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
         for (var r = 0; r < writes.Count; r++)
         {
             if (writes[r] is not { } columns)
@@ -214,6 +218,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         for (var r = 0; r < writes.Count; r++)
             if (writes[r] is { Count: > 0 })
                 text.Append($"        r{r}.Count = made{r};\n");
+        foreach (var line in writer.Endings) text.Append("        ").Append(line).Append('\n');
         text.Append("    }\n}\n");
         return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);
     }

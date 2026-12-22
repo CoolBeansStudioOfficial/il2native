@@ -39,19 +39,19 @@ sealed partial class Divider
         return (isThere, places);
     }
 
-    /// <summary>Adds what each row has to say about another one.</summary>
-    void Reduce(Frame rows, int isThere, IReadOnlyList<Reduced> places, Func<KernelWriter, (Leaf Row, IReadOnlyList<Value> Values)> about) =>
-        Command("Update", AddUpdate(rows, [isThere, .. places.Select(p => p.Column).Where(c => c >= 0)], w =>
+    static int[] ChangedBy(int isThere, IReadOnlyList<Reduced> places) => [isThere, .. places.Select(p => p.Column).Where(c => c >= 0)];
+
+    /// <summary>Adds what one row has to say about another one.</summary>
+    static void Reduce(KernelWriter w, int isThere, IReadOnlyList<Reduced> places, Leaf row, IReadOnlyList<Value> values)
+    {
+        w.Mark(isThere, row);
+        for (var i = 0; i < places.Count; i++)
         {
-            var (row, values) = about(w);
-            w.Mark(isThere, row);
-            for (var i = 0; i < places.Count; i++)
-            {
-                if (places[i].Column < 0) continue;
-                if (places[i].Combine == Combining.Sum) w.AddTo(places[i].Column, row, w.As(Primitive.I64, values[i].Only));
-                else w.Raise(places[i].Column, row, w.Words(values[i])[0], isSmallest: places[i].Combine is Combining.Min or Combining.All);
-            }
-        }, isShared: true));
+            if (places[i].Column < 0) continue;
+            if (places[i].Combine == Combining.Sum) w.AddTo(places[i].Column, row, w.As(Primitive.I64, values[i].Only));
+            else w.Raise(places[i].Column, row, w.Words(values[i])[0], isSmallest: places[i].Combine is Combining.Min or Combining.All);
+        }
+    }
 
     /// <summary>The value at a row's place.</summary>
     Value Read(KernelWriter w, Reduced place, Leaf row)
@@ -69,16 +69,50 @@ sealed partial class Divider
         ]);
     }
 
+    /// <summary>The places of facts that some rules have already given something.</summary>
+    readonly Dictionary<string, (int IsThere, IReadOnlyList<Reduced> Values)> reduced = [];
+
+    (int IsThere, IReadOnlyList<Reduced> Values) ReducedOf(FactTable fact)
+    {
+        if (!reduced.TryGetValue(fact.Name, out var known))
+            reduced.Add(fact.Name, known = Places(KeyRows(fact), [(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null)]));
+        return known;
+    }
+
+    /// <summary>
+    /// Whether rules give what they make of a fact straight to its places. In a program that is not solved they do not, so
+    /// that how much each rule made can be counted.
+    /// </summary>
+    bool GoesToPlaces(FactTable fact) =>
+        IsSolved && IsReducible(fact) && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
+
+    /// <summary>Runs a rule whose fact has places.</summary>
+    void RunToPlaces(Rule step, FactTable fact)
+    {
+        var emit = (Emit)step.Output;
+        var (isThere, places) = ReducedOf(fact);
+        var changes = ChangedBy(isThere, places);
+        var needed = VariablesOf(emit.Columns);
+        var route = IsRoute(step.Rows) ? RouteOf(step.Rows, needed) : new(Rows(step.Rows, needed), [], []);
+        void Give(KernelWriter w) => Reduce(w, isThere, places, w.Evaluate(emit.Columns[0]).Only, fact.HasValue ? [w.Evaluate(emit.Columns[fact.Keys])] : []);
+        rules.Add((step.Name, isGpu ? MakeInStages(route, changes, null, Give) : Make(route, [], w =>
+        {
+            Give(w);
+            return [];
+        }, changes), RowNumber, One));
+    }
+
     /// <summary>Combines what rules made into a fact's table. The rows it is about have an order, and so its own.</summary>
     void FinishByPlace(FactTable fact)
     {
         var keys = KeyRows(fact);
         var type = fact.HasValue ? fact.Columns[fact.Keys].Type : null;
-        var (isThere, places) = Places(keys, [(fact.Combine, type)]);
+        var (isThere, places) = ReducedOf(fact);
         foreach (var (rows, flat) in produced[fact.Name])
         {
             var sources = SourcesOf(fact, flat);
-            Reduce(new(rows, NoVariables), isThere, places, w => (w.Read(sources[0]).Only, type is null ? [] : [w.Read(sources[1])]));
+            Command("Update", AddUpdate(
+                new(rows, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.Read(sources[0]).Only, type is null ? [] : [w.Read(sources[1])]), isShared: true));
         }
 
         var (count, index) = Keep(isThere, keys);

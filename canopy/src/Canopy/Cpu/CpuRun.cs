@@ -369,7 +369,7 @@ sealed class CpuRun
         var rows = counts[produce.Rows];
         var parts = new CpuRows[workers.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
-        workers.For(rows, (part, from, to) => kernel(columns, from, to, parts[part] = new(kinds, arrays)));
+        workers.For(rows, (part, from, to) => kernel(columns, from, to, parts[part] = new(kinds, arrays) { IsShared = parts.Length > 1 }));
         Collect(parts, produce.Made, produce.Writes);
     }
 
@@ -588,6 +588,7 @@ sealed class CpuRun
         workers.For(rows, (part, from, to) => kernel(columns, from, to, made[part] = new("")
         {
             Carried = starts[part] ?? [],
+            IsShared = parts > 1,
             Results = [.. along.Results.Select(r => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         }));

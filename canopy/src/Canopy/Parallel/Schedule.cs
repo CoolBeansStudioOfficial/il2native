@@ -136,7 +136,7 @@ public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags,
 
 /// <summary>Runs a merged kernel: a whole chain of steps over rows, which makes any number of rows from each.</summary>
 /// <param name="Made">The row count of what it makes.</param>
-public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes) : Command;
+public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes) : Command;
 
 /// <summary>
 /// Runs the general form. What is carried along the rows is the same however the rows are divided, because doing one row
@@ -145,7 +145,7 @@ public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, in
 /// <param name="Measure">The kernel that only finds what rows do to what is carried, or -1 if nothing is.</param>
 /// <param name="States">Every state that could be carried to a block of rows, each as the values it is made of.</param>
 /// <param name="Totals">How many totals are carried after the state.</param>
-public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[] Counts, long[][] States, int Totals, AlongResult[] Results) : Command;
+public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[] Counts, long[][] States, int Totals, AlongResult[] Results, int[] Changes) : Command;
 
 /// <summary>What one rule makes in <see cref="Along"/>.</summary>
 /// <param name="Rows">The row count, or the number of bytes.</param>

@@ -243,6 +243,13 @@ sealed partial class Divider
     {
         if (step.Output is Emit emit)
         {
+            var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
+            if (GoesToPlaces(fact))
+            {
+                RunToPlaces(step, fact);
+                return;
+            }
+
             var part = Emitted(step, emit);
             produced[emit.Fact].Add(part);
             rules.Add((step.Name, part.Rows, RowNumber, One));

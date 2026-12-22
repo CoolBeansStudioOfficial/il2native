@@ -290,7 +290,8 @@ sealed partial class Divider
     }
 
     /// <summary>Runs a route as one kernel that makes some columns.</summary>
-    int Make(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values)
+    /// <param name="changes">On the CPU, columns in which it changes something besides.</param>
+    int Make(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values, IReadOnlyList<int>? changes = null)
     {
         if (isGpu) return MakeInStages(route, writes, values);
         var made = Count();
@@ -304,8 +305,8 @@ sealed partial class Divider
             }
 
             return [.. values(w)];
-        }, writes);
-        Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes);
+        }, writes, changes ?? []);
+        Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes, changes ?? []);
         return made;
     }
 
@@ -314,7 +315,8 @@ sealed partial class Divider
     /// each thread of the next stage one of them. A row is known by the one it came from, and what was computed of that is
     /// computed again. Only rows that must be found one after another are gone over by one thread.
     /// </summary>
-    int MakeInStages(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values)
+    /// <param name="change">In place of values: what the last stage changes in columns that exist already. Nothing is counted then.</param>
+    int MakeInStages(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>>? values, Action<KernelWriter>? change = null)
     {
         var (rows, first) = (route.From.Rows, 0);
         var stages = new List<(int Step, int Owner, int Member)>();
@@ -351,7 +353,14 @@ sealed partial class Divider
         IReadOnlyList<Leaf> Finish(KernelWriter w)
         {
             Begin(w, route.Steps.Count);
-            return [.. values(w)];
+            return [.. values!(w)];
+        }
+
+        if (change is not null)
+        {
+            var (read, counted) = webGpu.AddStage(w => { Begin(w, route.Steps.Count); change(w); }, [], -1, rows, writes, isShared: true);
+            Command("Update", kernels++, rows, read, counted, writes);
+            return -1;
         }
 
         if (webGpu.IsPartial(w => Begin(w, route.Steps.Count))) return Emplace(Finish, writes);
