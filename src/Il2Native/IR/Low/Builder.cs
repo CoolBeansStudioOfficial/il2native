@@ -70,7 +70,7 @@ public sealed class LowBuilder
     Region _region;
     bool _finished;
 
-    public LowBuilder(LowFunction fn)
+    internal LowBuilder(LowFunction fn)
     {
         Fn = fn;
         if (fn.Body != null && fn.Body.Stage == Stage.Low && fn.Body.Blocks.Count > 0)
