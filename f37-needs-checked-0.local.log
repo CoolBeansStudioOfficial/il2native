@@ -1,0 +1,55 @@
+== lowering's dependencies declared to the dataflow engine
+   ok   scan declares concrete group helper identities without making them live
+   ok   legacy activation uses precisely the declared identities and leaves the predecessor unchanged
+   ok   768 a vector element flowing through a Type parameter needs no late allocation or dispatch request
+   ok   768 reflective vector creation and enumeration match .NET
+   ok   Scan's ranked array rule distinguishes empty legal allocations from guaranteed failure
+   ok   768 an actual vector allocation has a typed witness; metadata lookup and guaranteed failure do not
+dataflow: 304 methods (301 live), 29 constructed types, 5 slots, 20 initializers marked; 664 imports (13 kept, 649 made), 761 processed, 389 redone, 0 cut off, 87 batches; 249 ms
+   ok   Universal vector witness: Main
+   ok   Canonical vector witness: Main
+   ok   Canonical vector runtime witness: Main
+   ok   Canonical pointer vector witness: Main
+dataflow: 465 methods (461 live), 32 constructed types, 14 slots, 23 initializers marked; 1009 imports (19 kept, 990 made), 1159 processed, 624 redone, 0 cut off, 142 batches; 398 ms
+   ok   Universal vector witness: Metadata
+   ok   Canonical vector witness: Metadata
+   ok   Canonical vector runtime witness: Metadata
+   ok   Canonical pointer vector witness: Metadata
+dataflow: 195 methods (195 live), 14 constructed types, 1 slots, 11 initializers marked; 421 imports (10 kept, 411 made), 458 processed, 236 redone, 0 cut off, 71 batches; 173 ms
+   ok   Universal vector witness: Fault
+   ok   Canonical vector witness: Fault
+   ok   Canonical vector runtime witness: Fault
+   ok   Canonical pointer vector witness: Fault
+   ok   Unknown element vector compiles
+   ok   Unknown element vector matches .NET
+   ok   a rank lookup preserves a metadata record without constructing that array
+   ok   a frozen exact rank-seven type gets metadata but no physical layout
+   ok   a metadata-only ranked array lookup matches .NET
+dataflow: 191 methods (189 live), 20 constructed types, 4 slots, 16 initializers marked; 392 imports (7 kept, 383 made), 457 processed, 225 redone, 0 cut off, 80 batches; 47 ms
+   ok   769 the initialized boxed value declares its concrete receiver during Scan
+   ok   769 an inline value in the same image is not a constructed receiver
+   ok   769 a dispatch on the preinitialized box compiles
+   ok   769 a dispatch on the preinitialized box matches .NET
+   ok   An unrelated same-name method does not declare runtime boxing
+   ok   The runtime's actual type-ID boxing method still declares boxing
+   ok   Ordinary same-name helper compiles
+   ok   Ordinary same-name helper matches .NET
+   ok   a missing box declaration fails before emitting on attempt 1
+   ok   a missing box declaration fails before emitting on attempt 2
+   ok   759 the configured keeper family needs no return from solve to scan
+   ok   760 every helper the IR's shape asks for is declared (0 misses)
+   ok   760 the program prints what .NET prints
+   ok   761 with no lowering needs declared the check finds the requests (34 by marked code or generated parts, in any lowering: the engine resumes from some)
+   ok   762 the plan's helpers are roots after the solve: the engine resumed (1) and nothing was missed
+   ok   762 the program prints what .NET prints
+   ok   763 a callee that never returns: the code a branch on its return guards is not lowered ([n763]P.Fail(string), [n763]P.Main(), [n763]P.Run())
+   ok   763 the program prints what .NET prints
+   ok   764 f794 lowered from the fixed point compiles
+   ok   764 f794 lowered from the fixed point prints what .NET prints
+   ok   765 a method returning null or a delegate's return compiles with the check
+   ok   765 the delegate's return is not folded to null
+   ok   766 dynamic delegate conversion makes no late lowering requests, including abandoned rounds
+   ok   766 dynamic invocation and nullable conversion match .NET
+   ok   767 asking only for delegate arity needs no conversion or invocation thunk
+   ok   767 the arity table still reports the signature's arity
+49 passed, 0 failed
