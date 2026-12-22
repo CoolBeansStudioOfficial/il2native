@@ -1,0 +1,60 @@
+using Canopy.Parallel;
+
+namespace Canopy;
+
+/// <summary>What is known about how good a method is.</summary>
+public enum Standing
+{
+    /// <summary>No method can do with less than a constant factor of its work.</summary>
+    Proven,
+
+    /// <summary>Whether there is a better one is an open question.</summary>
+    BestKnown,
+
+    /// <summary>A better one is known, and Canopy does not have it yet.</summary>
+    Improvable,
+}
+
+/// <summary>One kind of operation that a run was made of, and how close it is to the least work that could do it.</summary>
+/// <param name="Name">The operation.</param>
+/// <param name="Times">How many of them the program has. Those in a repeat count once.</param>
+/// <param name="Least">The least that any method has to do.</param>
+/// <param name="Method">What this one does.</param>
+public sealed record Operation(string Name, int Times, string Least, string Method, Standing Standing);
+
+static class Limits
+{
+    const string EachRow = "look at each row once, because any of them could change the result";
+
+    public static IReadOnlyList<Operation> Of(Schedule schedule, bool isGpu) =>
+        [.. All(schedule.Commands).Select(c => (Name: c.GetType().Name, Limit: Of(c, isGpu))).Where(c => c.Limit is not null).GroupBy(c => c)
+            .Select(g => new Operation(g.Key.Name, g.Count(), g.Key.Limit!.Value.Least, g.Key.Limit.Value.Method, g.Key.Limit.Value.Standing))
+            .OrderByDescending(o => o.Standing).ThenBy(o => o.Name, StringComparer.Ordinal)];
+
+    static IEnumerable<Command> All(IEnumerable<Command> commands) => commands.SelectMany(c => c is Loop loop ? All(loop.Body).Prepend(c) : [c]);
+
+    /// <summary>The limit of a command, or null for one that only keeps books.</summary>
+    public static (string Least, string Method, Standing Standing)? Of(Command command, bool isGpu) => command switch
+    {
+        Along => (EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows", Standing.Proven),
+        Fold => (EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads", Standing.Proven),
+        Apply or Count => (EachRow, "one look at each row", Standing.Proven),
+        Produce => ("look at each row and each match once", "one loop inside another. Joins happen in the order the rule gives, which is not always the best", Standing.BestKnown),
+        Keep or Expand or Take or Concat or Scatter or Claim or Pick or Unpack or WriteBytes => ("read each row and write each result once", "a total of the sizes, and then every row in its place", Standing.Proven),
+        Divide or GroupTotal or RunningTotal => (EachRow, "a total, combined up a tree", Standing.Proven),
+        Gather => (EachRow, "a count for each key, a total of the counts, and every row in its place", Standing.Proven),
+        Chain or Merge => (EachRow, "a look in a hash table for each row, which takes a constant number of steps on average", Standing.Proven),
+        Climb => (EachRow, "each row is solved once. Several cores gain nothing on one long chain", isGpu ? Standing.Improvable : Standing.Proven),
+        Descend => (EachRow, "each row is solved once, after its children. Several cores gain nothing on one long chain", Standing.Proven),
+        Walk => (EachRow, "each row is marked once, on one core", Standing.Improvable),
+        Collapse => ("look at each row and each link once", "rounds on every core, and one walk through whatever is left", Standing.BestKnown),
+        Sort when !isGpu => (EachRow, "a pass for each byte in which the words differ", Standing.Proven),
+        Sort => (EachRow, "merging, whose passes grow with the logarithm of the rows. Sorting by digits would not need that", Standing.Improvable),
+        Match => ("look at each row and each match once", "sorting one side and searching it for each row of the other. A hash table would need neither", Standing.Improvable),
+        Push => ("look at each row once for each fact it waits for", "exactly that, over all rounds together", Standing.Proven),
+        Sweep => ("look at each row once for each fact it waits for", "every row in every round", Standing.Improvable),
+        Loop { IsInInput: true } => (EachRow, "each round doubles the distance for every row. Contracting the tree would look at each row a constant number of times", Standing.Improvable),
+        Loop { Limit: 0 } => ("as many rounds as facts must wait for each other", "one round for each step of the longest wait. How few rounds could do without more work is an open problem", Standing.BestKnown),
+        _ => null,
+    };
+}

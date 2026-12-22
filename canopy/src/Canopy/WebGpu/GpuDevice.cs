@@ -28,6 +28,8 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     /// <summary>For tests: takes the device away.</summary>
     internal void Lose() => session!.Destroy();
 
+    internal override bool IsGpu => true;
+
     internal override bool RunsSolutions => true;
 
     internal override bool Has(ParallelProgram program) => program.WebGpuSchedule.Commands is not [Unsupported];
@@ -614,7 +616,7 @@ sealed unsafe class GpuSession : IDisposable
         for (var i = 0; i < spent.Length; i++)
         {
             var rule = schedule.Rules[i];
-            costs.Add(new(rule.Name, rule.Bytes >= 0 ? 0 : state[GpuRecording.Rows(rule.Rows)], (int)state[GpuRecording.Rows(rule.Rounds)], TimeSpan.FromMicroseconds(spent[i] / 1000.0)));
+            costs.Add(rule.Cost(state[GpuRecording.Rows(rule.Rows)], (int)state[GpuRecording.Rows(rule.Rounds)], TimeSpan.FromMicroseconds(spent[i] / 1000.0)));
         }
 
         return costs;

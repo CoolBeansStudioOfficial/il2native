@@ -183,4 +183,28 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         // The third tests whether facts of the second are missing, so it has to wait for all of them.
         Assert.Equal([4, 2], repeats.Select(r => r.Rules.Count));
     }
+
+    [Fact]
+    public void Costs_say_what_rules_became_and_how_good_that_is()
+    {
+        var input = new Encoded.Input();
+        var ops = input.Op.AddRange([.. Enumerable.Range(0, 100).Select(i => new Op((OpKind)(i % 3)))]);
+        input.Method.Add(new(default, ops));
+        var solved = Encoded.Run(input, Device.SingleCore);
+        var cost = Assert.Single(solved.Costs);
+        Assert.Equal((100, 2, 1200), (cost.Rows, cost.States, cost.Memory));
+        Assert.All(solved.Operations, o => Assert.Equal(Standing.Proven, o.Standing));
+        Assert.Contains(solved.Operations, o => o.Name == "Along");
+
+        var unsolved = Encoded.Run(input, Device.SingleCore, new() { Unsolved = true });
+        Assert.Equal(3, unsolved.Costs.Count);
+
+        // Every command that looks at rows says how good it is.
+        string[] books = ["Carry", "Break", "Tally", "MustEqual", "Cover", "Quotient", "Unsupported"];
+        foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
+        {
+            var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+            Assert.True(Limits.Of(command, false) is not null && Limits.Of(command, true) is not null, $"{type.Name} has no limit.");
+        }
+    }
 }

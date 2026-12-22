@@ -121,8 +121,7 @@ sealed class CpuRun
         })];
 
     IReadOnlyList<RuleCost> Costs() =>
-        [.. schedule.Rules.Select((rule, i) => new RuleCost(
-            rule.Name, rule.Bytes >= 0 ? 0 : counts[rule.Rows], counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
+        [.. schedule.Rules.Select((rule, i) => rule.Cost(counts[rule.Rows], counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
 
     static long SizeOf(Array column) => (long)column.Length * (column switch { int[] => 4, long[] => 8, _ => 1 });
 

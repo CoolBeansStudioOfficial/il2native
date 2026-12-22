@@ -48,7 +48,7 @@ public sealed class ScalarRun
     public void Rule(string name, Action<ScalarRun> body)
     {
         rule = name;
-        var cost = costs.GetValueOrDefault(name) ?? new(name, 0, 0, default);
+        var cost = costs.GetValueOrDefault(name) ?? new(name, 0, 0, default) { Operation = name };
         costs[name] = cost with { Rounds = cost.Rounds + 1 };
         var start = Stopwatch.GetTimestamp();
         body(this);

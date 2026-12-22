@@ -85,6 +85,6 @@ public static class PipelineRun
 
         // Devices agree, so scalar can say why their facts hold.
         var reasons = options.Why ? ScalarRun.Execute(input, new() { Why = true }, scalar, _ => "").Reasons : null;
-        return new(RunStatus.Done, output(new(store, result.Written)), null, result.Memory, result.Costs, store, options) { Reasons = reasons, Computation = result.Computation };
+        return new(RunStatus.Done, output(new(store, result.Written)), null, result.Memory, result.Costs, store, options) { Reasons = reasons, Computation = result.Computation, Operations = Limits.Of(device.ScheduleOf(program), device.IsGpu) };
     }
 }

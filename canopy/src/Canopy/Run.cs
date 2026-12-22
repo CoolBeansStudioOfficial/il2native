@@ -25,6 +25,11 @@ public abstract class Device
 
     internal virtual bool IsScalar => false;
 
+    /// <summary>Whether it is a graphics card.</summary>
+    internal virtual bool IsGpu => false;
+
+    internal Schedule ScheduleOf(ParallelProgram program) => IsGpu ? program.WebGpuSchedule : program.CpuSchedule;
+
     /// <summary>Whether it runs solved programs. Otherwise it runs rules one by one.</summary>
     internal virtual bool RunsSolutions => false;
 
@@ -92,8 +97,18 @@ public enum RunStatus
 /// <param name="Rule">The rule's name.</param>
 /// <param name="Rows">The rows it produced, over every round.</param>
 /// <param name="Rounds">How many times it ran.</param>
-/// <param name="Time">The time it took, over every round.</param>
-public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time);
+/// <param name="Time">The time it took, over every round. A rule that is one with others shares theirs, and has none of its own.</param>
+public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time)
+{
+    /// <summary>How many states a tree or a sequence of the rule has. They multiply the work of finding what is carried.</summary>
+    public int States { get; init; } = 1;
+
+    /// <summary>The bytes that its rows took.</summary>
+    public long Memory { get; init; }
+
+    /// <summary>The operation it became part of. Rules with the same one are a single operation.</summary>
+    public string Operation { get; init; } = "";
+}
 
 /// <summary>A finished run.</summary>
 public sealed class RunResult<O> where O : class
@@ -128,7 +143,16 @@ public sealed class RunResult<O> where O : class
     /// </summary>
     public TimeSpan Computation { get; internal init; }
 
+    /// <summary>
+    /// What each rule cost. In a solved program, a rule whose facts were solved away is not there, because it was never run.
+    /// </summary>
     public IReadOnlyList<RuleCost> Costs { get; }
+
+    /// <summary>
+    /// The operations the run was made of, and how close each is to the least work that could do it. Empty for scalar, which
+    /// runs the rules as they are written.
+    /// </summary>
+    public IReadOnlyList<Operation> Operations { get; internal init; } = [];
 
     /// <summary>The rows of any table of the run. Needs <see cref="RunOptions.Capture"/>.</summary>
     public IReadOnlyList<T> Table<T>() where T : struct =>

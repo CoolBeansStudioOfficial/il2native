@@ -42,8 +42,19 @@ public sealed record TablePlace(string Name, bool IsOutput, int Rows, int[] Colu
 /// <summary>A rule, and where the number of rows or bytes it produced is.</summary>
 /// <param name="Bytes">The column of the bytes it wrote, or <see cref="Schedule.RowNumber"/> if it produces facts.</param>
 /// <param name="Rounds">How many times it ran, as a row count.</param>
+/// <param name="Width">How many bytes each of its rows takes.</param>
+/// <param name="States">How many states its tree or sequence has.</param>
+/// <param name="Operation">What it became part of.</param>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Schedule.One);
+public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Schedule.One, int Width = 0, int States = 1, string Operation = "")
+{
+    internal RuleCost Cost(long made, int rounds, TimeSpan time) => new(Name, Bytes >= 0 ? 0 : made, rounds, time)
+    {
+        States = States,
+        Memory = Bytes >= 0 ? made : made * Width,
+        Operation = Operation == "" ? Name : Operation,
+    };
+}
 
 /// <summary>One command. Every column and row count is written by one command, except by <see cref="Scatter"/>.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
