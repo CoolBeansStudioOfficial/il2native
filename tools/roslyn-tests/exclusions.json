@@ -1,0 +1,3 @@
+{
+  "//": "Roslyn conformance cases left out (tools/roslyn-tests.mjs). SPEC 16: a case is excluded only when .NET itself cannot run it on the target's platform; each key is a regular expression on the case id, each value the reason."
+}
