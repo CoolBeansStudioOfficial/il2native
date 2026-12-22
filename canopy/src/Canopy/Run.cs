@@ -57,6 +57,9 @@ public sealed record RunOptions
     /// </summary>
     public long? Memory { get; init; }
 
+    /// <summary>Runs the rules one step at a time, as they were before they were solved. For debugging and comparison.</summary>
+    public bool Unsolved { get; init; }
+
     /// <summary>Keeps every table, so that <see cref="RunResult{O}.Table{T}"/> can show it.</summary>
     public bool Capture { get; init; }
 

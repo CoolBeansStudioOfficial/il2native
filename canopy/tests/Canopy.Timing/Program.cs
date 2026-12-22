@@ -1,11 +1,12 @@
 using System.Diagnostics;
 using Canopy;
+using Canopy.Examples;
 using Canopy.Examples.Calls;
 using Canopy.WebGpu;
 using CanopyTests;
 
 // Times reachability and ownership over Roslyn's call graph, from giving the inputs to having the outputs. Every answer is
-// compared with the one found one step at a time.
+// compared with the one found one step at a time. The example of CANOPY.md section 3.2 runs solved and unsolved.
 //   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, to leave out scalar and the graphics cards, or parallel, to leave out scalar only] [the number of copies of the graph]
 var warm = args.Length > 0 ? int.Parse(args[0]) : 9;
 var copies = args.Length > 2 ? int.Parse(args[2]) : 1;
@@ -13,6 +14,7 @@ var graph = new CallGraphRuns();
 Console.WriteLine(graph.Size);
 var (reachable, inRounds, byTree) = (graph.Reachable(copies), graph.InRounds(copies), graph.ByTree(copies));
 var chain = CallGraphRuns.Chain(1_000_000);
+var (encoded, places) = Encoding(10_000_000);
 int[] reached = [], owned = [];
 Simple("reachability", () => reached = Copied(graph.Reach().Reached, graph.Methods));
 Simple("ownership", () => owned = Copied(graph.Own(), graph.Parameters));
@@ -25,10 +27,35 @@ foreach (var device in (Device[])[.. args.Contains("parallel") || library is nul
     Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
     Time("ownership by tree", () => OwnedByTree.Run(byTree, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
     Time("one chain of 1M", () => OwnedByTree.Run(chain, device), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
+    Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
+    Time("10M ops solved", () => Encoded.Run(encoded, device), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);
 }
 
 // The answer for every copy of the graph.
 int[] Copied(int[] rows, int size) => [.. Enumerable.Range(0, copies).SelectMany(i => rows.Select(r => i * size + r))];
+
+// Operations in bodies, and where each goes.
+(Encoded.Input, int[]) Encoding(int size)
+{
+    var random = new Random(1);
+    var input = new Encoded.Input();
+    var kinds = new OpKind[size];
+    for (var i = 0; i < size; i++) kinds[i] = random.Next(20) switch { 0 => OpKind.EnterTry, 1 => OpKind.LeaveTry, _ => OpKind.Other };
+    var (at, places) = (0, new int[size]);
+    for (var i = 0; i < size;)
+    {
+        var count = Math.Min(random.Next(100), size - i);
+        input.Method.Add(new(default, input.Op.AddRange([.. kinds.AsSpan(i, count).ToArray().Select(k => new Op(k))])));
+        var isInside = false;
+        for (var end = i + count; i < end; i++)
+        {
+            (places[i], at) = (at, at + (isInside ? 3 : 1));
+            isInside = kinds[i] == OpKind.EnterTry || (isInside && kinds[i] != OpKind.LeaveTry);
+        }
+    }
+
+    return (input, places);
+}
 
 void Simple(string name, Action run)
 {
