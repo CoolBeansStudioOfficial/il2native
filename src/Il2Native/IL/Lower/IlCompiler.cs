@@ -119,17 +119,15 @@ public sealed partial class IlCompiler
     sealed class BuildAttempt
     {
         internal readonly TargetCapabilities Target;
-        internal readonly Features Features;
         internal readonly Substitutions Substitutions;
         internal readonly ResourceStrings Resources;
         internal readonly DefinitionSources Sources;
         internal readonly ImmutableArray<ArtifactSection> ArtifactSections;
 
-        internal BuildAttempt(DefinitionSources sources, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections)
+        internal BuildAttempt(DefinitionSources sources, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections, bool? noThreads)
         {
             Target = target ?? throw new ArgumentNullException(nameof(target));
-            Features = features;
-            Substitutions = new Substitutions(features);
+            Substitutions = new Substitutions(features, noThreads ?? Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADS") == "1");
             Resources = new ResourceStrings(Substitutions);
             Sources = sources;
             ArtifactSections = artifactSections;
@@ -147,11 +145,11 @@ public sealed partial class IlCompiler
     Il2Native.IL.Memory.ProgramState? Il2Native.IL.Memory.IReachHost.SolveState => _pluginSolveState ?? _attempt.SolveState;
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
-    public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null)
-        : this(ctx, new BuildAttempt(new DefinitionSources(ctx), target, features ?? Features.Default, [])) { }
+    public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null, bool? noThreads = null)
+        : this(ctx, new BuildAttempt(new DefinitionSources(ctx), target, features ?? Features.Default, [], noThreads)) { }
 
-    internal IlCompiler(LoadedAssemblies program, TargetCapabilities target, Features? features)
-        : this(program.Context, new BuildAttempt(program.Sources, target, features ?? Features.Default, program.ArtifactSections))
+    internal IlCompiler(LoadedAssemblies program, TargetCapabilities target, Features? features, bool? noThreads = null)
+        : this(program.Context, new BuildAttempt(program.Sources, target, features ?? Features.Default, program.ArtifactSections, noThreads))
     {
         ProgramModule = program.Main;
         ExportModules.AddRange(program.RootModules);
@@ -240,7 +238,7 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache(_attempt.Features.Key) : null;
+        using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache(Facts.Substitutions.FeatureKey, NoThreads) : null;
         if (ownedImports != null) { Facts.Cache = ownedImports; ConfigureImportCache(ownedImports); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
         LoweredProgram result;

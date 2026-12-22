@@ -44,6 +44,7 @@ string? input = null, output = null, framework = Environment.GetEnvironmentVaria
 bool isChecked = false, noBuild = false, stateExports = false;
 string? sourceMapUrl = null, webBinding = "js";
 int maxPages = 0;
+bool? noThreads = null;
 var properties = new List<string>();
 var extra = new List<string>();
 var plugins = new List<string>();
@@ -60,7 +61,7 @@ for (int i = 0; i < args.Length; i++)
         case "--gc-stress": Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1"); break;
         // (SPEC 8: read where each rule is made, Constants.Switch("NoDeterminism"), and a key of the compiler's cache as every switch is)
         case "--no-determinism": Environment.SetEnvironmentVariable("IL2NATIVE_NO_DETERMINISM", "1"); break;
-        case "--no-threads": Il2Native.IL.Lower.IlCompiler.NoThreads = true; break;
+        case "--no-threads": noThreads = true; break;
         case "--framework": framework = args[++i]; break;
         case "--plugin": plugins.Add(args[++i]); break;   // (SPEC 12.1: a .NET library, loaded in-process)
         case "--state-exports": stateExports = true; break;   // (SPEC 12.2)
@@ -101,7 +102,7 @@ try
     keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
     var result = Il2Native.IL.Il2NativeCompiler.Compile(new Il2Native.IL.CompileOptions
     {
-        MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked,
+        MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, NoThreads = noThreads,
         StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl,
     }, new Il2Native.Wasm.WasmTarget(webBinding!, maxPages, features));
     foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);

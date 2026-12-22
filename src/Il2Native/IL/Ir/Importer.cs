@@ -119,18 +119,19 @@ public sealed partial class Importer
     /// way, static calls with a known value. Null: none.</summary>
     readonly ImportFacts? _facts;
     readonly ImportObservations? _observations;
+    readonly bool _noThreads;
 
     ResourceStrings? _resources;
 
-    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null, ResourceStrings? resources = null) =>
-        Import(method, il, MethodSourceShape.Read(il), facts, resources);
+    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null, ResourceStrings? resources = null, bool noThreads = false) =>
+        Import(method, il, MethodSourceShape.Read(il), facts, resources, noThreads: noThreads);
 
     internal static Body Import(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources,
-        ImportObservations? observations = null) => new Importer(method, il, source, facts, resources, observations).Run();
+        ImportObservations? observations = null, bool noThreads = false) => new Importer(method, il, source, facts, resources, observations, noThreads).Run();
 
-    Importer(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources, ImportObservations? observations)
+    Importer(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources, ImportObservations? observations, bool noThreads)
     {
-        _method = method; _il = il; _source = source; _ctx = method.Context; _facts = facts; _resources = resources; _observations = observations;
+        _method = method; _il = il; _source = source; _ctx = method.Context; _facts = facts; _resources = resources; _observations = observations; _noThreads = noThreads;
         _body.Method = method;
         var sig = method.Signature;
         bool hasThis = !sig.IsStatic;
@@ -407,15 +408,15 @@ public sealed partial class Importer
     partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee);
 
     /// <summary>Bind the lexical call token and ask whether the target has a constant result.</summary>
-    long? ConstantCall(int token) => _il.GetObject(token) is MethodDesc m ? ConstantGetter(m) : null;
+    long? ConstantCall(int token) => _il.GetObject(token) is MethodDesc m ? ConstantGetter(m, _noThreads) : null;
 
     /// <summary>A static method of no arguments whose body is a constant and ret (what a substitution makes of a feature
     /// switch, IsSupported, IsHardwareAccelerated), on a type whose initializer such a call cannot start: its value.</summary>
-    public static long? ConstantGetter(MethodDesc m)
+    public static long? ConstantGetter(MethodDesc m, bool noThreads = false)
     {
         if (GenericTypeQuery(m) is long gq) return gq;
         if (!m.Signature.IsStatic || m.Signature.Length != 0 || m.HasInstantiation && m.IsCanonicalMethod(CanonicalFormKind.Any)) return null;
-        if (Constants.OfIntrinsic(m) is long k) return k;
+        if (Constants.OfIntrinsic(m, noThreads) is long k) return k;
         if (Constants.Known(m) is long kn) return kn;
         if (!(m.Signature.ReturnType.IsWellKnownType(WellKnownType.Boolean) || m.Signature.ReturnType.IsWellKnownType(WellKnownType.Int32))) return null;
         if (m.OwningType is MetadataType ot && ot.HasStaticConstructor && !ot.IsBeforeFieldInit) return null;
@@ -1671,7 +1672,7 @@ public sealed partial class Importer
 
         void Call(MethodDesc m, bool virt)
         {
-            if (_constrained == null && Importer.ConstantGetter(m) is long cv) { Push(Const(VK.I32, cv)); return; }
+            if (_constrained == null && Importer.ConstantGetter(m, I._noThreads) is long cv) { Push(Const(VK.I32, cv)); return; }
             // (a call the constant propagation proved gives a known object: GetType of an exact type, a Type's name)
             if (_constrained == null && I._facts?.Objects.TryGetValue(_at, out var knownObj) == true)
             {
