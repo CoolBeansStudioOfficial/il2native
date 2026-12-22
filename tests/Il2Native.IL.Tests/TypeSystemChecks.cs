@@ -13,6 +13,7 @@ static class TypeSystemChecks
 {
     const string Source = """
         using System;
+        public class Ring { public Ring Next; }
         public class A { public byte d; public object c; public long b; public int a; }
         public class B : A { public int e; public string f; }
         public struct S { public byte x; public long y; public object z; }
@@ -65,6 +66,8 @@ static class TypeSystemChecks
         int Off(TypeDesc t, string f) => IlContext.FieldOffset(F(t, f));
 
         c.Section("type system: wasm32 target");
+        var ring = T("Ring");
+        var groupsBeforeSolve = Il2Native.IL.Memory.StoreKinds.For(null, [ring]).Any;
         c.True("the actual front assembly supplies the entry and cannot see middle or backend contracts",
             loaded.Entry == m.EntryPoint && loaded.RootModules.IsEmpty &&
             typeof(IlContext).Assembly.GetName().Name == "Il2Native.Front" &&
@@ -114,6 +117,8 @@ static class TypeSystemChecks
         var priorDiagnostic = new Diagnostic(DiagnosticSeverity.Info, "TEST0001", "from the predecessor");
         lowering.Diagnostics.Add(priorDiagnostic);
         var lowered = lowering.Lower(m.EntryPoint);
+        c.True("the stub missing a group runtime has the same answer before and after a solve",
+            !groupsBeforeSolve && !Il2Native.IL.Memory.StoreKinds.For(null, [ring]).Any);
         lowering.Diagnostics.Clear();
         c.True("lowering and encoding do not need to discover libraries again", recording.Discoveries == 1);
         c.True("the verified low result does not invoke the encoder",
