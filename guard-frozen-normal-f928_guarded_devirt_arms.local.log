@@ -1,0 +1,17 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+dataflow: fixed point: 773 methods (769 live), 62 constructed types, 10 slots; 1621 imports, 995 redone, 163 batches; at 797 ms
+  no partner: between StElem
+guarded devirt: [f928_guarded_devirt_arms]P.Main(string[]): [f928_guarded_devirt_arms]Shape.Area() over [f928_guarded_devirt_arms]BigSquare, [f928_guarded_devirt_arms]Rect, [f928_guarded_devirt_arms]Square, [f928_guarded_devirt_arms]Tri
+  no partner: between Br
+guarded devirt: [f928_guarded_devirt_arms]P.Main(string[]): [f928_guarded_devirt_arms]INamed.Code() over [f928_guarded_devirt_arms]A, [f928_guarded_devirt_arms]B, [f928_guarded_devirt_arms]C
+  no partner: between Ret
+  no partner: between Leave
+  no partner: between Call
+reflectable: 511 of 511 types; tables element,name,rank,flags,variance,base,interfaces,cor,flags2,generic_args,enum_info,size,array_of,pointer_of
+guard fallback emitted: guard fallback [f928_guarded_devirt_arms]INamed.Code() params [I32] results [I32] body 5 reachable False
+guard fallback emitted: guard fallback [f928_guarded_devirt_arms]Shape.Area() params [I32] results [I32] body 5 reachable False
+dataflow: lowered after 0 resumes, 511 functions: 773 methods (769 live), 62 constructed types, 10 slots; 1621 imports, 995 redone, 163 batches; at 2948 ms
+   ok   f928_guarded_devirt_arms: every live object is reachable from the statics at exit
+   f928_guarded_devirt_arms: 134611 bytes
+   ok   f928_guarded_devirt_arms
+2 passed, 0 failed

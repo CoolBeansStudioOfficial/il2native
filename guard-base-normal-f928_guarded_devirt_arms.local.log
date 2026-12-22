@@ -1,0 +1,14 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+  no partner: between StElem
+guarded devirt: [f928_guarded_devirt_arms]P.Main(string[]): [f928_guarded_devirt_arms]Shape.Area() over [f928_guarded_devirt_arms]BigSquare, [f928_guarded_devirt_arms]Rect, [f928_guarded_devirt_arms]Square, [f928_guarded_devirt_arms]Tri
+  no partner: between Br
+guarded devirt: [f928_guarded_devirt_arms]P.Main(string[]): [f928_guarded_devirt_arms]INamed.Code() over [f928_guarded_devirt_arms]A, [f928_guarded_devirt_arms]B, [f928_guarded_devirt_arms]C
+  no partner: between Ret
+  no partner: between Leave
+  no partner: between Call
+guard fallback emitted: guard fallback [f928_guarded_devirt_arms]INamed.Code() params [I32] results [I32] body 5 reachable False
+guard fallback emitted: guard fallback [f928_guarded_devirt_arms]Shape.Area() params [I32] results [I32] body 5 reachable False
+   ok   f928_guarded_devirt_arms: every live object is reachable from the statics at exit
+   f928_guarded_devirt_arms: 134611 bytes
+   ok   f928_guarded_devirt_arms
+2 passed, 0 failed

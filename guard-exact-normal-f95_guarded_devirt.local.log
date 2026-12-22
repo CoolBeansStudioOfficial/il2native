@@ -1,0 +1,21 @@
+== end to end on the IL CoreLib: FrameworkPrograms against .NET
+dataflow: fixed point: 1044 methods (1036 live), 69 constructed types, 18 slots; 2094 imports, 1279 redone, 171 batches; at 1026 ms
+dataflow: resume 1 (plan: plan: groups; scanner: 0 nodes): 1190 methods (1182 live), 69 constructed types, 18 slots; 2379 imports, 1418 redone, 188 batches; at 2454 ms
+guarded devirt: [f95_guarded_devirt]Program.Main(): [f95_guarded_devirt]IPoly.Corners() and a second call on the same receiver over [f95_guarded_devirt]Hex, [f95_guarded_devirt]Square
+  no partner: between Ret
+  no partner: between BrIf
+guarded devirt: [S.P.CoreLib]System.RuntimeType.get_ContainsGenericParameters(): [S.P.CoreLib]System.Type.get_ContainsGenericParameters() over [S.P.CoreLib]System.RuntimeType
+  no partner: between Ret
+  no partner: between BrIf
+  no partner: between BrIf
+guarded devirt: [S.P.CoreLib]System.RuntimeType.get_ContainsGenericParameters(): [S.P.CoreLib]System.Type.get_ContainsGenericParameters() over [S.P.CoreLib]System.RuntimeType
+  no partner: between Leave
+reflectable: 366 of 366 types; tables name,element,short_name,flags2,cor,rank,flags,generic_args,variance,base,interfaces,enum_info,attrs
+guard fallback emitted: guard fallback [f95_guarded_devirt]IPoly.Corners() params [I32] results [I32] body 5 reachable False
+guard fallback emitted: guard fallback [f95_guarded_devirt]IPoly.Doubled() params [I32] results [I32] body 5 reachable False
+guard fallback emitted: guard fallback [S.P.CoreLib]System.Type.get_ContainsGenericParameters() params [I32] results [I32] body 5 reachable False
+dataflow: lowered after 1 resumes, 798 functions: 1190 methods (1182 live), 69 constructed types, 18 slots; 2379 imports, 1418 redone, 188 batches; at 5632 ms
+   ok   f95_guarded_devirt: every live object is reachable from the statics at exit
+   f95_guarded_devirt: 233782 bytes
+   ok   f95_guarded_devirt
+2 passed, 0 failed
