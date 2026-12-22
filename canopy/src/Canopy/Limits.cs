@@ -70,6 +70,13 @@ static class Limits
                 "look at each row and each link once", "every link in every round until nobody learns more",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
+            Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => isGpu
+                ? BestKnown(
+                    "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",
+                    "Davidson and others, IPDPS 2014, wait with worse values and save work. Over 9 million links that could save 14 to 30 % here at most, and where rounds are many it costs more than it saves. " + FewerRounds)
+                : BestKnown(
+                    "go on with each row once, when its value is final", "the best values first, in parts large enough for the cores, wherever no value leads to a better one",
+                    "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
             Push => Proven("look at each row once for each fact it waits for", "exactly that, over all rounds together"),
             Loop { Rounds: not Rounds.Waits } => Proven(EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),
             Loop => BestKnown("as many rounds as facts must wait for each other", "one round for each step of the longest wait, in which a thread follows chains to their end", FewerRounds + LocalSearch),
