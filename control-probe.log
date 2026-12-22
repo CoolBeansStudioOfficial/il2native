@@ -1,0 +1,69 @@
+PASS: Active rejects IBackEnd (CS0246)
+PASS: Active rejects IHostGlue (CS0246)
+PASS: Active rejects WasmArtifactSections (CS0234)
+PASS: Active rejects WasmFeatures (CS0234)
+PASS: ActiveFront rejects IlCompiler (CS0234)
+PASS: ActiveFront rejects IBackEnd (CS0246)
+PASS: ActiveFront rejects LowModule (CS0246)
+PASS: ActiveFront rejects LowBuilder (CS0246)
+PASS: ActiveFront rejects WasmArtifactSections (CS0234)
+PASS: ActiveFront rejects WasmFeatures (CS0234)
+PASS: ActiveDriver rejects WasmTarget (CS0234)
+PASS: ActiveDriver rejects WasmFeatures (CS0234)
+PASS: ActiveWasm rejects IlContext (CS0234)
+PASS: ActiveWasm rejects AttributeSource (CS0234)
+PASS: ActiveWasm rejects ILReader (CS0122)
+PASS: ActiveWasm rejects GetILBytes (CS0122)
+PASS: ActiveWasm rejects EcmaMethodIL.Create (CS1929)
+PASS: ActiveWasm rejects PEReader (CS1061)
+file:///C:/Users/Levi/Documents/GitHub/il2native/artifacts/batch-ci-boundary-probes-bce83944/tools/check-resident-boundaries-negative-fixture.mjs:105
+                throw Error(phase + ' must reject ' + symbol + ' with ' + error + '\n' + output, {cause:result.error});
+                      ^
+
+Error: ActiveWasm must reject ReplaceBody with CS0200
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_AttributeSource.cs(1,134): error CS0234: The type or namespace name 'Types' does not exist in the namespace 'Il2Native.IL' (are you missing an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_ILReader.cs(1,133): error CS0122: 'ILReader' is inaccessible due to its protection level [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_IlContext.cs(1,134): error CS0234: The type or namespace name 'Types' does not exist in the namespace 'Il2Native.IL' (are you missing an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_GetILBytes.cs(1,148): error CS0122: 'MethodIL.GetILBytes()' is inaccessible due to its protection level [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_ResetBody.cs(1,134): error CS1061: 'LowFunction' does not contain a definition for 'ResetBody' and no accessible extension method 'ResetBody' accepting a first argument of type 'LowFunction' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_EcmaMethodIL.Create.cs(1,156): error CS1929: 'EcmaMethodIL' does not contain a definition for 'Create' and the best extension method overload 'FileSystemAclExtensions.Create(DirectoryInfo, DirectorySecurity)' requires a receiver of type 'System.IO.DirectoryInfo' [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_Sections.cs(1,122): error CS0200: Property or indexer 'LowModule.Sections' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_PEReader.cs(1,163): error CS1061: 'EcmaModule' does not contain a definition for 'PEReader' and no accessible extension method 'PEReader' accepting a first argument of type 'EcmaModule' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_RequiredMemoryBytes.cs(1,122): error CS0200: Property or indexer 'LowModule.RequiredMemoryBytes' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_ReplaceSignature.cs(1,125): error CS0200: Property or indexer 'LowFunction.Sig' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_Wave.cs(1,117): error CS0117: 'LowModule' does not contain a definition for 'Wave' [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_LowBuilder.cs(1,132): error CS1729: 'LowBuilder' does not contain a constructor that takes 1 arguments [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_LeafDestroy.cs(1,135): error CS1061: 'LowModuleView' does not contain a definition for 'LeafDestroy' and no accessible extension method 'LeafDestroy' accepting a first argument of type 'LowModuleView' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_Functions.cs(1,126): error CS0200: Property or indexer 'LowModuleView.Functions' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_AddFunction.cs(1,136): error CS1061: 'LowModuleView' does not contain a definition for 'AddFunction' and no accessible extension method 'AddFunction' accepting a first argument of type 'LowModuleView' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+
+Build FAILED.
+
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_AttributeSource.cs(1,134): error CS0234: The type or namespace name 'Types' does not exist in the namespace 'Il2Native.IL' (are you missing an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_ILReader.cs(1,133): error CS0122: 'ILReader' is inaccessible due to its protection level [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_IlContext.cs(1,134): error CS0234: The type or namespace name 'Types' does not exist in the namespace 'Il2Native.IL' (are you missing an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_GetILBytes.cs(1,148): error CS0122: 'MethodIL.GetILBytes()' is inaccessible due to its protection level [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_ResetBody.cs(1,134): error CS1061: 'LowFunction' does not contain a definition for 'ResetBody' and no accessible extension method 'ResetBody' accepting a first argument of type 'LowFunction' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_EcmaMethodIL.Create.cs(1,156): error CS1929: 'EcmaMethodIL' does not contain a definition for 'Create' and the best extension method overload 'FileSystemAclExtensions.Create(DirectoryInfo, DirectorySecurity)' requires a receiver of type 'System.IO.DirectoryInfo' [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_Sections.cs(1,122): error CS0200: Property or indexer 'LowModule.Sections' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_PEReader.cs(1,163): error CS1061: 'EcmaModule' does not contain a definition for 'PEReader' and no accessible extension method 'PEReader' accepting a first argument of type 'EcmaModule' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_RequiredMemoryBytes.cs(1,122): error CS0200: Property or indexer 'LowModule.RequiredMemoryBytes' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_ReplaceSignature.cs(1,125): error CS0200: Property or indexer 'LowFunction.Sig' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_Wave.cs(1,117): error CS0117: 'LowModule' does not contain a definition for 'Wave' [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_LowBuilder.cs(1,132): error CS1729: 'LowBuilder' does not contain a constructor that takes 1 arguments [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_LeafDestroy.cs(1,135): error CS1061: 'LowModuleView' does not contain a definition for 'LeafDestroy' and no accessible extension method 'LeafDestroy' accepting a first argument of type 'LowModuleView' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_Functions.cs(1,126): error CS0200: Property or indexer 'LowModuleView.Functions' cannot be assigned to -- it is read only [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+C:\Users\Levi\AppData\Local\Temp\il2native-boundary-393EXd\Rejected_AddFunction.cs(1,136): error CS1061: 'LowModuleView' does not contain a definition for 'AddFunction' and no accessible extension method 'AddFunction' accepting a first argument of type 'LowModuleView' could be found (are you missing a using directive or an assembly reference?) [C:\Users\Levi\Documents\GitHub\il2native\artifacts\batch-ci-boundary-probes-bce83944\src\Il2Native\Wasm\Il2Native.Wasm.csproj]
+    0 Warning(s)
+    15 Error(s)
+
+Time Elapsed 00:00:01.38
+
+    at file:///C:/Users/Levi/Documents/GitHub/il2native/artifacts/batch-ci-boundary-probes-bce83944/tools/check-resident-boundaries-negative-fixture.mjs:105:23
+    at ModuleJob.run (node:internal/modules/esm/module_job:439:25)
+    at async node:internal/modules/esm/loader:643:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  [cause]: undefined
+}
+
+Node.js v24.19.0

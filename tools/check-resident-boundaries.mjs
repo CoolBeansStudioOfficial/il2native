@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const folder = mkdtempSync(join(tmpdir(), 'il2native-boundary-'));
 const escapeXml = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-const src = join(folder, 'Rejected.cs');
+const sources = [];
 const targets = join(folder, 'Boundary.targets');
 
 const projects = {
@@ -82,24 +82,33 @@ const probes = active ? [
 ];
 
 try {
-    for (const [phase, symbol, error, body, rejectedName = symbol] of probes) {
+    for (const phase of new Set(probes.map(([phase]) => phase))) {
         const assembly = active ? 'Il2Native.' + projects[phase] : 'Il2Native.Compiler.' + phase;
         const project = join('src', 'Il2Native', projects[phase], assembly + '.csproj');
         const ns = active ? 'Il2Native.IL.Ir' : 'Il2Native.Compiler.Resident';
-        writeFileSync(src, 'namespace ' + ns + '; internal static class RejectedPhaseAccess { ' + body + ' }');
+        const batch = probes.filter(([name]) => name === phase).map(([, symbol, error, body, rejectedName = symbol], i) => {
+            const name = 'Rejected_' + symbol + '.cs';
+            const file = join(folder, name);
+            sources.push(file);
+            writeFileSync(file, 'namespace ' + ns + '; internal static class RejectedPhaseAccess' + i + ' { ' + body + ' }');
+            return {name, file, symbol, error, rejectedName};
+        });
         writeFileSync(targets, '<Project><ItemGroup Condition="\'$(MSBuildProjectName)\' == \'' + assembly + '\'">' +
-            '<Compile Include="' + escapeXml(src) + '" /></ItemGroup></Project>');
+            batch.map(({file}) => '<Compile Include="' + escapeXml(file) + '" />').join('') + '</ItemGroup></Project>');
         const result = spawnSync('dotnet', ['build', project, '-c', 'Release', '--no-restore', '--nologo', '-v:q',
             '-p:CustomBeforeMicrosoftCommonTargets=' + targets], {cwd:root, encoding:'utf8', env:environment});
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
-        if (!result.status || !output.split('\n').some(line =>
-            line.includes('Rejected.cs') && line.includes('error ' + error) && line.includes(rejectedName))) {
-            throw Error(phase + ' must reject ' + symbol + ' with ' + error + '\n' + output, {cause:result.error});
+        const diagnostics = output.split('\n');
+        for (const {name, symbol, error, rejectedName} of batch) {
+            if (!result.status || !diagnostics.some(line =>
+                line.includes(name) && line.includes('error ' + error) && line.includes(rejectedName))) {
+                throw Error(phase + ' must reject ' + symbol + ' with ' + error + '\n' + output, {cause:result.error});
+            }
+            console.log('PASS: ' + phase + ' rejects ' + symbol + ' (' + error + ')');
         }
-        console.log('PASS: ' + phase + ' rejects ' + symbol + ' (' + error + ')');
     }
 } finally {
-    for (const file of [src, targets]) {
+    for (const file of [...sources, targets]) {
         try { unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     rmdirSync(folder);
