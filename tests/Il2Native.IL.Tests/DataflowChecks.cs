@@ -317,6 +317,37 @@ static class DataflowChecks
         c.True("758 a resumed run reaches what the new root makes reachable", before && resumed.IsMarked(K("Throw")) && resumedEngine.Resumes == 1);
         c.Eq("758 a resumed run gives the same nodes and facts as one with every root from the start", string.Join(",", Facts(resumed)), string.Join(",", Facts(fresh)));
 
+        var members = new Cell('i', "closed inventory");
+        var propagation = new Fn((k, f, s) =>
+        {
+            if (k == "Seed" || k == "Extension")
+            {
+                s.Add(members, k);
+                s.Contribute(Arg("closed value"), Val.Of(k == "Seed" ? 1 : 2));
+                s.Static(K("Reader"), "observe");
+            }
+            if (k == "Reader") { f.Set(members); f.Value(Arg("closed value")); }
+            return true;
+        });
+        var continuing = new Engine([propagation], Checked);
+        continuing.Root(K("Seed"), "entry");
+        var published = continuing.Run();
+        var publishedSet = published.Set(members);
+        var beforeGraph = new StringWriter();
+        published.WriteGraph(beforeGraph);
+        continuing.Root(K("Extension"), "another root");
+        c.True("758 adding a root does not mutate a published result's identities", !published.IsMarked(K("Extension")));
+        var next = continuing.Run();
+        var afterGraph = new StringWriter();
+        published.WriteGraph(afterGraph);
+        c.True("758 old and new publications have independent facts and graph edges",
+            beforeGraph.ToString() == afterGraph.ToString() &&
+            publishedSet.SequenceEqual(["Seed"]) && published.Set(members).SequenceEqual(["Seed"]) &&
+            published.Value(Arg("closed value")).Equals(Val.Of(1)) &&
+            published.Reads(K("Reader")).Single(x => x.Cell == Arg("closed value")).Answer == "1" &&
+            next.Set(members).SequenceEqual(["Seed", "Extension"]) &&
+            next.IsLive(K("Extension")) && !next.Value(Arg("closed value")).Equals(Val.Of(1)));
+
         // (759: what an import read, in order, with its answers (the import cache's key); a node no longer depended on is not
         // live; the check sees a type set that narrows)
         var reads = new Fn((k, f, s) =>
