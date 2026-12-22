@@ -115,6 +115,13 @@ public interface IDepSink
 {
     /// <summary>The node needs target.</summary>
     void Static(DepNode target, string reason);
+    /// <summary>A dependency implicit in managed calls, type edges, initializers or runtime hooks
+    /// represented by those effects. It does not by itself establish an external entry.</summary>
+    void ManagedDependency(DepNode target, string reason, bool replacement = false)
+    {
+        if (replacement) Replacement(target, reason);
+        else Static(target, reason);
+    }
     /// <summary>The node needs target once condition is marked too (NativeAOT's CombinedDependencyListEntry).</summary>
     void Conditional(DepNode condition, DepNode target, string reason);
     /// <summary>A meet into a value cell.</summary>

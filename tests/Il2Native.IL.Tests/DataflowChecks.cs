@@ -43,6 +43,21 @@ static class DataflowChecks
     {
         c.Section("dataflow engine");
 
+        // Diagnostic names are not dataflow inputs: changing a label cannot turn
+        // a callback-like obligation into a managed call or vice versa.
+        var roles = new Engine([new Root((_, s) =>
+        {
+            s.Static(K("external"), "call");
+            s.ManagedDependency(K("managed"), "unrelated diagnostic label");
+            s.ManagedDependency(K("replacement"), "another label", replacement: true);
+        })], Checked);
+        roles.Root(new RootNode("roles"), "test");
+        var roleEdges = roles.Run().LiveEdgesWithOrigins.ToDictionary(e => e.To, e => e.Origin);
+        c.True("scan handoff carries managed flow and external obligations independently of diagnostic labels",
+            roleEdges[K("external")] == DependencyOrigin.ExternalObligation &&
+            roleEdges[K("managed")] == DependencyOrigin.ManagedFlow &&
+            roleEdges[K("replacement")] == DependencyOrigin.ManagedFlow);
+
         // (Main writes 42; Write throws when its argument can be negative; the throw formats its value by calling Write with
         // an unknown int. Under rounds the throw is reached in round one and keeps itself: here it is never entered.)
         var web = new Fn((k, f, s) =>
@@ -154,6 +169,11 @@ static class DataflowChecks
             MethodNode? Live(Result r, string type, string name) => r.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == name && n.Method.OwningType.ToString()!.Contains(type));
             var r755 = OnFramework("df755", "class P { static int Main() { System.ReadOnlySpan<char> s = \"ab\"; return s.ToString().Length; } }");
             var toString = Live(r755, "ReadOnlySpan", "ToString");
+            var reachInputs = new ScanReachInputs(r755);
+            c.True("solve inputs preserve the scan's callable methods, constructions and external entry",
+                reachInputs.Methods.SequenceEqual(r755.LiveNodes.OfType<MethodNode>().Select(n => n.Method)) &&
+                reachInputs.Constructed.SequenceEqual(r755.LiveNodes.OfType<ConstructedNode>().Select(n => n.Type)) &&
+                reachInputs.IsExternal(reachInputs.Methods.Single(m => m.GetName() == "Main" && m.OwningType.ToString()!.Contains("df755"))));
             var ctor = r755.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Ctor" && n.Method.OwningType.IsString && n.Method.Signature.Length == 1 && n.Method.Signature[0].ToString()!.Contains("ReadOnlySpan"));
             var gw = new System.IO.StringWriter();
             r755.WriteGraph(gw);

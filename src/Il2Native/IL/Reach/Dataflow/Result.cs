@@ -2,17 +2,45 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Internal.TypeSystem;
 
 namespace Il2Native.IL.Reach.Dataflow;
 
 internal enum ReadKind : byte { Value, Types, Set, Marked, Ask }
 internal readonly record struct ScanRead(Cell Cell, ReadKind Kind, object? Answer, int Count = 0);
+internal enum DependencyOrigin : byte { ExternalObligation, ManagedFlow }
+internal readonly record struct ScanDependency(DepNode Target, DepNode? Condition, string Reason, DependencyOrigin Origin);
+
+/// <summary>The reach inputs for memory solving, projected only from a published scan result.
+/// Preserve the legacy scan's ordering here; canonical semantic ids and retained bodies are separate.</summary>
+internal sealed class ScanReachInputs
+{
+    internal readonly IReadOnlyList<MethodDesc> Methods;
+    internal readonly IReadOnlyList<TypeDesc> Constructed;
+    readonly HashSet<MethodDesc> _external = [];
+
+    internal ScanReachInputs(Result scan)
+    {
+        var methods = new List<MethodDesc>();
+        var types = new List<TypeDesc>();
+        foreach (var n in scan.LiveNodes)
+            if (n is MethodNode mn) methods.Add(mn.Method);
+            else if (n is ConstructedNode cn) types.Add(cn.Type);
+        foreach (var (_, to, _, origin) in scan.LiveEdgesWithOrigins)
+            if (to is MethodNode method && origin == DependencyOrigin.ExternalObligation)
+                _external.Add(method.Method);
+        Methods = methods.AsReadOnly();
+        Constructed = types.AsReadOnly();
+    }
+
+    internal bool IsExternal(MethodDesc method) => _external.Contains(method);
+}
 
 // Engine shares these tables at publication; a legacy resume detaches its writable storage.
 internal sealed record ScanTables(IReadOnlyList<DepNode> Nodes, Dictionary<DepNode, int> Ids,
     Dictionary<Cell, Val> Values, Dictionary<Cell, TypeSet> Types,
     Dictionary<Cell, IReadOnlyCollection<object>> Sets, Dictionary<int, ScanRead[]> Reads,
-    Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> Dependencies,
+    Dictionary<int, List<ScanDependency>> Dependencies,
     IReadOnlyList<(DepNode Node, string Reason)> Roots, IReadOnlyList<string> NotMonotone, int ValueRises);
 
 /// <summary>Published scan facts and edges. There is no reference to the mutable scanner or its sources.</summary>
@@ -63,7 +91,7 @@ public sealed class Result : IFactView
         {
             int i = work.Pop();
             if (!_tables.Dependencies.TryGetValue(i, out var deps)) continue;
-            foreach (var (t, c, _) in deps)
+            foreach (var (t, c, _, _) in deps)
             {
                 int ti = IdOf(t);
                 if (c == null) { Reach(ti); continue; }
@@ -80,14 +108,23 @@ public sealed class Result : IFactView
     {
         get
         {
+            foreach (var (from, to, reason, _) in LiveEdgesWithOrigins)
+                yield return (from, to, reason);
+        }
+    }
+
+    internal IEnumerable<(DepNode? From, DepNode To, string Reason, DependencyOrigin Origin)> LiveEdgesWithOrigins
+    {
+        get
+        {
             var live = _live.Value;
             foreach (var (root, why) in _tables.Roots)
-                if (IdOf(root) is int rootId and >= 0) yield return (null, _tables.Nodes[rootId], why);
+                if (IdOf(root) is int rootId and >= 0) yield return (null, _tables.Nodes[rootId], why, DependencyOrigin.ExternalObligation);
             for (int i = 0; i < _tables.Nodes.Count; i++)
                 if (live.Contains(i) && _tables.Dependencies.TryGetValue(i, out var deps))
-                    foreach (var (target, condition, why) in deps)
+                    foreach (var (target, condition, why, origin) in deps)
                         if ((condition == null || live.Contains(IdOf(condition))) && IdOf(target) is int id and >= 0)
-                            yield return (_tables.Nodes[i], _tables.Nodes[id], why);
+                            yield return (_tables.Nodes[i], _tables.Nodes[id], why, origin);
         }
     }
 
@@ -96,7 +133,7 @@ public sealed class Result : IFactView
         foreach (var (r, why) in _tables.Roots) yield return (-1, IdOf(r), why);
         for (int i = 0; i < _tables.Nodes.Count; i++)
             if (_tables.Dependencies.TryGetValue(i, out var deps))
-                foreach (var (t, c, why) in deps)
+                foreach (var (t, c, why, _) in deps)
                     if (c == null) yield return (i, IdOf(t), why);
                     else if (IdOf(c) is int ci and >= 0) { yield return (i, IdOf(t), why); yield return (ci, IdOf(t), why + " (condition)"); }
     }

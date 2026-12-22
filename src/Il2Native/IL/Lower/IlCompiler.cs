@@ -7,6 +7,7 @@ using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Lower.Preinit;
 using Il2Native.IL.Reach;
+using Il2Native.IL.Reach.Dataflow;
 using Il2Native.IL.Types;
 using Internal.IL;
 using Internal.TypeSystem;
@@ -338,29 +339,29 @@ public sealed partial class IlCompiler
         // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
         // does not show; each round reaches a subset of the round before's program, so these are a sound start)
         // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when it has a caller the reach
-        // doesn't see (_externalSeeds: lowering's late imports and plan keys, reflection, lowering's needs, ...), as a round's late
+        // doesn't see (external obligations carried by the scan result), as a round's late
         // seeds are; the others are rooted after it only when it did not find them itself, so that the methods the IR alone reaches
         // are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.
         // IL2NATIVE_NO_SEEDS_AFTER_REACH=1: every seed before the reach)
-        bool after = _externalSeeds != null && !s_noSeedsAfterReach;
-        if (_seedMethods != null) foreach (var m in _seedMethods) if (!after || _externalSeeds!.Contains(m)) _solver.Root(m);
-        if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
+        var methods = _scanReachInputs?.Methods ?? _seedMethods;
+        var constructed = _scanReachInputs?.Constructed ?? _seedTypes;
+        bool after = _scanReachInputs != null && !s_noSeedsAfterReach;
+        if (methods != null) foreach (var m in methods) if (!after || _scanReachInputs!.IsExternal(m)) _solver.Root(m);
+        if (constructed != null) foreach (var t in constructed) _solver.SeedConstructed(t);
         RootPluginExports();
         RootStateExports();
         _solver.Reach();
-        if (after && _seedMethods != null)
+        if (after && methods != null)
         {
             bool any = false;
-            foreach (var m in _seedMethods) if (!_solver.IsReached(m)) { _solver.RootExternal(m); any = true; }
+            foreach (var m in methods) if (!_solver.IsReached(m)) { _solver.RootExternal(m); any = true; }
             if (any) _solver.Reach();
         }
         PhaseLog.Mark($"r{_round} reach");
     }
 
     List<MethodDesc>? _seedMethods;
-    /// <summary>CompileDataflow: the seeds with a caller the solver's reach doesn't see (rooted before the reach, external); null
-    /// outside it.</summary>
-    internal HashSet<MethodDesc>? _externalSeeds;
+    ScanReachInputs? _scanReachInputs;
     static readonly bool s_noSeedsAfterReach = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SEEDS_AFTER_REACH") == "1";
     /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
     internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
@@ -383,7 +384,7 @@ public sealed partial class IlCompiler
     /// that were lowered, and the types lowering constructed that the reach phase did not see in the IR.</summary>
     void SeedNext(IlCompiler next)
     {
-        next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
+        next._seedMethods = (_scanReachInputs?.Methods ?? _seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
         next._seedNeeds = NeedsOfSeeds(next._seedMethods);
         CarryQueries(next);
         next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();

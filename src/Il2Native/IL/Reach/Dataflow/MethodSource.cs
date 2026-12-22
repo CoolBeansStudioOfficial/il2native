@@ -189,13 +189,7 @@ public sealed class MethodSource : IDependencySource
         refined.State != Val.S.Top ||
         operand is { Op: Opc.Arg, I: var index } && facts.Value(new Cell('a', owner, (int)index)).State != Val.S.Top;
 
-    /// <summary>An edge of this source to a method that the memory solver's own reach also makes (Memory/Solver.cs Reach): a call of
-    /// a summary (Calls), a constructed type's edges (Construct), a slot's implementation (Dispatch), a type's initializer (Initializes),
-    /// the object marks' hooks (MarksReached). Every other reason (roots, replacements, reflection, lowering's needs, the native
-    /// servers, preinit) is a caller the solver doesn't see: CompileDataflow keeps its target an external root of lowering's solve.
-    /// The reasons are the literals below; a new edge kind of the solver's reach that is added here must be one it makes too.</summary>
-    internal static bool ReachFinds(string reason) => reason is "call" or "call the facts introduced" or "type edge" or "cctor" or "object marks"
-        || reason.StartsWith("implementation on ", System.StringComparison.Ordinal);
+
 
     /// <summary>An instance method no way in has passed a receiver to yet: its `this` cell is Top.</summary>
     internal static bool NoReceiver(MethodDesc m, IFactView facts) => !m.Signature.IsStatic && facts.Value(new Cell('a', m, 0)).State == Val.S.Top;
@@ -270,8 +264,8 @@ public sealed class MethodSource : IDependencySource
             if (declared.Contains(c)) continue;
             if (executable != null && !executable(c) && !s.FunctionPointers.Contains(c)) continue;
             declared.Add(c);
-            if (firstCalls.Contains(c) || s.FunctionPointers.Contains(c)) sink.Static(new MethodNode(c), "call");
-            else sink.Replacement(new MethodNode(c), "call the facts introduced");
+            if (firstCalls.Contains(c) || s.FunctionPointers.Contains(c)) sink.ManagedDependency(new MethodNode(c), "call");
+            else sink.ManagedDependency(new MethodNode(c), "call the facts introduced", replacement: true);
             if (!met.Contains(c)) Unknown(c, sink);
         }
         foreach (var t in s.Initializes) if (executableInit == null || executableInit(t)) sink.Static(new InitNode(t), "static use");
@@ -283,7 +277,7 @@ public sealed class MethodSource : IDependencySource
                 sink.Static(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot), "callvirt");
         // (once a mark can be set, every destroy calls ObjectMarks.OnDestroy and a finalizable one OnFinalize: Solver.MarksReached)
         if (m.GetName() == "SetAt" && m.OwningType is MetadataType om && om.GetName() == "ObjectMarks" && om.GetNamespace() == "Il2Native.Runtime")
-            foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.Static(new MethodNode(x), "object marks"); Unknown(x, sink); }
+            foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.ManagedDependency(new MethodNode(x), "object marks"); Unknown(x, sink); }
 
         // (the facts: what ProgramFacts.Merge records, as contributions to the cells; the arguments from the final body)
         foreach (var (c, args) in meets)
@@ -341,7 +335,7 @@ public sealed class MethodSource : IDependencySource
         sink.Add(AllConstructed, t);
         for (TypeDesc? b = t; b != null; b = b.BaseType) sink.Add(new Cell('c', b), t);
         foreach (var i in t.RuntimeInterfaces) sink.Add(new Cell('c', i), t);
-        foreach (var m in _host.TypeEdges(t)) { sink.Static(new MethodNode(m), "type edge"); Unknown(m, sink); }
+        foreach (var m in _host.TypeEdges(t)) { sink.ManagedDependency(new MethodNode(m), "type edge"); Unknown(m, sink); }
     }
 
     // (a slot's implementations found so far and how far into the constructed list it looked: the list only grows, so the
@@ -417,7 +411,7 @@ public sealed class MethodSource : IDependencySource
         {
             // (a slot set: the implementations as facts only, nothing calls them through it)
             if (!use) { sink.Add(new Cell('i', slot), impl); continue; }
-            sink.Static(new MethodNode(impl), "implementation on " + t);
+            sink.ManagedDependency(new MethodNode(impl), "implementation on " + t);
             sink.Add(new Cell('i', slot), impl);
             // (the calls' arguments while every dispatch of the slot is a call the imports saw: DispatchFacts, values')
             if (DispatchFacts.Arguments(slot, impl, t, facts, sink)) sink.Contribute(new Cell('u', impl), Val.Bottom);
@@ -439,7 +433,7 @@ public sealed class MethodSource : IDependencySource
             if (!written) foreach (var (f, counted) in pre.Statics) if (counted && _view.Written(f)) { written = true; break; }
             if (!written) return;
         }
-        sink.Static(new MethodNode(cctor), "cctor");
+        sink.ManagedDependency(new MethodNode(cctor), "cctor");
         Unknown(cctor, sink);
     }
 

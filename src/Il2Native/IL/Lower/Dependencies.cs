@@ -531,18 +531,7 @@ public sealed partial class IlCompiler
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
             c.Facts.Previous = RoundFacts.FromScanResult(r, c.Facts.PreinitStatic);
-            // (the solve covers every live method and constructed type: lowering takes their imports from it)
-            c._seedMethods = [];
-            c._seedTypes = [];
-            foreach (var n in r.LiveNodes)
-                if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
-                else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
-            // (the seeds with a caller the solver's reach doesn't see: a live edge into them that isn't one the reach makes too (a root,
-            // lowering's late imports and plan keys, reflection, lowering's needs, a replacement: MethodSource.ReachFinds). They stay
-            // external roots of lowering's solve, unknown arguments, even when the reach finds them)
-            c._externalSeeds = [];
-            foreach (var (_, to, why) in r.LiveEdges)
-                if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
+            c._scanReachInputs = new ScanReachInputs(r);
             c._resumeLeft = resume - discCount < MaxResumes;
             c.Discovery = discovery;
             // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key
