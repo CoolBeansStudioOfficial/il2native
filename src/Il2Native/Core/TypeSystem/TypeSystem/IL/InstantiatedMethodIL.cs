@@ -34,7 +34,7 @@ namespace Internal.IL
             }
         }
 
-        public override byte[] GetILBytes()
+        internal override byte[] GetILBytes()
         {
             return _methodIL.GetILBytes();
         }

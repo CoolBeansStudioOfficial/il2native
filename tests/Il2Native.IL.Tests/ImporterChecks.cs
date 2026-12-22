@@ -109,7 +109,7 @@ static class ImporterChecks
         public override MethodDesc OwningMethod => owner;
         public override int MaxStack => 1;
         public override bool IsInitLocals => false;
-        public override byte[] GetILBytes() => bytes;
+        internal override byte[] GetILBytes() => bytes;
         public override LocalVariableDefinition[] GetLocals() => [];
         public override ILExceptionRegion[] GetExceptionRegions() => [];
         public override object GetObject(int token, NotFoundBehavior notFoundBehavior) => tokens?.Invoke(token) ?? throw new NotSupportedException();

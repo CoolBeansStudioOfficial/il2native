@@ -23,7 +23,7 @@ namespace Internal.IL
         private LocalVariableDefinition[] _locals;
         private ILExceptionRegion[] _ilExceptionRegions;
 
-        public static EcmaMethodIL Create(EcmaMethod method)
+        internal static EcmaMethodIL Create(EcmaMethod method)
         {
             var rva = method.MetadataReader.GetMethodDefinition(method.Handle).RelativeVirtualAddress;
             if (rva == 0)
@@ -61,7 +61,7 @@ namespace Internal.IL
             }
         }
 
-        public override byte[] GetILBytes()
+        internal override byte[] GetILBytes()
         {
             if (_ilBytes != null)
                 return _ilBytes;

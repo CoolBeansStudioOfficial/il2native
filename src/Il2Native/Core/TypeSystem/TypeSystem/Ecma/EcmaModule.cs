@@ -220,7 +220,7 @@ namespace Internal.TypeSystem.Ecma
             return metadataReader;
         }
 
-        public PEReader PEReader
+        internal PEReader PEReader
         {
             get
             {

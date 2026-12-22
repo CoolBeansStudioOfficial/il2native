@@ -97,9 +97,10 @@ namespace Internal.IL
         public abstract bool IsInitLocals { get; }
 
         /// <summary>
-        /// Retrieves IL opcode bytes of this method body.
+        /// Retrieves IL opcode bytes for definition import. The type-system
+        /// contract used by a target writer does not expose this access.
         /// </summary>
-        public abstract byte[] GetILBytes();
+        internal abstract byte[] GetILBytes();
 
         /// <summary>
         /// Gets the list of locals this method body defines.
