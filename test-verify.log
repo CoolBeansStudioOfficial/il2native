@@ -1,0 +1,129 @@
+   FAIL group values: ran without an exception (KeyNotFoundException: The given key 'values' was not present in the dictionary.)   []
+   at System.Collections.Generic.Dictionary`2.get_Item(TKey key)
+   at Worker.Loop(TextReader jobs) in C:\Users\Levi\Documents\GitHub\il2native\artifacts\receiver-provider-check-a1b6\tests\Il2Native.IL.Tests\Program.cs:line 159
+end 0 1 9 28
+== dataflow engine
+   ok   750 a web entered only through its own fact is not marked
+   ok   750 the argument stays the constant
+   ok   750 the web entered from outside is marked
+   ok   751 a twelve-link chain of returns settles in one run
+   ok   751 the last return is the first's constant
+   ok   752 a slot's implementation on a type constructed later is marked
+   ok   752 no implementation on a type never constructed
+   ok   753 a descending range is widened and the run ends
+   ok   754 the check finds a source that is not monotone
+dataflow: 47 methods (47 live), 2 constructed types, 0 slots, 2 initializers marked; 95 imports (0 kept, 95 made), 103 processed, 51 redone, 0 cut off, 27 batches, 0 nodes not monotone, 0 value rises; 160 ms
+   ok   755 ReadOnlySpan<char>.ToString needs string.Ctor (newobj string: the constructor target), and is monotone
+dataflow: 473 methods (469 live), 30 constructed types, 6 slots, 21 initializers marked; 1005 imports (10 kept, 989 made), 1124 processed, 593 redone, 0 cut off, 69 batches, 0 nodes not monotone, 0 value rises; 468 ms
+   ok   755 a call only the final body makes passes the final body's arguments
+dataflow: 12 methods (12 live), 3 constructed types, 1 slots, 0 initializers marked; 29 imports (0 kept, 29 made), 35 processed, 18 redone, 0 cut off, 14 batches, 0 nodes not monotone, 1 value rises; 6 ms
+   ok   755 a devirtualized call lost when the receiver's types grow is an allowed loss (a call the facts introduced)
+dataflow: 3 methods (3 live), 1 constructed types, 0 slots, 1 initializers marked; 6 imports (0 kept, 6 made), 9 processed, 3 redone, 0 cut off, 5 batches, 0 nodes not monotone, 0 value rises; 0 ms
+   ok   755 an instance method called on null is imported (its `this` is Null, not Top)
+mem 131
+dataflow: 726 methods (719 live), 57 constructed types, 28 slots, 35 initializers marked; 1588 imports (24 kept, 1557 made), 2078 processed, 1230 redone, 1 cut off, 76 batches, 0 nodes not monotone, 0 value rises; 852 ms
+dataflow: 586 methods (582 live), 39 constructed types, 7 slots, 29 initializers marked; 1259 imports (14 kept, 1238 made), 1399 processed, 737 redone, 0 cut off, 66 batches, 0 nodes not monotone, 1 value rises; 865 ms
+   ok   759 a known Type object weakens to its RuntimeType without losing the class
+   ok   759 a value rise downstream of a lost replacement is accepted and counted, not a node not monotone
+   ok   755 a marked instance method no way in passes a receiver to is not imported, and what it would call is not marked
+mem 154
+dataflow: 637 methods (630 live), 42 constructed types, 13 slots, 29 initializers marked; 1289 imports (11 kept, 1273 made), 1461 processed, 739 redone, 0 cut off, 170 batches, 0 nodes not monotone, 1 value rises; 933 ms
+   ok   755 the return after a call to an intrinsic expanded where it is called is not Top
+   ok   755 the same graph gives the same nodes, ids and edges
+   ok   756 a node that read a cell another node of its batch changes runs again
+   ok   756 the order a batch's sources run in does not change the graph (the web, the chain, the batch)
+   ok   757 a coarse read runs its reader again when its answer changes (none, one, many)
+   ok   757 and not when the set grows with the same answer (a third type: still many)
+   ok   757 the read's answer is recorded as its text
+   ok   758 a resumed run reaches what the new root makes reachable
+   ok   758 a resumed run gives the same nodes and facts as one with every root from the start
+   ok   758 adding a root does not mutate a published result's identities
+   ok   758 old and new publications have independent facts and graph edges
+   ok   759 the reads of a node in order, with their answers
+   ok   759 a node marked earlier and no longer depended on is not live (its contributions stay)
+   ok   759 the check accepts a call folded on its callee's known return, and no other loss of a call
+   ok   759 the check accepts losing a fact-guarded replacement once a cell the node read changed
+   ok   759 every source that handles a node runs for it
+   ok   759 a changed answer to a second question of one cell is a changed read
+   ok   759 the check accepts a callee's argument meet that narrows when one of its calls folded
+   ok   759 the check sees a type-set contribution that narrows
+end 35 0 4510 201
+== import cache: codec field coverage (510)
+   ok   510 ImportCodec writes every field of ImportFacts
+   ok   510 ImportCodec's list for ImportFacts names only its fields
+   ok   510 ImportCodec writes every field of MethodSummary
+   ok   510 ImportCodec's list for MethodSummary names only its fields
+   ok   510 ImportCodec writes every field of OutWrite
+   ok   510 ImportCodec's list for OutWrite names only its fields
+   ok   510 ImportCodec writes every field of FlowFacts
+   ok   510 ImportCodec's list for FlowFacts names only its fields
+   ok   510 ImportCodec writes every field of FlowExpr
+   ok   510 ImportCodec's list for FlowExpr names only its fields
+   ok   510 ImportCodec writes every field of MethodExpr
+   ok   510 ImportCodec's list for MethodExpr names only its fields
+   ok   510 ImportCodec writes every field of FlowMake
+   ok   510 ImportCodec's list for FlowMake names only its fields
+   ok   510 ImportCodec writes every field of FlowSink
+   ok   510 ImportCodec's list for FlowSink names only its fields
+   ok   510 ImportCodec writes every field of FlowLoc
+   ok   510 ImportCodec's list for FlowLoc names only its fields
+   ok   510 ImportCodec writes every field of Val
+   ok   510 ImportCodec's list for Val names only its fields
+   ok   510 ImportCodec writes every field of MemKey
+   ok   510 ImportCodec's list for MemKey names only its fields
+== import cache: round trip of every kept import (511)
+   01_static_arith: 45 kept imports, 2 with type flow, 0 with no stable form
+   ok   511 01_static_arith: every kept import reads back equal and encodes the same
+   ok   511 01_static_arith: (almost) every kept import has a stable form (0 of 45 not)
+   ok   511 virtual imports include ordered slot and implementation keys
+   03_objects: 60 kept imports, 3 with type flow, 0 with no stable form
+   ok   511 03_objects: every kept import reads back equal and encodes the same
+   ok   511 03_objects: (almost) every kept import has a stable form (0 of 60 not)
+mem 163
+mem 170
+   hello (framework): 477 kept imports, 12 with type flow, 0 with no stable form
+   ok   511 hello (framework): every kept import reads back equal and encodes the same
+   ok   511 hello (framework): (almost) every kept import has a stable form (0 of 477 not)
+== import cache: cold, warm, verify (512)
+   ok   512 01_static_arith: cold, warm and verify modules are the off module
+   ok   512 01_static_arith: the cold compile wrote its imports (107)
+   ok   512 01_static_arith: the warm compile took every import that missed in memory from the store (107 hits, 0 misses)
+   ok   512 01_static_arith: verify mode compared every stored hit with a fresh import (107 equal)
+   ok   512 03_objects: cold, warm and verify modules are the off module
+   ok   512 03_objects: the cold compile wrote its imports (135)
+   ok   512 03_objects: the warm compile took every import that missed in memory from the store (135 hits, 0 misses)
+   ok   512 03_objects: verify mode compared every stored hit with a fresh import (135 equal)
+mem 187
+   ok   512 04_strings: cold, warm and verify modules are the off module
+   ok   512 04_strings: the cold compile wrote its imports (154)
+   ok   512 04_strings: the warm compile took every import that missed in memory from the store (154 hits, 0 misses)
+   ok   512 04_strings: verify mode compared every stored hit with a fresh import (154 equal)
+   ok   512 05_exceptions: cold, warm and verify modules are the off module
+   ok   512 05_exceptions: the cold compile wrote its imports (152)
+   ok   512 05_exceptions: the warm compile took every import that missed in memory from the store (152 hits, 0 misses)
+   ok   512 05_exceptions: verify mode compared every stored hit with a fresh import (152 equal)
+== import cache: across programs (513)
+   ok   513 03_objects's store serves 04_strings's imports (75 hits, 79 misses)
+   ok   513 04_strings from 03_objects's store is its cold module
+mem 204
+   ok   513 verify mode finds 03_objects's entries equal to fresh imports of 04_strings (75)
+== import cache: damaged entries (514)
+   ok   514 360 damaged entries: every one a miss (0 hits), the module the off one
+== import cache: programs beside the CoreLib (515)
+   ok   515 04_strings beside 03_objects: 03_objects's entries load nothing into 04_strings's compile (loaded: )
+   ok   515 04_strings beside 03_objects: the module is the off one (75 store hits)
+   ok   515 04_strings beside 03_objects: verify mode's module is the off one
+   ok   515 04_strings: 118 planted entries naming 03_objects's [03_objects_side]Microsoft.CodeAnalysis.EmbeddedAttribute load nothing (loaded: ) and give the off module
+== import cache: SymbolCodec.LoadsModules (516)
+   ok   516 LoadsModules off: [03_objects_side]Microsoft.CodeAnalysis.EmbeddedAttribute of a module not loaded reads as CacheFormatException (module c3d93676-27bc-47ce-ab74-7119b9f1a557 is not loaded in this compile) and loads nothing
+   ok   516 LoadsModules on (the default): it loads the module and reads [03_objects_side]Microsoft.CodeAnalysis.EmbeddedAttribute
+== import cache: one owner cannot close another's store
+   ok   opening another cache does not close the first
+   ok   the second cache also owns its writes
+end 57 0 8740 205
+mem 192
+   ok   f779_values_receiver_branch: every live object is reachable from the statics at exit
+   f779_values_receiver_branch: 67473 bytes
+   ok   f779_values_receiver_branch
+time 170 2102 92
+end 2 0 2416 269

@@ -1,4 +1,5 @@
 using Internal.TypeSystem;
+using Il2Native.IL.Ir;
 using Il2Native.IL.Lower;
 using Il2Native.IL.Reach;
 using Il2Native.IL.Reach.Dataflow;
@@ -239,6 +240,41 @@ static class ValuesDataflowChecks
             var s = new Il2Native.IL.Memory.MethodSummary(main);
             s.Calls.Add(toString!);
             var receiver = new Cell('a', toString!, -1);
+            Result WithReceiverCell(bool declared)
+            {
+                var engine = new Engine([new ReceiverValueSource(receiver, declared)]);
+                engine.Root(new RootNode("receiver-cell test"), "test");
+                return engine.Run();
+            }
+            var unrelated = WithReceiverCell(false);
+            c.Eq("779 the real scan publishes its primitive receiver provider", recv.R.Value(DispatchFacts.PrimitiveReceiverProvider), Val.Of(1));
+            c.Eq("779 another scan with a receiver cell has no provider", unrelated.Value(DispatchFacts.PrimitiveReceiverProvider), Val.Top);
+            var block = new Block();
+            var root = new Region { Entry = block };
+            block.Region = root;
+            var body = new Body { Method = toString!, Root = root };
+            body.Regions.Add(root);
+            body.Blocks.Add(block);
+            var arg = new Node { Id = body.NextId(), Op = Opc.Arg, Kind = VK.Ptr, Type = i64 };
+            var read = new Node { Id = body.NextId(), Op = Opc.LdInd, Kind = VK.I64, Type = i64, A = [arg] };
+            block.Code.Add(arg);
+            block.Code.Add(read);
+            Val ReadReceiver(Result provider)
+            {
+                var oldView = RoundFacts.Current;
+                RoundFacts.Current = provider;
+                try
+                {
+                    var oracle = new ProgramFacts
+                    {
+                        Previous = RoundFacts.FromScanResult(provider),
+                    };
+                    return Sccp.Solve(body, oracle).ValueOf(read);
+                }
+                finally { RoundFacts.Current = oldView; }
+            }
+            c.Eq("779 receiver fold needs a provider in the current phase's inputs", ReadReceiver(unrelated), Val.Bottom);
+            c.Eq("779 receiver fold consumes a value when the predecessor supplies the provider", ReadReceiver(WithReceiverCell(true)), Val.Of(7));
             string Contributed(Il2Native.IL.Ir.ImportFacts? f, Func<MethodDesc, bool>? executable)
             {
                 var sink = new RecordingSink();
@@ -251,6 +287,16 @@ static class ValuesDataflowChecks
             var f7 = new Il2Native.IL.Ir.ImportFacts();
             f7.Receivers.Add((toString!, Val.Of(7)));
             c.Eq("779 the call with its receiver recorded: the receiver", Contributed(f7, _ => true), Val.Of(7).ToString());
+        }
+    }
+
+    sealed class ReceiverValueSource(Cell receiver, bool declared) : IDependencySource
+    {
+        public bool Handles(DepNode n) => n is RootNode;
+        public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
+        {
+            if (declared) sink.Contribute(DispatchFacts.PrimitiveReceiverProvider, Val.Of(1));
+            sink.Contribute(receiver, Val.Of(7));
         }
     }
 
