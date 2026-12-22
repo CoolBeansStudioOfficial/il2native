@@ -27,5 +27,16 @@ public sealed record CarriedState(Local Before, Local After, Expr Start, Expr Ne
 /// <summary>The 64-bit total of the rows before each row. It wraps.</summary>
 public sealed record CarriedTotal(Local Before, Expr Amount) : Part;
 
+/// <summary>
+/// What a tree or a graph over the rows' table gives each of its rows. It is solved before the rows are gone over.
+/// </summary>
+/// <param name="From">
+/// The tree or graph. Its variables have numbers below zero, given in order, so two that are the same thing are equal.
+/// </param>
+/// <param name="Values">
+/// What each row has of it, in the order in which it defines them. For a <see cref="Visit"/>, whether the row is visited.
+/// </param>
+public sealed record Climbed(Relation From, Seq<Local> Values) : Part;
+
 /// <summary>What one rule makes of the rows that meet its condition.</summary>
 public sealed record Result(string Rule, Expr Condition, Output Output);

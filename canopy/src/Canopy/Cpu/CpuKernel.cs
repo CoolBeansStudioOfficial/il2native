@@ -29,6 +29,12 @@ public sealed class CpuRows
     /// <summary>For climbing a tree: how many rows to go up before leaving the rest for later.</summary>
     public int Furthest { get; internal init; } = int.MaxValue;
 
+    /// <summary>
+    /// For a tree where every row comes after its parent, or every row before it: which way to go over the rows once. If not
+    /// all are like that, zero.
+    /// </summary>
+    public int Direction { get; internal init; }
+
     /// <summary>For climbing a tree: whether rows were left.</summary>
     public bool IsLeft { get; set; }
 

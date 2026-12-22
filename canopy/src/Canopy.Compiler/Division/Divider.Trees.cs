@@ -30,6 +30,31 @@ sealed partial class Divider
             : type is NamedType named ? [(layouts.Leaves(type)[0], [.. layouts.Enumeration(named).Values.Select(v => v.Number).Distinct()])]
             : [(Primitive.Bool, ["false", "true"])];
 
+        /// <summary>Every value, for computing with it while compiling. Null if a number is too large for that.</summary>
+        public IReadOnlyList<object>? Known(Layouts layouts)
+        {
+            IReadOnlyList<object>? Of(PlanType part)
+            {
+                if (layouts.Structure(part) is { } structure)
+                {
+                    IReadOnlyList<object[]>? all = [[]];
+                    foreach (var field in structure.Fields)
+                    {
+                        var values = Of(field.Type);
+                        all = values is null || all is null ? null : [.. all.SelectMany(a => values.Select(v => (object[])[.. a, v]))];
+                    }
+
+                    return all;
+                }
+
+                if (part is not NamedType named) return [false, true];
+                var numbers = layouts.Enumeration(named).Values.Select(v => v.Number).Distinct().ToList();
+                return numbers.All(n => long.TryParse(n, out _)) ? [.. numbers.Select(n => (object)long.Parse(n, System.Globalization.CultureInfo.InvariantCulture))] : null;
+            }
+
+            return Of(type);
+        }
+
         public Leaf NumberOf(KernelWriter w, Value value)
         {
             var number = w.Int(0);
@@ -310,12 +335,48 @@ sealed partial class Divider
         return rows;
     }
 
+    /// <summary>
+    /// What two states of children are together, by their numbers, and the number of the start. But only if children may be
+    /// combined in any order and grouping, which is tried for all states there are.
+    /// </summary>
+    (IReadOnlyList<int> Combined, int Start)? AnyOrder(SolveUp up, States states)
+    {
+        var finite = new Solving.Finite(layouts);
+        if (states.Known(layouts) is not { } values || finite.Of(up.Start) is not { } first) return null;
+        int NumberOf(object? value) => value is null ? -1 : values.ToList().FindIndex(v => Solving.Finite.AreEqual(v, value));
+        var n = values.Count;
+        var all = Enumerable.Range(0, n).ToList();
+        var start = NumberOf(first);
+        int[] combined = [.. all.SelectMany(a => all.Select(b => NumberOf(finite.Of(up.Combined, (up.SoFar.Id, values[a]), (up.Child.Id, values[b])))))];
+        int Both(int a, int b) => combined[a * n + b];
+        return start >= 0 && combined.All(c => c >= 0) && all.All(a => Both(start, a) == a && all.All(b => Both(a, b) == Both(b, a) && all.All(c => Both(Both(a, b), c) == Both(a, Both(b, c)))))
+            ? (combined, start) : null;
+    }
+
     Frame DivideOnce(SolveUp up, HashSet<int> needed)
     {
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
+        if (StatesInParts(up.Start.Type) is { } few && AnyOrder(up, few) is { } laws)
+        {
+            var (first, second) = StatesOf(rows, needed, up.Before, up.After);
+            var (words, inLoop) = (Column(), Count());
+            var (read, counted) = cpu.AddRise(link, words, [.. first, .. needed.Contains(up.After.Id) ? second : []], few.Count, laws.Combined, laws.Start, (w, state) =>
+            {
+                w.Bind(rows.Variables);
+                var below = few.ValueOf(w, state);
+                w.Store(first, below);
+                var next = w.Assume([(up.Step.State.Id, below)], up.Step.Result);
+                if (needed.Contains(up.After.Id)) w.Store(second, next);
+                return few.NumberOf(w, next);
+            });
+            Command("Rise", kernels++, rows.Rows, read, counted, link, words, laws.Start, first.Concat(second), inLoop);
+            RequireNoLoops(up.Table, inLoop);
+            return rows;
+        }
+
         var (start, members, waits, loops) = (Column(), Column(), Column(), Count());
-        Command("Gather", link, RowNumber, rows.Rows, rows.Rows, start, members, true);
+        Command("Gather", link, RowNumber, rows.Rows, rows.Rows, start, members);
         var (before, after) = StatesOf(rows, needed, up.Before, up.After);
         Value Of(IReadOnlyList<Leaf> leaves) => new(up.Start.Type, leaves);
         var (reads, looked) = cpu.AddAscend(
@@ -327,33 +388,34 @@ sealed partial class Divider
                 w.Store(before, Of(state));
                 w.Store(after, w.Assume([(up.Step.State.Id, Of(state))], up.Step.Result));
             });
-        var states = StatesInParts(up.Start.Type);
-        var left = states is null ? -1 : Count();
-        Command("Ascend", kernels++, rows.Rows, reads, looked, link, start, members, waits, before.Concat(after), loops, left);
+        Command("Ascend", kernels++, rows.Rows, reads, looked, link, start, members, waits, before.Concat(after), loops);
         RequireNoLoops(up.Table, loops);
-        if (states is null) return rows;
-        var rest = new Frame(RowsIf(rows.Rows, left), rows.Variables);
-        Replace(rest, states, before, after, SolveInParts(up, rest, link, states, members));
         return rows;
     }
 
-    Frame DivideOnce(Visit visit, HashSet<int> needed)
+    int MarksOnce(Visit visit, Frame rows)
     {
-        var rows = Table(visit.Table, visit.From, visit.Row);
         var link = Links(rows, visit.Next);
         var (starts, marks, loops) = (Column(), Column(), Count());
         Apply(rows, [starts], w => w.Store(starts, w.Evaluate(visit.Starts).Only));
         Command("Walk", starts, link, rows.Rows, marks, loops);
         RequireNoLoops(visit.Table, loops);
-        var (kept, index) = Keep(marks, rows.Rows);
-        return Gather(rows, index, kept, needed);
+        return marks;
     }
 
     Frame Divide(SolveDown down, HashSet<int> needed) => isGpu ? DivideInParts(down, needed) : DivideOnce(down, needed);
 
     Frame Divide(Follow follow, HashSet<int> needed) => isGpu ? DivideInParts(follow, needed) : DivideOnce(follow, needed);
 
-    Frame Divide(Visit visit, HashSet<int> needed) => isGpu ? DivideInParts(visit, needed) : DivideOnce(visit, needed);
+    Frame Divide(Visit visit, HashSet<int> needed)
+    {
+        var rows = Table(visit.Table, visit.From, visit.Row);
+        var (kept, index) = Keep(Marks(visit, rows), rows.Rows);
+        return Gather(rows, index, kept, needed);
+    }
+
+    /// <summary>Whether each row is visited.</summary>
+    int Marks(Visit visit, Frame rows) => isGpu ? MarksInParts(visit, rows) : MarksOnce(visit, rows);
 
     Frame Divide(SolveUp up, HashSet<int> needed) => isGpu ? DivideInParts(up, needed) : DivideOnce(up, needed);
 }

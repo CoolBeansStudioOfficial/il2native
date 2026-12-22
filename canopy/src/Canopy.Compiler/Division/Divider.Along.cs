@@ -12,6 +12,11 @@ sealed partial class Divider
         var (owner, along) = solved.Rows is Expand expand ? ((Scan)expand.Input, expand) : ((Scan)solved.Rows, null);
         var rows = Rows(owner, VariablesOf([solved.Rows, .. solved.Parts, .. solved.Results]));
 
+        // Where rows are gone over range by range, what trees gave them is looked up by row.
+        var climbed = Climb(solved);
+        if (along is null)
+            foreach (var value in climbed) rows.Variables[value.Key] = value.Value;
+
         // A state that begins again with each range is never carried from one block of rows to another.
         var states = solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts).ToList();
         var totals = solved.Parts.OfType<CarriedTotal>().ToList();
@@ -72,6 +77,7 @@ sealed partial class Divider
                     foreach (var state in solved.Parts.OfType<CarriedState>().Where(s => s.Restarts))
                         restarting.Add(state, [.. w.Evaluate(state.Start).Leaves.Select(w.Declare)]);
                     w.Define(along.Row.Id, new(along.Row.Type, [w.Over(range.Leaves[0], range.Leaves[1])]));
+                    w.Attach(climbed, w.Evaluate(along.Row).Only);
                 }
 
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
@@ -81,6 +87,29 @@ sealed partial class Divider
             },
             results.Count == 0 ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
             results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!)]);
+    }
+
+    /// <summary>What the trees and graphs of a solved step give each row.</summary>
+    Dictionary<int, Source> Climb(Solved solved)
+    {
+        var used = VariablesOf([.. solved.Parts.Where(p => p is not Climbed), .. solved.Results]);
+        var known = new Dictionary<int, Source>();
+        foreach (var part in solved.Parts.OfType<Climbed>())
+        {
+            if (part.From is Visit visit)
+            {
+                known.Add(part.Values[0].Id, new(part.Values[0].Type, [Marks(visit, Table(visit.Table, visit.From, visit.Row))]));
+                continue;
+            }
+
+            var values = General.ValuesOf(part.From);
+            var rows = Rows(part.From, [.. values.Where((_, i) => used.Contains(part.Values[i].Id)).Select(v => v.Id)]);
+            for (var i = 0; i < values.Count; i++)
+                if (rows.Variables.TryGetValue(values[i].Id, out var source))
+                    known.Add(part.Values[i].Id, source);
+        }
+
+        return known;
     }
 
     /// <summary>The variable that goes through each row of a table once and in order, if there is one.</summary>
@@ -111,6 +140,8 @@ sealed partial class Divider
                     // It also counts where it is defined.
                     if (uses[named.Variable.Id] > 2) w.Evaluate(named.Variable);
                     break;
+
+                case Climbed: break;
 
                 case CarriedTotal total:
                     var sum = totalOf(total);

@@ -56,6 +56,9 @@ sealed partial class Divider
             }
         }
 
+        // Whoever goes over a table with a tree goes over all of its rows and in order.
+        foreach (var value in Climb(solved)) rows.Variables[value.Key] = value.Value;
+
         // Where each result goes: every row has a place, or a total counts the places, or flags are gathered afterwards.
         var made = new List<(int Rows, IReadOnlyList<int> Columns, int Every, int Counted, int Flags, int Scale)>();
         var after = new List<Action>();

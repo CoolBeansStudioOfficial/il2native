@@ -54,8 +54,8 @@ static class Components
             }
         });
         var (firstOut, firstIn) = (arrays.Rent<int>(rows + 1), arrays.Rent<int>(rows + 1));
-        var outs = Lists.Make(sources, targets, links, rows, firstOut, arrays.Rent<int>, false, workers, arrays);
-        var ins = Lists.Make(targets, sources, links, rows, firstIn, arrays.Rent<int>, false, workers, arrays);
+        var outs = Lists.Make(sources, targets, links, rows, firstOut, arrays.Rent<int>, workers, arrays);
+        var ins = Lists.Make(targets, sources, links, rows, firstIn, arrays.Rent<int>, workers, arrays);
         var (outLeft, inLeft) = (arrays.Rent<int>(rows), arrays.Rent<int>(rows));
         workers.For(rows, (_, start, end) =>
         {

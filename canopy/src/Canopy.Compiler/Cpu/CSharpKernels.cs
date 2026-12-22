@@ -234,6 +234,12 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done).Distinct())
             text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
         foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
+        text.Append("        if (o.Direction != 0)\n        {\n            for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)\n            {\n");
+        text.Append($"                var up = c{link}[i];\n");
+        for (var i = 0; i < kinds.Count; i++)
+            text.Append($"                var s{i} = up < 0 ? {first[i].Text} : {CSharpWriter.Unpacked($"c{known[i]}[up]", kinds[i])};\n");
+        foreach (var line in writer.Body) text.Append("                ").Append(line).Append('\n');
+        text.Append("            }\n\n            return;\n        }\n\n");
         text.Append($$"""
                     var path = new int[64];
                     for (var start = from; start < to; start++)
@@ -287,11 +293,10 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
         foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
         text.Append($$"""
-                    var (solved, steps) = (0, 0);
+                    var solved = 0;
                     for (var first = from; first < to; first++)
                     {
                         if (c{{start}}[first] != c{{start}}[first + 1]) continue;
-                        steps = 0;
                         for (var i = first; i >= 0;)
                         {
 
@@ -310,8 +315,6 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
                         }
 
                         solved++;
-                        steps += c{{start}}[i + 1] - c{{start}}[i] + 1;
-                        if (steps > o.Furthest) { o.IsLeft = true; return; }
                         i = c{{link}}[i];
                         if (i >= 0 && (o.IsShared ? global::System.Threading.Interlocked.Decrement(ref c{{waits}}[i]) : --c{{waits}}[i]) != 0) break;
                     }
@@ -324,6 +327,74 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             """.Replace("\r", ""));
         CSharpWriter[] all = [starts, folding, writer];
         return ([.. all.SelectMany(w => w.Reads).Distinct()], [.. all.SelectMany(w => w.Counts).Distinct()]);
+    }
+
+    /// <summary>
+    /// Adds a kernel that solves rows from their children, whose states may be combined in any order. If parents come before
+    /// or after all their children, one core goes over the rows once. Otherwise it climbs from those without children.
+    /// </summary>
+    /// <param name="step">Stores what a row has, given the number of its children's state, and gives the number of its own.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddRise(
+        int link, int words, IReadOnlyList<int> writes, int states, IReadOnlyList<int> combined, int start, Func<KernelWriter, Leaf, Leaf> step)
+    {
+        var writer = new CSharpWriter(layouts, this);
+        var next = writer.Keep(step(writer, new("state", Primitive.I32)));
+        const int Bits = 3;
+        var table = Enumerable.Range(0, 1 << 2 * Bits).Select(i => (A: i >> Bits, B: i & (1 << Bits) - 1)).Select(p => p.A < states && p.B < states ? combined[p.A * states + p.B] : 0);
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in writer.OwnReads.Concat(writes).Concat([link, words]).Distinct())
+            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        text.Append($"        global::System.ReadOnlySpan<byte> combined = [{string.Join(", ", table)}];\n");
+        void Step(string indent)
+        {
+            foreach (var line in writer.Body) text.Append(indent).Append(line).Append('\n');
+        }
+
+        text.Append($$"""
+                    if (o.Direction != 0)
+                    {
+                        for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)
+                        {
+                            var state = c{{words}}[i];
+
+            """.Replace("\r", ""));
+        Step("                ");
+        text.Append($$"""
+                            var up = c{{link}}[i];
+                            if (up >= 0) c{{words}}[up] = combined[c{{words}}[up] << {{Bits}} | {{next.Text}}];
+                        }
+
+                        return;
+                    }
+
+                    var rising = new global::Canopy.Cpu.Rising(c{{words}}, combined, o.IsShared);
+                    var (first, solved) = (from, 0);
+                    while (true)
+                    {
+                        var i = rising.Take();
+                        if (i < 0)
+                        {
+                            while (first < to && c{{words}}[first] != {{start}}) first++;
+                            if (first < to) i = first++;
+                            else if (rising.Drain()) continue;
+                            else break;
+                        }
+
+                        var state = c{{words}}[i] & {{(1 << Bits) - 1}};
+
+            """.Replace("\r", ""));
+        Step("            ");
+        text.Append($$"""
+                        solved++;
+                        if (c{{link}}[i] >= 0) rising.Give(c{{link}}[i], {{next.Text}});
+                    }
+
+                    o.Count = solved;
+                }
+            }
+
+            """.Replace("\r", ""));
+        return (writer.Reads, writer.Counts);
     }
 
     string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" };

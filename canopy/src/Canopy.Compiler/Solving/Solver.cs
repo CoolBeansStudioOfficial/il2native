@@ -148,13 +148,13 @@ sealed class Solver
     static bool RefersTo(IEnumerable<object> parts, string fact) =>
         parts.SelectMany(Nodes.All).OfType<Expr>().Any(e => (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact);
 
-    /// <summary>Where a rule reads a fact through a row, and the state whose next value it is read for.</summary>
-    static IEnumerable<(FactOf Read, CarriedState? Carrier)> ReadsOf(General general, string fact) =>
-        general.Parts.SelectMany(p => Nodes.All(p).OfType<FactOf>().Select(f => (Read: f, Carrier: p as CarriedState)))
-            .Concat(new object[] { general.Condition, general.Output }.SelectMany(Nodes.All).OfType<FactOf>().Select(f => (Read: f, Carrier: (CarriedState?)null)))
+    /// <summary>Where a rule reads a fact through a row, and the part it does that in.</summary>
+    static IEnumerable<(FactOf Read, Part? Carrier)> ReadsOf(General general, string fact) =>
+        general.Parts.SelectMany(p => Nodes.All(p).OfType<FactOf>().Select(f => (Read: f, Carrier: (Part?)p)))
+            .Concat(new object[] { general.Condition, general.Output }.SelectMany(Nodes.All).OfType<FactOf>().Select(f => (Read: f, Carrier: (Part?)null)))
             .Where(r => r.Read.Fact == fact);
 
-    bool CanReplace(General reader, FactOf read, CarriedState? carrier, FactTable fact, List<General> definitions, bool endsStorage)
+    bool CanReplace(General reader, FactOf read, Part? carrier, FactTable fact, List<General> definitions, bool endsStorage)
     {
         if (fact.Combine == Combining.Union || !definitions.All(IsAboutOwnRow)) return false;
         if (definitions.Count > 1 && fact.Combine switch
@@ -164,8 +164,11 @@ sealed class Solver
             _ => false,
         }) return false;
 
+        // A tree reads facts of rows that nothing is computed for yet.
+        if (carrier is Climbed) return false;
+
         // A state cannot use what is computed from itself before it is there.
-        if (carrier is not null && Nodes.All(read.Row).Contains(carrier.Before)) return false;
+        if (carrier is CarriedState carried && Nodes.All(read.Row).Contains(carried.Before)) return false;
 
         // What is carried must not depend on a total, so a fact that does can only be used by results.
         if (definitions.Any(d => d.Output is Emit emit && emit.Columns.Append(d.Condition).Any(c => General.DependsOnTotal(d.Parts, c)))
@@ -202,12 +205,12 @@ sealed class Solver
         var numbers = new Numbers([reader.Rows, .. reader.Parts, reader.Condition, reader.Output]);
         var known = new Dictionary<Expr, Expr>();
         var (before, parts) = (reader.Parts, new List<Part>());
-        foreach (var part in before) parts.Add(In(part, part as CarriedState));
+        foreach (var part in before) parts.Add(In(part, part));
         reader.Parts = parts;
         reader.Condition = In(reader.Condition, null);
         reader.Output = In(reader.Output, null);
 
-        T In<T>(T node, CarriedState? carrier) where T : notnull => Nodes.Rewrite(node, inner =>
+        T In<T>(T node, Part? carrier) where T : notnull => Nodes.Rewrite(node, inner =>
             inner is FactOf read && read.Fact == fact.Name && CanReplace(reader, read, carrier, fact, definitions, !isStored)
                 ? known.TryGetValue(read.Row, out var value) ? value : known[read.Row] = Define(read)
                 : inner);
@@ -443,6 +446,7 @@ sealed class Solver
         {
             (Named x, Named y) => x.Value.Equals(y.Value),
             (CarriedTotal x, CarriedTotal y) => x.Amount.Equals(y.Amount),
+            (Climbed x, Climbed y) => x.From.Equals(y.From),
             (CarriedState x, CarriedState y) => x.Start.Equals(y.Start) && x.Restarts == y.Restarts && x.Before.Type.Equals(y.Before.Type)
                 && x.Next.Equals(Nodes.Replace(y.Next, new Dictionary<int, Expr> { [y.Before.Id] = x.Before })),
             _ => false,

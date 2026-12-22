@@ -112,11 +112,10 @@ public sealed record Scatter(int At, int Value, int Rows, int Places, int Result
 /// </summary>
 public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
 
-/// <summary>Puts rows with equal keys together. Rows whose key is not a place are left out.</summary>
+/// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
 /// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
-/// <param name="IsOrdered">Whether rows with one key stay in order. Otherwise they may be in any.</param>
-public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, bool IsOrdered = false) : Command;
+public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members) : Command;
 
 /// <summary>
 /// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.
@@ -173,7 +172,14 @@ public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// </summary>
 /// <param name="Start">Where the children of each row begin among <paramref name="Members"/>, which are in the order of rows.</param>
 /// <param name="Waits">How many children of each row are not solved yet. A column of its own.</param>
-public sealed record Ascend(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Start, int Members, int Waits, int[] Writes, int Loops, int Left) : Command;
+public sealed record Ascend(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Start, int Members, int Waits, int[] Writes, int Loops) : Command;
+
+/// <summary>
+/// The same where the states of children may be combined in any order and grouping. Then nothing has to be put in order.
+/// </summary>
+/// <param name="Words">The state of the children of each row so far, and how many are not solved yet. A column of its own.</param>
+/// <param name="Start">The number of the state of no children.</param>
+public sealed record Rise(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Words, int Start, int[] Writes, int Loops) : Command;
 
 /// <summary>Marks every row on the chains of links that begin at some rows.</summary>
 /// <param name="From">Whether each row is one of those.</param>

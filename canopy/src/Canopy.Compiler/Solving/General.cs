@@ -23,6 +23,7 @@ sealed class General(Relation rows)
 
     public string Rule { get; set; } = "";
 
+    /// <summary>Whether a row's results need anything that other rows give, so that they cannot be computed for one row alone.</summary>
     public bool Carries => Parts.Any(p => p is not Named);
 
     /// <summary>
@@ -119,9 +120,32 @@ sealed class General(Relation rows)
                 general.Parts.Add(new CarriedTotal(running.Before, general.Condition.Equals(True) ? running.Amount : new Choose(I64, general.Condition, running.Amount, Zero)));
                 return general;
 
+            case SolveDown or SolveUp or Follow or Collapse or Visit:
+                var (table, row) = relation switch
+                {
+                    SolveDown down => (down.Table, down.Row),
+                    SolveUp up => (up.Table, up.Row),
+                    Follow follow => (follow.Table, follow.Row),
+                    Collapse collapse => (collapse.Table, collapse.Row),
+                    _ => (((Visit)relation).Table, ((Visit)relation).Row),
+                };
+                IReadOnlyList<Local> values = relation is Visit ? [numbers.New(Bool)] : ValuesOf(relation);
+                var own = Nodes.All(relation).OfType<Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(l => l.l.Id, l => (Expr)new Local(l.l.Type, -1 - l.i));
+                return new(new Scan(table, row)) { Parts = { new Climbed(Nodes.Replace(relation, own), values.ToSeq()) }, Condition = relation is Visit ? values[0] : True };
+
             default: return null;
         }
     }
+
+    /// <summary>What a tree or a graph gives each row.</summary>
+    public static IReadOnlyList<Local> ValuesOf(Relation from) => from switch
+    {
+        SolveDown down => [down.Before, down.After],
+        SolveUp up => [up.Before, up.After],
+        Follow follow => [follow.End, follow.Steps],
+        Collapse collapse => [collapse.Group],
+        _ => [],
+    };
 
     static CarriedState StateOf(SolveSequence sequence, Expr start, bool restarts) => new(
         sequence.Before, sequence.After, start,
@@ -187,6 +211,7 @@ sealed class General(Relation rows)
         Named named => [named.Variable],
         CarriedState state => [state.Before, state.After],
         CarriedTotal total => [total.Before],
+        Climbed climbed => climbed.Values,
         _ => throw new NotSupportedException(part.GetType().Name),
     };
 
@@ -199,6 +224,7 @@ sealed class General(Relation rows)
             Named named => new Named(Of(named.Variable), Nodes.Replace(named.Value, map)),
             CarriedState state => state with { Before = Of(state.Before), After = Of(state.After), Start = Nodes.Replace(state.Start, map), Next = Nodes.Replace(state.Next, map) },
             CarriedTotal total => new CarriedTotal(Of(total.Before), Nodes.Replace(total.Amount, map)),
+            Climbed climbed => climbed with { Values = climbed.Values.Select(Of).ToSeq() },
             _ => throw new NotSupportedException(part.GetType().Name),
         };
     }

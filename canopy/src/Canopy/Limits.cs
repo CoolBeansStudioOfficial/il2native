@@ -47,6 +47,7 @@ static class Limits
         Gather => (EachRow, "a count for each key, a total of the counts, and every row in its place", Standing.Proven),
         Chain or Merge => (EachRow, "a look in a hash table for each row, which takes a constant number of steps on average", Standing.Proven),
         Climb => (EachRow, "each row is solved once. Several cores gain nothing on one long chain", Standing.Proven),
+        Rise => (EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter", Standing.Proven),
         Ascend => (EachRow, "each row is solved once, after its children. Several cores gain nothing on one long chain", Standing.Proven),
         Walk => (EachRow, "each row is marked once, by whichever core comes first", Standing.Proven),
         Collapse when !isGpu => ("look at each row and each link once", "rounds on every core, and one walk through whatever is left", Standing.BestKnown),

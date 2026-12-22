@@ -3,8 +3,9 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// Trees that several threads divide even if they are one long chain. The WebGPU back end always does it this way, and the
-/// CPU back end if a tree has a chain too long for one core. One row of 32 is picked as if at random. Each picked row climbs to the next picked one, and
+/// Trees that several threads divide even if they are one long chain. The WebGPU back end always does it this way. The CPU
+/// back end does so from the roots down if a tree has a chain too long for one core. From the leaves up that has twice the
+/// steps and is no faster on 24 cores than one core that goes along the chain. One row of 32 is picked as if at random. Each picked row climbs to the next picked one, and
 /// what happens on the way becomes one step. These few rows are solved by doubling, where each round looks at all of them.
 /// Then each picked row climbs once more and gives the rows on its way what they need, and what is still open climbs to
 /// the first row that is solved. A climb takes 32 steps on average whatever the tree looks like, and a row is on the way of
@@ -295,9 +296,8 @@ sealed partial class Divider
     /// Every start climbs and marks rows until it meets a picked one, or one that is marked. Doubling marks the picked rows
     /// above those, and each of these marks the rows on its way.
     /// </summary>
-    Frame DivideInParts(Visit visit, HashSet<int> needed)
+    int MarksInParts(Visit visit, Frame rows)
     {
-        var rows = Table(visit.Table, visit.From, visit.Row);
         var link = Links(rows, visit.Next);
         var starts = Column();
         Apply(rows, [starts], w => w.Store(starts, w.Evaluate(visit.Starts).Only));
@@ -354,8 +354,7 @@ sealed partial class Divider
             Command("Break", new List<int> { CountOf(rows.Rows, IsOpen) });
             Climb(plain, IsOpen, w => w.Here, stopsAtMarks: true);
         });
-        var (kept, index) = Keep(marks, rows.Rows);
-        return Gather(rows, index, kept, needed);
+        return marks;
     }
 
     // Trees from the bottom. The state of a row needs two others: that of the sibling before it, which has all siblings
@@ -367,20 +366,20 @@ sealed partial class Divider
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
         var states = new States(layouts, up.Start.Type);
-        var numbers = SolveInParts(up, rows, link, states, -1);
+        var numbers = SolveInParts(up, rows, link, states);
         Give(rows, needed, states, up.Before, up.After, numbers);
         return rows;
     }
 
     /// <summary>What gives the numbers of the states before and after each row.</summary>
-    Func<KernelWriter, (Leaf Before, Leaf After)> SolveInParts(SolveUp up, Frame rows, int link, States states, int members)
+    Func<KernelWriter, (Leaf Before, Leaf After)> SolveInParts(SolveUp up, Frame rows, int link, States states)
     {
         var (end, _, _) = Ends(up.Table, rows.Rows, link);
         RequireNoLoop(up.Table, rows.Rows, w => w.Op(BinaryKind.Less, w.Column(end), w.Int(0)));
         Leaf Start(KernelWriter w) => states.NumberOf(w, w.Evaluate(up.Start));
         Value After(KernelWriter w, Leaf row, Leaf below) =>
             w.Assume([(up.Step.Row.Id, new(up.Step.Row.Type, [row])), (up.Step.State.Id, states.ValueOf(w, below))], up.Step.Result);
-        var family = FamilyOf(rows.Rows, link, members);
+        var family = FamilyOf(rows.Rows, link);
         var known = Upwards(rows, family, states.Count, Start, (w, row, before, below) =>
         {
             var after = After(w, row, below);
@@ -401,21 +400,14 @@ sealed partial class Divider
     /// <param name="Next">The one row that needs it, or -1.</param>
     sealed record Family(int Sibling, int Child, int Next);
 
-    /// <param name="members">The rows that have a parent, those with the same one together and in order, if that is known.</param>
-    Family FamilyOf(int rows, int link, int members = -1)
+    Family FamilyOf(int rows, int link)
     {
         var plain = new Frame(rows, NoVariables);
         var hasParent = Column();
         Apply(plain, [hasParent], w => w.Store(hasParent, IsRow(w, w.Column(link))));
         var (kept, index) = Keep(hasParent, rows);
-        IReadOnlyList<int> sorted;
-        if (members >= 0) sorted = [members, Take(members, kept, [link])[0]];
-        else
-        {
-            var parents = Take(index, kept, [link]);
-            sorted = Take(Sort(parents, kept), kept, [index, parents[0]]);
-        }
-
+        var parents = Take(index, kept, [link]);
+        var sorted = Take(Sort(parents, kept), kept, [index, parents[0]]);
         var (before, after, isLast) = (Column(), Column(), Column());
         Leaf Other(KernelWriter w, int by, Leaf otherwise)
         {

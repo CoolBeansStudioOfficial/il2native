@@ -127,12 +127,24 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
     {
         var carried = new Dictionary<int, object?>();
         var made = solved.Results.ToDictionary(r => r, _ => new List<Dictionary<int, object?>>());
+        var climbed = solved.Parts.OfType<Climbed>().ToDictionary(c => c, c =>
+        {
+            var own = c.From switch { SolveDown down => down.Row, SolveUp up => up.Row, Follow follow => follow.Row, Collapse collapse => collapse.Row, _ => ((Visit)c.From).Row };
+            return Rows(c.From).ToDictionary(row => row[own.Id]!);
+        });
+        var last = solved.Rows is Expand expand ? expand.Row : ((Scan)solved.Rows).Row;
         foreach (var (row, isFirst) in InOrder(solved.Rows))
         {
             foreach (var part in solved.Parts)
                 switch (part)
                 {
                     case Named named: row[named.Variable.Id] = Eval(named.Value, row); break;
+                    case Climbed tree:
+                        var values = Canopy.Compiler.Solving.General.ValuesOf(tree.From);
+                        var isThere = climbed[tree].TryGetValue(row[last.Id]!, out var given);
+                        if (tree.From is Visit) row[tree.Values[0].Id] = isThere;
+                        for (var i = 0; i < values.Count; i++) row[tree.Values[i].Id] = given![values[i].Id];
+                        break;
                     case CarriedTotal total:
                         var before = (long)(carried.GetValueOrDefault(total.Before.Id) ?? 0L);
                         row[total.Before.Id] = before;

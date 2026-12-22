@@ -256,6 +256,7 @@ sealed class CpuRun
             case Along along: Execute(along); break;
             case Climb climb: Execute(climb); break;
             case Ascend ascend: Execute(ascend); break;
+            case Rise rise: Execute(rise); break;
             case Walk walk: Execute(walk); break;
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
@@ -406,6 +407,14 @@ sealed class CpuRun
         foreach (var column in climb.Writes) New(column, rows);
         Array.Clear(NewNarrow(climb.Done, rows));
         var kernel = program.Cpu[climb.Kernel];
+        if (DirectionOf(climb.Link, rows) is var direction and not 0)
+        {
+            kernel(columns, 0, rows, new("") { Direction = -direction });
+            counts[climb.Loops] = 0;
+            if (climb.Left >= 0) counts[climb.Left] = 0;
+            return;
+        }
+
         var isLeft = workers.PartsOf(rows) == 1;
         if (!isLeft)
         {
@@ -435,6 +444,50 @@ sealed class CpuRun
     /// </summary>
     int FurthestOf(int rows) => Math.Max(1 << 10, rows / (4 * workers.Count));
 
+    /// <summary>
+    /// Which way to go over rows once to see children before their parents, or zero if there is no such way. Where many cores
+    /// are of more use than going over the rows in order, there is none either.
+    /// </summary>
+    int DirectionOf(int links, int rows)
+    {
+        if (workers.PartsOf(rows) > 1) return 0;
+        var link = columns.Narrow(links);
+        var (areBefore, areAfter) = (true, true);
+        for (var i = 0; i < rows && (areBefore || areAfter); i++)
+        {
+            areBefore &= link[i] < i;
+            areAfter &= link[i] < 0 || link[i] > i;
+        }
+
+        return areBefore ? -1 : areAfter ? 1 : 0;
+    }
+
+    void Execute(Rise rise)
+    {
+        var rows = counts[rise.Rows];
+        var (link, words) = (columns.Narrow(rise.Link), NewNarrow(rise.Words, rows));
+        foreach (var column in rise.Writes) New(column, rows);
+        var kernel = program.Cpu[rise.Kernel];
+        workers.For(rows, (_, from, to) => Array.Fill(words, rise.Start, from, to - from));
+        counts[rise.Loops] = 0;
+        if (DirectionOf(rise.Link, rows) is var direction and not 0)
+        {
+            kernel(columns, 0, rows, new("") { Direction = direction });
+            return;
+        }
+
+        var isShared = workers.PartsOf(rows) > 1;
+        workers.For(rows, (_, from, to) => Rising.Count(link, words, from, to, isShared));
+        var solved = 0;
+        workers.For(rows, (_, from, to) =>
+        {
+            var result = new CpuRows("") { IsShared = isShared };
+            kernel(columns, from, to, result);
+            Interlocked.Add(ref solved, result.Count);
+        });
+        counts[rise.Loops] = solved == rows ? 0 : 1;
+    }
+
     void Execute(Ascend ascend)
     {
         var rows = counts[ascend.Rows];
@@ -445,19 +498,16 @@ sealed class CpuRun
             for (var i = from; i < to; i++) waits[i] = starts[i + 1] - starts[i];
         });
         var kernel = program.Cpu[ascend.Kernel];
-        var (solved, isLeft) = (0, false);
-        var isShared = workers.PartsOf(rows) > 1;
+        var solved = 0;
         workers.For(rows, (_, from, to) =>
         {
-            var result = new CpuRows("") { IsShared = isShared, Furthest = isShared && ascend.Left >= 0 ? FurthestOf(rows) : int.MaxValue };
+            var result = new CpuRows("") { IsShared = workers.PartsOf(rows) > 1 };
             kernel(columns, from, to, result);
-            if (result.IsLeft) Volatile.Write(ref isLeft, true);
             Interlocked.Add(ref solved, result.Count);
         });
 
         // Rows in a loop wait for each other.
-        counts[ascend.Loops] = isLeft || solved == rows ? 0 : 1;
-        if (ascend.Left >= 0) counts[ascend.Left] = isLeft ? 1 : 0;
+        counts[ascend.Loops] = solved == rows ? 0 : 1;
     }
 
     /// <summary>
@@ -657,7 +707,7 @@ sealed class CpuRun
         var (rows, places) = (counts[gather.Rows], counts[gather.Places]);
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
-        Lists.Make(keys, values, rows, places, starts, total => NewNarrow(gather.Members, total), gather.IsOrdered, workers, arrays);
+        Lists.Make(keys, values, rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
     }
 
     void Execute(Keep keep)

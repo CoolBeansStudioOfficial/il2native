@@ -58,7 +58,7 @@ static class ScheduleWriter
         string About(string rule)
         {
             var found = plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(step => Model.RulesOf(step).Where(r => r.Name == rule).Select(r => (Step: step, Rule: r))).First();
-            var states = (found.Step is Solved one ? one.Parts.OfType<CarriedState>().Select(p => p.States) : Nodes.All(found.Rule).OfType<Transition>().Select(t => t.States))
+            var states = (found.Step is Solved one ? one.Parts.OfType<CarriedState>().Select(p => p.States).Concat(one.Parts.OfType<Climbed>().SelectMany(Nodes.All).OfType<Transition>().Select(t => t.States)) : Nodes.All(found.Rule).OfType<Transition>().Select(t => t.States))
                 .Aggregate(1, (all, s) => all * s);
             var width = found.Rule.Output is Emit emit ? cpu.Facts.First(f => f.Table.Name == emit.Fact).Columns.SelectMany(c => c).Sum(c => cpu.Columns[c] == 'w' ? 8 : 4) : 1;
             return $"{width}, {states}, \"{(found.Step is Solved { Results.Count: > 1 } solved ? solved.Name : found.Step is Repeat repeat ? repeat.Name : "")}\"";
