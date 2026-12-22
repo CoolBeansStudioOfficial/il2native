@@ -126,8 +126,9 @@ sealed partial class Divider
                 Command("Break", new List<int> { news });
             });
 
-        // At the end every row that ever marked something still would.
-        var counted = CountOf([.. repeat.Rules.Select(step => (frames[step].Rows, (Func<KernelWriter, Leaf>)(w =>
+        // At the end every row that ever marked something still would. Counting them means looking at all rows again, and
+        // keeping them until then, so only an unsolved program does it.
+        var counted = IsSolved ? [.. repeat.Rules.Select(_ => -1)] : CountOf([.. repeat.Rules.Select(step => (frames[step].Rows, (Func<KernelWriter, Leaf>)(w =>
         {
             w.Bind(frames[step].Variables);
             return Walk(w, step, null, false);

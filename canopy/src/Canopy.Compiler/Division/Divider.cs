@@ -124,6 +124,9 @@ sealed partial class Divider
         : isGpu && Nodes.All(plan.Contents).Any(n => n is Collapse) ? "collapsing groups"
         : null;
 
+    /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
+    bool IsSolved => plan.Contents.Stages is [{ Name: Solving.Solver.StageName }];
+
     // Columns and commands.
 
     int Count() => counts++;

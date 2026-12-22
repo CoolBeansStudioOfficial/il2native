@@ -9,6 +9,9 @@ namespace Canopy.Compiler.Solving;
 /// </summary>
 sealed class Solver
 {
+    /// <summary>The name of a solution's only stage. C# has no type with such a name.</summary>
+    public const string StageName = "(solved)";
+
     static readonly PrimitiveType Bool = new(Primitive.Bool);
     static readonly PrimitiveType I64 = new(Primitive.I64);
 
@@ -385,7 +388,7 @@ sealed class Solver
         }
 
         var made = solved.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
-        var stage = new Stage("solved", plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), solved.ToSeq());
+        var stage = new Stage(StageName, plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), solved.ToSeq());
         return plan with
         {
             Assumes = assumed.ToSeq(),

@@ -95,7 +95,7 @@ public enum RunStatus
 
 /// <summary>What one rule cost.</summary>
 /// <param name="Rule">The rule's name.</param>
-/// <param name="Rows">The rows it produced, over every round.</param>
+/// <param name="Rows">The rows it produced, over every round, or -1 if only an unsolved run would count them.</param>
 /// <param name="Rounds">How many times it ran.</param>
 /// <param name="Time">The time it took, over every round. A rule that is one with others shares theirs, and has none of its own.</param>
 public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time)

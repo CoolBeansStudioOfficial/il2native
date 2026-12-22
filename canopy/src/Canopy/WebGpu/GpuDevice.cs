@@ -616,7 +616,7 @@ sealed unsafe class GpuSession : IDisposable
         for (var i = 0; i < spent.Length; i++)
         {
             var rule = schedule.Rules[i];
-            costs.Add(rule.Cost(state[GpuRecording.Rows(rule.Rows)], (int)state[GpuRecording.Rows(rule.Rounds)], TimeSpan.FromMicroseconds(spent[i] / 1000.0)));
+            costs.Add(rule.Cost(rule.Rows < 0 ? -1 : state[GpuRecording.Rows(rule.Rows)], (int)state[GpuRecording.Rows(rule.Rounds)], TimeSpan.FromMicroseconds(spent[i] / 1000.0)));
         }
 
         return costs;

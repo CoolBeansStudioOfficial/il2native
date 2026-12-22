@@ -51,7 +51,7 @@ public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Sc
     internal RuleCost Cost(long made, int rounds, TimeSpan time) => new(Name, Bytes >= 0 ? 0 : made, rounds, time)
     {
         States = States,
-        Memory = Bytes >= 0 ? made : made * Width,
+        Memory = Bytes >= 0 ? made : Math.Max(made, 0) * Width,
         Operation = Operation == "" ? Name : Operation,
     };
 }
