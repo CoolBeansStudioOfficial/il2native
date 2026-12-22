@@ -91,15 +91,40 @@ sealed partial class Divider
     {
         var emit = (Emit)step.Output;
         var (isThere, places) = ReducedOf(fact);
+        rules.Add((step.Name, ToPlaces(step.Rows, isThere, places, emit.Columns[0], [.. emit.Columns.Skip(fact.Keys)]), RowNumber, One));
+    }
+
+    /// <summary>Lets each row of a relation give something to another row's places. Returns the count of rows that do, or -1.</summary>
+    int ToPlaces(Relation from, int isThere, IReadOnlyList<Reduced> places, Expr row, IReadOnlyList<Expr> values)
+    {
         var changes = ChangedBy(isThere, places);
-        var needed = VariablesOf(emit.Columns);
-        var route = IsRoute(step.Rows) ? RouteOf(step.Rows, needed) : new(Rows(step.Rows, needed), [], []);
-        void Give(KernelWriter w) => Reduce(w, isThere, places, w.Evaluate(emit.Columns[0]).Only, fact.HasValue ? [w.Evaluate(emit.Columns[fact.Keys])] : []);
-        rules.Add((step.Name, isGpu ? MakeInStages(route, changes, null, Give) : Make(route, [], w =>
+        var needed = VariablesOf([row, .. values]);
+        var route = IsRoute(from) ? RouteOf(from, needed) : new(Rows(from, needed), [], []);
+        void Give(KernelWriter w) => Reduce(w, isThere, places, w.Evaluate(row).Only, [.. values.Select(w.Evaluate)]);
+        return isGpu ? MakeInStages(route, changes, null, Give) : Make(route, [], w =>
         {
             Give(w);
             return [];
-        }, changes), RowNumber, One));
+        }, changes);
+    }
+
+    /// <summary>Groups of the rows that refer to the same row. The rows they refer to have an order, and so the groups do.</summary>
+    Frame DivideByPlace(Group group, HashSet<int> needed)
+    {
+        var keys = layouts.Tables[((RefType)group.KeyValues[0].Type).Table].Rows;
+        var totals = group.Totals.Where(t => needed.Contains(t.Result.Id)).ToList();
+        var (isThere, places) = Places(keys, [.. totals.Select(t => (t.Combine, (PlanType?)t.Value.Type))]);
+        ToPlaces(group.Input, isThere, places, group.KeyValues[0], [.. totals.Select(t => t.Value)]);
+        var (count, index) = Keep(isThere, keys);
+        var result = new Frame(count, new() { [group.Keys[0].Id] = new(group.Keys[0].Type, [index]) });
+        if (totals.Count == 0) return result;
+        var columns = totals.ConvertAll(t => (IReadOnlyList<int>)(t.Combine == Combining.Sum ? [Column('w')] : ColumnsFor(t.Result.Type)));
+        Apply(new(count, NoVariables), [.. columns.SelectMany(c => c)], w =>
+        {
+            for (var i = 0; i < totals.Count; i++) w.Store(columns[i], Read(w, places[i], w.Column(index)));
+        });
+        for (var i = 0; i < totals.Count; i++) result.Variables[totals[i].Result.Id] = new(totals[i].Result.Type, columns[i]);
+        return result;
     }
 
     /// <summary>Combines what rules made into a fact's table. The rows it is about have an order, and so its own.</summary>

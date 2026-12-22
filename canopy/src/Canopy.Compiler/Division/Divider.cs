@@ -548,6 +548,7 @@ sealed partial class Divider
 
     Frame Divide(Group group, HashSet<int> needed)
     {
+        if (isMerged && group.KeyValues is [{ Type: RefType }] && group.Totals.All(t => IsReducible(t.Combine, t.Value.Type))) return DivideByPlace(group, needed);
         var rows = Rows(group.Input, VariablesOf([.. group.KeyValues, .. group.Totals.Select(t => t.Value)]));
         var words = KeyWords(rows, group.KeyValues);
         var order = Sort(words, rows.Rows);
