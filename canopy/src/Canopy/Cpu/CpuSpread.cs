@@ -31,9 +31,22 @@ public sealed class CpuSpread
         Count += facts.Length / 2;
     }
 
-    /// <summary>Takes the fact that was found last.</summary>
+    /// <summary>What to go on with, in place of what is found. That then waits for the next round.</summary>
+    internal ArraySegment<int> Given { get; init; }
+
+    int taken;
+
+    /// <summary>Takes the next of what was given, or the fact that was found last.</summary>
     public bool Take(out int fact, out int row)
     {
+        if (Given.Array is { } given)
+        {
+            var isLeft = taken < Given.Count;
+            (fact, row) = isLeft ? (given[Given.Offset + taken], given[Given.Offset + taken + 1]) : (0, 0);
+            taken += 2;
+            return isLeft;
+        }
+
         if (Count == 0)
         {
             fact = row = 0;
@@ -56,7 +69,61 @@ public sealed class CpuSpread
         if ((Volatile.Read(ref word) & bit) != 0) return;
         if (!IsShared) word |= bit;
         else if ((Interlocked.Or(ref word, bit) & bit) != 0) return;
+        Wait(fact, row, 0);
+    }
+
+    /// <summary>Gives a row a value if it is smaller than what the row has.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Lower(int[] bits, int rows, int fact, int row, int[] words, uint word)
+    {
+        if ((uint)row >= (uint)rows) return;
+        ref var place = ref words[row];
+        var held = Volatile.Read(ref place);
+        var isBetter = word < (uint)held;
+        if (isBetter) CpuColumns.Lower(ref place, word, IsShared);
+        if (IsFirst(bits, row) || isBetter) Wait(fact, row, word);
+    }
+
+    /// <summary>The same if it is larger.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Raise(int[] bits, int rows, int fact, int row, int[] words, uint word)
+    {
+        if ((uint)row >= (uint)rows) return;
+        ref var place = ref words[row];
+        var held = Volatile.Read(ref place);
+        var isBetter = word > (uint)held;
+        if (isBetter) CpuColumns.Raise(ref place, word, IsShared);
+        if (IsFirst(bits, row) || isBetter) Wait(fact, row, word);
+    }
+
+    /// <summary>Sets a row's bit, and says whether it had none.</summary>
+    bool IsFirst(int[] bits, int row)
+    {
+        ref var word = ref bits[row >> 5];
+        var bit = 1 << row;
+        if ((Volatile.Read(ref word) & bit) != 0) return false;
+        if (IsShared) return (Interlocked.Or(ref word, bit) & bit) == 0;
+        word |= bit;
+        return true;
+    }
+
+    /// <summary>For facts with values: what was found of each, as <see cref="BestFirst"/> takes it.</summary>
+    internal List<long>[] Found { get; init; } = [];
+
+    void Wait(int fact, int row, uint word)
+    {
         if (fact < 0) return;
+        if (Found.Length > 0)
+        {
+            Found[fact].Add(BestFirst.Entry(row, word));
+            return;
+        }
+
+        Wait(fact, row);
+    }
+
+    void Wait(int fact, int row)
+    {
         if (2 * Count == waiting.Length) Array.Resize(ref waiting, 2 * waiting.Length);
         (waiting[2 * Count], waiting[2 * Count + 1]) = (fact, row);
         Count++;

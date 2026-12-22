@@ -165,6 +165,22 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
     {
         foreach (var fact in facts)
         {
+            if (fact.Words >= 0)
+            {
+                // A row may have its bit a little before its value is seen. Until then the value is the worst there is, and whoever
+                // reads it goes over the row again once the better one is there.
+                text.Append($"fn mark{fact.Known}(row: u32, value: u32) {{\n    if (row >= state[{FirstCount + fact.Rows}]) {{ return; }}\n")
+                    .Append("    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n")
+                    .Append($"    let before = atomic{(fact.IsSmallest ? "Min" : "Max")}(&heap[{Place(fact.Words)} + row], value);\n")
+                    .Append($"    let had = (atomicOr(&heap[{Place(fact.Known)} + word], bit) & bit) != 0u;\n")
+                    .Append($"    if (had && before {(fact.IsSmallest ? "<=" : ">=")} value) {{ return; }}\n");
+                if (fact.Uses.Count > 0)
+                    text.Append($"    atomicOr(&heap[select({Place(fact.Next[0])}, {Place(fact.Next[1])}, phase == 0u) + word], bit);\n")
+                        .Append($"    atomicStore(&heap[{Place(changed)}], 1u);\n");
+                text.Append("}\n");
+                continue;
+            }
+
             text.Append($"fn mark{fact.Known}(row: u32) {{\n    if (row >= state[{FirstCount + fact.Rows}]) {{ return; }}\n")
                 .Append("    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n")
                 .Append($"    if ((atomicLoad(&heap[{Place(fact.Known)} + word]) & bit) != 0u) {{ return; }}\n")
@@ -652,6 +668,11 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
 
         public override void SetBit(Leaf condition, int column, Leaf row) =>
             Line($"if ({condition.Text}) {{ mark{column}(bitcast<u32>({row.Text})); }}");
+
+        public override Leaf Member => new("bitcast<i32>(place)", Primitive.I32);
+
+        public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) =>
+            Line($"if ({condition.Text}) {{ mark{bits}(bitcast<u32>({row.Text}), {WordOf(word)}); }}");
 
         public override void CountRow(Leaf condition, int column, int part) => Line($"if ({condition.Text}) {{ atomicAdd(&numbers[{part}], 1u); }}");
 

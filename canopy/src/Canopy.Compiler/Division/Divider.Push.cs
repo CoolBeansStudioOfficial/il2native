@@ -70,16 +70,17 @@ sealed partial class Divider
         });
         var (news, rounds, changed) = (Count(), Count(), Column());
         Fill(changed, One, 0);
-        var bits = new Dictionary<string, (int Rows, int Words, int Known, List<int> Next, List<Waiting> Uses)>();
+        var bits = new Dictionary<string, (int Rows, int Words, int Known, List<int> Next, List<Waiting> Uses, int Values)>();
         foreach (var fact in growing.Values)
         {
             var (rows, words) = (KeyRows(fact.Fact), Count());
             Command("Quotient", rows, 32, words);
-            bits.Add(fact.Fact.Name, (rows, words, Column(), [], []));
+            bits.Add(fact.Fact.Name, (rows, words, Column(), [], [], fact.IsFlag ? -1 : Column()));
             Fill(bits[fact.Fact.Name].Known, words, 0);
             var columns = ColumnsFor(fact.Fact);
             if (Nodes.All(repeat).OfType<Scan>().Any(s => s.Table == fact.Fact.Name)) Command("Scatter", RowNumber, RowNumber, rows, rows, columns[0][0], 0);
-            layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, rows, columns) { Bits = bits[fact.Fact.Name].Known });
+            if (!fact.IsFlag) Fill(bits[fact.Fact.Name].Values, rows, fact.Fact.Combine == Combining.Min ? -1 : 0);
+            layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, rows, columns) { Bits = bits[fact.Fact.Name].Known, Words = bits[fact.Fact.Name].Values });
         }
 
         foreach (var step in repeat.Rules)
@@ -92,16 +93,21 @@ sealed partial class Divider
                 Fill(fact.Next[i], fact.Words, 0);
             }
 
-        List<Spreading> spreading = [.. bits.Values.Select(f => new Spreading(f.Rows, f.Known, f.Next, f.Uses))];
-        int[] marks = [.. spreading.SelectMany(f => f.Next.Prepend(f.Known))];
+        List<Spreading> spreading = [.. bits.Select(f => new Spreading(f.Value.Rows, f.Value.Known, f.Value.Next, f.Value.Uses, f.Value.Values, growing[f.Key].Fact.Combine == Combining.Min))];
+        int[] marks = [.. spreading.SelectMany(f => f.Next.Prepend(f.Known).Concat(f.Words < 0 ? [] : [f.Words]))];
 
         // What is so from the start: what other rules found, and what these find without knowing anything.
         var first = growing.Values.SelectMany(f => produced[f.Fact.Name].Select(p =>
-            (p.Rows, (Action<KernelWriter>)(w => w.SetBit(w.Bool(true), bits[f.Fact.Name].Known, w.Column(p.Columns[0])))))).ToList();
+            (p.Rows, (Action<KernelWriter>)(w =>
+            {
+                if (f.IsFlag) w.SetBit(w.Bool(true), bits[f.Fact.Name].Known, w.Column(p.Columns[0]));
+                else w.SetWord(w.Bool(true), bits[f.Fact.Name].Known, w.Column(p.Columns[0]), w.Words(w.Read(SourcesOf(f.Fact, p.Columns)[1]))[0]);
+            })))).ToList();
         foreach (var step in repeat.Rules)
         {
             var (from, steps) = StepsOf(step.Rows, growing)!.Value;
-            if (Reads(from, growing) || steps.OfType<Filter>().Any(f => NeedsAny(f.Condition, growing))) continue;
+            if (Reads(from, growing) || steps.OfType<Filter>().Any(f => NeedsAny(f.Condition, growing))
+                || steps.OfType<Present>().Any(p => p.Optional is FactOf fact && growing.ContainsKey(fact.Fact))) continue;
             first.Add((frames[step].Rows, w =>
             {
                 w.Bind(frames[step].Variables);
@@ -117,10 +123,13 @@ sealed partial class Divider
             Command("Mark", kernels++, all, reads, looked, marks, changed);
         }
 
+        // On a processor the best values are gone on with first, if none can lead to a better one.
+        var preferred = !isGpu && growing.Values.All(f => !f.IsFlag) && PreferenceOf(repeat, growing) is var (_, improving) ? improving : -1;
+
         void Go()
         {
             var (reads, looked) = isGpu ? webGpu.AddPush(spreading, changed) : cpu.AddPush(spreading);
-            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4);
+            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows})"))}]", preferred);
         }
 
         if (spreading.Any(f => f.Uses.Count > 0))
@@ -147,7 +156,9 @@ sealed partial class Divider
         {
             var (kept, index) = (Count(), Column());
             Command("Unpack", bits[fact.Fact.Name].Known, bits[fact.Fact.Name].Words, kept, index);
-            produced[fact.Fact.Name] = [(kept, [index])];
+            IReadOnlyList<int> values = fact.IsFlag ? [] : ColumnsFor(fact.Fact)[fact.Fact.Keys];
+            if (!fact.IsFlag) Apply(new(kept, NoVariables), values, w => w.Store(values, w.FromWord(fact.Fact.Columns[fact.Fact.Keys].Type, w.ColumnAt(bits[fact.Fact.Name].Values, w.Column(index), Primitive.U32))));
+            produced[fact.Fact.Name] = [(kept, [index, .. values])];
             finished.Add(fact.Fact.Name);
             layouts.Tables.Remove(fact.Fact.Name);
         }
@@ -184,7 +195,35 @@ sealed partial class Divider
         {
             var holds = Walk(w, step, known, false);
             var emit = (Emit)step.Output;
-            w.SetBit(holds, bits[emit.Fact].Known, w.Evaluate(emit.Columns[0]).Only);
+            if (growing[emit.Fact].IsFlag) w.SetBit(holds, bits[emit.Fact].Known, w.Evaluate(emit.Columns[0]).Only);
+            else w.SetWord(holds, bits[emit.Fact].Known, w.Evaluate(emit.Columns[0]).Only, w.Words(w.Evaluate(emit.Columns[1]))[0]);
+        }
+
+        // What the body reads of its rows is laid out in the order in which they are visited, so that it is read one after another.
+        Action<KernelWriter> InOrder(Rule step, Frame frame, int key, int members)
+        {
+            const int Most = 6;
+            var read = Nodes.All(step).OfType<ColumnOf>().Distinct()
+                .Where(c => c.Row is Local row && frame.Variables.TryGetValue(row.Id, out var source) && source.Columns.Count == 0 && !growing.ContainsKey(c.Table)).Take(Most).ToList();
+            if (read.Count == 0) return Body;
+            var waiting = CountOf(frame.Rows, w => IsRow(w, w.Column(key)));
+            var laid = read.ConvertAll(c => ColumnsFor(c.Type));
+            var row = new Local(read[0].Row.Type, -1);
+            Apply(new(waiting, new() { [row.Id] = new(row.Type, [members]) }), [.. laid.SelectMany(c => c)], w =>
+            {
+                for (var i = 0; i < read.Count; i++) w.Store(laid[i], w.Evaluate(read[i] with { Row = row }));
+            });
+            return w =>
+            {
+                for (var i = 0; i < read.Count; i++) w.Suppose(read[i], w.ReadAt(new(read[i].Type, laid[i]), w.Member));
+                Body(w);
+            };
+
+            void Body(KernelWriter w)
+            {
+                w.Bind(frame.Variables);
+                Mark(w, step, null);
+            }
         }
 
         // Puts a rule's rows together by what they wait for. If that is all they wait for, what they mark is known now.
@@ -192,7 +231,7 @@ sealed partial class Divider
         {
             var frame = frames[step];
             var emit = (Emit)step.Output;
-            var isLast = waits[step].Count == 1;
+            var isLast = waits[step].Count == 1 && growing[emit.Fact].IsFlag && growing[wait.Fact].IsFlag;
             var isOwn = wait.Read is null || (wait.Read.Row is Local row && frame.Variables.TryGetValue(row.Id, out var source) && source.Columns.Count == 0);
             var target = isLast ? bits[emit.Fact].Known : -1;
             Action<KernelWriter>? body = isLast ? null : w =>
@@ -211,7 +250,7 @@ sealed partial class Divider
             if (isOwn) return new(-1, value, target, body);
             var (start, members) = (Column(), Column());
             Command("Gather", key, value, frame.Rows, layouts.Tables[((RefType)growing[wait.Fact].Fact.Columns[0].Type).Table].Rows, start, members);
-            return new(start, members, target, body);
+            return new(start, members, target, isLast ? null : InOrder(step, frame, key, members));
         }
     }
 }

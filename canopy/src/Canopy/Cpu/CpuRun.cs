@@ -266,7 +266,9 @@ sealed class CpuRun
                 table.Add(merge);
                 break;
             case Prefer prefer when counts[prefer.Improving] == 0:
-                (columns.Choice ??= new([.. prefer.Facts.Select(f => columns.Grown[f])], prefer.IsLargest, workers)).Choose();
+                Grown[] growing = [.. prefer.Facts.Select(f => columns.Grown[f])];
+                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
+                for (var i = 0; i < growing.Length; i++) growing[i].GoOnWith(next[i]);
                 break;
             case Prefer: break;
             case Cover cover: columns.Grown[cover.Fact].Cover(); break;
@@ -322,6 +324,12 @@ sealed class CpuRun
     /// </summary>
     void Execute(Push push)
     {
+        if (push.Spreads.Any(s => s.Words >= 0))
+        {
+            Improve(push);
+            return;
+        }
+
         const int Share = 256, Turn = 1 << 14;
         var kernel = program.Cpu[push.Kernel];
         var frontier = columns.Frontier;
@@ -363,6 +371,49 @@ sealed class CpuRun
 
             return share;
         }
+    }
+
+    /// <summary>
+    /// The same for facts with values. What a round finds waits for the next one, in which the best of it is gone on with, or
+    /// all of it if better values may still come of worse ones.
+    /// </summary>
+    void Improve(Push push)
+    {
+        const int Share = 64;
+        var kernel = program.Cpu[push.Kernel];
+        var facts = push.Spreads;
+        int[][] words = [.. facts.Select(f => f.Words < 0 ? [] : columns.Narrow(f.Words))];
+        var isLargest = facts.Any(f => f.Words >= 0 && !f.IsSmallest);
+        var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, push.Improving >= 0 && counts[push.Improving] == 0, workers);
+        IReadOnlyList<CpuSpread> found = [.. columns.Frontier.Select(part =>
+        {
+            // What was so from the start does not have its value with it.
+            var first = new CpuSpread { Found = NewLists() };
+            for (var i = 0; i < part.Waiting.Length; i += 2)
+                if (part.Waiting[i + 1] is var row)
+                    first.Found[part.Waiting[i]].Add(BestFirst.Entry(row, words[part.Waiting[i]].Length == 0 ? 0 : (uint)words[part.Waiting[i]][row]));
+            return first;
+        })];
+        while (true)
+        {
+            var next = choice.Choose([.. facts.Select((_, f) => found is [var only] ? only.Found[f].ToArray() : [.. found.SelectMany(part => part.Found[f])])]);
+            int[] all = [.. next.SelectMany((rows, f) => rows.SelectMany(row => new[] { f, row }))];
+            if (all.Length == 0) break;
+            counts[push.Rounds]++;
+            var parts = workers.Count == 1 ? 1 : Math.Clamp(all.Length / (2 * Share), 1, 4 * workers.Count);
+            var shares = new CpuSpread[parts];
+            workers.Each(parts, i =>
+            {
+                var (from, to) = ((int)((long)all.Length / 2 * i / parts), (int)((long)all.Length / 2 * (i + 1) / parts));
+                shares[i] = new() { IsShared = parts > 1, Left = int.MaxValue, Given = new(all, 2 * from, 2 * (to - from)), Found = NewLists() };
+                kernel(columns, 0, 0, new("") { Spread = shares[i] });
+            });
+            found = shares;
+        }
+
+        columns.Frontier = [];
+
+        List<long>[] NewLists() => [.. facts.Select(_ => new List<long>())];
     }
 
     void Execute(Unpack unpack)

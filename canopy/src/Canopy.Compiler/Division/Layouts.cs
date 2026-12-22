@@ -55,6 +55,9 @@ sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOn
     /// <summary>For facts that are still spreading on a graphics card: a bit for each row, or -1.</summary>
     public int Bits { get; init; } = -1;
 
+    /// <summary>For facts that are still spreading and have a value: the word of each row's value so far, or -1.</summary>
+    public int Words { get; init; } = -1;
+
     /// <summary>For sets read through a row: the place of its first member.</summary>
     public int First { get; set; } = -1;
 

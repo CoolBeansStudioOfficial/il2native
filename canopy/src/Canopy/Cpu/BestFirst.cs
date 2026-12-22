@@ -1,90 +1,133 @@
-using Canopy.Parallel;
-
 namespace Canopy.Cpu;
 
 /// <summary>
 /// Lets a repeat go on with its best values first, where no value can lead to a better one. Then most values are final when
-/// they are gone on with, and not each of them again and again as it improves. The others wait. Once none of the better
-/// ones is left, the best part of what waits is next: at least so many that the cores have enough to do.
+/// they are gone on with, and not each of them again and again as it improves. The others wait in buckets, each with worse
+/// values than the one before it. Once nothing better is left, the next bucket is gone on with as a whole, because the cores
+/// need enough to do. Each place is put into a bucket about once, so the order costs no more than what it orders.
 /// </summary>
-sealed class BestFirst(Grown[] facts, bool isLargest, Workers workers)
+/// <remarks>
+/// What waits is a place in the high half of a number and the word of its value in the low one. So nothing has to be looked
+/// up until its turn comes, and it counts only if the place still has that value. Otherwise a better one has come since,
+/// which waits for itself.
+/// </remarks>
+/// <param name="facts">How many facts the repeat has.</param>
+/// <param name="valueOf">The word of a fact's value at a place.</param>
+/// <param name="isOrdered">Whether the best come first. Otherwise all that is new is next.</param>
+sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, bool isOrdered, Workers workers)
 {
-    const int Samples = 256;
+    /// <summary>How many places say where buckets should end, and how many buckets one is divided into at a time.</summary>
+    const int Samples = 1024, MostBuckets = 32;
 
-    /// <summary>How many facts should be gone on with together.</summary>
-    readonly int enough = workers.Count == 1 ? 128 : 1024 * workers.Count;
+    /// <summary>The fewest and the most places that are worth going on with together.</summary>
+    const int Few = 128;
 
-    /// <summary>For each fact the places that wait. One may be there although it was gone on with since.</summary>
-    readonly int[][] waiting = [.. facts.Select(_ => Array.Empty<int>())];
+    /// <summary>From how many places on other cores are worth waking.</summary>
+    const int Together = 1024;
 
-    /// <summary>For each place the value that it was last gone on with, one more than that so that zero is none, and whether it waits.</summary>
-    readonly (long Done, bool Waits)[][] states = [.. facts.Select(_ => Array.Empty<(long, bool)>())];
+    readonly int enough = workers.Count == 1 ? Few : 1024 * workers.Count;
+
+    /// <summary>What waits, the best first.</summary>
+    readonly List<Bucket> buckets = [];
 
     /// <summary>Values up to this one are gone on with at once.</summary>
-    uint limit;
+    uint limit = isOrdered ? 0 : uint.MaxValue;
 
-    uint RankOf(int fact, int place) => isLargest ? ~facts[fact].ValueAt(place) : facts[fact].ValueAt(place);
-
-    /// <summary>Leaves of what is new only what should be gone on with now.</summary>
-    public void Choose()
+    /// <param name="Limit">No value in it is worse.</param>
+    sealed record Bucket(uint Limit, List<long>[] Entries)
     {
-        var near = new int[facts.Length][];
-        for (var f = 0; f < facts.Length; f++)
-        {
-            if (states[f].Length < facts[f].Count) Array.Resize(ref states[f], Math.Max(facts[f].Count, 2 * states[f].Length));
-            var (now, later) = Divide(f, facts[f].New);
-            (near[f], waiting[f]) = (now, later.Length == 0 ? waiting[f] : [.. waiting[f], .. later]);
-        }
-
-        while (near.All(n => n.Length == 0) && waiting.Any(w => w.Length > 0))
-        {
-            limit = NextLimit();
-            for (var f = 0; f < facts.Length; f++)
-            {
-                foreach (var place in waiting[f]) states[f][place].Waits = false;
-                (near[f], waiting[f]) = Divide(f, waiting[f]);
-            }
-        }
-
-        for (var f = 0; f < facts.Length; f++) facts[f].GoOnWith(near[f]);
+        public int Count => Entries.Sum(e => e.Count);
     }
 
-    /// <summary>Divides places, each of which is there once, into those to go on with and those that begin to wait.</summary>
-    (int[] Near, int[] Waiting) Divide(int fact, int[] places)
+    public static long Entry(int place, uint word) => (long)place << 32 | word;
+
+    Bucket NewBucket(uint worst) => new(worst, [.. Enumerable.Range(0, facts).Select(_ => new List<long>())]);
+
+    uint RankOf(long entry) => isLargest ? ~(uint)entry : (uint)entry;
+
+    /// <summary>The places of each fact to go on with now, given what is new.</summary>
+    public int[][] Choose(IReadOnlyList<long[]> given)
     {
-        var (near, later) = (new List<int>[workers.PartsOf(places.Length)], new List<int>[workers.PartsOf(places.Length)]);
-        workers.For(places.Length, (part, from, to) =>
+        var near = new int[facts][];
+        for (var f = 0; f < facts; f++) near[f] = Divide(f, given[f]);
+        while (buckets.Count > 0)
         {
-            var (now, rest) = (near[part] = [], later[part] = []);
+            // Few places are not worth waking the other cores for. If the next bucket is, it comes along.
+            var (now, next) = (near.Sum(n => n.Length), buckets[0]);
+            if (now > 0 && (now >= Few * workers.Count || next.Count < Together || workers.Count == 1)) break;
+            buckets.RemoveAt(0);
+            var count = next.Count;
+            if (count > 2 * Few && Limits(next, count) is { Count: > 1 } limits)
+            {
+                buckets.InsertRange(0, limits.Select(NewBucket));
+                for (var f = 0; f < facts; f++)
+                    foreach (var entry in next.Entries[f])
+                        Wait(f, entry);
+                continue;
+            }
+
+            // The last bucket has no limit of its own, and what comes later may still be better than what is in it.
+            limit = next.Entries.SelectMany(e => e).Max(RankOf);
+            for (var f = 0; f < facts; f++) near[f] = [.. near[f], .. Divide(f, [.. next.Entries[f]])];
+        }
+
+        return near;
+    }
+
+    /// <summary>Finds which places to go on with, and lets the others wait.</summary>
+    int[] Divide(int fact, long[] entries)
+    {
+        var (near, later) = (new List<int>[workers.PartsOf(entries.Length)], new List<long>[workers.PartsOf(entries.Length)]);
+        workers.For(entries.Length, (part, from, to) =>
+        {
+            var (now, rest) = (near[part] = new(to - from), later[part] = []);
             for (var i = from; i < to; i++)
             {
-                ref var state = ref states[fact][places[i]];
-                var rank = RankOf(fact, places[i]);
-                if (state.Done == rank + 1L) continue;
-                if (rank <= limit)
-                {
-                    state.Done = rank + 1L;
-                    now.Add(places[i]);
-                }
-                else if (!state.Waits)
-                {
-                    state.Waits = true;
-                    rest.Add(places[i]);
-                }
+                if (RankOf(entries[i]) > limit) rest.Add(entries[i]);
+                else if (valueOf(fact, (int)(entries[i] >> 32)) == (uint)entries[i]) now.Add((int)(entries[i] >> 32));
             }
         });
-        return ([.. near.SelectMany(n => n)], [.. later.SelectMany(l => l)]);
+        foreach (var part in later)
+            foreach (var entry in part)
+                Wait(fact, entry);
+        return near.Length == 1 ? [.. near[0]] : [.. near.SelectMany(n => n)];
     }
 
-    /// <summary>A limit that lets about enough of what waits go on, judged by some of it.</summary>
-    uint NextLimit()
+    void Wait(int fact, long entry)
     {
-        var all = waiting.Sum(w => w.Length);
+        var rank = RankOf(entry);
+        if (buckets.Count == 0 || buckets[^1].Limit < rank) buckets.Add(NewBucket(uint.MaxValue));
+        var (low, high) = (0, buckets.Count - 1);
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            if (buckets[middle].Limit < rank) low = middle + 1;
+            else high = middle;
+        }
+
+        buckets[low].Entries[fact].Add(entry);
+    }
+
+    /// <summary>
+    /// Where to divide a bucket, so that each part has enough for the cores, but not more than a part of all that waits, because
+    /// what is gone on with together is not in order. The last limit is the bucket's own.
+    /// </summary>
+    List<uint> Limits(Bucket bucket, int count)
+    {
         var ranks = new List<uint>();
-        for (var f = 0; f < facts.Length; f++)
-            for (var i = 0L; i < waiting[f].Length; i += Math.Max(all / Samples, 1))
-                ranks.Add(RankOf(f, waiting[f][(int)i]));
+        for (var f = 0; f < facts; f++)
+            for (var i = 0L; i < bucket.Entries[f].Count; i += Math.Max(count / Samples, 1))
+                ranks.Add(RankOf(bucket.Entries[f][(int)i]));
         ranks.Sort();
-        return ranks[(int)Math.Min((long)enough * ranks.Count / all, ranks.Count - 1)];
+        var parts = Math.Clamp(count / Math.Clamp(count / 4, Few, enough), 2, MostBuckets);
+        var limits = new List<uint>();
+        for (var i = 1; i < parts; i++)
+        {
+            var end = ranks[(int)((long)ranks.Count * i / parts)];
+            if ((limits.Count == 0 || end > limits[^1]) && end < bucket.Limit) limits.Add(end);
+        }
+
+        limits.Add(bucket.Limit);
+        return limits;
     }
 }

@@ -167,7 +167,13 @@ abstract class KernelWriter(Layouts layouts)
     }
 
     /// <summary>Takes an expression as true for the rest of the kernel.</summary>
-    public void Suppose(Expr expr) => known[0][expr] = new(expr.Type, [Bool(true)]);
+    public void Suppose(Expr expr) => Suppose(expr, new(expr.Type, [Bool(true)]));
+
+    /// <summary>Uses a value wherever an expression is asked for.</summary>
+    public void Suppose(Expr expr, Value value) => known[0][expr] = value;
+
+    /// <summary>For what waits for a fact: where the row is among all that wait.</summary>
+    public virtual Leaf Member => throw new NotSupportedException();
 
     /// <summary>Gives a variable a value for the rest of the kernel.</summary>
     public void Define(int variable, Value value) => variables[variable] = value;
@@ -223,6 +229,9 @@ abstract class KernelWriter(Layouts layouts)
 
     /// <summary>Takes one from a number that other threads change too, and gives what it was.</summary>
     public virtual Leaf TakeOne(int column, Leaf row) => throw new NotSupportedException();
+
+    /// <summary>For facts that spread: gives a row a value, if the condition holds and the value is better than what it has.</summary>
+    public virtual void SetWord(Leaf condition, int bits, Leaf row, Leaf word) => throw new NotSupportedException();
 
     /// <summary>Says that a row has something, which others may say too.</summary>
     public virtual void Mark(int column, Leaf row) => throw new NotSupportedException();
@@ -368,6 +377,21 @@ abstract class KernelWriter(Layouts layouts)
         else
             words = value.Leaves.SelectMany(WordsOf);
         return [.. words.Select(w => descending ? Named(Unary(UnaryKind.Complement, w, w.Kind)) : w)];
+    }
+
+    /// <summary>The value that one word orders, from that word.</summary>
+    public Value FromWord(PlanType type, Leaf word)
+    {
+        var kind = layouts.Leaves(type)[0];
+        return new(type,
+        [
+            kind switch
+            {
+                Primitive.Bool => Op(BinaryKind.NotEqual, word, Constant(Primitive.U32, "0")),
+                Primitive.I8 or Primitive.I16 or Primitive.I32 => As(kind, As(Primitive.I32, Op(BinaryKind.Xor, word, Constant(Primitive.U32, "2147483648")))),
+                _ => As(kind, word),
+            },
+        ]);
     }
 
     /// <summary>A piece of written bytes as a length and three words.</summary>
@@ -516,6 +540,7 @@ abstract class KernelWriter(Layouts layouts)
     {
         var table = layouts.Tables[column.Table];
         var position = table.Position(column.Name);
+        if (table.Words >= 0 && position == ((FactTable)table.Table).Keys) return FromWord(column.Type, Load(table.Words, Evaluate(column.Row).Only, Primitive.U32, mayBeMissing: true));
         return Load(new Source(column.Type, table.Columns[position]), Evaluate(column.Row).Only, mayBeMissing: !IsOwnRow(column.Row));
     }
 
@@ -528,6 +553,7 @@ abstract class KernelWriter(Layouts layouts)
         var layout = layouts.Tables[read.Fact];
         var fact = (FactTable)layout.Table;
         var row = Evaluate(read.Row).Only;
+        if (layout.Words >= 0) return new(read.Type, [Bit(layout.Bits, row), .. FromWord(fact.Columns[fact.Keys].Type, Load(layout.Words, row, Primitive.U32, mayBeMissing: true)).Leaves]);
         if (layout.Bits >= 0) return new(read.Type, [Bit(layout.Bits, row)]);
         var mayBeMissing = !IsOwnRow(read.Row);
         if (fact.Combine == Combining.Union)

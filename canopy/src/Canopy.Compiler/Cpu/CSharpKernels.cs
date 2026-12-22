@@ -72,13 +72,13 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
     }
 
-    static Dictionary<int, (int Fact, int Rows)> Numbered(IReadOnlyList<Spreading> facts) =>
-        facts.Select((f, i) => (f, i)).ToDictionary(p => p.f.Known, p => (p.f.Uses.Count == 0 ? -1 : p.i, p.f.Rows));
+    static Dictionary<int, (int Fact, Spreading Spreads)> Numbered(IReadOnlyList<Spreading> facts) =>
+        facts.Select((f, i) => (f, i)).ToDictionary(p => p.f.Known, p => (p.f.Uses.Count == 0 ? -1 : p.i, p.f));
 
     void Declare(IEnumerable<int> columns, IReadOnlyList<Spreading> facts)
     {
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in columns.Concat(facts.Select(f => f.Known)).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var column in columns.Concat(facts.Select(f => f.Known)).Concat(facts.Select(f => f.Words).Where(w => w >= 0)).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
         foreach (var fact in facts) text.Append($"        var n{fact.Known} = c.Rows({fact.Rows});\n");
     }
 
@@ -613,11 +613,16 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             return new($"{Access}.HasBit(c{column}, {row.Text})", Primitive.Bool);
         }
 
-        /// <summary>Which number each fact has while it spreads, by its bits, and how many rows could have it.</summary>
-        public IReadOnlyDictionary<int, (int Fact, int Rows)> Spreads { get; init; } = new Dictionary<int, (int, int)>();
+        /// <summary>Which number each fact has while it spreads, by its bits, or -1 if nothing waits for it.</summary>
+        public IReadOnlyDictionary<int, (int Fact, Spreading Spreads)> Spreads { get; init; } = new Dictionary<int, (int, Spreading)>();
 
         public override void SetBit(Leaf condition, int column, Leaf row) =>
             Line($"if ({condition.Text}) o.Spread.Reach(c{column}, n{column}, {Spreads[column].Fact}, {row.Text});");
+
+        public override Leaf Member => new("at", Primitive.I32);
+
+        public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) =>
+            Line($"if ({condition.Text}) o.Spread.{(Spreads[bits].Spreads.IsSmallest ? "Lower" : "Raise")}(c{bits}, n{bits}, {Spreads[bits].Fact}, {row.Text}, c{Spreads[bits].Spreads.Words}, {word.Text});");
 
         /// <summary>A leaf as the 64 bits that carry it from one block of rows to the next.</summary>
         public static string Packed(Leaf leaf) => leaf.Kind == Primitive.Bool ? $"{leaf.Text} ? 1L : 0L" : $"(long){leaf.Text}";
@@ -726,8 +731,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
                 BinaryKind.RotateRight => $"{Numerics}.RotateRight({a}, (int){b})",
                 BinaryKind.Min => $"global::System.Math.Min({a}, {b})",
                 BinaryKind.Max => $"global::System.Math.Max({a}, {b})",
-                BinaryKind.AddSaturating => $"{Type(result)}.CreateSaturating((global::System.Int128){a} + {b})",
-                _ => $"{Type(result)}.CreateSaturating((global::System.Int128){a} - {b})",
+                BinaryKind.AddSaturating or BinaryKind.SubtractSaturating when result is Primitive.I8 or Primitive.U8 or Primitive.I16 or Primitive.U16 =>
+                    $"({Type(result)})global::System.Math.Clamp({a} {(kind == BinaryKind.AddSaturating ? '+' : '-')} {b}, {Type(result)}.MinValue, {Type(result)}.MaxValue)",
+                _ => $"global::Canopy.Arithmetic.{kind}({a}, {b})",
             };
             var isExact = isBool || result is Primitive.Bool or Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64 or Primitive.F64;
             return new(isExact ? text : $"({Type(result)})({text})", result);

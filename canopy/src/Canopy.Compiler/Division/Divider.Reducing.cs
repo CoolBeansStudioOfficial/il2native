@@ -57,16 +57,7 @@ sealed partial class Divider
     Value Read(KernelWriter w, Reduced place, Leaf row)
     {
         if (place.Combine == Combining.Sum) return new(new PrimitiveType(Primitive.I64), [w.ColumnAt(place.Column, row, Primitive.I64)]);
-        var (kind, word) = (layouts.Leaves(place.Type)[0], w.ColumnAt(place.Column, row, Primitive.U32));
-        return new(place.Type,
-        [
-            kind switch
-            {
-                Primitive.Bool => w.Op(BinaryKind.NotEqual, word, w.Constant(Primitive.U32, "0")),
-                Primitive.I8 or Primitive.I16 or Primitive.I32 => w.As(kind, w.As(Primitive.I32, w.Op(BinaryKind.Xor, word, w.Constant(Primitive.U32, "2147483648")))),
-                _ => w.As(kind, word),
-            },
-        ]);
+        return w.FromWord(place.Type, w.ColumnAt(place.Column, row, Primitive.U32));
     }
 
     /// <summary>The places of facts that some rules have already given something.</summary>
