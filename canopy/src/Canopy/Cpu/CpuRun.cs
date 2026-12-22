@@ -333,15 +333,22 @@ sealed class CpuRun
         if (along.Measure >= 0 && parts > 1) Measure(along, rows, starts);
         var made = new CpuRows[parts];
         var kernel = program.Cpu[along.Kernel];
+        foreach (var result in along.Results.Where(r => r.Every >= 0))
+        {
+            counts[result.Rows] = counts[result.Every];
+            foreach (var column in result.Columns) New(column, counts[result.Every]);
+        }
+
         workers.For(rows, (part, from, to) => kernel(columns, from, to, made[part] = new("")
         {
             Carried = starts[part] ?? [],
-            Results = [.. along.Results.Select(r => r.Bytes < 0 ? new CpuRows(Kinds(r.Columns)) : null!)],
+            Results = [.. along.Results.Select(r => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns)) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         }));
         for (var i = 0; i < along.Results.Length; i++)
         {
             var (result, at) = (along.Results[i], i);
+            if (result.Every >= 0) continue;
             if (result.Bytes < 0)
             {
                 Collect([.. made.Select(m => m.Results[at])], result.Rows, result.Columns);

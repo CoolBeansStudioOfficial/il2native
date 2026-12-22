@@ -130,6 +130,19 @@ sealed partial class Divider
             // A growing table has room for more rows than there are.
             foreach (var fact in growing.Values)
             {
+                if (isMerged && fact.Fact.AtMostOnePerRow)
+                {
+                    // Going over the rows that facts are about gives the facts in their order.
+                    var place = layouts.Tables[fact.Fact.Name].Index;
+                    var flat = fact.Known.Columns;
+                    var inOrder = flat.Select(c => Column(storage[c])).ToList();
+                    var made = Make(new(new(KeyRows(fact.Fact), NoVariables), [new(w => w.Require(IsRow(w, w.Column(place))), null)], []), inOrder,
+                        w => flat.Select(c => w.ColumnAt(c, w.Column(place), storage[c] == 'w' ? Primitive.I64 : Primitive.I32)));
+                    produced[fact.Fact.Name] = [(made, inOrder)];
+                    finished.Add(fact.Fact.Name);
+                    continue;
+                }
+
                 var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
                 Command("Concat", new List<int> { fact.Known.Rows }, new List<IReadOnlyList<int>> { fact.Known.Columns }, rows, columns);
                 produced[fact.Fact.Name] = [(rows, columns)];

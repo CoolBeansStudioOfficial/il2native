@@ -90,9 +90,10 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// that are carried.
     /// </summary>
     /// <param name="carried">The kinds of what is carried from outside, and how each begins at the very first row.</param>
-    /// <param name="writes">The columns of each result, or null for one that writes bytes.</param>
+    /// <param name="writes">The columns of each result, null for one that writes bytes, or none for one that stores its rows itself.</param>
+    /// <param name="stored">The columns that results store themselves.</param>
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddAlong(
-        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<CSharpWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes)
+        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<CSharpWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored)
     {
         var writer = new CSharpWriter(layouts, this);
         var starts = new CSharpWriter(layouts, this);
@@ -101,7 +102,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         body(writer, variables);
         writer.CloseLoops();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Concat(stored).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
         for (var r = 0; r < writes.Count; r++)
         {
             if (writes[r] is not { } columns)
@@ -110,6 +111,8 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
                 continue;
             }
 
+            // Its rows are put where they belong, and not one after another.
+            if (columns.Count == 0) continue;
             text.Append($"        var r{r} = o.Results[{r}];\n        var made{r} = 0;\n");
             for (var i = 0; i < columns.Count; i++) text.Append($"        var r{r}_{i} = r{r}.{Accessor(columns[i])}({i});\n");
         }
@@ -128,7 +131,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         text.Append("        }\n\n");
         for (var i = 0; i < carried.Count; i++) text.Append($"        o.Carried[{i}] = {CSharpWriter.Packed(variables[i])};\n");
         for (var r = 0; r < writes.Count; r++)
-            if (writes[r] is not null)
+            if (writes[r] is { Count: > 0 })
                 text.Append($"        r{r}.Count = made{r};\n");
         text.Append("    }\n}\n");
         return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);

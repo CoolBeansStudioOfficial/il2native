@@ -189,6 +189,12 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>The variables of the row being computed.</summary>
     public void Bind(IReadOnlyDictionary<int, Source> row) => sources = row;
 
+    /// <summary>Stores a row of columns at a place.</summary>
+    public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
+    {
+        for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place.Text, values[i]);
+    }
+
     /// <summary>A variable that later rows see changed.</summary>
     public Leaf Declare(Leaf value) => new(Variable(value.Text, value.Kind), value.Kind);
 

@@ -134,7 +134,8 @@ public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[]
 /// <summary>What one rule makes in <see cref="Along"/>.</summary>
 /// <param name="Rows">The row count, or the number of bytes.</param>
 /// <param name="Bytes">The column of the bytes it writes, or -1 if it makes rows.</param>
-public sealed record AlongResult(int Rows, int[] Columns, int Bytes);
+/// <param name="Every">If there is one fact for each row of a table, that table's row count. Each fact is put where its row is. Otherwise -1.</param>
+public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every);
 
 /// <summary>
 /// Makes rows findable by the words of a key. Each row leads to another one with the same hash. In a loop, only rows that

@@ -1,5 +1,6 @@
 using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Solving;
 
 namespace Canopy.Compiler.Division;
 
@@ -17,6 +18,8 @@ sealed partial class Divider
         var kinds = states.SelectMany(s => layouts.Leaves(s.Before.Type)).Concat(totals.Select(_ => Primitive.I64)).ToList();
         var writes = new List<IReadOnlyList<int>?>();
         var made = new List<string>();
+        var inPlace = new HashSet<int>();
+        var row = RowOf(solved);
         foreach (var result in solved.Results)
         {
             var count = Count();
@@ -25,9 +28,11 @@ sealed partial class Divider
                 var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
                 List<int> columns = [.. ColumnsFor(fact).SelectMany(c => c)];
                 writes.Add(columns);
-                made.Add($"new({count}, {Text(columns)}, -1)");
+                var isEvery = row is not null && result.Condition.Equals(General.True) && emit.Columns[0].Equals(row);
+                if (isEvery) inPlace.Add(writes.Count - 1);
+                made.Add($"new({count}, {Text(columns)}, -1, {(isEvery ? layouts.Tables[((RefType)row!.Type).Table].Rows : -1)})");
                 produced[emit.Fact].Add((count, columns));
-                if (IsInOrder(solved, emit) && fact.Combine != Combining.Union) finished.Add(emit.Fact);
+                if (row is not null && emit.Columns[0].Equals(row) && IsOnlyRule(emit.Fact) && fact.Combine != Combining.Union) finished.Add(emit.Fact);
                 else finished.Remove(emit.Fact);
                 rules.Add((result.Rule, count, RowNumber, One));
                 continue;
@@ -35,7 +40,7 @@ sealed partial class Divider
 
             var output = Column('b');
             writes.Add(null);
-            made.Add($"new({count}, [], {output})");
+            made.Add($"new({count}, [], {output}, -1)");
             rules.Add((result.Rule, count, output, One));
         }
 
@@ -72,28 +77,27 @@ sealed partial class Divider
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
                     ? own
                     : [.. carried.Skip(states.TakeWhile(s => s != state).Sum(s => layouts.Leaves(s.Before.Type).Count)).Take(layouts.Leaves(state.Before.Type).Count)],
-                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes);
+                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, row);
             },
-            results.Count == 0 ? [] : writes);
+            results.Count == 0 ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
+            results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!)]);
     }
 
-    /// <summary>Whether a rule gives at most one fact for each row, in the order that the finished table has.</summary>
-    bool IsInOrder(Solved solved, Emit emit)
+    /// <summary>The variable that goes through each row of a table once and in order, if there is one.</summary>
+    Local? RowOf(Solved solved) => solved.Rows switch
     {
-        var isOnly = plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Reading.Model.RulesOf).Count(r => r.Output is Emit e && e.Fact == emit.Fact) == 1;
-        var row = solved.Rows switch
-        {
-            Scan scan => scan.Row,
-            Expand { Input: Scan owner, Range: ColumnOf { Type: RangeType { Table: var table } } column } expand
-                when plan.Assumes.Contains(new(owner.Table, column.Name, table)) => expand.Row,
-            _ => null,
-        };
-        return isOnly && row is not null && emit.Columns[0].Equals(row);
-    }
+        Scan scan => scan.Row,
+        Expand { Input: Scan owner, Range: ColumnOf { Type: RangeType { Table: var table } } column } expand
+            when plan.Assumes.Contains(new(owner.Table, column.Name, table)) => expand.Row,
+        _ => null,
+    };
+
+    bool IsOnlyRule(string fact) =>
+        plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Reading.Model.RulesOf).Count(r => r.Output is Emit e && e.Fact == fact) == 1;
 
     static void Write(
         CSharpKernels.CSharpWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
-        IReadOnlyList<IReadOnlyList<int>?> writes)
+        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, Local? row)
     {
         // What several parts need is computed for all of them. What one needs is computed where it does.
         var uses = parts.Cast<object>().Concat(results.SelectMany(r => new object[] { r.Condition, r.Output }))
@@ -128,7 +132,8 @@ sealed partial class Divider
             var (result, number) = (results[i], i);
             w.When(w.Evaluate(result.Condition).Only, () =>
             {
-                if (result.Output is Emit emit) w.Make(number, [.. emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], writes[number]!);
+                if (inPlace.Contains(number)) w.StoreAt(writes[number]!, [.. ((Emit)result.Output).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], w.Evaluate(row!).Only);
+                else if (result.Output is Emit emit) w.Make(number, [.. emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], writes[number]!);
                 else w.Write(number, ((WriteBytes)result.Output).Pieces);
             });
         }
