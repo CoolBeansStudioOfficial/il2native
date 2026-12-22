@@ -77,6 +77,9 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuGraphAddKernelNode_v2")]
     public static partial int GraphAddKernel(nint* node, nint graph, nint* after, nuint count, KernelNode* what);
 
+    [LibraryImport(Name, EntryPoint = "cuGraphAddEventRecordNode")]
+    public static partial int GraphAddMark(nint* node, nint graph, nint* after, nuint count, nint when);
+
     [LibraryImport(Name, EntryPoint = "cuGraphInstantiateWithFlags")]
     public static partial int GraphInstantiate(nint* run, nint graph, ulong flags);
 
@@ -88,9 +91,6 @@ static unsafe partial class Driver
 
     [LibraryImport(Name, EntryPoint = "cuEventCreate")]
     public static partial int EventCreate(nint* made, uint flags);
-
-    [LibraryImport(Name, EntryPoint = "cuEventRecord")]
-    public static partial int EventRecord(nint when, nint stream);
 
     [LibraryImport(Name, EntryPoint = "cuEventElapsedTime")]
     public static partial int EventElapsed(float* milliseconds, nint start, nint end);

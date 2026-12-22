@@ -90,6 +90,9 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
     /// <summary>The most threads that one of the card's processors has at a time, and the most blocks.</summary>
     const int ThreadsEach = 2048, BlocksEach = 32;
 
+    /// <summary>The most parts of a run that are timed. What comes after that counts for the last one.</summary>
+    const int MostTimed = 256;
+
     /// <summary>So many bytes are kept even if a run needs far less.</summary>
     const ulong LittleRoom = 1 << 24;
 
@@ -105,6 +108,9 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         public IReadOnlyList<(nint Function, int GroupSize)> Kernels => kernels;
 
         public ulong Script;
+
+        /// <summary>The rule of each part of the run that is timed. Part i is between marks i and i + 1.</summary>
+        public List<int> Timed = [];
         public nint Graph, Run;
         public (ulong, ulong, ulong, ulong) Memory;
     }
@@ -115,7 +121,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
     readonly Dictionary<string, (nint, int)> commands = [];
     readonly Dictionary<ParallelProgram, IReadOnlyList<(nint, int)>> programs = [];
     readonly Memory heap = new(), state = new(), arguments = new(), nothing = new();
-    readonly nint begun, ended;
+    readonly List<nint> marks = [];
 
     public CudaSession(int device, int firstRounds) : base(firstRounds)
     {
@@ -126,12 +132,6 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         Check(Driver.DeviceGetAttribute(&count, Driver.SmCount, device));
         Check(Driver.DeviceTotalMemory(&memory, device));
         (processors, mostWords) = (count, (long)Math.Min(memory / 4, 1u << 31));
-        fixed (nint* first = &begun, last = &ended)
-        {
-            Check(Driver.EventCreate(first, 0));
-            Check(Driver.EventCreate(last, 0));
-        }
-
         var all = GpuCommands.All;
         foreach (var (text, kernel) in all.Zip(Translate(all))) commands.Add(text, kernel);
         Reserve(nothing, 4096);
@@ -221,6 +221,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         Disconnect(loaded);
         nint graph, node, before = 0;
         Check(Driver.GraphCreate(&graph, 0));
+        loaded.Timed = [];
         var values = stackalloc ulong[10];
         var parameters = stackalloc void*[11];
         var given = stackalloc uint[PtxWriter.WordsGiven];
@@ -231,6 +232,7 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
         for (var i = 0; i < recording.Steps.Count; i++)
         {
             var step = recording.Steps[i];
+            if (i == 0 || (step.Rule != loaded.Timed[^1] && loaded.Timed.Count < MostTimed)) before = Mark(loaded, graph, before, step.Rule);
             var (function, size) = step.Command is { } command ? commands[command] : loaded.Kernels[step.Kernel];
             var second = step.Work < 0 ? arguments : nothing;
             (values[4], values[5]) = (loaded.Script + (ulong)step.Script * 4, (ulong)recording.PartSize - 1);
@@ -242,13 +244,38 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
                 Function = function, ThreadsX = (uint)size, ThreadsY = 1, ThreadsZ = 1,
                 BlocksX = step.Work < 0 ? 1 : (uint)(processors * Math.Min(BlocksEach, ThreadsEach / size)), BlocksY = 1, BlocksZ = 1, Parameters = parameters,
             };
-            Check(Driver.GraphAddKernel(&node, graph, &before, i == 0 ? 0u : 1, &kernel));
+            Check(Driver.GraphAddKernel(&node, graph, &before, 1, &kernel));
             before = node;
         }
 
+        Mark(loaded, graph, before, -1);
+        loaded.Timed.RemoveAt(loaded.Timed.Count - 1);
         nint run;
         Check(Driver.GraphInstantiate(&run, graph, 0));
         (loaded.Graph, loaded.Run, loaded.Memory) = (graph, run, memory);
+    }
+
+    /// <summary>Adds a step that notes the time, where a part with another rule begins.</summary>
+    nint Mark(Loaded loaded, nint graph, nint before, int rule)
+    {
+        if (marks.Count == loaded.Timed.Count)
+        {
+            nint mark;
+            Check(Driver.EventCreate(&mark, 0));
+            marks.Add(mark);
+        }
+
+        nint made;
+        Check(Driver.GraphAddMark(&made, graph, &before, before == 0 ? 0u : 1, marks[loaded.Timed.Count]));
+        loaded.Timed.Add(rule);
+        return made;
+    }
+
+    protected override void Drop(Loaded kernels)
+    {
+        Check(Driver.ContextSetCurrent(context));
+        Disconnect(kernels);
+        Check(Driver.Free(kernels.Script));
     }
 
     static void Disconnect(Loaded loaded)
@@ -291,15 +318,23 @@ sealed unsafe class CudaSession : HeapSession<CudaSession.Loaded>, IDisposable
 
         // How many groups of each step are taken comes after the state, and begins with none.
         Write<uint>(state.Address, [.. initial, .. new uint[recording.Steps.Count]]);
-        Check(Driver.EventRecord(begun, 0));
         Check(Driver.GraphLaunch(prepared.Kernels.Run, 0));
-        Check(Driver.EventRecord(ended, 0));
         Submissions++;
         afterSubmit?.Invoke();
         var final = Read<uint>(state.Address, initial.Length);
-        float milliseconds;
-        Check(Driver.EventElapsed(&milliseconds, begun, ended));
-        return finish(final, [-1], [0, (ulong)(milliseconds * 1e6)], null);
+
+        // When each part began and ended, since the first.
+        var parts = prepared.Kernels.Timed;
+        var times = new ulong[2 * parts.Count];
+        for (var i = 1; i <= parts.Count; i++)
+        {
+            float milliseconds;
+            Check(Driver.EventElapsed(&milliseconds, marks[0], marks[i]));
+            times[2 * i - 1] = (ulong)(milliseconds * 1e6);
+            if (i < parts.Count) times[2 * i] = times[2 * i - 1];
+        }
+
+        return finish(final, parts, times, null);
     }
 
     /// <summary>Outputs go straight from the card to where the host keeps them.</summary>

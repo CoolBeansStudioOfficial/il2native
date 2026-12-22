@@ -210,6 +210,8 @@ sealed unsafe class GpuSession : HeapSession<GpuSession.Loaded>, IDisposable
         return new(script, view, windows, made);
     }
 
+    protected override void Drop(Loaded kernels) => Free(kernels.Script);
+
     protected override DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] initial, long room, Action? afterSubmit, Finish finish)
     {
         signals.Error = null;

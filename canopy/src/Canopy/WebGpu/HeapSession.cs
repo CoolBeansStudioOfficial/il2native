@@ -19,7 +19,18 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
     /// <summary>The least room for a run, in words, and how much a new program gets for each word of its input.</summary>
     const long LeastRoom = 1 << 22, FirstGuess = 8;
 
-    protected sealed record Prepared(GpuRecording Recording, K Kernels, uint Results);
+    /// <summary>
+    /// The most recordings that are kept. A program has one for inputs of about the same size and for each number of rounds,
+    /// and each takes memory that nobody sees.
+    /// </summary>
+    const int MostPrepared = 24;
+
+    protected sealed record Prepared(GpuRecording Recording, K Kernels, uint Results)
+    {
+        public long LastUse { get; set; }
+    }
+
+    long uses;
 
     /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs if they came along.</summary>
     protected delegate DeviceResult? Finish(ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times, byte* outputs);
@@ -52,6 +63,9 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
 
     protected abstract K Make(ParallelProgram program, GpuRecording recording, int windows);
 
+    /// <summary>Gives back what a recording has for itself.</summary>
+    protected abstract void Drop(K kernels);
+
     /// <summary>Runs everything at once, with the inputs where the state says.</summary>
     protected abstract DeviceResult? Execute(Prepared prepared, Schedule schedule, InputColumns input, uint[] state, long room, Action? afterSubmit, Finish finish);
 
@@ -68,9 +82,22 @@ abstract unsafe class HeapSession<K>(int firstRounds) where K : class
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
         var given = HasResults ? results.GetValueOrDefault((program, capture), FewestResults) : 0;
         var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows);
-        if (programs.TryGetValue(key, out var known)) return known;
+        uses++;
+        if (programs.TryGetValue(key, out var known))
+        {
+            known.LastUse = uses;
+            return known;
+        }
+
+        if (programs.Count == MostPrepared)
+        {
+            var oldest = programs.MinBy(p => p.Value.LastUse);
+            Drop(oldest.Value.Kernels);
+            programs.Remove(oldest.Key);
+        }
+
         var recording = new GpuRecording(program.WebGpuSchedule, capture, Alignment, room, given, recorded, doublings, digitsFrom);
-        return programs[key] = new(recording, Make(program, recording, windows), given);
+        return programs[key] = new(recording, Make(program, recording, windows), given) { LastUse = uses };
     }
 
     public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
