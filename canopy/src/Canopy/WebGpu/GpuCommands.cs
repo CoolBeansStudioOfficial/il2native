@@ -6,8 +6,11 @@ namespace Canopy.WebGpu;
 /// </summary>
 static class GpuCommands
 {
-    /// <summary>How many rows one workgroup of a running total handles.</summary>
-    public const int RowsInTotal = 4096;
+    /// <summary>
+    /// How many rows one workgroup of a running total handles. All its threads read at once, so this must fit in the first
+    /// cache of a card.
+    /// </summary>
+    public const int RowsInTotal = 1024;
 
     /// <summary>How many rows one workgroup sorts, or merges, in its own memory.</summary>
     public const int RowsInRun = 1024;
@@ -183,10 +186,10 @@ static class GpuCommands
             let group = id.y * 32768u + id.x;
             let rows = at(0u);
             let source = at(1u);
-            let first = group * 4096u + member * 16u;
-            var own: array<T, 16>;
+            let first = group * 1024u + member * 4u;
+            var own: array<T, 4>;
             var sum = T();
-            for (var i = 0u; i < 16u; i++) {
+            for (var i = 0u; i < 4u; i++) {
                 let row = first + i;
                 if (row >= rows) { break; }
                 if (script[2] == 0u) { own[i] = load(source, row); } else { own[i] = load(source, heap[at(2u) + row]); }
@@ -202,11 +205,11 @@ static class GpuCommands
                 ? "if (member == 255u) { store(at(3u), group, sums[255]); }"
                 : """
                   var base = T();
-                  if (rows > 4096u) { base = load(at(4u), group); }
-                  if (member == 255u && script[5] != 0u && group == (max(rows, 1u) - 1u) / 4096u) { store(at(3u), rows, plus(base, sums[255])); }
+                  if (rows > 1024u) { base = load(at(4u), group); }
+                  if (member == 255u && script[5] != 0u && group == (max(rows, 1u) - 1u) / 1024u) { store(at(3u), rows, plus(base, sums[255])); }
                   if (member != 0u) { base = plus(base, sums[member - 1u]); }
                   let target_ = at(3u);
-                  for (var i = 0u; i < 16u; i++) {
+                  for (var i = 0u; i < 4u; i++) {
                       let row = first + i;
                       if (row >= rows) { break; }
                       store(target_, row, base);

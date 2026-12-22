@@ -11,8 +11,14 @@ namespace Canopy.Compiler.WebGpu;
 /// </summary>
 sealed partial class WgslKernels
 {
-    /// <summary>How many rows one thread takes.</summary>
-    const int RowsInThread = 16;
+    /// <summary>
+    /// How many rows one thread takes. All threads of a workgroup read at once, and what they read must fit in the first
+    /// cache. On an AMD Radeon 890M, 16 rows took eleven times as long as 4.
+    /// </summary>
+    const int RowsInThread = 4;
+
+    /// <summary>The most states among which one is picked by comparing with each.</summary>
+    const int MostPicked = 8;
 
     /// <summary>The most memory a workgroup has on every device, in words.</summary>
     const int WordsInGroup = 4096;
@@ -62,40 +68,46 @@ sealed partial class WgslKernels
             ? $"heap[{place} + {offsets[i]}u] = {value}.x; heap[{place} + {offsets[i] + 1}u] = {value}.y; "
             : $"heap[{place} + {offsets[i]}u] = {value}; ";
 
+        // A few states are values of their own, and one of them is picked by comparing. Finding a place in an array that is
+        // not known in advance makes some drivers keep the whole array in slow memory.
+        var isPicked = states <= MostPicked;
+        string At(string map, string field, string state) => isPicked ? $"{map}.{field}_{state}" : $"{map}.{field}[{state}]";
+        string Pick(string map, string field, string state) => isPicked
+            ? Enumerable.Range(1, states - 1).Aggregate(At(map, field, "0"), (before, k) => $"select({before}, {At(map, field, k.ToString())}, {state} == {k}u)")
+            : $"{map}.{field}[{state}]";
+        string ForStates(Func<string, string, string> text) => isPicked
+            ? string.Concat(Enumerable.Range(0, states).Select(k => $"{{ {text(k.ToString(), $"{k}u")}}} "))
+            : $"for (var i = 0u; i < {states}u; i++) {{ {text("i", "i")}}}";
+        string Fields(string name, string type) => isPicked ? string.Concat(Enumerable.Range(0, states).Select(k => $"{name}_{k}: {type}, ")) : $"{name}: array<{type}, {states}>, ";
+
         var common = new StringBuilder("@group(0) @binding(2) var<storage, read> script: array<u32>;\n")
             .Append($"// What is carried to a row, or what one row does to it.\nstruct Carried {{ s: u32, {Each(i => $"a{i}: {TypeOf(i)}, ")}}}\n")
-            .Append($"struct Map {{ s: array<u32, {states}>, {Each(i => $"a{i}: array<{TypeOf(i)}, {states}>, ")}}}\n")
+            .Append($"struct Map {{ {Fields("s", "u32")}{Each(i => Fields($"a{i}", TypeOf(i)))}}}\n")
             .Append($$"""
                 fn after(before: Carried, map_: Map) -> Carried {
                     var map = map_;
                     var result: Carried;
-                    result.s = map.s[before.s];
-                    {{Each(i => $"result.a{i} = {Sum(i, $"before.a{i}", $"map.a{i}[before.s]")}; ")}}
+                    result.s = {{Pick("map", "s", "before.s")}};
+                    {{Each(i => $"result.a{i} = {Sum(i, $"before.a{i}", Pick("map", $"a{i}", "before.s"))}; ")}}
                     return result;
                 }
                 fn both(first_: Map, second_: Map) -> Map {
                     var first = first_;
                     var second = second_;
                     var result: Map;
-                    for (var i = 0u; i < {{states}}u; i++) {
-                        let s = first.s[i];
-                        result.s[i] = second.s[s];
-                        {{Each(i => $"result.a{i}[i] = {Sum(i, $"first.a{i}[i]", $"second.a{i}[s]")}; ")}}
-                    }
+                    {{ForStates((k, _) => $"let s = {At("first", "s", k)}; {At("result", "s", k)} = {Pick("second", "s", "s")}; "
+                        + Each(i => $"{At("result", $"a{i}", k)} = {Sum(i, At("first", $"a{i}", k), Pick("second", $"a{i}", "s"))}; "))}}
                     return result;
                 }
                 fn load_map(place: u32) -> Map {
                     var result: Map;
-                    for (var i = 0u; i < {{states}}u; i++) {
-                        let at = place + i * {{shape.StartWords}}u;
-                        result.s[i] = heap[at];
-                        {{Each(i => $"result.a{i}[i] = {LoadTotal(i, "at")}; ")}}
-                    }
+                    {{ForStates((k, number) => $"let at = place + {number} * {shape.StartWords}u; {At("result", "s", k)} = heap[at]; "
+                        + Each(i => $"{At("result", $"a{i}", k)} = {LoadTotal(i, "at")}; "))}}
                     return result;
                 }
                 fn nothing() -> Map {
                     var result: Map;
-                    for (var i = 0u; i < {{states}}u; i++) { result.s[i] = i; }
+                    {{ForStates((k, number) => $"{At("result", "s", k)} = {number}; ")}}
                     return result;
                 }
 
@@ -117,11 +129,8 @@ sealed partial class WgslKernels
             fn rows_of(first: u32, rows: u32) -> Map {
                 var map = nothing();
                 for (var row = first; row < min(first + {{RowsInThread}}u, rows); row++) {
-                    for (var i = 0u; i < {{states}}u; i++) {
-                        let step = advance(bitcast<i32>(row), map.s[i]);
-                        map.s[i] = step.s;
-                        {{Each(i => $"map.a{i}[i] = {Sum(i, $"map.a{i}[i]", $"step.a{i}")}; ")}}
-                    }
+                    {{ForStates((k, _) => $"let step = advance(bitcast<i32>(row), {At("map", "s", k)}); {At("map", "s", k)} = step.s; "
+                        + Each(i => $"{At("map", $"a{i}", k)} = {Sum(i, At("map", $"a{i}", k), $"step.a{i}")}; "))}}
                 }
                 return map;
             }
@@ -143,11 +152,8 @@ sealed partial class WgslKernels
                 }
                 if (member != 0u) { return; }
                 let place = state[script[0]] + group * {{shape.MapWords}}u;
-                for (var i = 0u; i < {{states}}u; i++) {
-                    let at = place + i * {{shape.StartWords}}u;
-                    heap[at] = maps[0].s[i];
-                    {{Each(i => StoreTotal(i, "at", $"maps[0].a{i}[i]"))}}
-                }
+                {{ForStates((k, number) => $"let at = place + {number} * {shape.StartWords}u; heap[at] = {At("maps[0]", "s", k)}; "
+                    + Each(i => StoreTotal(i, "at", At("maps[0]", $"a{i}", k))))}}
             }
 
             """.Replace("\r", ""), 0));
