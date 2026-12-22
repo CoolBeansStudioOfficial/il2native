@@ -27,6 +27,8 @@ static class TypeSystemChecks
         public interface IGen<T> { T Get(); }
         public class Square : IShape, IGen<string> { public int Sides() => 4; public string Get() => "sq"; }
         public class Tri : IShape { public int Sides() => 3; int IShape.Twice() => 7; }
+        public static class PreinitEarlier { public static readonly int Value = 41; }
+        public static class PreinitLater { public static readonly int Value = 7; }
         public class Program { public static void Main() { } }
         """;
 
@@ -63,6 +65,23 @@ static class TypeSystemChecks
 
         c.Section("type system: wasm32 target");
         var ring = T("Ring");
+        if (!Il2Native.IL.Lower.Preinit.PreinitManager.Off)
+        {
+            var manager = new Il2Native.IL.Lower.Preinit.PreinitManager(ctx, new ProgramFacts().Substitutions);
+            var earlier = T("PreinitEarlier");
+            var earlierValue = F(earlier, "Value");
+            var laterValue = F(T("PreinitLater"), "Value");
+            c.True("the initializer publishes a static value for the scan",
+                manager.StaticValue(earlierValue) is { } original && original.Equals(Val.Of(41)));
+            var freeze = manager.FreezeStaticValues();
+            manager.Refuse(earlier, "separate layout validation");
+            c.True("an existing scan's static value cannot change after a later refusal",
+                manager.StaticValue(earlierValue) == null &&
+                freeze.Read(earlierValue) is { } retained && retained.Equals(Val.Of(41)));
+            c.True("an initializer outside the frozen scan cannot supply a default value or reopen it",
+                freeze.Read(laterValue) is { State: Val.S.Bottom } &&
+                manager.StaticValue(laterValue) is { } later && later.Equals(Val.Of(7)));
+        }
         var field = F(ring, "Next");
         var early = new Il2Native.IL.Lower.Preinit.PCls((DefType)ring);
         var late = new Il2Native.IL.Lower.Preinit.PArr(ring.MakeArrayType(), [early]);

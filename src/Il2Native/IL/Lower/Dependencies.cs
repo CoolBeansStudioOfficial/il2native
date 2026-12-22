@@ -547,6 +547,8 @@ public sealed partial class IlCompiler
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
+            if (c.Facts.PreinitStatic != null)
+                c.Facts.PreinitStatic = x.PreMgr.FreezeStaticValues().Read;
             c.Facts.Previous = RoundFacts.FromScanResult(r, c.Facts.PreinitStatic);
             c._scanReachInputs = new ScanReachInputs(r);
             c._resumeLeft = resume - discCount < MaxResumes;

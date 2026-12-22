@@ -157,6 +157,37 @@ internal sealed class PreinitManager
 
     // ------------------------------------------------------------------ facts
 
+    /// <summary>Capture the static-value answers at scan publication. A later
+    /// layout refusal cannot edit the premises of this compilation round.</summary>
+    internal FrozenPreinitValues FreezeStaticValues()
+    {
+        var examined = new HashSet<MetadataType>();
+        var values = new Dictionary<FieldDesc, Val>();
+        foreach (var (type, result) in _results)
+        {
+            if (type is not MetadataType owner || result.InProgress) continue;
+            examined.Add(owner);
+            if (!result.Ok || result.Statics == null) continue;
+            foreach (var (field, content) in result.Statics)
+                if (ValOf(content, field.FieldType) is { } value) values.Add(field, value);
+        }
+        return new(examined, values);
+    }
+
+    internal sealed class FrozenPreinitValues(HashSet<MetadataType> examined, Dictionary<FieldDesc, Val> values)
+    {
+        internal Val? Read(FieldDesc field)
+        {
+            if (!field.IsStatic || field.IsLiteral || field.IsThreadStatic || field.HasRva ||
+                field.OwningType is not MetadataType { HasStaticConstructor: true } owner)
+                return null;
+            // A late reader cannot turn an unanswered query into a default
+            // value. Unknown keeps both continuations possible.
+            if (!examined.Contains(owner)) return Val.Bottom;
+            return values.TryGetValue(field, out var value) ? value : null;
+        }
+    }
+
     /// <summary>The value a static field has after the type's static constructor, as the constant propagation knows
     /// values; null when nothing is known (the type is lazy, the value is a float, a struct, an object of no known type).</summary>
     public Val? StaticValue(FieldDesc f)
