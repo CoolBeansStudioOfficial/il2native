@@ -29,13 +29,14 @@ static class ImporterChecks
             public static string Addr(int v) => v.ToString();
             public static string Concat(string a) => a + a;
             public static object Field(Box b) => b.Value;
+            public static int Receiver(Box b) => b.Read();
             public static void Store(Box b, object o) { b.Value = o; }
             public static long Wide(int a, long b) => a + b;
             public static int Generic<T>(bool b) => b ? 1 : 2;
             static int Flag;
             public static int UseStatics(int n) { Flag = n; return Twice(Flag); }
         }
-        public class Box { public object Value; }
+        public class Box { public object Value; public virtual int Read() => 1; }
         public sealed class GenericVector<T, U>
         {
             public static T[] First(int count) => new T[count];
@@ -170,6 +171,16 @@ static class ImporterChecks
         var generic = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic");
         CheckDefinitionSources(c, ctx, generic);
         CheckArrayOperandHints(c, ctx, generic);
+        var receiver = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Receiver");
+        var guardedBody = Importer.Import(receiver, EcmaMethodIL.Create(receiver));
+        var guardedCall = guardedBody.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call);
+        guardedBody.RecordGuardFallback(guardedCall, [ctx.GetWellKnownType(WellKnownType.String)]);
+        var guardedCopy = BodyCopy.Of(guardedBody);
+        var copiedRow = guardedCopy.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call);
+        c.True("an exact graph copy carries the guard proof only through its row mapping",
+            guardedBody.GuardFallbackTypes(guardedCall)?.Single().IsString == true &&
+            guardedCopy.GuardFallbackTypes(copiedRow)?.Single().IsString == true &&
+            guardedCopy.GuardFallbackTypes(guardedCall) == null && guardedBody.GuardFallbackTypes(copiedRow) == null);
         var lexical = Build.Program("moduleLexical", """
             .assembly extern System.Private.CoreLib {}
             .assembly moduleLexical {}

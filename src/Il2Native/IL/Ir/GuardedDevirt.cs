@@ -37,10 +37,6 @@ static class GuardedDevirt
     /// <summary>IL2NATIVE_ARM_MERGE_BREAK=1 (test switch, the rule broken): a second call is merged into the first's chain
     /// on any receiver, not only the same one.</summary>
     static readonly bool s_mergeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ARM_MERGE_BREAK") == "1";
-    public static int Sites, Merged;
-    /// <summary>The classes tested before the call that is the last case (the node itself: a copy of it elsewhere has no entry, and is the stub's call).</summary>
-    public static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, TypeDesc[]> Tested = new();
-
     public static void Run(Body body, ProgramSolution? sol)
     {
         if (s_off || sol == null || !sol.Covers(body.Method)) return;
@@ -65,8 +61,6 @@ static class GuardedDevirt
                 var join = Rewrite(body, sol, b, k, kb, targets);
                 if (inLoop.Contains(b)) inLoop.Add(join);
                 done++;
-                Sites++;
-                if (kb >= 0) Merged++;
                 if (s_trace) Console.Error.WriteLine($"guarded devirt: {body.Method}: {n.X}{(kb >= 0 ? " and a second call on the same receiver" : "")} over {string.Join(", ", targets.Select(t => t.Type))}");
                 work.Enqueue(join);
                 break;
@@ -280,8 +274,8 @@ static class GuardedDevirt
         }
         // the segment as it was: the last case
         var testedTypes = targets.Select(t => t.Type).ToArray();
-        Tested.AddOrUpdate(call, testedTypes);
-        if (second != null) Tested.AddOrUpdate(second, testedTypes);
+        body.RecordGuardFallback(call, testedTypes);
+        if (second != null) body.RecordGuardFallback(second, testedTypes);
         foreach (var x in seg) { x.Block = fall; fall.Code.Add(x); }
         fall.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = fall, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
         Link(fall, join);

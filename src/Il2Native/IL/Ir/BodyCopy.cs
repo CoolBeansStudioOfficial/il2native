@@ -92,6 +92,9 @@ public static class BodyCopy
         dst.Root = R(src.Root);
         foreach (var r in src.Regions) dst.Regions.Add(R(r));
         dst.SetNextId(src.ValueCount);
+        // The full graph copy preserves the controlling tests. Transfer each
+        // surviving fallback row through this copy's checked node mapping.
+        src.CopyGuardFallbacksTo(dst, nmap);
         return dst;
     }
 
@@ -106,8 +109,8 @@ public static class BodyCopy
     static void Check()
     {
         static int Count(Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
-        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 11 + the id counter)
-        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 12)
+        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 12 + the id counter)
+        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 13)
             throw new InvalidOperationException($"BodyCopy: the IR's fields changed (Node {Count(typeof(Node))}, Block {Count(typeof(Block))}, Region {Count(typeof(Region))}, Var {Count(typeof(Var))}, Body {Count(typeof(Body))}): copy the new ones");
     }
 }
