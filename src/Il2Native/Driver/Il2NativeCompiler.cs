@@ -77,7 +77,7 @@ public static class Il2NativeCompiler
         var assets = PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
             appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!));
         var assemblies = AssemblyImport.Load(target.Layout, mainPath, appFiles, frameworkFiles);
-        var c = new IlCompiler(assemblies, target.Capabilities, features, o.NoThreads) { Checked = o.Checked };
+        var c = new IlCompiler(assemblies, target.Capabilities, features, o.NoThreads, o.Checked);
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
 
         if (o.StateExports) c.StateExports = true;

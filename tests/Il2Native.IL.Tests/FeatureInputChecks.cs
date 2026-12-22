@@ -92,6 +92,30 @@ static class FeatureInputChecks
             if (ImportCache.On)
                 c.True("opposing thread policies use separate persistent import configurations",
                     Directory.Exists(threadStore) && Directory.EnumerateDirectories(threadStore).Count() >= 2);
+
+            var checkedSource = ThreadModeSource.Replace("Rt.NoThreads()", "Rt.Checked()", StringComparison.Ordinal);
+            var checkedDll = Build.Compile("checked-policy", [checkedSource], Directory.GetFiles(fw, "*.dll"), dir: dir);
+            var checkedStore = Path.Combine(dir, "checked-cache");
+            Environment.SetEnvironmentVariable("IL2NATIVE_CACHE_DIR", checkedStore);
+            CompileResult CheckPolicy(bool enabled) => Il2NativeCompiler.Compile(new()
+            {
+                MainAssembly = checkedDll, Framework = fw, Assemblies = [], Checked = enabled
+            }, TestConfiguration.NewBackEnd());
+            var checkedFirst = CheckPolicy(true);
+            var shipped = CheckPolicy(false);
+            var checkedAgain = CheckPolicy(true);
+            var shippedAgain = CheckPolicy(false);
+            var checkedCode = checkedFirst.Success ? ResultCode(checkedFirst, "checked-policy") : -1;
+            var shippedCode = shipped.Success ? ResultCode(shipped, "shipped-policy") : -1;
+            c.True($"the initializer and runtime see the requested check mode (checked: {checkedCode}; shipped: {shippedCode})",
+                checkedCode == 3 && shippedCode == 0);
+            c.True("alternating checked and shipped builds reproduces both artifacts and source maps",
+                checkedAgain.Success && shippedAgain.Success && checkedFirst.Module.AsSpan().SequenceEqual(checkedAgain.Module) &&
+                shipped.Module.AsSpan().SequenceEqual(shippedAgain.Module) && checkedFirst.SourceMap == checkedAgain.SourceMap &&
+                shipped.SourceMap == shippedAgain.SourceMap);
+            if (ImportCache.On)
+                c.True("checked and shipped builds do not share a persistent import configuration",
+                    Directory.Exists(checkedStore) && Directory.EnumerateDirectories(checkedStore).Count() >= 2);
         }
         finally
         {

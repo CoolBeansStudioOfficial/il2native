@@ -34,7 +34,7 @@ public sealed partial class IlCompiler
 
     void AllocClasses()
     {
-        if (s_noAllocClasses || Ir.Constants.Threads || CountObjects || RcStats != null || Ir.Constants.CheckedBuild
+        if (s_noAllocClasses || Ir.Constants.Threads || CountObjects || RcStats != null || Checked
             || Ir.Constants.Generations || Ir.Constants.ObjectsCounted || Ir.Constants.Switch("GcStress") == 1) return;
         var m = CoreMethod("Il2Native.Runtime", "Rt", "AllocObject");
         var alloc = FunctionFor(m);

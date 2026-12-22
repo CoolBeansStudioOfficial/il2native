@@ -41,7 +41,7 @@ public sealed partial class IlCompiler
             var x = new IlCompiler(_ctx, _attempt)
             {
                 StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects,
-                Lenient = Lenient, Checked = Checked, _pluginAnalysis = true, _pluginSolveState = solveState,
+                Lenient = Lenient, _pluginAnalysis = true, _pluginSolveState = solveState,
             };
             x.UseNativeInputs(_nativeInputs with { Application = NativeAssets.Empty });
             return x;

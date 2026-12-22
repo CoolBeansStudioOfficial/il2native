@@ -51,7 +51,7 @@ public sealed class ImportCache : IDisposable
     /// the store's key; null: not given.</summary>
     public string? PluginConfig { get; set; }
     readonly string _featureKey;
-    readonly bool _noThreads;
+    readonly RuntimeIntrinsicInputs _intrinsics;
     internal Il2Native.IL.Lower.ReflectionThunk.Table? ReflectionThunks { get; set; }
 
     /// <summary>The configuration of the store opened by this cache, retained for evidence after disposal.</summary>
@@ -65,15 +65,15 @@ public sealed class ImportCache : IDisposable
 
     /// <summary>Each import cache is closed by the compile phase that created it.
     /// An optional predecessor supplies read-only, premise-checked import results.</summary>
-    public ImportCache(ImportCache? readFrom = null) : this(readFrom, readFrom?._featureKey ?? Features.Default.Key, readFrom?._noThreads ?? false) { }
+    public ImportCache(ImportCache? readFrom = null) : this(readFrom, readFrom?._featureKey ?? Features.Default.Key, readFrom?._intrinsics ?? default) { }
 
-    internal ImportCache(string featureKey, bool noThreads) : this(null, featureKey, noThreads) { }
+    internal ImportCache(string featureKey, RuntimeIntrinsicInputs intrinsics) : this(null, featureKey, intrinsics) { }
 
-    ImportCache(ImportCache? readFrom, string featureKey, bool noThreads)
+    ImportCache(ImportCache? readFrom, string featureKey, RuntimeIntrinsicInputs intrinsics)
     {
         ReadFrom = readFrom;
         _featureKey = featureKey;
-        _noThreads = noThreads;
+        _intrinsics = intrinsics;
         ReflectionThunks = readFrom?.ReflectionThunks;
         if (readFrom != null) return;
         if (s_dump == null) return;
@@ -237,7 +237,7 @@ public sealed class ImportCache : IDisposable
             }
             else if (settings.Mode != CacheMode.Off && m.Context is Il2Native.IL.Types.IlContext ctx)
             {
-                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null, lowering: ReadFrom != null, ReflectionThunks, _noThreads);
+                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null, lowering: ReadFrom != null, ReflectionThunks, _intrinsics);
                 OpenedConfig = _persisted?.StoreConfiguration;
             }
             Volatile.Write(ref _persistedTried, true);
@@ -309,11 +309,11 @@ public sealed class ImportCache : IDisposable
         internal ConfigKey StoreConfiguration { get; }
 
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
-        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig, bool lowering, Il2Native.IL.Lower.ReflectionThunk.Table? thunks, bool noThreads)
+        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig, bool lowering, Il2Native.IL.Lower.ReflectionThunk.Table? thunks, RuntimeIntrinsicInputs intrinsics)
         {
             try
             {
-                var (key, isFramework, programTags, fwDir) = Config(ctx, featureKey, pluginConfig, lowering, noThreads);
+                var (key, isFramework, programTags, fwDir) = Config(ctx, featureKey, pluginConfig, lowering, intrinsics);
                 var store = CacheStore.OpenDefault(fwDir, key, settings);
                 return store == null ? null : new PersistedImports(store, key, ctx, isFramework, programTags, settings, thunks);
             }
@@ -332,7 +332,7 @@ public sealed class ImportCache : IDisposable
         /// system module's directory, its natives and substitutions lists); the program tier's (every other assembly);
         /// and every switch an import depends on that is no fact (the IL2NATIVE_* environment, the feature switches,
         /// Constants' build flags).</summary>
-        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig, bool lowering, bool noThreads)
+        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig, bool lowering, RuntimeIntrinsicInputs intrinsics)
         {
             var sys = (EcmaModule)ctx.SystemModule;
             var sysPath = ctx.PathOf(sys.Assembly.GetName().Name!) ?? throw new IOException("the core library has no file");
@@ -355,11 +355,11 @@ public sealed class ImportCache : IDisposable
                 // must not replace a scan entry, even when their method keys match.
                 ("phase", lowering ? "lowering" : "scan"),
                 ("features", featureKey),
-                ("checked", Constants.CheckedBuild ? "1" : "0"), ("counted", Constants.ObjectsCounted ? "1" : "0"),
+                ("checked", intrinsics.Checked ? "1" : "0"), ("counted", Constants.ObjectsCounted ? "1" : "0"),
                 ("threads", Constants.Threads ? "1" : "0"), ("generations", Constants.Generations ? "1" : "0"),
                 // (a feature restart turns these on too: an import made with Rt.FramesWanted 0 is no answer once it is 1, f503)
                 ("firstchance", Constants.FirstChance ? "1" : "0"), ("frames", Constants.Frames ? "1" : "0"),
-                ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", noThreads ? "1" : "0"), ("canon", Il2Native.IL.Types.IlContext.CanonEnabled ? "1" : "0"),
+                ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", intrinsics.NoThreads ? "1" : "0"), ("canon", Il2Native.IL.Types.IlContext.CanonEnabled ? "1" : "0"),
                 // (F1: the plugins' paths and hashes, so that a store made with other plugins, or none, answers nothing here)
                 ("plugins", pluginConfig == null ? "none" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(pluginConfig)))));
             var key = new ConfigKey(ConfigKey.CompilerBuild(), Hash(fw), Hash(prog), switches);

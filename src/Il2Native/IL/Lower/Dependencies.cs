@@ -492,7 +492,7 @@ public sealed partial class IlCompiler
     {
         var sw = Stopwatch.StartNew();
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
-        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounterRoot, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounterRoot, Lenient = Lenient, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;
@@ -503,7 +503,7 @@ public sealed partial class IlCompiler
         var roots = new List<MethodDesc>();
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
-        using var ownedScanCache = ImportCache.On && x.Facts.Cache == null && Facts.Cache == null ? new ImportCache(_attempt.Substitutions.FeatureKey, NoThreads) : null;
+        using var ownedScanCache = ImportCache.On && x.Facts.Cache == null && Facts.Cache == null ? new ImportCache(_attempt.Substitutions.FeatureKey, _attempt.Substitutions.IntrinsicInputs) : null;
         if (ImportCache.On && x.Facts.Cache == null) x.Facts.Cache = Facts.Cache ?? ownedScanCache;
         if (ownedScanCache != null) x.ConfigureImportCache(ownedScanCache);
         var src = new MethodSource(h, roots);

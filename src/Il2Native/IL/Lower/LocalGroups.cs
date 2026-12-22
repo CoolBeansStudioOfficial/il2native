@@ -78,7 +78,7 @@ public sealed partial class IlCompiler
     void VerifyStaticLocal(HashSet<int> runtimeLocal, List<TypeDesc> cycle)
     {
         if (s_staticLocalBreak || _staticLocalComponents is not { Count: > 0 } st) return;
-        if (!Ir.Constants.CheckedBuild && Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY_LOCAL_GROUPS") != "1") return;
+        if (!Checked && Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY_LOCAL_GROUPS") != "1") return;
         foreach (var t in cycle)
             if (st.Contains(Groups.SccOf(t)) && !runtimeLocal.Contains(Groups.SccOf(t)))
                 throw new InvalidOperationException($"local groups: {t}'s component is local at compile time but shared in the run-time table");

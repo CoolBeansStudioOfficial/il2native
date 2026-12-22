@@ -13,13 +13,9 @@ namespace Il2Native.IL.Lower;
 //   - every function is validated (as in every build of the IL front end).
 public sealed partial class IlCompiler
 {
-    bool _checked;
-    // (a compiler starts as the shipped build: the importer's folding is process-wide)
-    readonly bool _checkedReset = ResetChecked();
-    static bool ResetChecked() { Ir.Constants.CheckedBuild = false; return true; }
-
     /// <summary>The checked build: the runtime's checks that trap on a release too many and a use after a free.</summary>
-    public bool Checked { get => _checked; set { _checked = value; Ir.Constants.CheckedBuild = value; } }
+    public bool Checked => _attempt.Substitutions.IntrinsicInputs.Checked;
+    RuntimeIntrinsicInputs Il2Native.IL.Memory.IReachHost.IntrinsicInputs => _attempt.Substitutions.IntrinsicInputs;
 
     const int PoisonedCount = 0x0EAD0000;
 
@@ -28,7 +24,7 @@ public sealed partial class IlCompiler
     /// old contents, silently.</summary>
     internal static readonly bool s_checkLive = System.Environment.GetEnvironmentVariable("IL2NATIVE_CHECK_LIVE") == "1";
     LowFunction? _checkLive;
-    internal bool CheckLiveOn => _checked && s_checkLive;
+    internal bool CheckLiveOn => Checked && s_checkLive;
     internal LowFunction CheckLive
     {
         get
@@ -49,7 +45,7 @@ public sealed partial class IlCompiler
     /// <summary>At the start of rt.retain (release false) or rt.release: the checked build's trap.</summary>
     internal void CheckedCount(LowBuilder e, bool release)
     {
-        if (!_checked) return;
+        if (!Checked) return;
         int t = e.AddLocal(VK.I32);
         e.Get(0);
         e.If();

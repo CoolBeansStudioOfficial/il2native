@@ -36,8 +36,12 @@ public sealed class ImportedMethod
     internal ResourceStrings? Resources;
     internal DefinitionSources? Sources;
     internal ImportObservations? Observations;
-    internal bool NoThreads;
-    public ImportedMethod(MethodDesc m) { Method = m; }
+    readonly RuntimeIntrinsicInputs _intrinsics;
+    public ImportedMethod(MethodDesc m, RuntimeIntrinsicInputs intrinsics = default)
+    {
+        Method = m;
+        _intrinsics = intrinsics;
+    }
 
     internal ImportObservations? TakeObservations()
     {
@@ -47,7 +51,7 @@ public sealed class ImportedMethod
     }
 
     internal Body? ReadBody() => Body ?? (Il != null && Error == null && !Substituted
-        ? Importer.Import(Method, Il, Sources?.Read(Il) ?? MethodSourceShape.Read(Il), Facts, Resources, noThreads: NoThreads) : null);
+        ? Importer.Import(Method, Il, Sources?.Read(Il) ?? MethodSourceShape.Read(Il), Facts, Resources, intrinsics: _intrinsics) : null);
 
     /// <summary>The body for lowering: the one kept, or a private body from the same definition source and decisions.</summary>
     public Body? TakeBody()
@@ -63,7 +67,7 @@ public sealed class ImportedMethod
 /// finalizer).</summary>
 public interface IReachHost
 {
-    bool NoThreads => false;
+    internal RuntimeIntrinsicInputs IntrinsicInputs => default;
     // A legacy multi-round build can carry its own observations. Sharing a
     // NativeAOT metadata context is not evidence of a previous solve.
     internal ProgramState? SolveState => null;

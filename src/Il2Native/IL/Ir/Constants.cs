@@ -6,13 +6,13 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Ir;
 
+public readonly record struct RuntimeIntrinsicInputs(bool NoThreads, bool Checked);
 /// <summary>The runtime intrinsics whose value is fixed when the program is compiled (the program as compiled here:
 /// one thread, no groups yet; the runtime's IL2NATIVE_* switches as the operation-tree compiler bakes them). The importer
 /// folds them, so the code behind a switch that is off is never reached, as Folding.cs did.</summary>
 public static class Constants
 {
-    /// <summary>il-runtime: the module is the checked build (Rt.Checked is 1: Lower/Checks.cs).</summary>
-    public static bool CheckedBuild;
+
     /// <summary>The module counts its objects (IlCompiler.CountObjects, the tests' leak check).</summary>
     public static bool ObjectsCounted;
     /// <summary>The threaded build (Lower/Threads.cs): the program can start a thread, so the runtime's thread code is
@@ -37,7 +37,7 @@ public static class Constants
     /// <summary>IL2NATIVE_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
     public static bool MemStats = Environment.GetEnvironmentVariable("IL2NATIVE_MEMSTATS") == "1"; // (the tests leak check turns it on for the programs it compiles)
 
-    public static long? OfIntrinsic(MethodDesc m, bool noThreads = false)
+    public static long? OfIntrinsic(MethodDesc m, RuntimeIntrinsicInputs intrinsics)
     {
         if (m.Signature.Length != 0 || m.OwningType is not MetadataType ot || ot.GetName() != "Rt" || ot.GetNamespace() != "Il2Native.Runtime") return null;
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em || !em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")) return null;
@@ -52,11 +52,11 @@ public static class Constants
             }
         switch (name)
         {
-            case "NoThreads": return noThreads ? 1 : 0;
+            case "NoThreads": return intrinsics.NoThreads ? 1 : 0;
             case "GenTrack": return Generations ? 1 : 0; // GC.GetGeneration is asked (Boundary/GenTable.cs)
             case "FirstChanceWanted": return FirstChance ? 1 : 0; // AppDomain.FirstChanceException can have a handler
             case "FramesWanted": return Frames ? 1 : 0; // a frame's method is asked (Lower/FrameMethods.cs)
-            case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
+            case "Checked": return intrinsics.Checked ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "CanonOn": return Il2Native.IL.Types.IlContext.CanonEnabled ? 1 : 0; // (shared canonical code: Boundary/DynTypes.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2NATIVE_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
