@@ -127,7 +127,7 @@ sealed partial class Divider
         {
             if (!isGpu) Go();
             else
-                Loop(0, false, () =>
+                Loop(0, "Waits", () =>
                 {
                     Go();
                     Command("Break", new List<int> { news });

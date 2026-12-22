@@ -200,7 +200,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         Assert.Equal(3, unsolved.Costs.Count);
 
         // Every command that looks at rows says how good it is.
-        string[] books = ["Carry", "Break", "Tally", "MustEqual", "Cover", "Quotient", "Unsupported"];
+        string[] books = ["Carry", "Break", "Tally", "MustEqual", "Cover", "Quotient", "Either", "Unsupported"];
         foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
         {
             var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);

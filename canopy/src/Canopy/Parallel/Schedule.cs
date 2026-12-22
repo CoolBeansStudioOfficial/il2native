@@ -162,15 +162,18 @@ public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every);
 /// <param name="Link">The parent of each row, or -1.</param>
 /// <param name="Done">Whether each row is solved. A column of its own.</param>
 /// <param name="Loops">The row count that is not zero if links form a loop.</param>
-public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Done, int[] Writes, int Loops) : Command;
+/// <param name="Left">
+/// The row count that is not zero if a chain is so long that several cores should divide it, which other commands then do.
+/// Without one, one core solves it.
+/// </param>
+public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Done, int[] Writes, int Loops, int Left) : Command;
 
 /// <summary>
-/// Solves a tree from its leaves up. The rows are put in an order that has parents first, and solved from its end. Rows
-/// that are equally deep are divided among cores.
+/// Solves a tree from its leaves up. Whoever solves the last child of a row goes on with that row, so cores never wait.
 /// </summary>
 /// <param name="Start">Where the children of each row begin among <paramref name="Members"/>, which are in the order of rows.</param>
-/// <param name="Order">A column of its own.</param>
-public sealed record Descend(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Start, int Members, int Order, int[] Writes, int Loops) : Command;
+/// <param name="Waits">How many children of each row are not solved yet. A column of its own.</param>
+public sealed record Ascend(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Start, int Members, int Waits, int[] Writes, int Loops, int Left) : Command;
 
 /// <summary>Marks every row on the chains of links that begin at some rows.</summary>
 /// <param name="From">Whether each row is one of those.</param>
@@ -262,6 +265,19 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// <param name="Changed">A column with one row, which the kernel of a graphics card sets if it marks something.</param>
 public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed) : Command;
 
+/// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
+public enum Rounds
+{
+    /// <summary>Each makes the facts that those of the round before allow.</summary>
+    Waits,
+
+    /// <summary>Each doubles a distance for the few rows that were picked to stand for all.</summary>
+    Doublings,
+
+    /// <summary>The same within one input table. Then the longest input says how many rounds are enough.</summary>
+    DoublingsInInput,
+}
+
 /// <summary>
 /// Runs commands again and again until a <see cref="Break"/> among them finds nothing to do. What they write is gone
 /// after each round, except what a <see cref="Carry"/> hands on and what a <see cref="Scatter"/>,
@@ -269,10 +285,8 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 /// Loops are not nested.
 /// </summary>
 /// <param name="Limit">The most rounds, after which it ends all the same. Zero if only having nothing to do ends it.</param>
-/// <param name="IsInInput">
-/// Whether each round doubles a distance within one input table. Then the longest input says how many rounds are enough.
-/// </param>
-public sealed record Loop(int Limit, bool IsInInput, Command[] Body) : Command
+/// <param name="Rounds">What each round does.</param>
+public sealed record Loop(int Limit, Rounds Rounds, Command[] Body) : Command
 {
     /// <summary>The columns that are written anew in each round.</summary>
     internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Update or Push or Cover or Chain or Scatter { Rest: null }))

@@ -70,14 +70,16 @@ sealed partial class Divider
         return link;
     }
 
-    void Loop(int limit, bool isInInput, Action body)
+    string DoublingsIn(string table) => layouts.Tables[table].Table is InputTable ? "DoublingsInInput" : "Doublings";
+
+    void Loop(int limit, string rounds, Action body)
     {
         var before = commands;
         (commands, outside) = ([], before);
         body();
         var round = commands;
         (commands, outside) = (before, null);
-        commands.Add($"new global::Canopy.Parallel.Loop({limit}, {(isInInput ? "true" : "false")}, [\n    {string.Join(",\n    ", round)}])");
+        commands.Add($"new global::Canopy.Parallel.Loop({limit}, global::Canopy.Parallel.Rounds.{rounds}, [\n    {string.Join(",\n    ", round)}])");
     }
 
     /// <summary>How many rows have a flag that is true of them.</summary>
@@ -114,7 +116,7 @@ sealed partial class Divider
         // The first links are needed later, so the rounds change a copy.
         var links = Column();
         Apply(new(rows, NoVariables), [links], w => w.Store(links, w.Column(link)));
-        Loop(Doublings, layouts.Tables[table].Table is InputTable, () =>
+        Loop(Doublings, DoublingsIn(table), () =>
         {
             Command("Break", new List<int> { CountOf(rows, w => IsRow(w, w.Column(links))) });
             var next = Column();
@@ -234,6 +236,26 @@ sealed partial class Divider
         return (first, second);
     }
 
+    /// <summary>
+    /// The states if there are so few that several cores may divide a chain, by making every step for each of them. With any
+    /// more, one core that goes along the chain is as fast.
+    /// </summary>
+    States? StatesInParts(PlanType type)
+    {
+        const int Most = 8;
+        var states = new States(layouts, type);
+        return states.Count <= Most ? states : null;
+    }
+
+    /// <summary>Stores the states of rows that several cores divided in the columns there are.</summary>
+    void Replace(Frame rest, States states, IReadOnlyList<int> before, IReadOnlyList<int> after, Func<KernelWriter, (Leaf Before, Leaf After)> numbers) =>
+        Command("Update", AddUpdate(rest, [.. before, .. after], w =>
+        {
+            var (first, second) = numbers(w);
+            if (before.Count > 0) w.StoreAt(before, w.Parts(states.ValueOf(w, first)), w.Current);
+            w.StoreAt(after, w.Parts(states.ValueOf(w, second)), w.Current);
+        }));
+
     Frame DivideOnce(SolveDown down, HashSet<int> needed)
     {
         var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
@@ -250,8 +272,14 @@ sealed partial class Divider
                 w.Store(after, next);
                 return next.Leaves;
             });
-        Command("Climb", kernels++, rows.Rows, reads, looked, link, done, before.Concat(after), loops);
+        var states = StatesInParts(down.Start.Type);
+        var left = states is null ? -1 : Count();
+        Command("Climb", kernels++, rows.Rows, reads, looked, link, done, before.Concat(after), loops, left);
         RequireNoLoops(down.Table, loops);
+        if (states is null) return rows;
+        var rest = new Frame(RowsIf(rows.Rows, left), rows.Variables);
+        var known = SolveInParts(down, rest, link, states);
+        Replace(rest, states, before, after, w => Around(w, down, link, known, states));
         return rows;
     }
 
@@ -270,8 +298,13 @@ sealed partial class Divider
                 w.Store(steps, count);
                 return [last, count];
             });
-        Command("Climb", kernels++, rows.Rows, reads, looked, link, done, new List<int> { end, steps }, loops);
+        var left = Count();
+        Command("Climb", kernels++, rows.Rows, reads, looked, link, done, new List<int> { end, steps }, loops, left);
         RequireNoLoops(follow.Table, loops);
+        var rest = RowsIf(rows.Rows, left);
+        var (restEnd, restSteps, _) = Ends(follow.Table, rest, link);
+        RequireNoLoop(follow.Table, rest, w => w.Op(BinaryKind.Less, w.Column(restEnd), w.Int(0)));
+        Command("Update", AddUpdate(new(rest, NoVariables), [end, steps], w => w.StoreAt([end, steps], [w.Column(restEnd), w.Column(restSteps)], w.Current)));
         rows.Variables[follow.End.Id] = new(follow.End.Type, [end]);
         rows.Variables[follow.Steps.Id] = new(follow.Steps.Type, [steps]);
         return rows;
@@ -281,12 +314,12 @@ sealed partial class Divider
     {
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
-        var (start, members, order, loops) = (Column(), Column(), Column(), Count());
+        var (start, members, waits, loops) = (Column(), Column(), Column(), Count());
         Command("Gather", link, RowNumber, rows.Rows, rows.Rows, start, members, true);
         var (before, after) = StatesOf(rows, needed, up.Before, up.After);
         Value Of(IReadOnlyList<Leaf> leaves) => new(up.Start.Type, leaves);
-        var (reads, looked) = cpu.AddDescend(
-            order, start, members, after, [.. before, .. after], layouts.Leaves(up.Start.Type), w => [.. w.Evaluate(up.Start).Leaves.Select(w.Keep)],
+        var (reads, looked) = cpu.AddAscend(
+            link, waits, start, members, after, [.. before, .. after], layouts.Leaves(up.Start.Type), w => [.. w.Evaluate(up.Start).Leaves.Select(w.Keep)],
             (w, soFar, child) => w.Assume([(up.SoFar.Id, Of(soFar)), (up.Child.Id, Of(child))], up.Combined).Leaves,
             (w, state) =>
             {
@@ -294,8 +327,13 @@ sealed partial class Divider
                 w.Store(before, Of(state));
                 w.Store(after, w.Assume([(up.Step.State.Id, Of(state))], up.Step.Result));
             });
-        Command("Descend", kernels++, rows.Rows, reads, looked, link, start, members, order, before.Concat(after), loops);
+        var states = StatesInParts(up.Start.Type);
+        var left = states is null ? -1 : Count();
+        Command("Ascend", kernels++, rows.Rows, reads, looked, link, start, members, waits, before.Concat(after), loops, left);
         RequireNoLoops(up.Table, loops);
+        if (states is null) return rows;
+        var rest = new Frame(RowsIf(rows.Rows, left), rows.Variables);
+        Replace(rest, states, before, after, SolveInParts(up, rest, link, states, members));
         return rows;
     }
 
@@ -318,35 +356,4 @@ sealed partial class Divider
     Frame Divide(Visit visit, HashSet<int> needed) => isGpu ? DivideInParts(visit, needed) : DivideOnce(visit, needed);
 
     Frame Divide(SolveUp up, HashSet<int> needed) => isGpu ? DivideInParts(up, needed) : DivideOnce(up, needed);
-
-    Frame DivideInParts(SolveUp up, HashSet<int> needed)
-    {
-        var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
-        var link = Links(rows, up.Parent);
-        var (end, _, _) = Ends(up.Table, rows.Rows, link);
-        RequireNoLoop(up.Table, rows.Rows, w => w.Op(BinaryKind.Less, w.Column(end), w.Int(0)));
-        var states = new States(layouts, up.Start.Type);
-        Leaf Start(KernelWriter w) => states.NumberOf(w, w.Evaluate(up.Start));
-        Value After(KernelWriter w, Leaf row, Leaf below) =>
-            w.Assume([(up.Step.Row.Id, new(up.Step.Row.Type, [row])), (up.Step.State.Id, states.ValueOf(w, below))], up.Step.Result);
-        var family = FamilyOf(rows.Rows, link);
-        var known = Upwards(rows, family, states.Count, Start, (w, row, before, below) =>
-        {
-            var after = After(w, row, below);
-            return states.NumberOf(w, w.Assume([(up.SoFar.Id, states.ValueOf(w, before)), (up.Child.Id, after)], up.Combined));
-        });
-        Give(rows, needed, states, up.Before, up.After, w =>
-        {
-            var below = Below(w, family.Child, known, Start(w));
-            return (below, states.NumberOf(w, After(w, w.Here, below)));
-        });
-        return rows;
-    }
-
-    /// <summary>The state of all children of a row together.</summary>
-    static Leaf Below(KernelWriter w, int child, int known, Leaf start)
-    {
-        var last = w.Column(child);
-        return w.If(IsRow(w, last), w.ColumnAtOrNothing(known, last), start);
-    }
 }

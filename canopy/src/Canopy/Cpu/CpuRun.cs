@@ -255,7 +255,7 @@ sealed class CpuRun
             case Produce produce: Execute(produce); break;
             case Along along: Execute(along); break;
             case Climb climb: Execute(climb); break;
-            case Descend descend: Execute(descend); break;
+            case Ascend ascend: Execute(ascend); break;
             case Walk walk: Execute(walk); break;
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
@@ -286,6 +286,11 @@ sealed class CpuRun
             case Loop loop: Execute(loop); break;
             case Carry carry: Execute(carry); break;
             case Break: break;
+            case Either either: counts[either.Result] = counts[either.Condition] == 0 ? 0 : counts[either.Rows]; break;
+            case Update update:
+                var changing = program.Cpu[update.Kernel];
+                workers.For(counts[update.Rows], (_, from, to) => changing(columns, from, to, null!));
+                break;
             case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows], int.MaxValue); break;
             case MustEqual equal:
                 if (counts[equal.Expected] != counts[equal.Actual]) throw new RunStopped(RunStatus.Defect, equal.Problem);
@@ -404,78 +409,114 @@ sealed class CpuRun
         var isLeft = workers.PartsOf(rows) == 1;
         if (!isLeft)
         {
-            // Cores that climb the same long chain would all do the same work, so they leave it to one of them.
-            const int Furthest = 1 << 10;
+            // Cores that climb the same long chain would all do the same work.
+            var furthest = climb.Left < 0 ? 1 << 10 : FurthestOf(rows);
             workers.For(rows, (_, from, to) =>
             {
-                var result = new CpuRows("") { Furthest = Furthest };
+                var result = new CpuRows("") { Furthest = furthest };
                 kernel(columns, from, to, result);
                 if (result.IsLeft) Volatile.Write(ref isLeft, true);
             });
+            if (climb.Left >= 0)
+            {
+                (counts[climb.Loops], counts[climb.Left]) = (0, isLeft ? 1 : 0);
+                return;
+            }
         }
 
         var last = new CpuRows("");
         if (isLeft) kernel(columns, 0, rows, last);
         counts[climb.Loops] = last.Count;
+        if (climb.Left >= 0) counts[climb.Left] = 0;
     }
 
-    void Execute(Descend descend)
+    /// <summary>
+    /// How far one core may climb. Even if all climb that far on the same rows, they do little more than each row once.
+    /// </summary>
+    int FurthestOf(int rows) => Math.Max(1 << 10, rows / (4 * workers.Count));
+
+    void Execute(Ascend ascend)
     {
-        var rows = counts[descend.Rows];
-        var (link, starts, members, order) = (columns.Narrow(descend.Link), columns.Narrow(descend.Start), columns.Narrow(descend.Members), NewNarrow(descend.Order, rows));
-        foreach (var column in descend.Writes) New(column, rows);
-
-        // Where rows that are deeper begin. Each level is the children of the one before.
-        var levels = new List<int> { 0 };
-        var placed = 0;
-        for (var i = 0; i < rows; i++)
-            if (link[i] < 0)
-                order[placed++] = i;
-        for (var at = 0; at < placed;)
+        var rows = counts[ascend.Rows];
+        var (starts, waits) = (columns.Narrow(ascend.Start), NewNarrow(ascend.Waits, rows));
+        foreach (var column in ascend.Writes) New(column, rows);
+        workers.For(rows, (_, from, to) =>
         {
-            var end = placed;
-            for (; at < end; at++)
-                for (var j = starts[order[at]]; j < starts[order[at] + 1]; j++) order[placed++] = members[j];
-            levels.Add(end);
-        }
-
-        counts[descend.Loops] = placed == rows ? 0 : 1;
-        if (placed != rows) return;
-        var kernel = program.Cpu[descend.Kernel];
-
-        // The kernel goes from the last place to the first, so narrow levels can be done together by one core.
-        for (var level = levels.Count - 1; level > 0;)
+            for (var i = from; i < to; i++) waits[i] = starts[i + 1] - starts[i];
+        });
+        var kernel = program.Cpu[ascend.Kernel];
+        var (solved, isLeft) = (0, false);
+        var isShared = workers.PartsOf(rows) > 1;
+        workers.For(rows, (_, from, to) =>
         {
-            var (begin, end) = (levels[level - 1], levels[level]);
-            level--;
-            if (workers.PartsOf(end - begin) > 1)
-            {
-                workers.For(end - begin, (_, from, to) => kernel(columns, begin + from, begin + to, null!));
-                continue;
-            }
+            var result = new CpuRows("") { IsShared = isShared, Furthest = isShared && ascend.Left >= 0 ? FurthestOf(rows) : int.MaxValue };
+            kernel(columns, from, to, result);
+            if (result.IsLeft) Volatile.Write(ref isLeft, true);
+            Interlocked.Add(ref solved, result.Count);
+        });
 
-            while (level > 0 && workers.PartsOf(levels[level] - levels[level - 1]) == 1) begin = levels[--level];
-            kernel(columns, begin, end, null!);
-        }
+        // Rows in a loop wait for each other.
+        counts[ascend.Loops] = isLeft || solved == rows ? 0 : 1;
+        if (ascend.Left >= 0) counts[ascend.Left] = isLeft ? 1 : 0;
     }
 
+    /// <summary>
+    /// Every core marks rows upwards from where it begins, until it meets one that is marked. Then its walk ends in another
+    /// one. There is a loop if a walk ends in itself, directly or through others.
+    /// </summary>
     void Execute(Walk walk)
     {
         var rows = counts[walk.Rows];
         var (from, link, marks) = (columns.Narrow(walk.From), columns.Narrow(walk.Link), NewNarrow(walk.Marks, rows));
-        var walks = Narrow(rows);
-        Array.Clear(walks);
-        counts[walk.Loops] = 0;
-        for (var i = 0; i < rows; i++)
+
+        // The walk of each row, named after the row where it begins, plus one. And where each walk ends that is not known to
+        // end at a root: only those that met one of another core before that was at its own end.
+        const int IsSafe = -1;
+        var (walks, ends) = (Narrow(rows), Narrow(rows));
+        workers.For(rows, (_, begin, end) => Array.Clear(walks, begin, end - begin));
+        var isShared = workers.PartsOf(rows) > 1;
+        var (hasLoop, isOpen) = (false, false);
+        workers.For(rows, (_, begin, end) =>
         {
-            if (from[i] == 0) continue;
-            var row = i;
-            for (; row >= 0 && walks[row] == 0; row = link[row]) walks[row] = i + 1;
-            if (row >= 0 && walks[row] == i + 1) counts[walk.Loops] = 1;
+            for (var i = begin; i < end; i++)
+            {
+                if (from[i] == 0 || walks[i] != 0) continue;
+                Volatile.Write(ref ends[i], i);
+                var (row, met) = (i, 0);
+                while (row >= 0)
+                {
+                    met = walks[row];
+                    if (met == 0 && isShared) met = Interlocked.CompareExchange(ref walks[row], i + 1, 0);
+                    else if (met == 0) walks[row] = i + 1;
+                    if (met != 0) break;
+                    row = link[row];
+                }
+
+                if (row >= 0 && met == i + 1) Volatile.Write(ref hasLoop, true);
+                else if (row < 0 || Volatile.Read(ref ends[met - 1]) == IsSafe) Volatile.Write(ref ends[i], IsSafe);
+                else
+                {
+                    Volatile.Write(ref ends[i], met - 1);
+                    Volatile.Write(ref isOpen, true);
+                }
+            }
+        });
+        for (var i = 0; isOpen && !hasLoop && i < rows; i++)
+        {
+            if (walks[i] != i + 1) continue;
+            var (at, steps) = (i, 0);
+            for (; ends[at] != IsSafe && steps <= rows; steps++) at = ends[at];
+            hasLoop = steps > rows;
+            for (at = i; !hasLoop && ends[at] != IsSafe;) (at, ends[at]) = (ends[at], IsSafe);
         }
 
-        for (var i = 0; i < rows; i++) marks[i] = walks[i] == 0 ? 0 : 1;
+        counts[walk.Loops] = hasLoop ? 1 : 0;
+        workers.For(rows, (_, begin, end) =>
+        {
+            for (var i = begin; i < end; i++) marks[i] = walks[i] == 0 ? 0 : 1;
+        });
         Return(walks);
+        Return(ends);
     }
 
     void Execute(Along along)

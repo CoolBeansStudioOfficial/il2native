@@ -55,6 +55,12 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     public override void SetBit(Leaf condition, int column, Leaf row) => throw new NoVectorForm();
 
+    protected override string LoopText => throw new NoVectorForm();
+
+    public override string NewArray(int count) => throw new NoVectorForm();
+
+    public override Leaf IsSampled(Leaf row) => throw new NoVectorForm();
+
     public override void CountRow(Leaf condition, int column, int part) => throw new NoVectorForm();
 
     protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>

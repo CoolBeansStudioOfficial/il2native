@@ -3,7 +3,8 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// The WebGPU back end's trees. One row of 32 is picked as if at random. Each picked row climbs to the next picked one, and
+/// Trees that several threads divide even if they are one long chain. The WebGPU back end always does it this way, and the
+/// CPU back end if a tree has a chain too long for one core. One row of 32 is picked as if at random. Each picked row climbs to the next picked one, and
 /// what happens on the way becomes one step. These few rows are solved by doubling, where each round looks at all of them.
 /// Then each picked row climbs once more and gives the rows on its way what they need, and what is still open climbs to
 /// the first row that is solved. A climb takes 32 steps on average whatever the tree looks like, and a row is on the way of
@@ -105,6 +106,20 @@ sealed partial class Divider
         var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
         var link = Links(rows, down.Parent);
         var states = new States(layouts, down.Start.Type);
+        var known = SolveInParts(down, rows, link, states);
+        Give(rows, needed, states, down.Before, down.After, w => Around(w, down, link, known, states));
+        return rows;
+    }
+
+    static (Leaf Before, Leaf After) Around(KernelWriter w, SolveDown down, int link, int known, States states)
+    {
+        var above = w.Column(link);
+        return (w.If(IsRow(w, above), w.ColumnAtOrNothing(known, above), states.NumberOf(w, w.Evaluate(down.Start))), w.Column(known));
+    }
+
+    /// <summary>The number of the state after each row.</summary>
+    int SolveInParts(SolveDown down, Frame rows, int link, States states)
+    {
         Leaf Next(KernelWriter w, Leaf row, Leaf state) => states.NumberOf(
             w, w.Assume([(down.Step.Row.Id, new(down.Step.Row.Type, [row])), (down.Step.State.Id, states.ValueOf(w, state))], down.Step.Result));
 
@@ -148,13 +163,7 @@ sealed partial class Divider
         var (all, left) = MapsAlong(down.Table, new(rest, rows.Variables), link, down.Step, states);
         RequireNoLoop(down.Table, rest, w => IsRow(w, w.Column(left)));
         Command("Update", AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.ColumnAt(all, Entry(w, w.Here, states.Count, states.NumberOf(w, w.Evaluate(down.Start))))], w.Current)));
-
-        Give(rows, needed, states, down.Before, down.After, w =>
-        {
-            var above = w.Column(link);
-            return (w.If(IsRow(w, above), w.ColumnAtOrNothing(known, above), states.NumberOf(w, w.Evaluate(down.Start))), w.Column(known));
-        });
-        return rows;
+        return known;
     }
 
     /// <summary>
@@ -196,13 +205,15 @@ sealed partial class Divider
         }));
 
     /// <summary>Adds a kernel that changes columns in place, and gives the parts of its command.</summary>
-    object[] AddUpdate(Frame rows, IReadOnlyList<int> changes, Action<KernelWriter> body)
+    object[] AddUpdate(Frame rows, IReadOnlyList<int> changes, Action<KernelWriter> body, bool isShared = false)
     {
-        var (reads, looked) = webGpu.AddStage(w =>
+        void Bound(KernelWriter w)
         {
             w.Bind(rows.Variables);
             body(w);
-        }, [], -1, rows.Rows, changes);
+        }
+
+        var (reads, looked) = isGpu ? webGpu.AddStage(Bound, [], -1, rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true);
         return [kernels++, rows.Rows, reads, looked, changes];
     }
 
@@ -317,7 +328,7 @@ sealed partial class Divider
             w.Store(mark, w.ColumnAt(marks, w.Column(picked.Ids)));
             w.Store(jump, w.Column(picked.Link));
         });
-        Loop(Doublings, layouts.Tables[visit.Table].Table is InputTable, () =>
+        Loop(Doublings, DoublingsIn(visit.Table), () =>
         {
             Command("Break", new List<int> { CountOf(picked.Rows, w => w.Op(BinaryKind.And, IsRow(w, w.Column(jump)), w.Column(mark, Primitive.Bool))) });
             Command("Update", AddUpdate(few, [mark], w =>
@@ -337,7 +348,7 @@ sealed partial class Divider
         Climb(few, w => w.Column(mark, Primitive.Bool), w => w.Column(picked.Ids), stopsAtMarks: false);
 
         // Only a climb that gave up leaves something open.
-        Loop(0, false, () =>
+        Loop(0, "Doublings", () =>
         {
             Leaf IsOpen(KernelWriter w) => w.Op(BinaryKind.And, w.Column(marks, Primitive.Bool), w.Op(BinaryKind.And, IsRow(w, w.Column(link)), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(marks, w.Column(link)), w.Int(0))));
             Command("Break", new List<int> { CountOf(rows.Rows, IsOpen) });
@@ -351,21 +362,60 @@ sealed partial class Divider
     // before it in it, and that of its last child. And each row is needed by one: its next sibling, or its parent after the
     // last. So all together are one tree where a row has at most two below it.
 
+    Frame DivideInParts(SolveUp up, HashSet<int> needed)
+    {
+        var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
+        var link = Links(rows, up.Parent);
+        var states = new States(layouts, up.Start.Type);
+        var numbers = SolveInParts(up, rows, link, states, -1);
+        Give(rows, needed, states, up.Before, up.After, numbers);
+        return rows;
+    }
+
+    /// <summary>What gives the numbers of the states before and after each row.</summary>
+    Func<KernelWriter, (Leaf Before, Leaf After)> SolveInParts(SolveUp up, Frame rows, int link, States states, int members)
+    {
+        var (end, _, _) = Ends(up.Table, rows.Rows, link);
+        RequireNoLoop(up.Table, rows.Rows, w => w.Op(BinaryKind.Less, w.Column(end), w.Int(0)));
+        Leaf Start(KernelWriter w) => states.NumberOf(w, w.Evaluate(up.Start));
+        Value After(KernelWriter w, Leaf row, Leaf below) =>
+            w.Assume([(up.Step.Row.Id, new(up.Step.Row.Type, [row])), (up.Step.State.Id, states.ValueOf(w, below))], up.Step.Result);
+        var family = FamilyOf(rows.Rows, link, members);
+        var known = Upwards(rows, family, states.Count, Start, (w, row, before, below) =>
+        {
+            var after = After(w, row, below);
+            return states.NumberOf(w, w.Assume([(up.SoFar.Id, states.ValueOf(w, before)), (up.Child.Id, after)], up.Combined));
+        });
+        return w =>
+        {
+            // The state of the last child has all children in it.
+            var last = w.Column(family.Child);
+            var below = w.If(IsRow(w, last), w.ColumnAtOrNothing(known, last), Start(w));
+            return (below, states.NumberOf(w, After(w, w.Here, below)));
+        };
+    }
+
     /// <summary>What the state of each row is made of.</summary>
     /// <param name="Sibling">The sibling before it, or -1.</param>
     /// <param name="Child">Its last child, or -1.</param>
     /// <param name="Next">The one row that needs it, or -1.</param>
     sealed record Family(int Sibling, int Child, int Next);
 
-    Family FamilyOf(int rows, int link)
+    /// <param name="members">The rows that have a parent, those with the same one together and in order, if that is known.</param>
+    Family FamilyOf(int rows, int link, int members = -1)
     {
         var plain = new Frame(rows, NoVariables);
         var hasParent = Column();
         Apply(plain, [hasParent], w => w.Store(hasParent, IsRow(w, w.Column(link))));
         var (kept, index) = Keep(hasParent, rows);
-        var parents = Take(index, kept, [link]);
-        var order = Sort(parents, kept);
-        var sorted = Take(order, kept, [index, parents[0]]);
+        IReadOnlyList<int> sorted;
+        if (members >= 0) sorted = [members, Take(members, kept, [link])[0]];
+        else
+        {
+            var parents = Take(index, kept, [link]);
+            sorted = Take(Sort(parents, kept), kept, [index, parents[0]]);
+        }
+
         var (before, after, isLast) = (Column(), Column(), Column());
         Leaf Other(KernelWriter w, int by, Leaf otherwise)
         {
@@ -409,9 +459,8 @@ sealed partial class Divider
             w.Store(waits, count);
             w.Store(ready, w.Op(BinaryKind.Equal, count, w.Int(0)));
         });
-        var (reads, looked) = webGpu.AddStage(w =>
+        Command("Update", AddUpdate(rows, [known, waits], w =>
         {
-            w.Bind(rows.Variables);
             w.Require(w.Column(ready, Primitive.Bool));
             var (at, number) = (w.Declare(w.Here), w.Declare(w.Int(0)));
             w.Repeat(() => w.Op(BinaryKind.And, IsRow(w, at), w.Op(BinaryKind.Less, number, w.Int(Turn))), () =>
@@ -434,8 +483,7 @@ sealed partial class Divider
                 w.When(IsRow(w, at), () => w.When(w.Op(BinaryKind.NotEqual, w.TakeOne(waits, w.Keep(at)), w.Int(1)), () => w.Assign(at, w.Int(-1))));
                 w.Assign(number, w.Op(BinaryKind.Add, number, w.Int(1)));
             });
-        }, [], -1, rows.Rows, [known, waits], isShared: true);
-        Command("Update", kernels++, rows.Rows, reads, looked, new List<int> { known, waits });
+        }, isShared: true));
 
         // A row on a way needs one row that is still open. Everything it does is a map from the state of that one.
         Leaf IsOpen(KernelWriter w, Leaf row) => w.Op(BinaryKind.And, IsRow(w, row), w.Op(BinaryKind.Less, w.ColumnAtOrNothing(known, row), w.Int(0)));
@@ -563,7 +611,7 @@ sealed partial class Divider
             var row = first < 0 ? w.Int(-1) : w.Column(first);
             for (var s = 0; s < states; s++) w.Store(map, first < 0 ? w.Int(0) : w.If(IsRow(w, row), w.ColumnAtOrNothing(maps, Entry(w, row, states, w.Int(s))), w.Int(0)), states, s);
         }, states);
-        Loop(0, false, () =>
+        Loop(0, "Doublings", () =>
         {
             Command("Break", new List<int> { CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))) });
             var (nextKnown, nextFrom, nextMap) = (Column(), Column(), Column());

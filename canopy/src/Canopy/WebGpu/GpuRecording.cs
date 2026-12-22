@@ -372,7 +372,7 @@ sealed class GpuRecording
     void Record(Loop loop)
     {
         Flush();
-        var count = loop.IsInInput ? Math.Min(loop.Limit, doublings) : loop.Limit == 0 ? rounds : loop.Limit;
+        var count = loop.Rounds == Rounds.DoublingsInInput ? Math.Min(loop.Limit, doublings) : loop.Limit == 0 ? rounds : loop.Limit;
 
         // A command that goes over its rows several times makes as many rounds of one.
         var times = loop.Body.Select(c => c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();

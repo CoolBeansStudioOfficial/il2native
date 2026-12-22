@@ -65,7 +65,7 @@ sealed partial class Divider
 
         var drives = repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r]));
         List<int> from = [], to = [], countsFrom = [], countsTo = [];
-        Loop(0, false, () =>
+        Loop(0, "Waits", () =>
         {
             Merge();
             Command("Break", growing.Values.Select(f => f.New.Rows));
@@ -262,7 +262,7 @@ sealed partial class Divider
         var next = nested.ToDictionary(f => f.Fact.Name, _ => Count());
         foreach (var fact in nested) Fill(places[fact.Fact.Name], fact.Known.Rows, -1);
         var depth = Count();
-        Loop(nested.Max(f => f.Fact.Nesting) + 1, false, () =>
+        Loop(nested.Max(f => f.Fact.Nesting) + 1, "Waits", () =>
         {
             foreach (var fact in nested)
             {

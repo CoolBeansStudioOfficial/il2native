@@ -53,7 +53,10 @@ static class WgslLibrary
         }
 
         fn is_sampled(row: i32) -> bool {
-            return (hash_word(0u, bitcast<u32>(row)) & 31u) == 0u;
+            var mixed = bitcast<u32>(row);
+            mixed = (mixed ^ (mixed >> 16u)) * 0x85EBCA6Bu;
+            mixed = (mixed ^ (mixed >> 13u)) * 0xC2B2AE35u;
+            return ((mixed ^ (mixed >> 16u)) & 31u) == 0u;
         }
 
         fn next_of_set(next: u32, row: i32, is_unknown: bool, everything: i32) -> i32 {

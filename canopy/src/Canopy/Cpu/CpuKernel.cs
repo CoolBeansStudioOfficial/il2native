@@ -32,6 +32,9 @@ public sealed class CpuRows
     /// <summary>For climbing a tree: whether rows were left.</summary>
     public bool IsLeft { get; set; }
 
+    /// <summary>For solving a tree from the bottom: whether other cores do the same.</summary>
+    public bool IsShared { get; internal init; }
+
     /// <summary>For the general form: the rows of each result, and the bytes of each that writes some.</summary>
     public CpuRows[] Results { get; internal init; } = [];
 
@@ -92,6 +95,24 @@ public sealed class CpuColumns
     /// <summary>The bucket of a hash among any number of them.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Bucket(uint hash, int buckets) => (int)((hash ^ (hash >> 15)) % (uint)Math.Max(buckets, 1));
+
+    /// <summary>Whether a row is one of the few that are picked as if at random.</summary>
+    public static bool IsSampled(int row)
+    {
+        var mixed = (uint)row;
+        mixed = (mixed ^ (mixed >> 16)) * 0x85EBCA6Bu;
+        mixed = (mixed ^ (mixed >> 13)) * 0xC2B2AE35u;
+        return ((mixed ^ (mixed >> 16)) & 31) == 0;
+    }
+
+    /// <summary>A number that is negative until another core has written it, or if that takes too long, or without a row.</summary>
+    public static int Await(int[] column, int row)
+    {
+        if (row < 0) return -1;
+        var spin = new SpinWait();
+        for (var i = 0; i < 256 && Volatile.Read(ref column[row]) < 0; i++) spin.SpinOnce();
+        return Volatile.Read(ref column[row]);
+    }
 
     internal CpuColumns(int count, int[] counts) => (columns, this.counts) = (new Array?[count], counts);
 

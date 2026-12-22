@@ -262,8 +262,8 @@ public class CommandTests
             bench.Check(
                 [
                     new Scatter(Schedule.RowNumber, table[0], rows, rows, link, 0),
-                    new Loop(limit, false, [new Take(link, rows, [link], [next]), new Tally(rounds, Schedule.One), new Carry([next], [link], [], [])]),
-                    new Loop(0, false, [new Break([none]), new Take(link, rows, [link], [other]), new Tally(rounds, Schedule.One), new Carry([other], [link], [], [])]),
+                    new Loop(limit, Rounds.Waits, [new Take(link, rows, [link], [next]), new Tally(rounds, Schedule.One), new Carry([next], [link], [], [])]),
+                    new Loop(0, Rounds.Waits, [new Break([none]), new Take(link, rows, [link], [other]), new Tally(rounds, Schedule.One), new Carry([other], [link], [], [])]),
                     new Scatter(Schedule.RowNumber, Schedule.RowNumber, rounds, rounds, numbers, 0),
                 ],
                 [[expected], [Enumerable.Range(0, limit).ToArray()]]);
