@@ -9,7 +9,7 @@ public class CallGraphTests
     public void Reachability_and_ownership_over_Roslyn_are_right_on_every_device()
     {
         var runs = new CallGraphRuns();
-        var (reachable, inRounds, byTree) = (runs.Reachable(), runs.InRounds(), runs.ByTree());
+        var (reachable, inRounds, byTree, byGroup) = (runs.Reachable(), runs.InRounds(), runs.ByTree(), runs.ByGroup());
         var (reached, called, made) = runs.Reach();
         var owned = runs.Own();
         Assert.True(reached.Length > 50_000 && owned.Length > 50_000, runs.Size);
@@ -21,6 +21,9 @@ public class CallGraphTests
             Assert.Equal(made, first.Made.Select(r => r.Class.Index));
             Assert.Equal(owned, Finished(() => OwnedInRounds.Run(inRounds, device)).Owned.Select(o => o.Parameter.Index));
             Assert.Equal(owned, Finished(() => OwnedByTree.Run(byTree, device)).Owned.Select(o => o.Parameter.Index));
+
+            // The graphics cards cannot collapse groups yet.
+            if (device is not Canopy.WebGpu.GpuDevice) Assert.Equal(owned, Finished(() => OwnedByGroup.Run(byGroup, device)).Owned.Select(o => o.Parameter.Index));
         }
 
         static O Finished<O>(Func<RunResult<O>> run) where O : class

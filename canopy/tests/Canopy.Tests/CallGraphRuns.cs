@@ -59,6 +59,13 @@ sealed class CallGraphRuns
         return input;
     }
 
+    public OwnedByGroup.Input ByGroup(int copies = 1)
+    {
+        var input = new OwnedByGroup.Input();
+        for (var copy = 0; copy < copies; copy++) Fill(input.Parameter, input.Pass);
+        return input;
+    }
+
     /// <summary>One chain of calls through every parameter, of which only the last keeps what it is given.</summary>
     public static OwnedByTree.Input Chain(int length)
     {

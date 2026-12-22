@@ -118,3 +118,47 @@ static class ForestStage;
 
 [Pipeline(Inputs = [typeof(Parameter), typeof(Pass)], Stages = [typeof(ForestStage)], Outputs = [typeof(Owned)])]
 public static partial class OwnedByTree;
+
+/// <summary>The first parameter of the group in which parameters are given to each other in a circle.</summary>
+[Fact(Combine.Only)] public readonly partial record struct InGroup(Ref<Parameter> Parameter, Ref<Parameter> Group);
+
+/// <summary>That one group gives to another. Between groups there are no circles.</summary>
+[Fact(Combine.Any)] public readonly partial record struct GroupGives(Ref<Parameter> From, Ref<Parameter> To);
+
+[Fact(Combine.Any)] public readonly partial record struct GroupKeeps(Ref<Parameter> Group);
+
+[Fact(Combine.Any)] public readonly partial record struct GroupOwns(Ref<Parameter> Group);
+
+static class Grouping
+{
+    [Rule] static Facts<InGroup> Groups(Table<Pass> passes) =>
+        from member in passes.Collapse(pass => pass.From, pass => pass.To) select new InGroup(member.Row, member.Group);
+
+    [Rule] static Facts<GroupKeeps> Keeps(Table<Parameter> parameters) =>
+        from p in parameters.Rows where p.IsKept from g in p.InGroup select new GroupKeeps(g);
+
+    [Rule] static Facts<GroupGives> Gives(Table<Pass> passes) =>
+        from pass in passes
+        from a in pass.From.InGroup
+        from b in pass.To.InGroup
+        where a != b
+        select new GroupGives(a, b);
+
+    [Rule] static Facts<Owned> Members(Table<Parameter> parameters) =>
+        from p in parameters.Rows from g in p.InGroup where g.GroupOwns select new Owned(p);
+}
+
+[Repeat(BoundedBy = "the longest chain of groups")]
+static class GroupsOwn
+{
+    [Rule] static Facts<GroupOwns> Kept(Table<GroupKeeps> kept) => from k in kept select new GroupOwns(k.Group);
+
+    [Rule] static Facts<GroupOwns> Given(Table<GroupGives> gives) => from g in gives where g.To.GroupOwns select new GroupOwns(g.From);
+}
+
+[Stage(Reads = [typeof(Parameter), typeof(Pass)], Rules = [typeof(Grouping), typeof(GroupsOwn)])]
+static class GroupStage;
+
+/// <summary>Solves ownership over collapsed call groups.</summary>
+[Pipeline(Inputs = [typeof(Parameter), typeof(Pass)], Stages = [typeof(GroupStage)], Outputs = [typeof(Owned)])]
+public static partial class OwnedByGroup;
