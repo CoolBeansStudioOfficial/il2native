@@ -1,768 +1,969 @@
-# IL2Native: specification
+# IL2Native specification
 
-IL2Native is a compiler that takes **.NET IL assemblies** (ECMA-335, from any language compiler that produces them)
-and compiles them ahead of time to a small, fast program with **no garbage collector and no .NET runtime**. Its first
-and main target is one WebAssembly module; native executables are targets of the same compiler, planned for V2
-(section 13.1). The compiler knows IL, never a source language or a project format.
+IL2Native compiles .NET programs ahead of time into small, fast programs with no garbage collector and no .NET
+runtime. A developer installs one package. The next publish runs faster, is smaller, uses less memory, and behaves
+the same.
 
-**This document is the single source of truth for what IL2Native is supposed to be.** The code is the source of truth
-for what it currently is. There are no other design, plan or state documents: requirements and binding design rules
-live here, explanations of mechanisms live in code comments next to the code, and history lives in git. Only the owner
-changes this document.
-
-**Licence:** MIT.
-
-Words used throughout:
-
-- **the compiler**: IL2Native;
-- **the program**: the IL assemblies being compiled, with every assembly they reference (package assemblies included);
-- **a target**: what a back end emits (the WASM module; later a native executable or library);
-- **the output**: the compiler's result for one target;
-- **the host**: whatever loads and calls a WASM module (a browser page, a WASM runtime, an application's loader);
-- **a native library**: code that is not .NET (a C library, a game engine built as a library), shipped for the target;
-- **the platform layer**: the bottom of the compiler's runtime, written once per target, through which everything
-  target-specific at run time goes: getting memory from the system, atomics and waiting, starting threads, walking
-  the stack for stack traces, and the outside world (files, sockets, console, time, randomness). On WASM it is host
-  imports and WASM instructions; on a native target it is the operating system's calls. It plays the part of
-  NativeAOT's platform abstraction layer and `System.Native` shims (section 2).
-
-IL2Native is a general compiler, tied to no engine, framework or product. Section 19 lists examples of programs it
-compiles; none of them is part of the compiler, and nothing in sections 1–18 depends on them.
+This document defines what IL2Native is. It is the only source of design instructions.
 
 ---
 
-## 1. Requirements
+## 0. How to read this document
 
-The five requirements. Each is a bar the output is measured against, not an aspiration.
+**Kinds of statement.** Unmarked statements are **laws**: they hold in every commit. A **target** is a measured
+result that a gate requires (section 18). A **hypothesis** is believed but unproven. Section 19 lists every
+hypothesis, the experiment that settles it, and what happens if it fails.
 
-1. **Any .NET program compiles.** Every program .NET runs compiles, whatever language produced its IL, with the same
-   observable behaviour as under .NET (section 4). Where the compiler cannot prove something cheap, it pays a run-time
-   cost; it never rejects a program for being hard to analyse.
-2. **No garbage collector of any kind.** No tracing collector, no background collector, no whole-heap scan, no deferred
-   freeing, no GC emulation. Memory is reference counting decided at compile time (section 5).
-3. **Plugins.** Platforms extend the compiler with whole-program analysis passes shipped as .NET libraries (section 12).
-4. **Faster, smaller and leaner than NativeAOT, always, with no spikes.** Anything IL2Native compiles runs faster, is
-   smaller and uses less peak memory than the same program under .NET NativeAOT for the same target, and has no frame
-   spikes. For WASM the comparison is NativeAOT-LLVM's WebAssembly build run in the same engine; for a native target it
-   is NativeAOT's native executable. Run time, frame times, output size and peak memory are each measured on real
-   programs (section 15).
-5. **Self-hosting.** The compiler is written in C#; it compiles itself, and the build toolchain it needs, to WASM, and
-   the self-hosted toolchain is faster than NativeAOT-LLVM's build of the same toolchain (section 14).
+**When statements conflict**, the earlier in this list wins, and the conflict is reported to the owner:
 
-### 1.1 Fixed decisions
+1. The first law (section 1.2) and memory safety.
+2. No garbage collector.
+3. Determinism.
+4. The architecture (sections 7 to 9).
+5. Speed, frame times, size and memory of the output.
+6. Build speed and build memory.
+7. The order in which features arrive.
 
-| Topic | Decision |
+**Authority.** Only the owner changes this document. A ruling takes effect when it is written here. A ruling that
+exists only in a chat, a plan, a memory file or a code comment is not in force.
+
+**Silence is a question.** If this document does not settle something that would be costly to reverse, stop and ask.
+
+**Terms**
+
+| Term | Meaning |
 |---|---|
-| Input | **IL assemblies** (ECMA-335): the program's assemblies and every assembly they reference, with their metadata and portable PDBs where present. The compiler is language-agnostic: it never reads source code or project files. Producing the assemblies (a language compiler, MSBuild, NuGet restore) happens before the compiler and is not part of it |
-| Targets | **WASM is the main and first back end:** one 32-bit core WebAssembly module (plus the native libraries' WASM it links), not a component, not WasmGC. **Native executables and libraries are V2** back ends (Windows x64, Linux x64, macOS arm64, Linux and Windows arm64); V1 has the WASM back end only (section 13.1) |
-| Pipeline | IL2Native compiles IL to the target. No other compiler in the path for .NET code (no LLVM, no C) |
-| Architecture | A compiler cleanly separated into a front end, a middle end and back ends (section 2) |
-| Correctness | The same observable behaviour as the program under .NET (section 4) |
-| Memory | Compile-time reference counting after Lobster (section 5) |
-| Determinism | A hard requirement of what the compiler can do, and on by default: bit-identical results on every machine, every run, under any load; byte-identical output from the same inputs. A build option turns the run-time rules off for programs that do not need them (section 8) |
-| Threads | Real threads. A program that uses threads never runs slower than the same program without them, and work split over N threads finishes faster than on one (section 6) |
-| Whole program | Every assembly the program references is present at the final build; whole-program analysis is allowed and expected |
-| Compile time | Build time and build memory are first-class: the whole compilation is faster and uses less memory than NativeAOT's compilation of the same program for the same target (section 15). This is the only bar; no part of the compiler has a budget of its own |
-
-### 1.2 Philosophy
-
-- **Real translations, not imitations.** Find real translations of .NET concepts into the target, not workarounds.
-  Run-time machinery that imitates what the .NET runtime does is a sign the real translation has not been found yet.
-- **Copy designs that are already refined** rather than invent new ones: Lobster for memory, ECMA-335 and NativeAOT for
-  IL semantics, trimming and the type system, RyuJIT for back-end techniques, NetWasm for its own CoreLib and for package and P/Invoke
-  handling. Only the memory model is original.
-- **Root causes over patches.** When a design hits a hard case, look for a different translation before accepting a
-  loss, and say plainly when none has been found.
-- **Patch by pattern.** A fix targets a class of IL or IR shapes, or the compiler's own CoreLib and runtime; never one
-  method of one library, and never a modified copy of a library above CoreLib beyond the runtime boundary (section 10).
+| **Stock .NET** | What the same project gives when built and run with Microsoft's SDK and runtime, without IL2Native |
+| **Program** | The IL assemblies being compiled, including every assembly they reference |
+| **Target** | The architecture, platform, ABI and features the output is for |
+| **Output** | What a build produces for one target |
+| **Host** | What loads and calls a WASM module: a page, a WASM runtime or an application |
+| **Native library** | Code that is not .NET, shipped for the target |
+| **Definition** | The single description of the compiler, written as rules (section 8) |
+| **Executor** | What runs the definition on one kind of device: GPU, multicore SIMD, single-core SIMD or scalar |
+| **Attempt** | One run of the whole pipeline on one executor |
 
 ---
 
-## 2. Architecture
+## 1. Purpose
 
-```
-(before IL2Native, not part of it: any language compiler and build system that produces IL)
-IL assemblies + portable PDBs
-   ──> IL2Native
-       front end:  load the assemblies and the compiler's core library (section 10); IL to the IR (stack to SSA,
-                   exception regions, value types, generics); source facts from IL patterns and PDBs
-       middle end: reachability (a dataflow fixed point from the roots); whole-program analyses (call graph,
-                   ownership and aliasing, cycles, thread escape, def-use, closed forms); plugin passes; the memory
-                   plan; specialization and every target-independent optimization
-       back end:   lowering of the optimized IR to the target, target-specific code generation and cleanup, debug
-                   information, linking of native libraries, the output file
-   ──> output (module.wasm + native libraries' WASM + loader + source map + diagnostics; later an executable)
-```
+### 1.1 What it is for
 
-- **Three parts, cleanly separated.**
-  - The **front end** is the only part that knows IL.
-  - The **middle end** is target-independent: it works only on the compiler's IR, and holds every analysis, the memory
-    model and every optimization that is not specific to one target.
-  - A **back end** knows one target. It consumes the optimized IR through a defined interface and does only what is
-    specific to its target: instruction selection, the target's calling and exception conventions, register or local
-    allocation where the target needs it, target-specific peephole cleanup, the binary format and its debug
-    information.
-  - Adding a back end means writing a back end, not changing the front or middle end. Nothing outside a back end
-    assumes a particular target.
-- **The runtime is layered the same way.**
-  - The target-independent runtime is the allocator, counting, groups, finalizers, weak references, exceptions and
-    threads' logic. It is written once, in C#, compiled by the compiler.
-  - Each target supplies a thin platform layer beneath it (defined at the top of this document). Nothing above the
-    platform layer knows the target.
-- **An in-process API first.**
-  - The compiler is a library called with a set of assemblies, a target and options. It returns the output bytes,
-    diagnostics and a source map.
-  - A command line (`il2native <assemblies> -o out`) wraps it.
-  - Build-system integration (an MSBuild package, so `dotnet publish` produces the output) is a separate, thin layer
-    that builds the assemblies and calls the compiler. The compiler itself never sees the build system.
-- **The IR is the compiler's own, purpose-built at the level this compiler needs: one representation, lowered in
-  stages.**
-  - It holds SSA values with their .NET types, explicit control flow and exception regions, and explicit ownership,
-    and it keeps each operation's IL instruction, member and source location through every stage.
-  - Middle-end passes lower operations in place (dispatch, casts, allocation, checks, and the memory plan as explicit
-    count operations), with layouts computed for the target's pointer size. The runtime's helpers are ordinary methods
-    in it.
-  - The final stage is the only interface to back ends. A back end translates it into its target's own format
-    (instruction selection, control-flow structure, exception mechanism, registers or locals, vector width, binary and
-    debug formats) and adds nothing target-independent.
-  - Each stage's operations and invariants are defined once in code and checked by a verifier between phases, and the
-    IR has a text form for tests.
-  - Refined designs are copied: RyuJIT's in-place lowering, and Swift SIL's ownership rules.
-- **The type system is NativeAOT's**, the MIT-licensed one in dotnet/runtime (`ILCompiler.TypeSystem`), over
-  System.Reflection.Metadata: types, layouts, generics, virtual and interface resolution, as NativeAOT computes them for
-  the target.
-- **Source facts come from IL and PDBs.** What the analyses need to know (a loop walks a list, a getter returns its
-  field, a method is an async state machine) is recovered from IL patterns, compiler-generated attributes and names,
-  and the PDB, never by decompiling to a source language.
+C# is absent from many places because of its runtime and garbage collector, not because of the language. IL2Native
+removes both without asking anyone to rewrite code. It makes .NET a practical choice for games, web pages, desktop
+applications, services, and libraries called from other languages.
 
-### 2.1 The middle end
+It is a general compiler. It knows no engine, framework, product or library by name.
 
-The middle end runs four stages in a fixed order. Each stage is a function of the frozen result of the stage before
-it. Nothing runs twice, and no stage sends work back to an earlier one.
+### 1.2 The first law
 
-```
-scan ──> freeze ──> solve ──> plan, lower, encode
-```
+**Installing IL2Native never introduces an error, a warning or a behaviour that stock .NET would not have given.**
 
-- **Scan: the program is built once.**
-  - Each method is imported from IL to the IR exactly once. Import depends only on the IL and the type system, never
-    on a fact, a feature or a build mode, so it runs on every core and its result can be kept between builds.
-  - Reachability and the facts that change it are one fixed point, after NativeAOT's dependency analysis, Dart's type
-    flow analysis and GraalVM Native Image's points-to analysis. A method is evaluated again when a fact it read
-    changes; the evaluation walks its kept IR and never returns to the IL.
-  - Only facts that change what is reached are in this fixed point: constructed types, exact receivers, constant
-    statics, feature switches, preinitialized values. Large sets saturate to "unknown" instead of growing.
-  - A feature of the build (threads, generations, first-chance handlers, frames) is a fact of this fixed point. It is
-    never a global setting found late, and it never restarts a compile.
-  - Everything a later stage may ask for is declared here, by the same code that later asks for it: one function
-    decides a need, and both the scan and lowering call it. A second, approximate copy of lowering's rules is a defect.
-- **Freeze: the program is closed.**
-  - After the scan the set of methods, types and dispatch slots is immutable, with dense ids in a stable order
-    (by name and token, never by the order work finished in).
-  - After the freeze the program only shrinks. A later stage may find code dead; it may never find code, a type or a
-    helper the scan did not mark. A request for something unmarked is a compiler bug that fails the build. It is
-    never a resume, a round or a restart.
-  - **Helpers may be over-marked; constructed types never.** Where the scan cannot know which runtime helper the
-    memory plan will pick, it marks the candidates, with their argument facts declared by the compiler. Only what
-    lowering asks for is emitted, so an unused helper costs no output. A constructed type is declared exactly: an
-    extra one adds dispatch cases, defeats devirtualization and weakens the memory proofs.
-- **Solve: the memory model, once.** Section 5 defines what is proved. The solve is layered, cheapest first, and each
-  layer works only on what the layers before it left open:
-  1. signatures and per-method ownership (after Lobster and Lean 4: owned or borrowed, per parameter and result);
-  2. type-level facts for the whole program (which types can form a cycle, which can reach another thread);
-  3. site-level proofs for what remains. This layer is required: the goal of section 5 is not traded for build time.
+- **Nothing is asked of the programmer.** No attributes, annotations, configuration, code changes or special
+  knowledge. Whatever a program needs is detected and included automatically.
+- **Behaviour is what the developer told the program to do.** How and when the runtime does its own work is not
+  behaviour. If IL2Native can do what was asked faster, it does.
+- **IL2Native may differ only where .NET itself makes no promise**, such as when an unreachable object is finalized,
+  the value of an object's hash code, or the last digit of a trigonometric function.
+- **Succeeding where stock .NET fails is allowed.** The law forbids being worse, not being better.
+- **Build notes are informational.** Anything IL2Native has to say appears as an information message or in the build
+  report, never as a warning or error, because many projects treat warnings as errors. Errors are reserved for input
+  that is invalid or missing, where the stock build would also fail.
+- **One exception.** A native publish produces output for one platform. Where a stock publish without a runtime
+  identifier gives an `App.dll` that runs on any platform with .NET installed, IL2Native's runs on the build
+  machine's platform, as NativeAOT's does.
+- **A program stock .NET runs and IL2Native does not is a defect in IL2Native.** There is no second compiler or
+  runtime to fall back to.
 
-  The whole-program part reads per-method summaries, bottom-up over the call graph's components (after Go's escape
-  analysis and LLVM's ThinLTO), so summaries are made in parallel and can be kept between builds.
-- **Plan, lower, encode: per method.** A method's plan, its optimization and its lowering are a function of its IR
-  and the frozen solution. Methods are processed on every core, and their output is placed by id. Facts that cannot
-  change reachability (ranges, null facts, bounds) are computed here, after the freeze.
-- **State.** One compilation object owns all state of a compile. The compiler has no mutable static state; a stage
-  hands the next one frozen data. This is what makes the stages parallel, and what lets two compiles share a process.
-- **Storage.** Method bodies are flat arrays addressed by ids, not object graphs with back-pointers (after Zig and
-  Cranelift): less build memory, frozen data shared across threads without copying, and a compiler that its own
-  memory model compiles well (section 14).
-- **Gates.** A change to the middle end is measured on the benchmarks and the frames programs against the compiler
-  before it: the share of count operations removed, peak memory, the worst frame, output size, and build time and
-  build memory. A change that passes the tests and loses a proof is not done.
-- **Determinism (section 8) is of one compiler version:** the same inputs and the same compiler give the same bytes,
-  on every machine and with any number of threads. Two versions of the compiler need not give the same bytes.
+### 1.3 Requirements
+
+| | Requirement | Section |
+|---|---|---|
+| **R1** | Every program stock .NET runs on a target compiles for that target and behaves the same | 3 |
+| **R2** | No garbage collector of any kind. Memory is managed by ownership decided at compile time | 5 |
+| **R3** | The output beats NativeAOT on speed, frame times, size and peak memory | 15 |
+| **R4** | The compiler is one massively parallel pipeline, and builds faster than NativeAOT | 7, 8, 15 |
+| **R5** | Output is identical for identical inputs, and programs compute identical results on every machine | 4 |
+| **R6** | Platforms can extend the compiler with whole-program analyses | 12 |
+| **R7** | The compiler compiles itself and the .NET build toolchain, and runs in a browser | 14 |
+
+### 1.4 Out of scope
+
+- Reading source code or project files. The compiler takes IL.
+- .NET Framework, and .NET versions older than section 10 reaches.
+- Debugging, profiling and hot reload of the output beyond section 3.8. Developers do these on stock .NET, which
+  `dotnet build`, `dotnet run` and `dotnet test` continue to use unchanged.
+- WasmGC, WASI and the WASM component model.
+
+### 1.5 Versions
+
+- **V1:** the in-house WASM back end, native output through LLVM, and the package.
+- **V2:** in-house native back ends that replace LLVM one platform at a time, behind the same interfaces.
 
 ---
 
-## 3. Coverage
+## 2. The compiler from outside
 
-The compiler implements **ECMA-335 as .NET 11 runs it**: everything IL can express, as the CLR defines it. Language
-features (async, iterators, lambdas, pattern matching, records, LINQ) arrive already lowered by the language compiler;
-the compiler recognises the shapes the C# compiler produces where that lets it do better.
+### 2.1 Inputs and outputs
 
-- **Types:** classes, structs (including byref-like and `readonly`), interfaces with default and static abstract
-  members, enums, delegates, generics with constraints, nullable value types, function pointers, fixed buffers, inline
-  arrays.
-- **Generics:** instantiated per type where it pays (value types always), with code shared between reference-type
-  instantiations where it does not; generic virtual methods and the full set of constraints.
-- **Exceptions:** `try`/`catch`/`finally`/`fault`/filters, with .NET's two-pass order where it is observable (a filter
-  runs before the `finally` blocks of the frames it would unwind).
-- **Static constructors** with .NET's rules (`beforefieldinit`, first access, once per program, thread-safe). The
-  compiler preinitializes what it can prove has no observable effect.
-- **Unsafe code:** pointers, `Unsafe`, `MemoryMarshal`, spans over any memory (section 11.1.4).
-- **Reflection** over the metadata kept (section 4.3), and `dynamic` through the C# runtime binder on it.
-- **Runtime code generation:** `Reflection.Emit`, `DynamicMethod` and `Expression.Compile` run on a bundled IL
-  interpreter, linked in only when the program uses it.
-- **Async follows .NET's threading.** A continuation runs where the current `SynchronizationContext` posts it, as in
-  .NET (a library may install its own, so code returns to that library's thread after `await`). `Task.Run`, the
-  thread pool, `Parallel` and `Thread` run on real worker threads.
+The compiler is a library. It takes assemblies, native libraries, portable PDBs, a target description, options and
+plugins. It returns output files, diagnostics, a source map and a build report. A command line (`il2native
+<assemblies> -o <output>`) and the package (section 13) are thin layers over it.
 
----
+The caller supplies bytes. Containers such as NuGet packages and compressed embedded PDBs are unpacked before the
+build starts.
 
-## 4. Semantics and correctness
+**All input is untrusted.** Malformed input gives a diagnostic, never a crash, a hang or an out-of-range access.
 
-- **The same observable behaviour as .NET.** Observable behaviour is what the program does to the outside world:
-  console and file output, the calls it makes to the host's imports and to native libraries and their arguments, and
-  its exit.
-  - This includes error paths, exception types and messages, `GetType()` and reflection results.
-  - The only allowed differences are named in this document: finalizer timing (section 5.4), invariant globalization
-    (section 10), the platform a target offers (section 10), and the determinism rules (section 8), which only remove
-    variation .NET allows.
-- **No optimization may change behaviour.**
-- **An exception that escapes** an exported entry point or `Main` reaches the host or the process as .NET reports it:
-  type, message and a stack trace with file and line.
-- **Stack overflow ends the program**, as under .NET.
-- **Out of memory** throws `OutOfMemoryException` when the memory limit is reached.
-- **Integer and floating-point semantics** are the CLR's: wrapping and checked arithmetic, division by zero throws,
-  IEEE 754. Determinism rules are in section 8.
-- **Pointer size and layout are the target's.**
-  - On WASM pointers are 32-bit: `IntPtr.Size` and `sizeof(nint)` are 4, as on 32-bit .NET, and where output depends on
-    the pointer size the oracle is 32-bit .NET (x86).
-  - On WASM, fields of 8-byte types (`long`, `ulong`, `double`) are 8-byte aligned in classes and structs, as in
-    NativeAOT's WASM build and 32-bit ARM .NET, because WASM atomics need natural alignment. Where a struct's size or
-    field offsets are observable, the expected value is that layout's.
-  - A native target uses its platform's pointer size and NativeAOT's layout for it.
+### 2.2 Target description
 
-### 4.1 Diagnostics
+One resolved description fixes the architecture, pointer width, ABI, data layout, features, output kind and host
+interface. Every feature is **required**, **permitted** or **forbidden**. The build never infers the target's
+features from the machine doing the build. If two settings are incompatible, the diagnostic names both. The compiler
+never silently weakens semantics or uses a forbidden instruction.
 
-Compiler diagnostics are reported like MSBuild's and Roslyn's: severity, a stable id, message, and the source location
-(from the PDB) or the assembly and member.
+### 2.3 Options
 
-### 4.2 Debug information
+Every option has a default that needs no attention. These are all of them:
 
-- **Source positions survive.** Every emitted instruction maps back to its source file and line, from the portable PDB.
-  The WASM back end emits the `name` section and a source map.
-- **Stack traces at run time:** an exception's `StackTrace` gives methods with file and line, as .NET does with PDBs
-  present. Paths that do not throw pay nearly nothing for it.
+| Option | Default | Effect |
+|---|---|---|
+| Target, output kind, features | From the project | Section 2.2 |
+| Determinism | On | Off removes the run-time rules of section 4.2 |
+| Strict trimming | Off | Trims where reflection cannot be followed, and accepts the difference |
+| Memory limits | The target's | Initial and maximum memory |
+| Checked build | Off | Verifies counts and poisons freed memory at run time, for testing |
+| Debug information | On | Section 3.8 |
+| Plugins | None | Section 12 |
 
-### 4.3 Reflection and trimming
+There is no option for an individual optimization or for choosing an executor. Settings that stock .NET already
+defines, such as invariant globalization or threads in the browser, are read from the project and honoured.
 
-The compiler keeps the types, members and attributes the program's reflection can be proven to reach. It does this
-with NativeAOT's trimming analysis, honouring the trimming attributes packages already carry, and it warns at each spot
-it cannot follow. A build setting keeps an assembly's or a type's metadata whole. Only what the roots reach is
-emitted.
+### 2.4 Build report
+
+Each build can produce a report listing what was kept and why, the size of each part, places where reflection could
+not be followed, whether the program is open (section 3.6), allocations and stores that no ownership proof covered,
+and the executor used. Diagnostics have a stable id, a severity, a message and a source location or member.
 
 ---
 
-## 5. Memory: compile-time reference counting
+## 3. Behaviour
 
-The model is copied from the Lobster compiler: <https://aardappel.github.io/lobster/memory_management.html>.
+### 3.1 Coverage
 
-- **The goal is as near 100% as possible** of reference-count operations removed at compile time. Lobster reports
-  about 95% in its tests; that is a reference point, not the target.
-- **Garbage collection is ruled out** because its pauses (measured at 47 ms native and 64 ms in Chrome with a 64 MB
-  heap) are unacceptable for games and interactive programs on throttled devices.
-- **The analysis is compile-time only.** No run-time "is this shared" check decides a borrow. Thread escape is a static
-  analysis too.
+IL2Native implements ECMA-335 as the CLR runs it: every type, instruction, generic form, exception construct and
+metadata feature, from any language compiler. Each program uses the libraries of the .NET version it targets.
+Section 10 says which versions are covered.
 
-### 5.1 Ownership and borrowing
+Stock .NET is the oracle. For each input, a program's console and file output, calls to hosts and native libraries,
+exceptions with their types and messages, reflection results and exit code match stock .NET's.
 
-- **Every heap allocation has a single owner**, usually the first local, field or element it is stored in. Every other
-  use is a **borrow**, with no run-time cost.
-- **Each operation declares** whether it owns or borrows each operand and whether its result is owned or borrowed.
-  Where the two sides disagree, the compiler inserts a count increase, or holds a temporary until the end of its scope.
-- **Locals.** In SSA, ownership is a property of the value, not of the IL local slot.
-  - An assigned value owns what it holds.
-  - A value that is never reassigned borrows from its source for its live range.
-- **Retroactive owners.** If a borrowing value's source is written while the borrow is live, the value becomes an owner
-  instead. Behaviour never changes, only cost.
-- **Specialization by ownership.** A function is specialized for the ownership its callers need.
-  - Large functions and virtual-dispatch groups get one shared, borrow-first specialization.
-  - Return values are owned. A specialization may return a borrow where every one of its callers borrows the result,
-    while the method's own entry still returns owned.
-  - Size decides specialization, deterministically. Executed counts may only tune the size caps.
-- **The call rule.** A call is the statement that ends a last-use argument's life.
-  - By default the caller lends the argument and releases it right after the call returns.
-  - When the callee keeps running after its own last use of the argument (a loop or further calls follow that use),
-    the caller hands its ownership over instead, so the object is freed at the callee's last use.
-  - An inlined call and a cheap intrinsic are not further calls; exceptional paths are.
-  - The rule covers `this` and structs that contain references.
-- **Nothing is rejected.** Where Lobster reports an ownership error, the compiler inserts a run-time count increase.
-- **A verifier and a checked build.** Every method's ownership plan passes a pairing verifier before lowering. A
-  checked build (freed memory poisoned, counts verified at run time) is available for testing.
+### 3.2 Numbers and layout
 
-### 5.2 Values
+Integer and floating-point operations are the CLR's. Layout and pointer width are the target's, and match stock .NET
+for that target. Where stock .NET has no build for a target, layout follows NativeAOT's rules for its pointer width.
 
-- Structs are inline values, stored in their parent, copied on assignment and mutable, as the CLR defines them.
-- A struct that contains references carries their ownership with it.
-- Boxing allocates an owned object like any other.
+### 3.3 Exceptions
 
-### 5.3 Cycles
+- Exceptions run in .NET's two passes. Filters run before the `finally` blocks they would unwind.
+- Code that does not throw pays almost nothing for exception support.
+- An exception that escapes the program is reported as .NET reports it, with a stack trace.
+- Exhausted memory throws `OutOfMemoryException`. Stack overflow ends the program.
 
-- The compiler builds the graph of which types can hold references to which. **Types on a cycle in that graph are
-  cycle-capable**; others never pay for cycle handling.
-- **Groups.** Objects of cycle-capable types join groups when stored into each other.
-  - References inside a group follow the ownership structure: an owner chain, with references back up it uncounted.
-  - So a subtree cut from a living structure is destroyed **at the store that cuts it**, and a group nothing outside
-    refers to goes whole.
-- **Nothing is freed later than the statement that makes it unreachable.** There is no run-time walk of the heap, no
-  deferred free and no work moved to a later time.
-- **The proofs are the core.** Compile-time proofs take types or stores out of the group machinery where they hold: a
-  back reference to the owner, an exclusive part, a store that goes down a structure, a static hand-off.
-- **The run-time group structure is the fallback** where the proofs do not hold. It keeps:
-  - the drop check, which is all-or-nothing: a merged group is never partly dropped, and merged groups get a static
-    fix instead;
-  - the owner-chain search, bounded at 8 steps.
+### 3.4 Static constructors
 
-  No other run-time scheme, and no regions.
-- **The fallback is measured.** No run-time scheme can free an arbitrary cut-off mutable cycle at the cutting statement
-  in bounded work (Sotoudeh 2025). So the proofs carry the design. How many stores they cover, and what the fallback
-  costs, are measured on the self-hosted compiler and the largest test programs. The cases left are brought to the owner with those
-  numbers before any other rule is adopted for them.
-- **Persistent static graphs** are never freed, and their finalizers never run, as under .NET.
+They follow .NET's rules for timing, single execution and thread safety. The compiler may run an initializer at
+build time when it can prove that nobody could observe the difference.
 
-### 5.4 Finalizers and weak references
+### 3.5 Reflection
 
-- **Finalizers run** when an object's last owner releases it (or with its group), exactly once. Any timing the CLR
-  allows is fine; a finalizer that never runs is a leak.
-- **Finalizers run inline**, at the store or release that frees their object, never on a separate thread or later.
-- **Inside a finalizer, the identity is emulated.**
-  - `Thread.CurrentThread` reports a finalizer thread: `ManagedThreadId` 1 with the main thread 2, as under .NET 11;
-    `Name` is null and `IsBackground` is true.
-  - The finalizer has its own `[ThreadStatic]` and `AsyncLocal` state.
-  - Locks the interrupted code holds are not the finalizer's own.
-- **A finalizer that would block** on such a lock is reported and ends the program. So does an exception that escapes
-  a finalizer, as it ends the process under .NET.
-- **Order in a group:** clear the group's short weak references, run all its finalizers, keep the group if a finalizer
-  gave it an outside reference again, otherwise free it.
-- **Weak references** (`WeakReference`, `WeakReference<T>`, weak and resurrection-tracking `GCHandle`s,
-  `ConditionalWeakTable`, `DependentHandle`) keep .NET's observable meaning: a short weak reference reads empty before
-  any finalizer of the objects that became unreachable with its target runs.
-- **GC APIs** (`GC.Collect`, `GC.KeepAlive`, `GC.SuppressFinalize`, `GC.ReRegisterForFinalize` and the rest) keep
-  their observable meaning. A part may be a no-op only where that is unobservable and the measured cost of anything
-  more is meaningful.
+The compiler keeps every type and member that reflection can be shown to reach, honouring the trimming annotations
+libraries already carry. When it cannot follow a use of reflection, it does not guess. The program becomes open.
+
+### 3.6 Open programs
+
+Most programs are **closed**: everything that can run is known at build time. A program is **open** if it can reach
+an operation whose code cannot be known until run time:
+
+- loading an assembly the build cannot identify;
+- generating code with `Reflection.Emit` or `DynamicMethod`;
+- reflection whose possible targets cannot be bounded;
+- making a generic instance whose arguments cannot be bounded, when shared code cannot serve it.
+
+The compiler detects this itself. An open program also carries:
+
+- the metadata and unused IL of every assembly stock publish would make available to it, including the parts of
+  .NET's own libraries it does not use, so any member can still be found and run;
+- a way to run that IL. This is **IL2Native itself** on WASM, and on native targets with an in-house back end. On V1
+  native targets it is an **IL interpreter**. The interpreter is removed from each platform when its in-house back
+  end arrives, except where the platform forbids programs from creating code.
+
+In an open program, every type and member that added code could use keeps its full .NET meaning: it may be
+subclassed, called, read or written by code that arrives later. Optimization assumes nothing that such code could
+break. Code added at run time is compiled against the running program's recorded facts and does not restart or
+recompile it. On WASM, every worker has an added module in the same table positions before it can call into it.
+
+Openness must be detected precisely, because .NET's own libraries contain these operations on paths most programs
+never take. A branch on `RuntimeFeature.IsDynamicCodeSupported` takes the path that generates no code, which its
+author wrote to do the same work. Any other use of that value reads what stock .NET gives. `Expression.Compile` uses
+the expression interpreter in .NET's own libraries.
+
+### 3.7 Platform features
+
+A program gets what stock .NET gives it on that target.
+
+- **P/Invoke** follows the CLR's marshalling rules, generated at build time. A library missing at run time fails as
+  it does under .NET.
+- **COM** works on Windows, in both its built-in and source-generated forms. It is included only when used.
+- **C++/CLI** assemblies work on Windows. The build splits each one. Its IL is compiled like any other. Its machine
+  code becomes a native library with the IL removed, and calls in both directions are connected through the
+  assembly's own transition tables.
+- **Globalization.** The invariant culture is built in. Other culture data, and the current culture, come from the
+  operating system on native targets and from the browser's internationalization APIs on WASM. None is shipped with
+  the program.
+- **`Assembly.Location`** gives the path stock publish would give. If the program can read that file, it is shipped
+  there.
+
+### 3.8 Debug information
+
+Every emitted instruction maps to its source file and line. Stack traces show methods, files and lines when PDBs
+were supplied. WASM output has a name section and a source map. Native output has the platform's debug format.
+
+---
+
+## 4. Determinism
+
+### 4.1 Builds
+
+The same assemblies, target, options, plugins and compiler version give the same bytes. The machine, operating
+system, executor, worker count, load and available memory never affect them.
+
+### 4.2 Programs
+
+With determinism on, which is the default, a program given the same inputs computes the same results on every
+machine that runs that output:
+
+- Floating-point results are bit-identical. Relaxed instructions are not used. A NaN produced by arithmetic has the
+  bits of .NET's `double.NaN` or `float.NaN`. Loading, storing, copying and reinterpreting a value never changes its
+  bits.
+- Math functions are IL2Native's own code, never the platform's.
+- String hash codes use a fixed seed. Object hash codes come from a counter.
+- Nothing IL2Native adds depends on a memory address.
+- When an object dies is decided by the program's statements (section 5), not by load or timing.
+
+These are inputs, not results: time, randomness, the current culture and all culture data except the invariant
+culture's, time zones, environment, files, the network and the host.
+
+These stay outside the guarantee: the outcome of a data race and anything derived from thread order; the depth at
+which the stack overflows; the point at which memory runs out; addresses the program itself reads; and hardware
+instructions the program calls that are defined as approximate. Permitted features are chosen at build time. Code
+that asks at run time which instructions exist gets the target's answer, not the machine's.
+
+Turning determinism off removes only the first three rules. Behaviour is then still what .NET allows.
+
+---
+
+## 5. Memory
+
+### 5.1 The guarantee
+
+- **An object dies at the statement that removes the last path to it.** There is no collector, no background work,
+  and no deferred freeing. Nothing ever scans the heap to find garbage. The only search is the local decision of
+  section 5.6.
+- **Proofs remove the cost.** The compiler proves at build time who keeps each object alive. A reference count
+  exists only where a proof does not. The target is to remove nearly all count operations.
+- **A failed proof costs time, never correctness.** No program is rejected or changed because it is hard to analyse.
+- **No spikes from the memory system.** Destroying objects the program let go of is the program's work, and takes
+  time in proportion to their number. Time spent *deciding* whether something is dead is IL2Native's, and section
+  5.6 says how it is held down.
+
+### 5.2 Ownership
+
+- Each heap object has owners. An **owner** keeps it alive. A **borrow** uses it at no cost while an owner is known
+  to exist.
+- Every operation states whether it owns or borrows each operand and its result. Every method has such a contract
+  for each parameter and its result. Where two sides disagree, the compiler inserts a count.
+- **Keepers.** Every borrow names what keeps its object alive and what would end that. If a statement could end the
+  keeper while the borrow is in use, the borrow first becomes an owner.
+- **Last use.** A local or argument stops being a path after the last use of its value in the method's IL. Ownership
+  belongs to the value, not to the slot that holds it. An owner at its last use passes its ownership on instead of
+  counting. Inlining and optimization never move a death the program can observe.
+- **Variants.** A method may be compiled more than once for different ownership contracts when that pays. Its public
+  entry keeps one standard contract.
+- **Exceptions count as paths.** Borrows hold through filters, handlers and unwinding.
+- **Order.** A store secures the new value before releasing the old one. A release may run user code, so it is
+  treated as a call.
+- No run-time test decides whether something may be borrowed.
+
+### 5.3 Values
+
+Structs are stored inline and copied as the CLR defines. One that contains references carries their ownership.
+Boxing allocates an object. An object that never leaves its method needs no heap allocation.
+
+### 5.4 Verification
+
+Every method's ownership is checked on every path, in every build, before code is emitted: each owned value is
+released exactly once, and each borrow has a live keeper. A failure is a compiler defect and stops the build.
+
+### 5.5 Cycles: proofs
+
+The compiler finds which types can hold references that lead back to themselves. Other types pay nothing.
+
+For the rest, it proves properties that make cycle checks unnecessary. The families are: objects still under
+construction; parts held by exactly one owner; references that only point down a structure; references from a part
+back to its owner; reversing or splicing a chain; data that is never written after it is built; and data that lives
+as long as the program. Each omitted count records the proof that replaces it and what would invalidate it. A count
+may be omitted only if, for the reference's whole life, a counted keeper protects its target, or its holder is
+certain to be among the objects section 5.6 examines.
+
+### 5.6 Cycles: where no proof applies
+
+When a counted reference to an object of a cyclic type is removed, and no proof shows that the object survives or
+that it is not on a cycle, the statement decides at once:
+
+1. Consider only objects reachable from the one cut loose, through types that can lie on a cycle with it.
+2. The object is dead when nothing outside its own cycle, and no root, refers to that cycle. References whose counts
+   were omitted are included.
+3. If it is dead, destroy the cycle, and apply the same rule to what it referred to. Otherwise change nothing.
+
+Cuts are decided one at a time. A dependent handle keeps its value alive only while both the handle and its key are
+alive by other means, and the decision treats it that way rather than as an ordinary reference.
+
+This is always correct. It can be slow, and no run-time method can be both immediate and fast for every possible
+program. So decision time is treated as follows:
+
+- The build report names each store that can reach this path and the proof that failed.
+- **Target:** programs in the corpus (section 15.1) spend no measurable frame time deciding.
+- A real program that does is a defect in the proofs. The fix is a proof for that class of program, never an
+  exception to this section and never a deferred check.
+
+### 5.7 Destruction
+
+Destruction never recurses on the machine stack. A dead object's children are released in field order. Freed memory
+is reused, and the heap stays compact.
+
+### 5.8 Finalizers
+
+- A finalizer runs once, when its object dies, at the statement that caused it. Objects still alive at exit are not
+  finalized.
+- **One finalizer runs at a time** in a program, in order of death, as on .NET's single finalizer thread. If another
+  is running or waiting, a later one runs as soon as the earlier ones finish. `GC.WaitForPendingFinalizers` waits
+  for all of them.
+- It sees what it would see on .NET's finalizer thread: that thread's identity, thread-local and async-local state.
+  It does not hold the interrupted code's locks.
+- **If it has to wait**, it does what its code says: it waits. The interrupted code continues. If the wait was for a
+  lock that code holds, the finalizer continues at the statement that releases it. Otherwise, it continues when what
+  it waits for happens. Sleeping, yielding, and looping until other code changes something all count as waiting. A
+  finalizer that could wait is compiled so that it can pause and resume, which needs nothing from the browser.
+- When a cycle dies, its short weak references are cleared, its finalizers run, and what they did not revive is
+  freed.
+- An exception that escapes a finalizer ends the program, as under .NET.
+
+### 5.9 Weak references and GC APIs
+
+Weak references, GC handles, `ConditionalWeakTable` and dependent handles keep their .NET meaning. A short weak
+reference reads empty before any finalizer of the objects that died with its target runs. GC APIs keep their
+documented effects and report IL2Native's allocator where they return figures.
+
+### 5.10 Unsafe code
+
+Objects never move. A pointer, `ref` or span into an object keeps it alive for as long as .NET would. Pinning is
+therefore free.
 
 ---
 
 ## 6. Threads
 
-Threads are how a program gets the most out of a device, so programs have real ones.
+- **Threads are real.** On native targets they are the platform's. On WASM they are workers sharing one memory, used
+  when the project enables threads as stock .NET defines. Without them, a program behaves as .NET's single-threaded
+  browser build does, except that waits it would refuse can suspend instead (section 6.1).
+- **Code that shares nothing pays nothing.** The compiler proves which objects, statics and allocation sites a
+  second thread can reach. Only those use atomic operations. A program that only one thread can enter contains none.
+  On native targets, exports and callbacks given to native code can be entered from any thread.
+- **Reading a shared reference is safe.** Loading it and securing its object is one indivisible step with respect to
+  any store that replaces it. Nothing is freed late to achieve this.
+- **Targets:** enabling threads does not slow single-threaded code. Independent work on N threads approaches N times
+  the speed.
+- **.NET's memory model and synchronization apply.** Racy code stays memory-safe, never hangs because of IL2Native,
+  and finalizes each object once.
+- **Shared cycles.** The decision of section 5.6 on objects that several threads can reach excludes changes to the
+  references and counts it examines. It cannot deadlock with itself or with user locks.
+- **Async** follows .NET: a continuation runs where its synchronization context or scheduler puts it.
 
-- **Real threads on every target.**
-  - On WASM, each thread is a Web Worker running an instance of the module on the same shared memory (WASM threads
-    with `SharedArrayBuffer`; the page must be cross-origin isolated).
-  - On a native target, threads are the OS's.
-  - `Thread`, the thread pool, `Task.Run` and `Parallel` run on a pool sized to the device's cores.
-- **Threads must pay for themselves.** Two bars, both required:
-  - a program that uses threads runs its single-threaded code **no slower than the same program built without
-    threads**;
-  - work split over N threads finishes faster than on one, near N times for independent work.
-- **What a thread cannot share costs nothing extra.**
-  - A static thread escape analysis finds the objects, groups, fields and allocation sites another thread can reach.
-  - Everything else keeps plain counts and every single-thread path and optimization; there is no run-time mode bit.
-  - Shared data pays for synchronization only where it is shared, and as little as the hardware allows: one lock or
-    atomic per operation, never per member.
-  - A program that never starts a thread has no atomics at all.
-- **.NET's memory model and synchronization apply**: `lock`, `Monitor`, `Interlocked`, `volatile`, `SemaphoreSlim`,
-  concurrent collections, `Task` joins.
-  - Correctly synchronized code behaves exactly as under .NET.
-  - Racy code stays memory-safe, never hangs, finalizes every object exactly once, and gives an outcome .NET allows.
-  - Only racy releases of shared objects may free in a scheduling-dependent order.
-- **The main thread is never blocked by the runtime.** A blocking wait on it is allowed by the language, and reported
-  as a build notice where the compiler can see it. On WASM, a module built without threads runs on a page's event loop,
-  as .NET's single-threaded browser build does.
-- **Thread-local state** (`[ThreadStatic]`, `ThreadLocal<T>`, `AsyncLocal<T>`) works.
-- **Calls into a native library from worker threads** follow that library's own rules.
+### 6.1 Waiting on a browser's main thread
 
----
+A page's main thread may not sleep. When C# there waits for something unfinished:
 
-## 7. Optimization
+1. **It suspends** if only WASM code lies between the wait and the entry from the page. The page stays live.
+   Completions and queued continuations are delivered. User input events are held until the wait ends. If the page's
+   own code calls an export meanwhile, it runs at once on its own stack.
+2. **Otherwise, with threads enabled, it spins.** Timers, network and file operations complete on workers. While
+   spinning, it carries out work that workers send to the main thread.
+3. **Otherwise nothing could finish the work**, and the program gets the exception stock .NET gives in the browser.
 
-- **Optimization is the compiler's own, on its IR, in the middle end:**
-  - inlining and devirtualization;
-  - escape analysis: an object that never escapes needs no heap allocation;
-  - ownership and specialization (section 5);
-  - redundant-load elimination by field identity;
-  - dead-code removal, and constant folding and evaluation;
-  - preinitialization;
-  - reachability reduced to a fixed point.
-
-  Every target gets them.
-- **A back end's own passes** clean up only what is specific to its target. For WASM that is:
-  - merging identical function bodies;
-  - packing locals;
-  - removing redundant pairs and simplifying branches;
-  - ordering functions and globals by use;
-  - packing data.
-
-  No external optimizer is required. On WASM, the engine's optimizing tier does register allocation.
-- **Size matters as much as speed:** users download every module, so only what the roots reach is emitted.
-- **Optimizations have no switches of their own.** The compiler's switches are its build options (section 13) and
-  diagnostics (traces, dumps, statistics). An optimization is tested by programs whose behaviour or measured numbers
-  depend on it, not by a switch that turns it off.
-- **No optimization may change behaviour** (section 4).
+Each suspended entry has its own stack in linear memory. An export the host calls synchronously stays synchronous.
+Entries that may suspend are called through an asynchronous form.
 
 ---
 
-## 8. Determinism (hard requirement, on by default)
+## 7. Architecture
 
-Programs that run on several machines (networked games, server-side rebuilds, replays) rely on **bit-identical results
-everywhere**, so the compiler must be able to guarantee them: it introduces no variation, and nothing it adds varies
-with load or timing.
+### 7.1 Principles
 
-- **On by default.** A build option (`--no-determinism`) turns off the run-time rules below that cost speed (NaN
-  canonicalization, the compiler's own math functions, the ban on relaxed instructions, fixed hash seeds) for programs
-  that do not need cross-machine results. The output then still behaves as .NET allows; it is only no longer
-  guaranteed bit-identical across machines.
-- **Reproducible output is not optional.** The compiler's own output stays byte-identical from the same inputs in
-  either mode.
+- **One definition.** The compiler is described once, as rules over tables. Every executor runs that description.
+- **Parallel first.** The pipeline is shaped for thousands of simultaneous operations. A scalar run is slower than a
+  compiler designed for one core would be. That is the accepted price. No rule, stage or algorithm is changed or
+  duplicated to help scalar.
+- **One program.** The whole compiler, from input bytes to output bytes, is expressed in a few general parallel
+  forms (section 8.3) and compiled as a single program. Stages say what must be true, not where kernels begin and
+  end.
+- **Straight through.** Each stage is a function of the previous stage's output, which carries forward everything
+  still needed. No stage reads another's private state, and none runs twice in an attempt. This is what allows
+  everything else: stages that are pure functions can be merged, started early, retried and compared across
+  executors. One hidden dependency on an earlier stage loses all four.
+- **One submission.** On a GPU, a WASM build is a single operation: the assemblies and the complete list of kernels
+  go in, and the finished program comes out. The CPU makes no decision in between. This is why Canopy exists and why
+  the WASM back end is written in it.
+- **Resident.** Once the input is on the device, everything stays there until the pipeline publishes.
+- **Three parts.** Only the front end knows IL. Only a back end knows its target. The middle end knows neither.
 
-The rules, in the default mode:
+### 7.2 The pipeline
 
-- **No relaxed or non-deterministic instructions** (no relaxed SIMD). Deterministic SIMD is fine.
-- **NaN payloads never become observable.** Float stores canonicalize NaNs (x64 and arm64 produce different default
-  NaNs); in the default mode this is never weakened for speed.
-- **Hash codes are deterministic.** `string.GetHashCode` uses a fixed seed; `object.GetHashCode` and
-  `RuntimeHelpers.GetHashCode` come from a per-instance counter, never from addresses.
-- **Nothing depends on memory addresses** in observable output.
-- **Math functions are computed by the compiler's own code, never imported from JavaScript or the platform's libm**,
-  because those differ between engines and platforms. Only operations the target defines exactly use its instructions
-  directly.
-- **The runtime's behaviour does not depend on scheduling or load.**
-  - When objects are freed, when finalizers run and what weak references read are decided by the program's statements,
-    not by which thread got there first or how busy the machine is.
-  - A difference that shows up in one loaded run in a thousand is a bug.
-- **The output is reproducible.** The same assemblies, target, options and compiler give byte-identical output on every
-  machine and operating system, in the browser and headless, whether built by the .NET-hosted or the self-hosted
-  compiler.
-- **Native libraries** linked into the output are built reproducibly too, pinned by version.
-- **Time and randomness come only from the platform layer**; on WASM the host decides what they return.
-- **Thread timing is visible to plugins.** The analyses mark every value that can depend on scheduling (a race, a float
-  sum accumulated by several threads, the order of a concurrent collection), so a plugin can treat it as
-  non-deterministic. Order-independent parallel work is deterministic and needs nothing.
+```text
+load → outline → import → scan → freeze → solve → select → plan → lower → encode → link → publish
+└──────── front ────────┘ └────────────── middle ──────────────┘ └──────── back ────────┘
+```
+
+| Stage | Produces |
+|---|---|
+| **Load** | Metadata tables for every assembly, with resolved references between them |
+| **Outline** | For every method body, what it could refer to. Then the set of definitions that could possibly be reached. This deliberately over-estimates, and works on definitions, never on generic instances |
+| **Import** | Typed SSA for every body in that set, each imported once, with generic operations left symbolic |
+| **Scan** | The program's exact contents: reached methods, constructed types, generic instances, dispatch targets, features used, and whether it is open |
+| **Freeze** | An immutable **Program** with a final identity for everything in it |
+| **Solve** | One **Solution**: ownership, aliasing, effects, escape, thread sharing, cycles and value facts |
+| **Select** | The transformations plugins chose, checked against the Solution |
+| **Plan** | Which bodies to emit, in which variants, what to inline, and what can share code |
+| **Lower** | Optimized low IR, with every count, check and runtime call explicit |
+| **Encode** | Code fragments with symbolic references. On native targets, LLVM IR |
+| **Link** | Final addresses and the finished file |
+| **Publish** | Output, diagnostics, source map and report, delivered together or not at all |
+
+The type system, including layout, generics and dispatch, is part of the definition. Its algorithms are ported from
+NativeAOT, whose own implementation is used only as a test oracle.
+
+### 7.3 Closed world
+
+- Scan finds everything by one fixed point over reachability and the facts that affect it. Nothing is guessed later.
+- Each operation has one rule that declares everything it might need. Later stages use the same rule to choose among
+  those alternatives.
+- After Freeze, stages only narrow. A stage that needs something undeclared has found a compiler defect: the build
+  stops and names the item, the operation and the rule. **Nothing resumes, retries or goes back to supply it.**
+- A type counts as constructed only where something constructs it. Being mentioned in metadata, or being a possible
+  dispatch target, is not enough.
+- Sets that grow too large become "unknown", which includes every possibility. A limit may lose precision, never
+  behaviour.
+- Generic instances are created only when reached. Endless families, and instances that do not pay for their own
+  code, use shared code with run-time type records.
+
+### 7.4 Program representation
+
+- Everything is a row in a typed table: assemblies, types, methods, blocks, operations, values, facts, fragments.
+- Identity comes from meaning: assembly, member, type arguments and generated origin. Arrival order, addresses and
+  hashes never decide an identity or an order.
+- Every operation keeps its origin: the IL instruction and source position, or the rule and operations that
+  generated it.
+- One IR covers the pipeline in three forms: typed SSA, SSA with ownership, and low IR. Each has a verifier and a
+  text form generated from its table declarations.
+- A frozen table is never changed. A transformation writes new rows and maps them to the old ones.
+- Limits follow the input's size or a published format, never a convenient bit width.
+- There is no process-wide mutable state. Concurrent builds in one process cannot affect each other.
+
+### 7.5 Solve before change
+
+- The Solution fixes method contracts and whole-program facts. It is published once and complete.
+- Facts that depend on each other are solved together. An unfinished proof is never used as evidence, including for
+  itself.
+- After inlining and optimization, Lower places counts once per method, using that method's final code and the
+  Solution's contracts.
+- Any later edit keeps the proof valid or is not made.
 
 ---
 
-## 9. Referenced assemblies and native libraries
+## 8. Rules and executors
 
-- **Every referenced assembly is IL**, compiled like the program's own. Nothing about an assembly is special because of
-  where it came from (a NuGet package, a project reference, a file).
-- **P/Invoke** (`DllImport`, `LibraryImport`, and function pointers obtained from them) into a native library shipped
-  for the target. The library's build for each target ships next to the assemblies that call it (in a NuGet package,
-  as .NET's runtime-specific assets): WASM for the WASM back end, the platform's binary for a native one.
-  - Each P/Invoke becomes a call to the library's export.
-  - Marshalling is generated at compile time as the CLR's marshalling rules define it.
-  - Callbacks into managed code (`UnmanagedCallersOnly`, delegates marshalled as function pointers) become exports the
-    library calls.
-- **On WASM, memory between the module and a native library** is either one shared linear memory or separate memories
-  with explicit copies, as the library's build allows. The choice ships with the library, decided per library with
-  call cost in mind: a boundary call should cost a few nanoseconds.
-- **A P/Invoke into a library with no build for the target** compiles to what .NET does when the library is missing.
-  The call throws `DllNotFoundException` (or `EntryPointNotFoundException` for a missing entry point) when it runs, and
-  the build warns, naming the library and the assembly that needs it.
-- **COM** is not supported (as on .NET outside Windows).
+### 8.1 Canopy
+
+Rules are written in **Canopy**, a rule language in C# with its own compiler. It is a separate project that
+IL2Native depends on, specified in `docs/CANOPY.md`. It knows nothing about IL or compilers, and lives in this
+repository until gate 0 closes and its interface is stable.
+
+A rule reads tables and selects facts:
+
+```csharp
+// A call in a live method makes its target live.
+[Rule]
+static Facts<Live> CallsReach(Table<Call> calls) =>
+    from call in calls
+    where call.Caller.Live
+    select new Live(call.Target);
+```
+
+- **Rules have no side effects.** Each is a function of the facts it reads, as each stage is of the one before.
+- **Rules contain no layout and no device code**, and no hints for a particular device.
+- **Rules are reviewable.** Someone who knows IL and SSA but not GPUs can check a rule against this document.
+- If a rule cannot be expressed or is too slow, Canopy is improved, on every device. The rule is never worked
+  around.
+- In scalar mode, rules run as the C# they are written in and can be stepped through.
+
+### 8.2 Parallel by design
+
+- **Every rule takes one of the forms in section 8.3.** One that seems to need another is a design question for the
+  owner.
+- **The unit of parallelism is the row**: an instruction, value, block, method, type or call. Compiling several
+  programs at once is not a substitute.
+- **Depth is known.** It is the longest chain of steps that must wait for each other. Every repeat names what bounds
+  it, and Canopy derives the rest. Depth may grow with the logarithm of the row count or with a named structure of
+  the program, such as call depth. It may not grow with the number of rows.
+- **A sequential loop** stays within one row and below a stated small bound.
+- **Work stays within a stated factor** of the best sequential algorithm's.
+
+### 8.3 The general forms
+
+Compilers are traditionally written as branches: look at one thing, decide, move to the next. Here every rule
+becomes one of five forms, each of which runs in parallel over whole tables. **There is no sixth form and no stage
+is exempt.**
+
+| Form | Replaces | How it runs |
+|---|---|---|
+| **Lookup** | A branch on what a row is | The decision is data. Every row reads its answer from a table, computes both sides and selects, or is grouped with rows of its kind |
+| **Join** | Following references one at a time | Every reference is matched to its target at once |
+| **Tree** | A chain of steps, each needing the last | Solve for every possible input, combine up a tree, select on the way down |
+| **Rounds** | A worklist | Every known fact spreads at once, until nothing changes |
+| **Placement** | Appending to a growing output | Compute all sizes, then all positions, then write everything at once |
+
+**Tree is the preferred form for any dependency.** A chain of n steps takes about log n rounds. It applies when:
+
+- the possible states are few, or split into small independent facts such as "this parameter is owned or borrowed";
+- combining two answers is associative and gives one of bounded size;
+- the tree comes from real structure: a sequence, loop and handler nesting, dominators, inheritance, or the call
+  graph after recursive groups are collapsed. Something shared is computed once. A shared graph is never copied out
+  into a tree;
+- edges outside the tree are named, and the rule says how they are resolved.
+
+**Rounds is the form for what cannot be a tree**, such as reachability, where conditions depend on each other. The
+rule names what bounds the number of rounds and how long chains are shortened. Where a device cannot loop by itself,
+a repeat records a fixed number of rounds in advance, and unused rounds do no work. The last one also checks whether
+anything changed. If something did, the attempt publishes nothing and starts again from the inputs with a larger
+bound. A bound never cuts an answer short.
+
+The whole pipeline in these forms:
+
+| Stage | Main problem | Form |
+|---|---|---|
+| Load | Finding rows and names in metadata | Placement, join |
+| Outline | Finding where instructions start; what could be reached | Tree over bytes; rounds |
+| Import | Stack contents, then SSA | Tree over each block's stack effects; tree over dominators |
+| Scan | Reachability, types and generic instances together | Rounds |
+| Freeze | Final identities | Sort, then placement |
+| Solve | Ownership, effects, aliasing, escape, cycles | Tree over collapsed call groups; rounds inside a group and for facts with many states |
+| Select | Choosing among plugin transformations | Join, lookup |
+| Plan | Inlining, variants, shared bodies | Tree over call groups; sort and join |
+| Lower | Rewriting operations; placing counts; packing locals | Lookup; tree over control flow; tree over dominators |
+| Encode | Instruction selection; structured control flow | Lookup; tree over dominators |
+| Link | Sizes, addresses and references | Placement, join |
+
+Running a static constructor at build time is the only step that simulates a program. Each one is a row, limited to
+a stated number of steps. One that needs more runs when the program does.
+
+### 8.4 Compiling the pipeline into kernels
+
+Canopy sees every rule of every stage at once, with the plugins', and generates kernels from the whole.
+
+- **Kernels ignore stage boundaries.** Steps are merged wherever that is faster, including across stages. For
+  example, one kernel may import a method body, compute its local facts and prepare its lowering.
+- **Tables exist only when needed.** A table that merged steps pass between them is never stored. Tests, reports and
+  plugins that ask for one cause it to be stored, and doing so changes no result.
+- **Repeats merge too.** Fixed points over the same rows share their rounds, and one kernel may run several rounds.
+- **Work may start before it is known to be needed.** A step may run for every candidate, with the unneeded results
+  dropped once a later step decides. This is the tree form applied to the pipeline itself. It is done only where the
+  estimated waste costs less than the wait it saves. Dropped results leave no trace.
+- **Meaning never depends on merging.** The rules define the result. Every way of dividing them into kernels gives
+  the same facts, diagnostics and bytes, and section 7's laws hold for the rules whatever the kernels look like. A
+  stage still runs once: merging changes where its work happens, not what it may read.
+- **Merging has natural limits.** Sorts, joins and combined results need all their input first. A device limits a
+  kernel's size, bindings and memory. Canopy works within these. A rule's author never has to.
+- **Division is chosen from measurements** on real programs for each kind of device, when IL2Native is built. The
+  unmerged form is always available for debugging, and tests compare the two.
+- **Plugins** are merged with each other and the compiler's rules when a plugin's kernels are built, never by
+  editing a rule. If a combination has not been built before, its rules run as kernels of their own beside the
+  compiler's.
+
+### 8.5 Executors
+
+| Preference | Executor | Notes |
+|---|---|---|
+| 1 | GPU | Through CUDA on NVIDIA hardware where that is faster, and WebGPU everywhere else, browsers included |
+| 2 | Multicore SIMD | Generated from the same plan as the GPU's kernels |
+| 3 | Single-core SIMD | The same code with one worker |
+| 4 | Scalar | The rules as written. The reference for tests |
+
+- **One executor runs the whole pipeline**, chosen before it starts by estimated total time for this build on this
+  machine, including transfers and setup. When estimates are missing or close, the table's order decides.
+- An executor is eligible only if the device can hold the build. Eligibility also covers the caller: compiling added
+  code inside a synchronous call (section 3.6) needs an executor that can finish synchronously.
+- An executor supplies the vocabulary and knows no compiler rule or table by name.
+- **The whole attempt is recorded before it starts**, repeats included. How much work each kernel does is decided on
+  the device, from counts earlier kernels wrote. The host never reads a result to decide what happens next. If a
+  device's time limit forces the recording to be split, the parts are submitted together and nothing is read between
+  them.
+- **Memory.** The attempt gets one allowance. Each table takes exactly its size from it once the device has computed
+  that size, so only the total can run out. The size actually needed is reported.
+- **Failure.** If the device is lost or runs out of room, the attempt is discarded and the build starts again from
+  its inputs, with more room or on the next eligible executor. Partial results are never moved or published.
+- **Executors agree.** Every executor gives the same facts, diagnostics and bytes. Any difference is a defect.
+
+### 8.6 The native back end and the CPU
+
+On native targets the pipeline runs on the selected executor through Encode, which produces LLVM IR. That is
+transferred to the CPU once, where LLVM and the platform linker finish the build. This is the only point at which
+work leaves the device, it happens only for LLVM, and nothing returns. The cost is part of the executor estimate.
+The WASM back end stays on the device to the end.
 
 ---
 
-## 10. The core library and the platform
+## 9. Optimization
 
-- **IL2Native ships its own CoreLib**, as NetWasm does and as NativeAOT has its own CoreLib build.
-  `System.Private.CoreLib` is built from dotnet/runtime's sources at the pinned .NET version, compiled to IL for
-  IL2Native's runtime.
-  - The runtime boundary is the compiler's own: memory, counting, groups, exceptions, threads, and the platform layer.
-  - Beyond that, CoreLib is changed **wherever a change makes the output faster, smaller or leaner**, as long as no
-    behaviour changes (section 4). Each change is a source edit kept in the repository, so it is rebased with each .NET
-    version.
-- **The libraries above CoreLib are upstream's.**
-  - They come as .NET's stock IL for the target, or built from upstream's sources where the runtime boundary needs it.
-  - The only edits allowed are runtime-boundary edits, recorded per file. Their native calls (`libSystem.Native` and
-    the like) are served by IL2Native's runtime.
-- **Only what the program reaches is emitted**, and only the libraries the program uses are loaded.
-- **Invariant globalization.**
-  - Formatting, parsing, comparison and casing are culture-invariant on every machine, so every machine computes the
-    same strings, and no ICU data is shipped.
-  - Localized text is a library's concern.
-  - `TimeZoneInfo.Local` takes its offset from the platform's clock.
-- **The platform a program gets is the target's, the same for every program:**
-  - **WASM:** what .NET's browser target gets, through host imports:
-    - files over the host's file system;
-    - HTTP and WebSockets through the host's fetch and sockets;
-    - environment variables, console, time and randomness.
+- Target-independent optimization happens in the middle end, for every target: inlining, devirtualization, escape
+  analysis, specialization, constant evaluation, redundant load and check removal, dead code removal, vectorization,
+  and running initializers at build time.
+- A back end improves only what is specific to its target.
+- Only reached code is emitted. Every emitted body has a recorded reason.
+- Bodies are shared when they are proved equal in everything that matters. A hash suggests candidates and proves
+  nothing.
+- No optimization changes behaviour, and none has a switch.
+- Optimizations match patterns of IL or IR. None names a library's type or method, except through the intrinsic
+  table, where each entry states its reason.
 
-    What .NET's browser target does not support (processes, raw sockets, the registry) fails at run time with .NET's
-    exception. There is no WASI layer.
-  - **A native target:** the full .NET platform, as a NativeAOT executable has it (processes, sockets, the file system,
-    OS APIs), through IL2Native's platform layer over the operating system.
-- **No special treatment.** The compiler never cuts functionality for a kind of program. A host that wants a module to
-  have less does it in what its imports do.
+---
+
+## 10. Libraries
+
+- **.NET's libraries are Microsoft's**, compiled like any other IL, in the version the program targets.
+- **CoreLib changes** exist only where the runtime differs, or where a change makes output better without changing
+  behaviour. Other libraries change only at the runtime boundary.
+- **One set of changes serves every version.** A change names the members it applies to and gives replacement C#,
+  with conditions where versions differ. A generator applies the set to each covered version's assemblies. Nobody
+  edits a version by hand.
+- **New .NET versions are picked up automatically.** The generator runs on each new release. A change that no longer
+  matches exactly what it expects stops that version and names the member. It is never applied approximately or
+  skipped.
+- **How far back.** Every version Microsoft supports is covered. Older ones are added from newest to oldest,
+  stopping at the first for which more than one change in ten needs a condition of its own. That is where automatic
+  upkeep stops being automatic. Nothing before .NET 5 is considered.
+- **Versions the package has not seen.** A project on a newer servicing release uses the newest prepared release of
+  the same version. For a project on a version that is not covered, the package does nothing, says so in an
+  information message, and leaves the stock publish as it was.
+- **The runtime** covers allocation, counts, cycles, exceptions, threads, type records and finalizers. It is written
+  in C#, compiled with the program, and contains only what the program uses.
+- **The platform layer** is the only target-specific part of the runtime. On native targets it uses the platform's C
+  library and .NET's own portable native sources. On WASM it uses host imports.
 
 ---
 
 ## 11. Back ends
 
-### 11.1 WASM (the main back end)
+Every back end consumes the same verified low IR and target description. Adding one changes nothing in the front or
+middle end.
 
-#### 11.1.1 The module
+### 11.1 WASM
 
-- **The module itself:** 32-bit core WASM; native WASM exception handling (`exnref`); threads with atomics.
-- **Memory:** imported from the host, shared when the program has threads, and started large, because growing memory is
-  slow in browsers. A module built without threads (`--no-threads`) has unshared memory.
-- **Imports:** the host's functions and the native libraries' exports, nothing else.
-- **Roots:** `Main` when the program has one, otherwise the exported entry points. Objects live between calls; a host or
-  a native library holds some of them through handles.
-- **Initialization:** an exported start function runs once before any other export (memory layout, statics that are
-  not preinitialized, the thread pool). Worker instances have their own per-thread start export.
-- **A version section** records the compiler version and the ABI version, so a host can refuse a module it does not
-  understand. Custom sections supplied by the program or a plugin are written into the module as given.
+- **Module.** The back end writes one core WASM module for wasm32 or wasm64, linking native libraries built for
+  WASM. No external optimizer is needed. A native library shares the program's memory, or has its own with values
+  copied across, as its build requires. Every form of native input stock browser projects accept is accepted.
+  Imports are the host's functions and native libraries' exports.
+- **Features** follow section 2.2. Exceptions use native WASM exception handling. A target without it uses an
+  equivalent lowering.
+- **State.** All program state is in linear memory and mutable globals. Code added at run time (section 3.6) is the
+  one exception. The program keeps an ordered list of added modules in linear memory.
+- **Exports.** `[UnmanagedCallersOnly]` methods become exports. An exception that escapes one ends the program, as
+  under .NET, after its type, message and stack trace are reported to the host.
+- **Host interface.** IL2Native implements .NET's own browser host interface: its loader API, `[JSImport]` and
+  `[JSExport]`. Any program or framework written against that interface works, with no knowledge of it in the
+  compiler. Programs may also be loaded directly through a small documented set of imports.
+- **Version.** Each module records its compiler and ABI versions. A host refuses one it does not understand.
+- **Target:** a program that prints one line is under 25,691 bytes before compression.
 
-#### 11.1.2 Exports
+### 11.2 Native through LLVM
 
-- A static method marked `[UnmanagedCallersOnly(EntryPoint = "name")]` becomes a WASM export with that name. Its
-  parameters and result are WASM numbers and pointers into the module's memory.
-- **No exception crosses an export.** Each export is wrapped: an exception that escapes it is reported through the
-  host's exception-report import (type, message, stack trace), and the export returns its failure value.
+- **There is no list of supported platforms.** IL2Native emits LLVM IR for the requested target. A platform is
+  available when LLVM can target it and .NET's portable native sources build for it. No rule names a platform beyond
+  its target description.
+- Output is an executable or a shared library.
+- LLVM receives finished decisions about ownership and semantics. The back end tells it only what the compiler has
+  proved. LLVM must preserve releases, checks, floating-point results and ordering.
+- LLVM, its options and the linker are pinned inputs.
+- A WASM build needs no LLVM.
 
-#### 11.1.3 All state in linear memory
+### 11.3 In-house native back ends (V2)
 
-- **Everything a module instance knows lives in its linear memory and its mutable globals.** Nothing lives in
-  JavaScript, in WasmGC objects, or in tables that change after start-up.
-- **So a host can snapshot an instance** by copying its memory, and restore it by copying it back (section 12.2).
-- **Keep the heap compact** (reuse freed space): a snapshot costs in proportion to the memory in use.
-
-#### 11.1.4 Unsafe code
-
-- A pointer is an offset into the module's own linear memory, which the WASM sandbox confines.
-- A pointer into an object (`fixed`, a `ref` to a field) keeps the object alive and in place for its scope.
-- A span or `ref` into a collection's storage keeps that storage alive, as .NET does.
-
-#### 11.1.5 Size
-
-- A hello-world module is smaller than NetWasm's: under 25,691 bytes raw (its Console.WriteLine(42), 2026-12-08).
-- Size gains come from structural changes, never from shrinking defaults (stack size, memory) to hit a number.
-
-### 11.2 Native back ends (V2)
-
-- **Outputs:** executables and shared libraries for Windows x64, Linux x64, macOS arm64, and Linux and Windows arm64.
-- **Same compiler, new back end:** each uses the same front end, middle end and target-independent runtime, and adds
-  its own code generation, platform layer (the full .NET platform, section 10), and binary and debug formats.
-- **Bars:** the output must beat NativeAOT's native executable of the same program in speed, size and peak memory,
-  with no spikes. It must be as deterministic as section 8 requires.
-- **How machine code is generated is decided when the first native back end is built.** It must keep the pipeline free
-  of other compilers, keep self-hosting, compile speed and determinism, and port solved back-end work (RyuJIT, MIT)
-  where it fits.
+Each replaces LLVM for one platform and runs on every executor, like the WASM back end. It must pass the same tests
+and beat the LLVM back end's build time without producing slower programs. The low IR contract, text form and
+conformance tests are published so others can write one.
 
 ---
 
-## 12. Plugins, snapshot and partial runs
+## 12. Plugins
 
-### 12.1 Plugin passes
+A plugin teaches the compiler about a platform. It is a .NET library with a versioned interface and three parts:
 
-Some libraries and platforms need a whole-program analysis of the kind the compiler already does (section 19 has an
-example). Doing that as a separate tool would repeat the analysis and lose the compiler's precise aliasing. So the
-compiler has a **plugin pass interface** and stays general-purpose; such a platform ships its plugin as a .NET library.
+| Part | Written in | Runs | May do |
+|---|---|---|---|
+| **Declare** | C# | Before the pipeline | Supply options and tables, and name every root, import, export and function (as IL) that its rules may add. Outline treats all of them as possibly reached |
+| **Rules** | Canopy | Inside the pipeline, on any executor | See below |
+| **Finish** | C# | After publication | Turn the plugin's published tables into extra files |
 
-A plugin pass runs after the whole-program analyses and before specialization and optimization. It can:
+Plugin rules join the pipeline at two points:
 
-- **read the analyses:**
-  - the call graph, with devirtualized targets;
-  - reachability;
-  - ownership and aliasing;
-  - thread escape and scheduling-dependent values;
-  - def-use chains and control-flow graphs per method;
-  - closed forms of loop-carried values;
-- **map everything back to source:** every IR operation knows the IL instruction, member and source location it came
-  from, so a plugin reports in the developer's terms;
-- **change the program:**
-  - instrument chosen operations;
-  - add functions, which may be exported;
-  - clone a method with calls to chosen imports suppressed;
-  - emit custom sections and diagnostics.
+- **In Scan**, they add declared roots, imports and exports, and possible transformations, as operations are
+  reached. They state each one's effects. They cannot rely on something *not* being reached.
+- **In Select**, they read the Program and Solution, compute their own facts, and choose among the declared
+  transformations. They may also produce diagnostics and custom sections for the output file. Every choice is
+  checked against the facts it depends on, including the effects of other choices.
 
-Plugins are .NET libraries written against the compiler's versioned plugin interface. They are loaded in-process, and
-compiled into the toolchain module when the compiler is self-hosted.
+Plugins can read reachability, call targets, reads and writes, aliasing, ownership, escape, control conditions,
+thread sharing, values that depend on scheduling, loop recurrences and source origins. "Unknown" is distinct from
+"none".
 
-### 12.2 Snapshot, restore and partial runs (WASM)
-
-- **A module's whole state** is its memory plus its mutable globals. The compiler exports what a host needs to save and
-  restore an instance completely.
-- **A host may re-run code** from a restored state and discard the result.
-- **With threads running,** a snapshot of live memory happens only with worker threads parked. The module supports
-  parking every worker at a safe point on the host's request, and resuming them.
+A plugin cannot add undeclared code after Freeze, change the compiler's own facts, or alter behaviour outside its
+declared transformations. An invalid declaration is reported with the reason it fails. A build with plugins uses the
+same pipeline and executors as one without.
 
 ---
 
-## 13. Using it
+## 13. The package
 
-- **What a user needs:** the .NET SDK (the version the repository's `global.json` pins) and Node.
-- **Compiling:** `il2native <assemblies> -o out.wasm` compiles assemblies already built.
-- **From a .NET project:** the build integration (section 2) makes `dotnet publish` build the project and call the
-  compiler, as `PublishAot` does for NativeAOT.
-- **Running the output:** the repository's `host/` runs a module headless in Node (`host/run.mjs`) and in a page (its
-  loader). A host provides the imports of section 10.
-
-### 13.1 Versions
-
-- **V1:** everything in this document except sections 11.2 and 13.2, with the WASM back end as the only back end. The NuGet package (section 2's
-  build integration) makes `dotnet publish` produce the WASM output.
-- **V2:** the native back ends (section 11.2) and the one-click speed boost below.
-
-### 13.2 The V2 product: one package
-
-**The goal of V2:** a developer finds IL2Native on NuGet, installs it into an existing .NET project, and the next
-`dotnet publish` produces output that is faster, smaller and uses less memory than before, with no other change to the
-project and no code changes. That is the demo.
-
-- The package carries the compiler, the build integration (section 2) and the native back end for the project's
-  platform; installing it is the whole setup.
-- It works on any project, as requirement 1 demands, and the result beats NativeAOT for the same target, as
-  requirement 4 demands. An install that makes a project slower, larger or broken is a bug.
-- Defaults need no configuration. Options (the target, `--no-determinism`, keeping metadata) are MSBuild properties.
+- **One step.** The developer adds the package to a project. The next `dotnet publish` uses IL2Native. Nothing else
+  to install or configure. The package supplies the compiler, LLVM, the linker and everything needed to link, for
+  every target it offers, from any build machine.
+- **Projects of every kind stock .NET can publish** work: console, service, web server, desktop, browser and
+  library. Publish settings already in the project keep their meaning.
+- **Shape of the output.** Files are where stock publish puts them. Where stock publish gives `App.dll` to be
+  started with `dotnet App.dll`, that command still works on the target platform, through a small starter.
+- **Default target.** The project's runtime identifier, or the build machine's if none is given. Browser projects
+  use the WASM back end.
+- **Removing the package** restores the stock result completely.
+- Building, running, testing and debugging are untouched. Developers work on stock .NET and publish with IL2Native.
 
 ---
 
-## 14. Hosting and self-hosting
+## 14. Running the compiler anywhere
 
-- **In the browser.** A whole .NET toolchain runs in a Web Worker as WASM, fetched on the first build and cached. It
-  covers, each as a separate program compiled by IL2Native:
-  - MSBuild's restore and build of a project, with NuGet fetching and caching packages;
-  - the language compiler, source generators and analyzers;
-  - IL2Native itself.
+- IL2Native is written in C# and compiles itself to WASM. It also compiles the parts of Roslyn, MSBuild and NuGet
+  that a project build needs.
+- A web page can therefore restore, compile and run a .NET project with no server and no .NET runtime. The toolchain
+  is downloaded once and cached. Users of the finished program never receive it. An open program (section 3.6)
+  carries IL2Native alone.
+- Build-time code such as source generators runs inside the WASM sandbox.
+- The same toolchain runs headless on servers. Anyone can rebuild a program from its source and check that the bytes
+  match.
 
-  Users of a built program never download the toolchain.
-- **Self-hosting.** IL2Native is written in C#, so it compiles itself to WASM. It also compiles the rest of the
-  toolchain it needs (Roslyn, and the parts of MSBuild and NuGet a build uses), so the browser needs no .NET runtime at
-  all. Roslyn is the largest and most demanding test the memory model gets.
-- **The bar is pass or fail.**
-  - The self-hosted toolchain must build at least as fast as NativeAOT-LLVM's build of it, and in less memory.
-  - Its runs are cut off at NativeAOT-LLVM's time. How much slower a failing run is is never measured.
-  - A small project builds in a few seconds.
-- **Snapshots.** Starting a build from a snapshot of an earlier build's memory is allowed when the result is
-  byte-identical to a build from the start. A stale snapshot is always refused.
-- **Headless too.** The same toolchain runs in a WASM runtime for server-side builds (for example, a platform that
-  rebuilds every published project and compares the result with its creator's build).
-  - Output is byte-identical wherever it runs.
-  - Build-time code (source generators, analyzers, MSBuild tasks) stays inside the WASM sandbox.
+### 14.1 Snapshots
 
----
-
-## 15. Performance and measurement
-
-- **Always against NativeAOT for the same target, in the same engine.**
-  - For WASM: NativeAOT-LLVM's WebAssembly build, run in the same engine (never the native executable).
-  - For a native target: NativeAOT's native executable.
-- **What is measured:**
-  - run time;
-  - frame times (no spikes: the worst frame matters, not only the mean);
-  - output size;
-  - peak memory;
-  - reference-count operations removed;
-  - build time and build memory.
-- **Where it is measured:** on real programs (the benchmarks, the frames programs, the self-hosted toolchain, the
-  largest test programs), on CI runners, with ratios against a baseline taken on the same runners.
-- **A change that slows a benchmark or adds a frame spike is not done.**
-- **Compile time and memory** are first-class. The bar is the whole compilation: faster and in less memory than
-  NativeAOT's compilation of the same program for the same target. No change may regress compile time beyond a few
-  percent without the owner's say-so.
+- A host can save and restore a running WASM program: its linear memory, mutable globals and list of added modules,
+  which are instantiated again in the same order.
+- A snapshot is taken when all workers are parked at a point whose state is entirely in linear memory, no entry is
+  suspended, no host operation is pending and no code is running.
+- Objects the host holds are recorded as handles. The host says how each is restored, and a handle it does not
+  restore is reported when used.
+- Restoring does not undo effects outside the module. The host is responsible for those.
+- The toolchain may start from a snapshot of itself. The result must be byte-identical to a fresh start, and a
+  snapshot that does not match its inputs is refused.
 
 ---
 
-## 16. Testing and evidence
+## 15. Performance
 
-- **The oracle is .NET.** Test programs run under .NET and through the compiler, and their output (console output, or
-  the logged sequence of import and native-library calls) must match exactly:
-  - in the shipped build and in the checked build;
-  - under heavy machine load.
-- **The conformance suites are upstream's** (MIT), run from pinned checkouts with .NET as the oracle:
-  - **Roslyn's executing tests:** every Roslyn test that compiles a program and checks its output (`CompileAndVerify`
-    with an expected output), C# and Visual Basic. It is the closest thing to a standard conformance test for the
-    languages, and it covers everything the languages can express.
-  - **dotnet/runtime's runtime tests** (`src/tests`): IL, type-system, exception, generics, interop and threading
-    tests, many written in IL directly. They test the runtime semantics the compiler implements, and NativeAOT is
-    checked with them.
-  - **Every case must pass**; no failure is acceptable. A case is excluded only when .NET itself cannot run it on the
-    target's platform (for example, a test of the JIT or of COM), and the exclusion list says why for each.
-- **The compiler's own tests** cover what the upstream suites do not: cycles, finalizers, weak references, threads
-  under load, the memory model's edge cases, the import cache and parallel compilation (each mode byte-identical to the
-  plain compile), plugins, and determinism in both modes.
-- **Determinism is tested.** The same commit compiled on Linux and on Windows gives byte-identical output.
-- **Native-library oracles are .NET with the native build.** A program that calls a native library must make the same
-  sequence of calls under .NET with the library's native build as compiled with the library's build for the target.
-- **The self-hosted compiler is a correctness check.** Changes to the runtime, the IR or code generation are checked by
-  building the self-hosted toolchain and comparing its output with the .NET-hosted compiler's, byte for byte, on
-  programs larger than hello world.
-- **Tests are never weakened or deleted.** A test may change only if it prints something .NET itself does not
-  guarantee, and the change says why.
-- **Evidence rules:**
-  - claim nothing that has not been tested;
-  - label anything unmeasured as unmeasured;
-  - report numbers and failures as they came out, including results that hurt the design.
-- **Proofs, in order:**
-  1. **Console programs** (math, collections, strings, LINQ, async, exceptions, threads): output equals .NET.
-  2. **Real packages:** a program using real NuGet packages (a serializer, a collections library, a math library) and a
-     P/Invoke into a small native library shipped as WASM. Output equals .NET.
-  3. **Self-hosting:** the compiler compiles itself and its toolchain, and the self-hosted toolchain is faster, smaller
-     and leaner than NativeAOT-LLVM's build of it, measured on fixed projects.
-  4. **A web page:** a program that drives a page through host imports, built in the browser, runs with no runtime.
-  5. **A game:** a program that embeds a native game engine library, built in the browser, played.
+### 15.1 The corpus
+
+The **corpus** is a pinned set of real programs: benchmarks, frame-timed scenes, services, desktop and browser
+applications, Roslyn, the self-hosted toolchain, and a Stride game. A manifest pins sources, inputs, versions,
+settings and reference machines.
+
+"Better than NativeAOT" means **every program in the corpus wins on every measure**. If a program outside it is
+found to lose, that is a defect, and the program joins the corpus. Programs are never removed for losing.
+
+### 15.2 Measures
+
+Speed, median, 99th percentile and worst frame time, output size and peak memory are compared with NativeAOT for the
+same target on the same machine. For WASM the comparison is NativeAOT-LLVM's WebAssembly build in the same engine.
+Where NativeAOT cannot build a program and run it correctly, the comparison is a self-contained stock publish
+including its runtime, and the build-speed target does not apply.
+
+Count operations removed and time spent deciding under section 5.6 are recorded for every program.
+
+### 15.3 Build speed
+
+- **Target:** on GPU, multicore SIMD and single-core SIMD, a whole build is faster and uses less memory than
+  NativeAOT's build of the same program for the same target on the same machine. LLVM, linking and transfers are
+  included.
+- Scalar must be correct. Its time is recorded and has no bar.
+- The self-hosted compiler is compared with NativeAOT-LLVM's build of the same compiler, using the same executor.
+- The public claim is "faster than NativeAOT". A claim against stock publish, which may generate no machine code, is
+  made only for cases where it has been measured.
+
+### 15.4 Demonstration
+
+The README shows a playable Stride game, compiled from unmodified release assemblies, against stock .NET and
+NativeAOT on one machine. It gives frame times, memory, settings, raw samples and the commands to repeat it, after
+verifying that simulation and rendering match.
 
 ---
 
-## 17. Development rules
+## 16. Testing
 
-- **Fix forward, fix first.** A change that gains but has a flaw is fixed, not abandoned or reverted. The fix must
-  exist before the change reaches main: nothing known to be broken lands on main.
-- **No new switch for a transformation** (section 7), and no second path kept beside a new one: the old path is
-  deleted in the change that replaces it.
-- **Heavy runs go on CI**: suites, benchmarks, the self-host. Local runs are small repros, one heavy job at a time,
-  with a capped heap.
-- **Port solved work.** Port from NativeAOT, ILLink and RyuJIT (MIT). NetWasm's code may be read; it is never pasted.
-- **The earlier C#-source front end (cs2wasm) is retired for good.** It is never restored or ported from; CI checks
-  that none of it returns.
-- **No state documents.** Progress lives in git and in the code. This document changes only with the owner.
-
----
-
-## 18. Not in scope
-
-- A .NET runtime, a JIT, a garbage collector of any kind, WasmGC, the WASM component model.
-- Hot reload, for V1 (a host may swap whole modules and carry state across).
-- Reading source code or project files (section 1.1).
-- Decompiling IL to a source language.
-- COM.
+- **Stock .NET is the oracle.** Every test program runs under stock .NET and IL2Native, and what they do must match.
+- **Upstream suites:** Roslyn's tests that compile and run a program, and dotnet/runtime's runtime and library
+  tests, for every covered version. A case is excluded only if stock .NET cannot run it on that target. The reason
+  is recorded.
+- **Own tests** cover what those do not: ownership, cycles, finalizers, weak references, threads under load, open
+  programs, main-thread waits, plugins, determinism, hostile input and packages on clean machines.
+- **Executors:** every fixture gives the same facts, diagnostics and bytes on every executor, including after forced
+  device loss and exhausted capacity.
+- **Order:** results do not change with discovery order, worker count or concurrent builds.
+- **Precision:** ordinary programs do not become open, use atomics without threads, or contain code with no reason.
+  CI checks named examples of each.
+- **Self-hosting:** the self-hosted compiler and the .NET-hosted one give identical bytes.
+- **Checked builds** run the whole suite with counts verified and freed memory poisoned.
+- **A test is never weakened, skipped or deleted to make a change pass.** One that asserts something .NET does not
+  promise may be corrected, with the reason recorded.
+- **Claims need evidence.** Report failures and losses as they came out. Label anything unmeasured as unmeasured.
 
 ---
 
-## 19. Examples of programs it compiles
+## 17. Development
 
-These are separate projects, not part of IL2Native, and they exist or would exist without it. Each is an ordinary .NET
-library or application; the compiler knows nothing about any of them. IL2Native makes programs built on them run
-faster, smaller and leaner, and they are good real-world tests, but no requirement in sections 1–18 depends on them.
+### 17.1 Laws a machine checks
 
-- **libgodot through 2dog:** a NuGet package that embeds libgodot (Godot built as a library) as a native library and
-  ships its C# bindings; a game is a .NET program that references it. 2dog works under .NET without IL2Native;
-  IL2Native compiles such a game, with libgodot's WASM build, to run in a browser.
-- **Bazoodle:** a game platform whose API and web UI are libraries a game uses. Its networking (the "Invisible API")
-  is an example plugin pass (section 12.1): for every property, its readers and writers, the condition each read runs
-  under, which writes depend on input or hidden values, and which per-tick code has a closed formula of time.
-- **A web framework:** a library that gives C# code the page (DOM, events, HTML and CSS) through host imports, so a
-  site or web app is a .NET program compiled to WASM plus plain HTML and CSS, with no runtime and no garbage collector.
-- **A desktop app framework** in the manner of Tauri: one language for both ends, the web front end compiled to WASM and
-  the back end compiled to a native executable, both with the speed usually reached only by a low-level language.
+These run on every change, allow no exemptions, and fail the build:
+
+1. The compiler reads no environment variable. Options arrive through one typed record.
+2. Dependencies between the three parts point one way. Canopy references nothing in IL2Native.
+3. Every stage runs once per attempt.
+4. There is no mutable static state.
+5. Rules contain no layout, device code or device hints.
+6. No rule names a library's type or member outside the intrinsic table.
+7. Every repeat names what bounds it, and measured depth and work stay within section 8.2.
+8. An undeclared need after Freeze stops the build. No path recovers from it.
+9. Executors agree on every fixture, and so do merged and unmerged kernels. A GPU attempt reads nothing back before
+   it finishes.
+10. The time budgets below hold.
+
+A change to one of these checks contains nothing else and needs the owner's approval.
+
+### 17.2 Feedback speed
+
+Slow feedback is a defect.
+
+| Loop | Budget |
+|---|---|
+| Build the compiler and run focused checks on a developer's machine | 60 seconds |
+| Everything required to merge | 20 minutes |
+| One test program, compiled and run | 20 seconds |
+| Doubling a stage's input | At most 2.2 times its time and memory |
+
+Meet a budget by fixing the cause, sharing builds or running parts in parallel. Never raise it to let a change
+through. Heavy suites, benchmarks and self-hosting run on the owner's homelab, not on the owner's PC.
+
+From gate 0 on, every stage that exists runs over all of Roslyn's assemblies, and its time and memory are recorded.
+
+### 17.3 When to stop
+
+- **A second case of the same kind** ends case-by-case fixing. State the general rule, find everything it covers,
+  and implement that.
+- **A third fix to one mechanism** means the mechanism is wrong. Bring the owner a design.
+- **Twenty commits without movement** on the current gate's measure stops work for review.
+- **A placeholder** is allowed only behind the final interface, is listed in the current gate, and is gone before
+  the gate closes.
+- **An experiment** lives on a branch, answers one written question, and is deleted when answered.
+
+### 17.4 Changes
+
+- Every change names the requirement it serves, the class of input it covers and the measure it moves. Work that
+  cannot does not start.
+- Replacing something deletes the old version in the same change.
+- Nothing known to be broken is merged.
+- **Three reference changes** are kept as exercises: add an IL instruction, add an ownership proof, add a target
+  instruction. Each touches only its rule, any new table declaration, and its tests. If one needs more, feature work
+  stops until it does not.
+- No plan, status, handoff or design document is kept in the repository. The one other design document is
+  `docs/CANOPY.md`, which covers only that project. CI reports progress from the code.
+
+### 17.5 Prior work
+
+- The codebase starts empty. No code, tests, tools or documents from before this specification are brought in.
+- Solved problems are ported from their best source: NativeAOT and ILLink for .NET semantics and trimming, RyuJIT
+  for code generation, Lobster and Swift for ownership. Licences are checked and recorded. IL2Native is
+  MIT-licensed.
+- NetWasm's code may be read. It is never copied.
+
+---
+
+## 18. Gates
+
+Work proceeds one gate at a time, riskiest first. A gate closes when a clean checkout reproduces its evidence and
+the owner accepts it. Later work does not begin early. Input that is not supported yet stops the build and names the
+operation. Such stops are counted over Roslyn and Stride, so coverage is one falling number. A release has none.
+
+| Gate | Proves | Closes when |
+|---|---|---|
+| **0. Rules** | Rules are cheap to write and truly parallel | Canopy's own order of work is complete. Roslyn loads, outlines and imports within budget. Reachability in rounds, and ownership by solving all and selecting, run over Roslyn's real call graph and meet section 8.2. All are timed on every executor, with kernels merged and unmerged. On the GPU they run as one submission. The reference changes for an IL instruction and an ownership proof pass |
+| **1. Cycles** | The memory model suits real programs | Allocation and pointer-write traces of Roslyn and a Stride game, recorded under stock .NET, are replayed offline. The report counts the deaths and checks that no proof in section 5.5 covers. The owner accepts it |
+| **2. Thin whole** | The architecture holds end to end | One WASM program with classes, strings, virtual calls, a cycle, a finalizer and a caught exception matches stock .NET on every executor, using the real memory model. On the GPU, the build is one submission from assemblies to finished module. All three reference changes pass |
+| **3. Scale** | The design survives size | Roslyn scans, freezes and solves within budget with no undeclared need. Counts removed are reported |
+| **4. Coverage** | Any program compiles to WASM | The upstream suites pass on WASM for the newest .NET version, except cases that need threads or open programs. Roslyn compiles and runs. The size target of section 11.1 is met |
+| **5. Threads, plugins, openness** | They fit without changing the pipeline | Section 6's targets are met. A plugin that finds every write that depends on user input works on every executor. An assembly added at run time works. The upstream cases gate 4 left out pass |
+| **6. Native and package** | One package serves both outputs | Section 13 holds on clean machines for every kind of project and every covered .NET version. The upstream suites pass on native targets |
+| **7. Release** | The claims are true | Self-hosting, the corpus and the demonstration meet sections 14 and 15 |
+
+---
+
+## 19. Hypotheses
+
+| | Believed | Settled by | If it fails |
+|---|---|---|---|
+| **H1** | One parallel pipeline builds real programs faster than any existing compiler | Gate 0, then every later gate | The owner decides whether the pipeline's shape or its goal changes |
+| **H2** | Proofs cover the cycles of real programs, so deciding costs no visible time | Gate 1 | New proof families are designed before the memory model is built |
+| **H3** | Ownership can be solved by solving all and selecting, at Roslyn's size | Gate 0 | It is solved in rounds, with its depth measured |
+| **H4** | Nearly all count operations can be removed | Gate 3 | The remaining classes are brought to the owner with their cost |
+| **H5** | Reading shared references, and deciding cycles on shared objects, stay cheap and free of deadlock | Gate 5 | A new design for shared cycles is brought to the owner |
+| **H6** | A native build that goes through LLVM still beats NativeAOT, which does not use LLVM | Gate 6 | The owner decides between less LLVM optimization, earlier in-house back ends, or a WASM-only claim for V1 |
+| **H7** | Single-core SIMD beats NativeAOT's build despite a pipeline shaped for parallel devices | Gate 0, then gate 7 | The owner decides whether its bar stays |
+| **H8** | Every stage fits the forms of section 8.3, and merging kernels across stages is a large gain | Gate 0 for the first stages, gate 2 for all | A stage that does not fit is brought to the owner. Without the gain, kernels follow stages and nothing else changes |
+
+---
+
+## 20. Examples
+
+These are ordinary programs to the compiler. It contains no knowledge of any of them.
+
+- **Stride:** an existing C# engine and its games, made faster by recompiling.
+- **Godot through 2dog:** a game that references Godot as a native library, running in a browser.
+- **Bazoodle:** a platform where people make, share and play networked games in a browser. Its plugin derives
+  networking from ordinary game code.
+- **A web framework:** C# that works directly with the page.
+- **A desktop framework:** a native C# program using a browser engine for its interface, sharing its code with a
+  website.
 
 ## Sources
 
+- ECMA-335, and the CLR's documented additions to it
+- dotnet/runtime: NativeAOT, ILLink, RyuJIT, the libraries and their tests
+- dotnet/roslyn and its tests
 - Lobster memory management: <https://aardappel.github.io/lobster/memory_management.html>
-- ECMA-335, Common Language Infrastructure
-- NativeAOT (dotnet/runtime `src/coreclr/nativeaot`, `src/coreclr/tools/aot`): IL compilation, trimming, the type
-  system, CoreLib for an AOT runtime
-- RyuJIT (dotnet/runtime `src/coreclr/jit`): back-end techniques
-- NetWasm (github.com/zion-sati/NetWasm): its own CoreLib, package and P/Invoke handling
-- Roslyn (dotnet/roslyn) and dotnet/runtime `src/tests`: the conformance suites
-- WebAssembly exception handling and threads proposals
-- Sotoudeh 2025: on freeing cut-off cycles in bounded work
+- Swift's ownership SSA
+- Sotoudeh, "Pathological Cases for a Class of Reachability-Based Garbage Collectors", OOPSLA 2025:
+  <https://arxiv.org/abs/2504.11654>. The basis for section 5.6: no run-time method working from pointer updates
+  avoids both long pauses and delays in every case
+- WebAssembly: exception handling, threads, memory64 and JavaScript Promise Integration
+- WebGPU
