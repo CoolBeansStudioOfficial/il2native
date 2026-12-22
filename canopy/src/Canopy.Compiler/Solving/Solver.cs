@@ -42,7 +42,8 @@ sealed class Solver
         this.plan = plan;
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.ToDictionary(f => f.Name);
-        steps = [.. plan.Contents.Stages.SelectMany(s => s.Steps).Select(s => new Step(s, s is RunRule run ? General.From(run.Rule) : null))];
+        var shortest = new Shortest(t => tables[t], plan.Outputs).Of(plan.Contents.Stages.SelectMany(s => s.Steps));
+        steps = [.. shortest.Select(s => new Step(s, s is RunRule run ? General.From(run.Rule) : null))];
     }
 
     public static Pipeline Solve(Pipeline plan)

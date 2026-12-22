@@ -61,6 +61,30 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         Assert.Single(solved.Contents.Tables.OfType<FactTable>());
     }
 
+    /// <summary>Whoever writes the rules need not know which way is the fastest.</summary>
+    [Theory]
+    [InlineData(typeof(Canopy.Examples.Calls.OwnedByTree))]
+    [InlineData(typeof(Canopy.Examples.Calls.OwnedByGroup))]
+    public void Every_way_to_find_owners_becomes_the_shortest(Type pipeline)
+    {
+        var solved = Rules(pipeline);
+        log.WriteLine(PlanText.Write(solved.ToSeq()));
+        Assert.Equal(Rules(typeof(Canopy.Examples.Calls.OwnedInRounds)), solved);
+
+        static List<Rule> Rules(Type pipeline)
+        {
+            var stage = Assert.Single(Solver.Solve(PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!)).Contents.Stages);
+            var repeat = Assert.IsType<Repeat>(Assert.Single(stage.Steps));
+
+            // Only the names of rules and variables may differ.
+            return [.. repeat.Rules.Select(rule =>
+            {
+                var variables = Nodes.All(rule).OfType<Canopy.Compiler.Plan.Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(v => v.l.Id, v => (Expr)new Canopy.Compiler.Plan.Local(v.l.Type, v.i));
+                return Nodes.Replace(rule, variables) with { Name = "" };
+            }).OrderBy(r => r.ToString(), StringComparer.Ordinal)];
+        }
+    }
+
     static int Facts(Pipeline plan) => plan.Contents.Tables.OfType<FactTable>().Count();
 
     static int Steps(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);
