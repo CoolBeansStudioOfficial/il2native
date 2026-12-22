@@ -61,11 +61,28 @@ sealed class PtxWriter
 
     PtxWriter(CudaText kernel) => this.kernel = kernel;
 
-    /// <summary>A kernel for a module, and how many threads its blocks have.</summary>
-    public static (string Text, int Threads) Write(string text, string name)
+    /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name.</summary>
+    const string Threads = "// threads: ", Entry = ".visible .entry kernel(";
+
+    /// <summary>Writes a kernel, which may use everything in <see cref="CudaLibrary"/>.</summary>
+    public static string Write(string text)
     {
-        var kernel = new CudaText(text);
-        return (new PtxWriter(kernel).Write(name), kernel.Threads);
+        var kernel = new CudaText(CudaLibrary.Text + text);
+        return $"{Threads}{kernel.Threads}\n{new PtxWriter(kernel).Write()}";
+    }
+
+    /// <summary>A module of some kernels, with a name for each, and how many threads its blocks have.</summary>
+    public static (string Module, IReadOnlyList<(string Name, int Threads)> Kernels) Join(IReadOnlyList<string> kernels)
+    {
+        var (module, names) = (new StringBuilder(Header), new List<(string, int)>());
+        for (var i = 0; i < kernels.Count; i++)
+        {
+            var name = $"kernel{i}";
+            names.Add((name, int.Parse(kernels[i].Substring(Threads.Length, kernels[i].IndexOf('\n') - Threads.Length), CultureInfo.InvariantCulture)));
+            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}("));
+        }
+
+        return (module.ToString(), names);
     }
 
     // Registers hold bits, and each instruction says what they mean.
@@ -98,10 +115,11 @@ sealed class PtxWriter
 
     void At(string label) => code.Append(label).Append(":\n");
 
-    string Write(string name)
+    string Write()
     {
-        foreach (var (shared, type) in kernel.Shared)
+        foreach (var item in kernel.Shared)
         {
+            var (shared, type) = (item.Key, item.Value);
             var address = Long();
             memory.Append($"    .shared .align 8 .b8 {shared}_[{type.Size}];\n");
             Line($"mov.u64 {address}, {shared}_");
@@ -126,8 +144,9 @@ sealed class PtxWriter
         Line($"mov.u32 {blocks}, %nctaid.x");
         global.Add("block", new Place.Registers(CudaType.UInt, [block]));
         global.Add("blocks", new Place.Registers(CudaType.UInt, [blocks]));
-        foreach (var (own, type) in kernel.Own)
+        foreach (var item in kernel.Own)
         {
+            var (own, type) = (item.Key, item.Value);
             var variable = NewVariable(type);
             global.Add(own, variable);
             Store(variable, Zero(type));
@@ -138,7 +157,7 @@ sealed class PtxWriter
         Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($".visible .entry {name}(.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{{\n");
+        var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{{\n");
         text.Append($"    .reg .b32 %r<{words + 1}>;\n    .reg .pred %p<{truths + 1}>;\n    .reg .b64 %d<{longs + 1}>;\n");
         return text.Append(memory).Append(code).Append("}\n").ToString();
 
@@ -464,7 +483,7 @@ sealed class PtxWriter
                 {
                     Place.Registers registers => new Place.Registers(type, [.. registers.Parts.Skip(first).Take(type.Leaves.Count)]),
                     Place.Memory memory => memory with { Type = type, Offset = memory.Offset + offset },
-                    Place.Chosen chosen => new Place.Chosen(type, [.. chosen.Parts.Chunk(chosen.Type.Leaves.Count).SelectMany(p => p.Skip(first).Take(type.Leaves.Count))], chosen.Index),
+                    Place.Chosen chosen => new Place.Chosen(type, [.. chosen.Parts.Where((_, i) => i % chosen.Type.Leaves.Count is var at && at >= first && at < first + type.Leaves.Count)], chosen.Index),
                     _ => throw new NotSupportedException(of.GetType().Name),
                 };
             }

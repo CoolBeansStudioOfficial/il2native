@@ -7,8 +7,10 @@
     <NoWarn>$(NoWarn);RS2008</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <!-- The shapes of CUDA's kernels are the same for commands and for what is made for a pipeline. -->
+    <!-- What CUDA's kernels are written in is the same for commands and for what is made for a pipeline. -->
     <Compile Include="../Canopy/Cuda/CudaLibrary.cs" Link="Cuda/CudaLibrary.cs" />
+    <Compile Include="../Canopy/Cuda/CudaText.cs" Link="Cuda/CudaText.cs" />
+    <Compile Include="../Canopy/Cuda/PtxWriter.cs" Link="Cuda/PtxWriter.cs" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" PrivateAssets="all" />
     <InternalsVisibleTo Include="Canopy.Tests" />
   </ItemGroup>

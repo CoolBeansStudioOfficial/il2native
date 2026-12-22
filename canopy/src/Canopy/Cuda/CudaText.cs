@@ -110,7 +110,7 @@ abstract record CudaStatement
 sealed record CudaFunction(string Name, IReadOnlyList<(string Name, CudaType Type)> Parameters, CudaType? Result, CudaStatement.Block Body)
 {
     /// <summary>The names that are given new values.</summary>
-    public IReadOnlySet<string> Changes => field ??= ChangedBy(Body).ToHashSet();
+    public HashSet<string> Changes => field ??= [.. ChangedBy(Body)];
 
     static IEnumerable<string> ChangedBy(CudaStatement? statement) => statement switch
     {
@@ -161,6 +161,8 @@ sealed class CudaText
         while (tokens[next] != "") ReadDeclaration();
     }
 
+    static bool IsLetterOrDigit(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
+
     void Divide(string text)
     {
         for (var i = 0; i < text.Length;)
@@ -179,9 +181,9 @@ sealed class CudaText
             }
 
             var end = i + 1;
-            if (char.IsAsciiLetterOrDigit(c) || c == '_')
+            if (IsLetterOrDigit(c) || c == '_')
             {
-                while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] == '_')) end++;
+                while (end < text.Length && (IsLetterOrDigit(text[end]) || text[end] == '_')) end++;
             }
             else
             {
@@ -193,7 +195,7 @@ sealed class CudaText
                     }
             }
 
-            tokens.Add(text[i..end]);
+            tokens.Add(text.Substring(i, end - i));
             i = end;
         }
     }
@@ -403,12 +405,13 @@ sealed class CudaText
         var target = ReadUnary();
         switch (tokens[next])
         {
-            case "++" or "--": return new CudaStatement.Assign(target, Take()[..1], new CudaExpr.Literal("1", CudaType.Int));
+            case "++" or "--": return new CudaStatement.Assign(target, Take().Substring(0, 1), new CudaExpr.Literal("1", CudaType.Int));
             case "=":
                 next++;
                 return new CudaStatement.Assign(target, "", ReadExpr());
             case ['+' or '-' or '*' or '/' or '%' or '|' or '&' or '^', '='] or "<<=" or ">>=":
-                var change = Take()[..^1];
+                var change = Take();
+                change = change.Substring(0, change.Length - 1);
                 return new CudaStatement.Assign(target, change, ReadExpr());
             default: return new CudaStatement.Do(target);
         }
@@ -475,11 +478,11 @@ sealed class CudaText
 
         var token = Take();
         if (token is "true" or "false") return new CudaExpr.Literal(token == "true" ? "1" : "0", CudaType.Truth);
-        if (token.Length > 0 && char.IsAsciiDigit(token[0]))
+        if (token.Length > 0 && token[0] is >= '0' and <= '9')
         {
             var digits = token.TrimEnd('u', 'l');
-            var type = token[digits.Length..] switch { "" => CudaType.Int, "u" => CudaType.UInt, "l" => CudaType.Long, "ul" => CudaType.ULong, _ => throw Unclear() };
-            var value = digits.StartsWith("0x", StringComparison.Ordinal) ? ulong.Parse(digits.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture) : ulong.Parse(digits, CultureInfo.InvariantCulture);
+            var type = token.Substring(digits.Length) switch { "" => CudaType.Int, "u" => CudaType.UInt, "l" => CudaType.Long, "ul" => CudaType.ULong, _ => throw Unclear() };
+            var value = digits.StartsWith("0x", StringComparison.Ordinal) ? ulong.Parse(digits.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture) : ulong.Parse(digits, CultureInfo.InvariantCulture);
             return new CudaExpr.Literal(value.ToString(CultureInfo.InvariantCulture), type);
         }
 

@@ -6,7 +6,7 @@ using Canopy.Cuda;
 namespace Canopy.Compiler.Cuda;
 
 /// <summary>
-/// The CUDA back end's kernels, in the C that <c>Canopy.Cuda.CudaText</c> reads. A column is a pointer to its values, 64-bit
+/// The CUDA back end's kernels. They are written in the C that <see cref="CudaText"/> reads, and leave as PTX. A column is a pointer to its values, 64-bit
 /// numbers and <c>double</c> are the card's own, and the threads of a warp work together.
 /// </summary>
 /// <param name="storage">How each column is stored.</param>
@@ -194,7 +194,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
         return ReadsOf(writers, [.. parts.Select(p => p.Rows)]);
     }
 
-    public override IReadOnlyList<string> Finish(int counts) => [.. kernels.Select(k => $"const uint slots = {FirstCount + counts}u;\n{k}".Replace("\r", ""))];
+    public override IReadOnlyList<string> Finish(int counts) => [.. kernels.Select(k => PtxWriter.Write($"const uint slots = {FirstCount + counts}u;\n{k}"))];
 
     /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
     CudaFunction Function(Function function, IReadOnlyList<Value> arguments)

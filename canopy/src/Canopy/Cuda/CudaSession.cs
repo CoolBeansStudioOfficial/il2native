@@ -60,7 +60,7 @@ sealed unsafe class CudaSession : IDisposable
         Check(Driver.DeviceGetAttribute(&count, Driver.SmCount, device));
         Check(Driver.DeviceTotalMemory(&memory, device));
         (processors, mostRoom) = (count, memory);
-        (var translated, own) = Translate(CudaCommands.All);
+        (var translated, own) = Translate([.. CudaCommands.All.AsParallel().AsOrdered().Select(PtxWriter.Write)]);
         foreach (var (text, kernel) in CudaCommands.All.Zip(translated)) commands.Add(text, kernel);
     }
 
@@ -78,20 +78,19 @@ sealed unsafe class CudaSession : IDisposable
         var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
         var log = stackalloc byte[Room];
         var values = stackalloc void*[2] { log, (void*)Room };
-        foreach (var part in texts.Select((t, i) => (Text: t, Name: $"kernel{i}")).Chunk(InModule))
+        foreach (var part in texts.Chunk(InModule))
         {
-            var written = part.AsParallel().AsOrdered().Select(k => PtxWriter.Write(CudaLibrary.Text + k.Text, k.Name)).ToList();
-            var code = PtxWriter.Header + string.Concat(written.Select(k => k.Text));
+            var (code, kernels) = PtxWriter.Join(part);
             nint module;
             log[0] = 0;
             fixed (byte* image = Encoding.ASCII.GetBytes(code + "\0"))
                 if (Driver.ModuleLoad(&module, image, 2, names, values) != 0) throw new InvalidOperationException($"A kernel was rejected. {Marshal.PtrToStringUTF8((nint)log)}");
             modules.Add(module);
-            for (var i = 0; i < part.Length; i++)
+            foreach (var (called, threads) in kernels)
             {
                 nint function;
-                fixed (byte* name = Encoding.ASCII.GetBytes(part[i].Name + "\0")) Check(Driver.ModuleGetFunction(&function, module, name));
-                made.Add((function, written[i].Threads));
+                fixed (byte* name = Encoding.ASCII.GetBytes(called + "\0")) Check(Driver.ModuleGetFunction(&function, module, name));
+                made.Add((function, threads));
             }
         }
 
