@@ -89,7 +89,13 @@ public sealed class Substitutions
 
     readonly Features _features;
     internal string FeatureKey => _features.Key;
-    public Substitutions(Features? features = null) { _features = features ?? Features.Default; }
+    internal bool NoThreads { get; }
+    public Substitutions(Features? features = null) : this(features, false) { }
+    internal Substitutions(Features? features, bool noThreads)
+    {
+        _features = features ?? Features.Default;
+        NoThreads = noThreads;
+    }
 
     readonly Dictionary<MethodDesc, Stub> _methods = new();
     readonly Dictionary<FieldDesc, long> _fields = new();

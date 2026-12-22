@@ -37,7 +37,7 @@ public static class Constants
     /// <summary>IL2NATIVE_MEMSTATS=1 (a diagnosis): the runtime reports where its heap's memory is at each growth and at the end.</summary>
     public static bool MemStats = Environment.GetEnvironmentVariable("IL2NATIVE_MEMSTATS") == "1"; // (the tests leak check turns it on for the programs it compiles)
 
-    public static long? OfIntrinsic(MethodDesc m)
+    public static long? OfIntrinsic(MethodDesc m, bool noThreads = false)
     {
         if (m.Signature.Length != 0 || m.OwningType is not MetadataType ot || ot.GetName() != "Rt" || ot.GetNamespace() != "Il2Native.Runtime") return null;
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em || !em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")) return null;
@@ -52,6 +52,7 @@ public static class Constants
             }
         switch (name)
         {
+            case "NoThreads": return noThreads ? 1 : 0;
             case "GenTrack": return Generations ? 1 : 0; // GC.GetGeneration is asked (Boundary/GenTable.cs)
             case "FirstChanceWanted": return FirstChance ? 1 : 0; // AppDomain.FirstChanceException can have a handler
             case "FramesWanted": return Frames ? 1 : 0; // a frame's method is asked (Lower/FrameMethods.cs)
@@ -99,8 +100,7 @@ public static class Constants
     {
         static string Snake(string s) => string.Concat(s.Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + c : char.ToUpperInvariant(c).ToString()));
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2NATIVE_" + s);
-        // (the same answer as the solver's: IL2NATIVE_NO_THREADS=1, or what a test set before the compile)
-        if (name == "NoThreads") return Il2Native.IL.Lower.IlCompiler.NoThreads ? 1 : 0;
+
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
         // (the group fallback: the drop check stays, the run-time

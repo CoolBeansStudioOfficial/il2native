@@ -25,6 +25,8 @@ public sealed class CompileOptions
     public IReadOnlyList<string> ExtraAssemblies { get; init; } = [];
     /// <summary>The checked build: freed memory poisoned and never reused, counts verified.</summary>
     public bool Checked { get; init; }
+    /// <summary>Use the single-thread runtime profile. Null uses the process environment setting at entry.</summary>
+    public bool? NoThreads { get; init; }
     /// <summary>Export what a host needs to save and restore an instance.</summary>
     public bool StateExports { get; init; }
     /// <summary>Assemblies (simple names) or types (full names) whose metadata is kept whole (SPEC 4.3).</summary>
@@ -75,7 +77,7 @@ public static class Il2NativeCompiler
         var assets = PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
             appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!));
         var assemblies = AssemblyImport.Load(target.Layout, mainPath, appFiles, frameworkFiles);
-        var c = new IlCompiler(assemblies, target.Capabilities, features) { Checked = o.Checked };
+        var c = new IlCompiler(assemblies, target.Capabilities, features, o.NoThreads) { Checked = o.Checked };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
 
         if (o.StateExports) c.StateExports = true;
