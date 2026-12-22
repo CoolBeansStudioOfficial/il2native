@@ -234,16 +234,6 @@ sealed class CpuRun
             case Take take: Execute(take); break;
             case Concat concat: Execute(concat); break;
             case Scatter scatter: Execute(scatter); break;
-            case Claim claim:
-            {
-                var (at, result) = (columns.Narrow(claim.At), columns.Narrow(claim.Result));
-                workers.For(counts[claim.Rows], (_, from, to) =>
-                {
-                    for (var i = from; i < to; i++) result[at[i]] = i;
-                });
-                break;
-            }
-
             case Produce produce: Execute(produce); break;
             case Along along: Execute(along); break;
             case Climb climb: Execute(climb); break;
@@ -270,15 +260,10 @@ sealed class CpuRun
                 break;
             }
 
-            case Sweep sweep:
-            {
-                var (kernel, changed) = (program.Cpu[sweep.Kernel], columns.Narrow(sweep.Changed));
-                workers.For(counts[sweep.Rows], (_, from, to) => kernel(columns, from, to, null!));
-                (counts[sweep.News], changed[0]) = (changed[0], 0);
-                counts[sweep.Rounds]++;
-                break;
-            }
-
+            case Mark mark: Execute(mark); break;
+            case Push push: Execute(push); break;
+            case Quotient quotient: counts[quotient.Result] = (int)(((long)counts[quotient.Rows] + quotient.By - 1) / quotient.By); break;
+            case Unpack unpack: Execute(unpack); break;
             case Unsupported missing: throw new NotSupportedException($"The CPU back end does not have {missing.What} yet.");
             case Loop loop: Execute(loop); break;
             case Carry carry: Execute(carry); break;
@@ -290,6 +275,68 @@ sealed class CpuRun
             case WriteBytes write: Execute(write); break;
             default: throw new NotSupportedException(command.GetType().Name);
         }
+    }
+
+    void Execute(Mark mark)
+    {
+        var rows = counts[mark.Rows];
+        var kernel = program.Cpu[mark.Kernel];
+        var parts = new CpuSpread[workers.PartsOf(rows)];
+        workers.For(rows, (part, from, to) => kernel(columns, from, to, new("") { Spread = parts[part] = new() { IsShared = parts.Length > 1 } }));
+        columns.Frontier.Clear();
+        foreach (var part in parts) columns.Frontier.Add(part.Waiting);
+    }
+
+    /// <summary>
+    /// Lets facts spread until nothing is new. One core goes on alone while there is little to do. When there is more, all
+    /// cores take some of it, and hand back what is left after a while, so none has to wait long for another.
+    /// </summary>
+    void Execute(Push push)
+    {
+        const int Share = 256, Turn = 1 << 14;
+        var kernel = program.Cpu[push.Kernel];
+        var frontier = columns.Frontier;
+        while (frontier.Count > 0)
+        {
+            counts[push.Rounds]++;
+            var parts = workers.Count == 1 ? 1 : Math.Min(frontier.Count / Share, 2 * workers.Count);
+            if (parts <= 1)
+            {
+                (frontier.IsShared, frontier.Left) = (false, workers.Count == 1 ? int.MaxValue : Turn);
+                kernel(columns, 0, 0, new("") { Spread = frontier });
+                continue;
+            }
+
+            var shares = new CpuSpread[parts];
+            for (var i = 0; i < parts; i++)
+            {
+                shares[i] = new() { IsShared = true, Left = Turn };
+                var (from, to) = ((int)((long)frontier.Count * i / parts), (int)((long)frontier.Count * (i + 1) / parts));
+                shares[i].Add(frontier.Waiting[(2 * from)..(2 * to)]);
+            }
+
+            workers.Each(parts, i => kernel(columns, 0, 0, new("") { Spread = shares[i] }));
+            frontier.Clear();
+            foreach (var share in shares) frontier.Add(share.Waiting);
+        }
+    }
+
+    void Execute(Unpack unpack)
+    {
+        var words = counts[unpack.Words];
+        var bits = columns.Narrow(unpack.Bits);
+        var places = new long[workers.PartsOf(words)];
+        workers.For(words, (part, from, to) =>
+        {
+            for (var i = from; i < to; i++) places[part] += BitOperations.PopCount((uint)bits[i]);
+        });
+        var index = NewNarrow(unpack.Index, counts[unpack.Kept] = (int)Workers.Accumulate(places));
+        workers.For(words, (part, from, to) =>
+        {
+            var at = (int)places[part];
+            for (var i = from; i < to; i++)
+                for (var word = (uint)bits[i]; word != 0; word &= word - 1) index[at++] = 32 * i + BitOperations.TrailingZeroCount(word);
+        });
     }
 
     void Execute(Produce produce)

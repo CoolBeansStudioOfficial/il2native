@@ -251,8 +251,8 @@ public class CommandTests
         var small = Numbers(random, size, int.MinValue, int.MaxValue);
         var large = small.Select(n => n * 5_000_000_019L).ToArray();
         var (rows, table) = bench.Input(index, small, large);
-        int own = bench.Column(), numbered = bench.Column(), wide = bench.Column('w'), claimed = bench.Column(), none = bench.Count();
-        bench.Output(rows, own, numbered, wide, claimed);
+        int own = bench.Column(), numbered = bench.Column(), wide = bench.Column('w'), inverse = bench.Column();
+        bench.Output(rows, own, numbered, wide, inverse);
         var (numbers, moved) = (new int[size], new long[size]);
         for (var i = 0; i < size; i++) (numbers[index[i]], moved[index[i]]) = (i, large[i]);
         bench.Check(
@@ -260,8 +260,7 @@ public class CommandTests
                 new Scatter(Schedule.RowNumber, table[1], rows, rows, own, 0),
                 new Scatter(Schedule.RowNumber, Schedule.RowNumber, rows, rows, numbered, 0),
                 new Scatter(table[0], table[2], rows, rows, wide, 0),
-                new Scatter(Schedule.RowNumber, Schedule.RowNumber, none, rows, claimed, -1),
-                new Claim(table[0], rows, claimed),
+                new Scatter(table[0], Schedule.RowNumber, rows, rows, inverse, -1),
             ],
             [[small, Enumerable.Range(0, size).ToArray(), moved, numbers]]);
     }

@@ -55,8 +55,6 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     public override void CountRow(Leaf condition, int column, int part) => throw new NoVectorForm();
 
-    protected override void MarkRow(Leaf condition, int column, Leaf row, int changed) => throw new NoVectorForm();
-
     protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>
         new($"{Vector}.ConditionalSelect({condition.Text}, {ifTrue.Text}, {ifFalse.Text})", ifTrue.Kind);
 

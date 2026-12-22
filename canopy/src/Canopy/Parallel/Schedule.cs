@@ -111,12 +111,6 @@ public sealed record Concat(int[] Rows, int[][] From, int Total, int[] To) : Com
 public sealed record Scatter(int At, int Value, int Rows, int Places, int Result, int? Rest) : Command;
 
 /// <summary>
-/// Writes each row's number where the row says, and leaves all other places. Of rows that name the same place any one
-/// stays, so nothing but the choice among equal rows may depend on it.
-/// </summary>
-public sealed record Claim(int At, int Rows, int Result) : Command;
-
-/// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
 public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
@@ -241,8 +235,9 @@ public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;
 public sealed record Quotient(int Rows, int By, int Result) : Command;
 
 /// <summary>
-/// Lets what became known in the last round spread to the rows that wait for it, and to no others. Work is shared out
-/// again among the members of each workgroup.
+/// Lets what became known in the last round spread to the rows that wait for it, and to no others. On a graphics card this
+/// is one round, and work is shared out again among the members of each workgroup. On a processor it goes on until nothing
+/// is new, because a core can go on with what it finds at once.
 /// </summary>
 /// <param name="Facts">The rows of each fact that something waits for.</param>
 /// <param name="Marks">The columns of bits it changes in place.</param>
@@ -258,22 +253,16 @@ public sealed record Unpack(int Bits, int Words, int Kept, int Index) : Command;
 /// <param name="Results">The row counts that get them.</param>
 public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int Numbers, int[] Results) : Command;
 
-/// <summary>
-/// Lets everything that is known spread at once. Its kernel goes over all rows of several rules and marks what follows
-/// in place, so rows may already see what others mark at the same time. What is marked is never taken back.
-/// </summary>
-/// <param name="Rows">The rows of all its rules together.</param>
-/// <param name="Marks">The columns it changes in place.</param>
-/// <param name="Changed">A column with one row, which is zero before and after. The kernel sets it if it marks something new.</param>
-/// <param name="News">The row count that says afterwards whether something new was marked.</param>
-/// <param name="Rounds">The total to which it adds how often it went over the rows.</param>
-/// <param name="Times">How often a device may go over the rows if looking for news in between takes longer.</param>
-public sealed record Sweep(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times) : Command;
+/// <summary>Marks what is so before anything spreads, for the <see cref="Push"/> that follows.</summary>
+/// <param name="Rows">The rows of all parts together.</param>
+/// <param name="Marks">The columns of bits it changes in place.</param>
+/// <param name="Changed">A column with one row, which the kernel of a graphics card sets if it marks something.</param>
+public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed) : Command;
 
 /// <summary>
 /// Runs commands again and again until a <see cref="Break"/> among them finds nothing to do. What they write is gone
-/// after each round, except what a <see cref="Carry"/> hands on and what a <see cref="Scatter"/>, a <see cref="Claim"/>
-/// or a <see cref="Sweep"/> changes in place.
+/// after each round, except what a <see cref="Carry"/> hands on and what a <see cref="Scatter"/>
+/// or a <see cref="Push"/> changes in place.
 /// Loops are not nested.
 /// </summary>
 /// <param name="Limit">The most rounds, after which it ends all the same. Zero if only having nothing to do ends it.</param>
@@ -283,7 +272,7 @@ public sealed record Sweep(int Kernel, int Rows, int[] Reads, int[] Counts, int[
 public sealed record Loop(int Limit, bool IsInInput, Command[] Body) : Command
 {
     /// <summary>The columns that are written anew in each round.</summary>
-    internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Claim or Sweep or Push or Cover or Chain or Scatter { Rest: null }))
+    internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Push or Cover or Chain or Scatter { Rest: null }))
         .SelectMany(c => c is Merge merge ? [merge.New, merge.Changed] : Liveness.WrittenBy(c)).Where(c => c >= 0).ToHashSet();
 }
 

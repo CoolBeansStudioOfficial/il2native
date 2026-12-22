@@ -50,9 +50,9 @@ sealed partial class Divider
 
     void Run(Repeat repeat)
     {
-        // On a graphics card facts that only say that something is so spread as bits, if it is known beforehand what waits
-        // for each. Everything else grows.
-        if (isGpu)
+        // Facts that only say that something is so spread as bits, if it is known beforehand what waits for each. Everything
+        // else grows.
+        if (isMerged || isGpu)
         {
             var growing = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
             if (CanSpread(repeat, growing) && WaitsOf(repeat, growing) is { } waits)

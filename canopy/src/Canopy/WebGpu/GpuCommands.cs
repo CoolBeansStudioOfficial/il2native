@@ -661,10 +661,6 @@ static class GpuCommands
         heap[at(3u) + place] = value;
         """);
 
-    // Rows, places, result. Several rows may name one place.
-    public static readonly string Claim = ForEach("atomicStore(&heap[at(2u) + atomicLoad(&heap[at(1u) + row])], row);")
-        .Replace("heap: array<u32>", "heap: array<atomic<u32>>");
-
     // Rows, keys, places, counts.
     public static readonly string CountKeys = ForEach("""
         let key = atomicLoad(&heap[at(1u) + row]);
@@ -740,6 +736,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Match, Begins, Starts, Pick, GroupTotal,
-        Take, Append, Fill, Scatter, ScatterWide, Claim, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
     ];
 }

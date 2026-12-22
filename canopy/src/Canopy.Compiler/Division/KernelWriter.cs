@@ -49,9 +49,6 @@ abstract class KernelWriter(Layouts layouts)
 
     protected abstract void StoreColumn(int column, string place, Leaf value);
 
-    /// <summary>Marks a row that has no mark yet, and that something changed.</summary>
-    protected abstract void MarkRow(Leaf condition, int column, Leaf row, int changed);
-
     /// <summary>Whether a growing set has a member, by the words of its key and the member.</summary>
     protected abstract Leaf Has(int grown, IReadOnlyList<Leaf> words);
 
@@ -174,13 +171,6 @@ abstract class KernelWriter(Layouts layouts)
 
     /// <summary>Gives a variable a value for the rest of the kernel.</summary>
     public void Define(int variable, Value value) => variables[variable] = value;
-
-    /// <summary>Marks a row if a condition holds, and says so if it had no mark. Marks are numbers that are not negative.</summary>
-    public void Mark(Leaf condition, int column, Leaf row, int changed)
-    {
-        // A row that does not exist reads as marked.
-        MarkRow(Op(BinaryKind.And, condition, Op(BinaryKind.Less, ColumnAtOrNothing(column, row), Int(0))), column, row, changed);
-    }
 
     /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
     public void Store(IReadOnlyList<int> columns, Value value)

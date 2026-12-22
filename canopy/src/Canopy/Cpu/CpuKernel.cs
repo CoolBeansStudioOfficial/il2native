@@ -14,6 +14,9 @@ public sealed class CpuRows(string kinds)
 {
     const int First = 64;
 
+    /// <summary>For facts that spread: what is still to go on with.</summary>
+    public CpuSpread Spread { get; internal init; } = null!;
+
     /// <summary>For climbing a tree: how many rows to go up before leaving the rest for later.</summary>
     public int Furthest { get; internal init; } = int.MaxValue;
 
@@ -95,6 +98,13 @@ public sealed class CpuColumns
     public long[] Wide(int column) => (long[])columns[column]!;
 
     public byte[] Bytes(int column) => (byte[])columns[column]!;
+
+    /// <summary>What to go on with once everything that is so from the start is marked.</summary>
+    internal CpuSpread Frontier { get; } = new();
+
+    /// <summary>Whether a row has its bit. One that does not exist has none.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool HasBit(int[] bits, int row) => (uint)(row >> 5) < (uint)bits.Length && (Volatile.Read(ref bits[row >> 5]) >> row & 1) != 0;
 
     /// <summary>
     /// A value of a row that may not exist, because rules may compute what they later drop. Such a value is zero.

@@ -370,7 +370,7 @@ sealed class GpuRecording
         var count = loop.IsInInput ? Math.Min(loop.Limit, doublings) : loop.Limit == 0 ? rounds : loop.Limit;
 
         // A command that goes over its rows several times makes as many rounds of one.
-        var times = loop.Body.Select(c => c is Sweep sweep ? sweep.Times : c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();
+        var times = loop.Body.Select(c => c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();
         count = (count + times - 1) / times;
         var first = steps.Count;
         var levels = Levels.Of(loop.Body);
@@ -598,10 +598,6 @@ sealed class GpuRecording
                 Run(WordsPerRow(scatter.Result) == 2 ? GpuCommands.ScatterWide : GpuCommands.Scatter, Rows(scatter.Rows), [Rows(scatter.Rows), SlotOrNone(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result)]);
                 break;
 
-            case Claim claim:
-                Run(GpuCommands.Claim, Rows(claim.Rows), [Rows(claim.Rows), Slot(claim.At), Slot(claim.Result)]);
-                break;
-
             case Quotient quotient: Add(Step.Divide, Rows(quotient.Result), Rows(quotient.Rows), quotient.By); break;
 
             case Gather gather:
@@ -728,12 +724,7 @@ sealed class GpuRecording
                 break;
             }
 
-            case Sweep sweep:
-                for (var i = 0; i < sweep.Times; i++) Run(null, Rows(sweep.Rows), [], sweep.Kernel);
-                yield return default;
-                Add(Step.Hear, Rows(sweep.News), Slot(sweep.Changed));
-                Add(Step.Scale, Rows(sweep.Rounds), Rows(sweep.Rounds), 1, sweep.Times);
-                break;
+            case Mark mark: Run(null, Rows(mark.Rows), [], mark.Kernel); break;
 
             case MustEqual equal:
                 Add(Step.MustEqual, Rows(equal.Expected), Rows(equal.Actual), promises.Count);

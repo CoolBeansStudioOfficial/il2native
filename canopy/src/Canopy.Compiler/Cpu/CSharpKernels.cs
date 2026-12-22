@@ -67,6 +67,82 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
     }
 
+    static Dictionary<int, (int Fact, int Rows)> Numbered(IReadOnlyList<Spreading> facts) =>
+        facts.Select((f, i) => (f, i)).ToDictionary(p => p.f.Known, p => (p.f.Uses.Count == 0 ? -1 : p.i, p.f.Rows));
+
+    void Declare(IEnumerable<int> columns, IReadOnlyList<Spreading> facts)
+    {
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in columns.Concat(facts.Select(f => f.Known)).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var fact in facts) text.Append($"        var n{fact.Known} = c.Rows({fact.Rows});\n");
+    }
+
+    /// <summary>Adds a kernel that marks what is so before anything spreads.</summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts)
+    {
+        var spreads = Numbered(facts);
+        var writers = parts.Select(p =>
+        {
+            var writer = new CSharpWriter(layouts, this) { Spreads = spreads };
+            p.Body(writer);
+            return writer;
+        }).ToList();
+        Declare(writers.SelectMany(w => w.OwnReads), facts);
+        text.Append("        var before = 0;\n        int end;\n");
+        for (var i = 0; i < parts.Count; i++)
+        {
+            text.Append($"        end = global::System.Math.Min(to - before, c.Rows({parts[i].Rows}));\n        for (var i = global::System.Math.Max(from - before, 0); i < end; i++)\n        {{\n");
+            foreach (var line in writers[i].Body) text.Append("            ").Append(line).Append('\n');
+            text.Append($"        }}\n\n        before += c.Rows({parts[i].Rows});\n");
+        }
+
+        text.Append("    }\n}\n");
+        return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Concat(facts.Select(f => f.Rows)).Distinct()]);
+    }
+
+    /// <summary>Adds a kernel that goes on with one fact after another until none is left, or until it has looked at enough rows.</summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddPush(IReadOnlyList<Spreading> facts)
+    {
+        var spreads = Numbered(facts);
+        var writers = facts.SelectMany(f => f.Uses).Where(u => u.Body is not null).ToDictionary(u => u, use =>
+        {
+            var writer = new CSharpWriter(layouts, this) { Spreads = spreads };
+            use.Body!(writer);
+            return writer;
+        });
+        List<int> lists = [.. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)];
+        Declare(writers.Values.SelectMany(w => w.OwnReads).Concat(lists), facts);
+        text.Append("        while (o.Spread.Left > 0 && o.Spread.Take(out var fact, out var row))\n        {\n            switch (fact)\n            {\n");
+        for (var i = 0; i < facts.Count; i++)
+        {
+            if (facts[i].Uses.Count == 0) continue;
+            text.Append($"                case {i}:\n");
+            foreach (var use in facts[i].Uses)
+            {
+                var value = use.Members < 0 ? "row" : $"c{use.Members}[at]";
+                text.Append(use.Start < 0
+                    ? "                {\n                    var at = row;\n                    o.Spread.Left--;\n"
+                    : $"                for (int at = c{use.Start}[row], end = c{use.Start}[row + 1]; at < end; at++)\n                {{\n                    o.Spread.Left--;\n");
+                if (use.Target >= 0)
+                {
+                    text.Append($"                    o.Spread.Reach(c{use.Target}, n{use.Target}, {spreads[use.Target].Fact}, {value});\n");
+                }
+                else
+                {
+                    text.Append($"                    var i = {value};\n");
+                    foreach (var line in writers[use].Body) text.Append("                    ").Append(line).Append('\n');
+                }
+
+                text.Append("                }\n\n");
+            }
+
+            text.Append("                break;\n");
+        }
+
+        text.Append("            }\n        }\n    }\n}\n");
+        return ([.. writers.Values.SelectMany(w => w.Reads).Concat(lists).Distinct()], [.. writers.Values.SelectMany(w => w.Counts).Concat(facts.Select(f => f.Rows)).Distinct()]);
+    }
+
     /// <summary>
     /// Adds a merged kernel. Its body makes rows by giving a list of values for the columns that are written, inside
     /// whatever loops it began.
@@ -364,9 +440,17 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         protected override Leaf Has(int grown, IReadOnlyList<Leaf> words) =>
             new($"c.Has({grown}, {string.Join(", ", words.Select(w => $"(int){w.Text}"))})", Primitive.Bool);
 
-        protected override Leaf LoadBit(int column, Leaf row) => throw new NotSupportedException();
+        protected override Leaf LoadBit(int column, Leaf row)
+        {
+            OwnReads.Add(column);
+            return new($"{Access}.HasBit(c{column}, {row.Text})", Primitive.Bool);
+        }
 
-        public override void SetBit(Leaf condition, int column, Leaf row) => throw new NotSupportedException();
+        /// <summary>Which number each fact has while it spreads, by its bits, and how many rows could have it.</summary>
+        public IReadOnlyDictionary<int, (int Fact, int Rows)> Spreads { get; init; } = new Dictionary<int, (int, int)>();
+
+        public override void SetBit(Leaf condition, int column, Leaf row) =>
+            Line($"if ({condition.Text}) o.Spread.Reach(c{column}, n{column}, {Spreads[column].Fact}, {row.Text});");
 
         /// <summary>A leaf as the 64 bits that carry it from one block of rows to the next.</summary>
         public static string Packed(Leaf leaf) => leaf.Kind == Primitive.Bool ? $"{leaf.Text} ? 1L : 0L" : $"(long){leaf.Text}";
@@ -421,9 +505,6 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
 
         public override void CountRow(Leaf condition, int column, int part) => Line($"if ({condition.Text}) number++;");
-
-        protected override void MarkRow(Leaf condition, int column, Leaf row, int changed) =>
-            Line($"if ({condition.Text}) {{ c{column}[{row.Text}] = 0; c{changed}[0] = 1; }}");
 
         protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>
             new($"({condition.Text} ? {ifTrue.Text} : {ifFalse.Text})", ifTrue.Kind);

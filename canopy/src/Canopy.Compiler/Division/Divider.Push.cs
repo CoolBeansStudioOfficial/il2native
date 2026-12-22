@@ -1,10 +1,9 @@
 using Canopy.Compiler.Plan;
-using Canopy.Compiler.WebGpu;
 
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// The WebGPU back end's form of repeats. A fact is one bit for each row that could have it. Before the first round
+/// Repeats whose facts only say that something is so of a row. A fact is one bit for each row that could have it. Before the first round
 /// every rule's rows are put together by the fact they wait for. Then a round visits only what waits for something new,
 /// so all rounds together look at each row about once, however many rounds there are.
 /// </summary>
@@ -71,7 +70,7 @@ sealed partial class Divider
         });
         var (news, rounds, changed) = (Count(), Count(), Column());
         Fill(changed, One, 0);
-        var bits = new Dictionary<string, (int Rows, int Words, int Known, List<int> Next, List<WgslKernels.Waiting> Uses)>();
+        var bits = new Dictionary<string, (int Rows, int Words, int Known, List<int> Next, List<Waiting> Uses)>();
         foreach (var fact in growing.Values)
         {
             var (rows, words) = (KeyRows(fact.Fact), Count());
@@ -86,14 +85,14 @@ sealed partial class Divider
         foreach (var step in repeat.Rules)
             foreach (var wait in waits[step])
                 bits[wait.Fact].Uses.Add(Prepare(step, wait));
-        foreach (var fact in bits.Values.Where(f => f.Uses.Count > 0))
+        foreach (var fact in bits.Values.Where(f => f.Uses.Count > 0 && isGpu))
             for (var i = 0; i < 2; i++)
             {
                 fact.Next.Add(Column());
                 Fill(fact.Next[i], fact.Words, 0);
             }
 
-        List<WgslKernels.Spreading> spreading = [.. bits.Values.Select(f => new WgslKernels.Spreading(f.Rows, f.Known, f.Next, f.Uses))];
+        List<Spreading> spreading = [.. bits.Values.Select(f => new Spreading(f.Rows, f.Known, f.Next, f.Uses))];
         int[] marks = [.. spreading.SelectMany(f => f.Next.Prepend(f.Known))];
 
         // What is so from the start: what other rules found, and what these find without knowing anything.
@@ -114,17 +113,26 @@ sealed partial class Divider
         {
             var all = Count();
             foreach (var part in first) Command("Tally", all, part.Rows);
-            var (reads, looked) = webGpu.AddFirst(first, spreading, changed, all);
-            Command("Sweep", kernels++, all, reads, looked, marks, changed, Count(), Count(), 1);
+            var (reads, looked) = isGpu ? webGpu.AddFirst(first, spreading, changed, all) : cpu.AddFirst(first, spreading);
+            Command("Mark", kernels++, all, reads, looked, marks, changed);
+        }
+
+        void Go()
+        {
+            var (reads, looked) = isGpu ? webGpu.AddPush(spreading, changed) : cpu.AddPush(spreading);
+            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4);
         }
 
         if (spreading.Any(f => f.Uses.Count > 0))
-            Loop(0, false, () =>
-            {
-                var (reads, looked) = webGpu.AddPush(spreading, changed);
-                Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4);
-                Command("Break", new List<int> { news });
-            });
+        {
+            if (!isGpu) Go();
+            else
+                Loop(0, false, () =>
+                {
+                    Go();
+                    Command("Break", new List<int> { news });
+                });
+        }
 
         // At the end every row that ever marked something still would. Counting them means looking at all rows again, and
         // keeping them until then, so only an unsolved program does it.
@@ -180,7 +188,7 @@ sealed partial class Divider
         }
 
         // Puts a rule's rows together by what they wait for. If that is all they wait for, what they mark is known now.
-        WgslKernels.Waiting Prepare(Rule step, Wait wait)
+        Waiting Prepare(Rule step, Wait wait)
         {
             var frame = frames[step];
             var emit = (Emit)step.Output;
