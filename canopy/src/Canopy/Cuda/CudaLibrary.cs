@@ -7,6 +7,12 @@ static class CudaLibrary
     /// <summary>How many rows of each lane a tile of a chain has at most. Registers hold what is known of them.</summary>
     public const int RowsInLane = 16;
 
+    /// <summary>How many rows can be shared among all warps at a time, and from how many that wait for a row on it is worth it.</summary>
+    public const int MostJobs = 4096, LargeJob = 512;
+
+    /// <summary>The most facts that can spread without rounds. An entry of the queue has four bits to tell them apart, and one value says that nothing is there.</summary>
+    public const int MostSpread = 15;
+
     /// <summary>A kernel that handles each row by itself. The first number of its script is where the row count is.</summary>
     public static string ForEach(string body, string helpers = "", string rows = "at(0u)") => helpers + "void each(uint row) {\n" + body + "\n}\n" + RowsOf(rows);
 
@@ -19,7 +25,7 @@ static class CudaLibrary
             var size = share_size(rows);
             {{before}}
             while (true) {
-                var first = next_share() * size;
+                var first = next_share((ulong)rows / size + 1ul) * size;
                 if (first >= (ulong)rows) { break; }
                 var end = (uint)min(first + size, (ulong)rows);
                 for (uint row = (uint)first + lane; row < end; row += 32u) { each(row); }
@@ -40,38 +46,52 @@ static class CudaLibrary
     /// <param name="isFlag">Whether the number is only ever zero or one. Then one operation counts for a whole warp.</param>
     /// <param name="each">How many rows each lane has of a tile.</param>
     /// <param name="before">What each thread does first.</param>
-    /// <param name="keep">What to do after finding the number of a lane's row, and what before it is stored.</param>
+    /// <param name="keep">What to do after finding the number of a lane's row, and what before it is stored. If there is such, each row has statements of its own, so that registers can hold what is kept.</param>
     public static string Chain(
         string rows, string value, string store, string done, bool isFlag = false, int each = RowsInLane, string helpers = "",
-        string before = "", Func<int, string>? keep = null, Func<int, string>? give = null) => helpers + $$"""
-        uint value_of(uint row) { {{value}} }
-        void store_row(uint row, uint place, uint value) { {{store}} }
-        void finish_all(uint rows, ulong total) { {{done}} }
-        kernel(256) {
-            if (is_idle()) { return; }
-            var rows = (uint)({{rows}});
-            var epoch = epoch_of(arg(0u));
-            {{before}}
-            while (true) {
-                var tile = next_tile();
-                var first = tile * {{256 * each}}u;
-                if (tile != 0u && first >= rows) { break; }
-                var row = first + warp * {{32 * each}}u + lane;
-                uint total = 0u;
-                {{Each(each, j => $"uint v{j} = 0u; if (row + {32 * j}u < rows) {{ v{j} = value_of(row + {32 * j}u); }}\n" + keep?.Invoke(j) + (isFlag
-                    ? $"var m{j} = ballot(v{j} != 0u); var s{j} = total + popc(m{j} & ((1u << lane) - 1u)); total += popc(m{j});\n"
-                    : $"var s{j} = total + warp_sum(v{j}); total = shuffle(s{j}, 31u); s{j} -= v{j};\n"))}}
-                var before = warps_before(total);
-                if (tid == 0u) {
-                    tile_start = chained(status, epoch, tile, (ulong)warp_sums[8], 1u);
-                    if (first + {{256 * each}}u >= rows) { finish_all(rows, tile_start + warp_sums[8]); }
+        string before = "", Func<int, string>? keep = null, Func<int, string>? give = null)
+    {
+        // The numbers of a lane's rows are bits of one register if they are flags, and otherwise are in memory of the thread's own.
+        string Kept(string j) => isFlag ? $"(flags >> {j}) & 1u" : $"numbers[{j}]";
+        string Finding(string j) => $"uint number = 0u; if (row + 32u * {j} < rows) {{ number = value_of(row + 32u * {j}); }}\n"
+            + (isFlag ? $"if (number != 0u) {{ flags = flags | (1u << {j}); }} total += popc(ballot(number != 0u));" : $"numbers[{j}] = number; total += shuffle(warp_sum(number), 31u);");
+        string Storing(string j) => $"var number = {Kept(j)};\n"
+            + (isFlag ? "var mask = ballot(number != 0u); var place = before + popc(mask & ((1u << lane) - 1u)); before += popc(mask);" : "var sum = warp_sum(number); var place = before + sum - number; before += shuffle(sum, 31u);");
+        var isLoop = keep is null;
+        return helpers + $$"""
+            uint value_of(uint row) { {{value}} }
+            void store_row(uint row, uint place, uint value) { {{store}} }
+            void finish_all(uint rows, ulong total) { {{done}} }
+            kernel(256) {
+                if (is_idle()) { return; }
+                var rows = (uint)({{rows}});
+                var epoch = epoch_of(arg(0u));
+                {{before}}
+                {{(isFlag ? "" : $"stack uint numbers[{each}];")}}
+                while (true) {
+                    var tile = next_tile(rows, {{256 * each}}u);
+                    if (tile == none) { break; }
+                    var first = tile * {{256 * each}}u;
+                    var row = first + warp * {{32 * each}}u + lane;
+                    uint total = 0u;
+                    uint flags = 0u;
+                    {{(isLoop
+                        ? $"for (uint j = 0u; j < {each}u; j++) {{ {Finding("j")} }}\n"
+                        : Each(each, j => $"{Finding($"{j}u").Replace("number", $"number{j}")}\n{keep!(j)}\n"))}}
+                    var before = warps_before(total);
+                    if (tid == 0u) {
+                        tile_start = chained(status, epoch, tile, (ulong)warp_sums[8], 1u);
+                        if (first + {{256 * each}}u >= rows) { finish_all(rows, tile_start + warp_sums[8]); }
+                    }
+                    sync();
+                    before += (uint)tile_start;
+                    {{(isLoop
+                        ? $"for (uint j = 0u; j < {each}u; j++) {{ {Storing("j")} if (row + 32u * j < rows) {{ store_row(row + 32u * j, place, number); }} }}\n"
+                        : Each(each, j => $"{{ {Storing($"{j}u")} if (row + {32 * j}u < rows) {{ {give!(j)}store_row(row + {32 * j}u, place, number); }} }}\n"))}}
                 }
-                sync();
-                before += (uint)tile_start;
-                {{Each(each, j => $"if (row + {32 * j}u < rows) {{ {give?.Invoke(j)}store_row(row + {32 * j}u, before + s{j}, v{j}); }}\n")}}
             }
-        }
-        """;
+            """;
+    }
 
     /// <summary>What every kernel begins with.</summary>
     public const string Text = """
@@ -82,8 +102,9 @@ static class CudaLibrary
         byte* bytes(uint number) { return (byte*)at(number); }
         bool is_idle() { return (state[0] | state[1]) != 0ul; }
 
-        // The first thread to work on a step notes when that was, which ends the step before.
+        // The first thread to work on a step of another rule notes when that was, which ends what was before.
         void note() {
+            if (rule >> 31 == 0u) { return; }
             var now = clock();
             var before = state[9];
             var other = state[10];
@@ -92,19 +113,21 @@ static class CudaLibrary
                 state[15] = now;
                 before = now;
             }
-            state[10] = rule;
+            state[10] = rule & 0x7fffffffu;
             state[state[13] + other] = state[state[13] + other] + now - before;
         }
 
-        // Each warp takes a share of the rows and then another one. The first is its own, without asking.
+        // Each warp takes a share of the rows and then another one. The first is its own, without asking. So nobody may wait for
+        // the shares of others, whose blocks perhaps cannot begin before this one ends.
         own uint shares;
         uint share_size(uint rows) { return min(max((rows / (blocks * 32u) + 31u) & ~31u, 32u), 8192u); }
-        ulong next_share() {
+        ulong next_share(ulong all_) {
             if (shares == 0u) {
                 shares = 1u;
                 if (block + tid == 0u) { note(); }
                 return (ulong)(block * 8u + warp);
             }
+            if (all_ <= (ulong)(blocks * 8u)) { return all_; }
             uint taken = 0u;
             if (lane == 0u) { taken = atomicAdd(counter, 1u); }
             return (ulong)(blocks * 8u) + shuffle(taken, 0u);
@@ -112,14 +135,24 @@ static class CudaLibrary
 
         // Tiles are taken in order, so whoever waits for the one before waits for a block that is at work.
         shared uint taken_tile;
-        uint next_tile() {
+        own uint tiles;
+        uint next_tile(uint rows, uint size) {
+            // There is always a first tile, even if it has no rows.
+            var all_ = max((rows + size - 1u) / size, 1u);
+            if (all_ == 1u) {
+                tiles += 1u;
+                if (block + tid == 0u && tiles == 1u) { note(); }
+                return block == 0u && tiles == 1u ? 0u : none;
+            }
             sync();
             if (tid == 0u) {
-                taken_tile = atomicAdd(counter, 1u);
+                taken_tile = tiles > all_ ? none : atomicAdd(counter, 1u);
                 if (taken_tile == 0u) { note(); }
             }
             sync();
-            return taken_tile;
+            var tile = taken_tile;
+            tiles = tile + 2u;
+            return tile < all_ ? tile : none;
         }
 
         // A tile's status: whether it has its own sum or that of all tiles so far, then the epoch, then 40 bits of the sum.

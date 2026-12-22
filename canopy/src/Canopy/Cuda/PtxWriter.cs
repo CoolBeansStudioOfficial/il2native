@@ -183,7 +183,11 @@ sealed class PtxWriter
     {
         var leaves = type.Leaves;
         if (type is not CudaType.Array && !HasLongArray(type)) return new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]);
-        if (type is CudaType.Array && leaves.Count <= InRegisters) return new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]);
+        return type is CudaType.Array && leaves.Count <= InRegisters ? new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]) : InMemory(type);
+    }
+
+    Place.Memory InMemory(CudaType type)
+    {
         var (name, address) = ($"array{arrays++}_", Long());
         memory.Append($"    .local .align 8 .b8 {name}[{type.Size}];\n");
         Line($"mov.u64 {address}, {name}");
@@ -374,6 +378,8 @@ sealed class PtxWriter
                 var inner = new Scope(scope);
                 foreach (var one in block.Statements) Write(one, inner);
                 break;
+
+            case CudaStatement.Declare { IsInMemory: true } array: scope.Add(array.Name, InMemory(array.Type!)); break;
 
             case CudaStatement.Declare declare:
             {
@@ -729,7 +735,8 @@ sealed class PtxWriter
         switch (call.Function)
         {
             case "sync": Line("bar.sync 0"); return Nothing;
-            case "fence": Line("membar.gl"); return Nothing;
+            case "fence": Line("fence.sc.gpu"); return Nothing;
+            case "pause": Line($"nanosleep.u32 {values[0].Only}"); return Nothing;
             case "clock":
             {
                 var now = Long();

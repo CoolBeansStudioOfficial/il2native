@@ -40,6 +40,9 @@ sealed class CudaRecording
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
     readonly List<(int Kernel, string? Command, int Script, int Rule, bool IsAlone)> waiting = [];
+
+    /// <summary>How many counters each kernel has: one for the shares or tiles that are taken, and one more for what it likes.</summary>
+    const int CountersEach = 2;
     readonly List<int> finished = [];
     int counters;
     int counts;
@@ -173,10 +176,15 @@ sealed class CudaRecording
     void Flush()
     {
         if (preparation.Count == 0 && waiting.Count == 0) return;
-        if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Count);
+        if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Count, CountersEach);
         Add(Step.End, 0);
         nodes.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
-        foreach (var (kernel, command, start, of, isAlone) in waiting) nodes.Add(new CudaStep(kernel, command, start, of, counters++, isAlone));
+        foreach (var (kernel, command, start, of, isAlone) in waiting)
+        {
+            nodes.Add(new CudaStep(kernel, command, start, of, counters, isAlone));
+            counters += CountersEach;
+        }
+
         preparation.Clear();
         waiting.Clear();
         ReleaseFinished();
@@ -227,6 +235,12 @@ sealed class CudaRecording
     /// <summary>Records a loop. Every round uses the same places in the state, so one recording of it is enough.</summary>
     void Record(Loop loop)
     {
+        if (loop is { Limit: 0, Body: [Push push, Break { Counts: [var news] }] } && news == push.News)
+        {
+            Record(push);
+            return;
+        }
+
         Repeat(loop.Limit, () =>
         {
             var levels = Levels.Of(loop.Body);
@@ -243,6 +257,39 @@ sealed class CudaRecording
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
     }
 
+    /// <summary>Records a loop with only one preparation in each round, which decides about the next round and also begins it.</summary>
+    /// <param name="scripts">The parts of the script with which each round runs the kernel, one after another.</param>
+    void Repeat(IReadOnlyList<int> scripts, int kernel, Action after)
+    {
+        for (var i = 0; i < scripts.Count; i++) waiting.Add((kernel, null, scripts[i], rule, false));
+        Add(Step.Begin, counters, waiting.Count, CountersEach);
+        var first = counters;
+        FlushAlone();
+        var round = new List<CudaNode>();
+        foreach (var script in scripts)
+        {
+            round.Add(new CudaStep(kernel, null, script, rule, counters, false));
+            counters += CountersEach;
+        }
+
+        waiting.Clear();
+        after();
+        Add(Step.Begin, first, scripts.Count, CountersEach);
+        Add(Step.EndRound, 0, NewCount());
+        Add(Step.End, 0);
+        round.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
+        preparation.Clear();
+        nodes.Add(new CudaLoop(round));
+    }
+
+    /// <summary>Ends a preparation that no kernel follows yet.</summary>
+    void FlushAlone()
+    {
+        Add(Step.End, 0);
+        nodes.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
+        preparation.Clear();
+    }
+
     void Repeat(int limit, Action body)
     {
         Flush();
@@ -254,6 +301,52 @@ sealed class CudaRecording
         Flush();
         outer.Add(new CudaLoop(nodes));
         nodes = outer;
+    }
+
+    /// <summary>Lets facts spread until nothing is new.</summary>
+    void Record(Push push)
+    {
+        rule = push.Rule;
+        Flush();
+
+        if (push.Spreads.All(s => s.Words < 0) && push.Facts.Length <= CudaLibrary.MostSpread)
+        {
+            RecordSpread(push);
+            return;
+        }
+
+        // Rows that so many wait for that one warp would be the last to finish are listed for all.
+        var jobs = NewSlot();
+        Place(jobs, Rows(Schedule.One), 16 * CudaLibrary.MostJobs);
+        Repeat([.. Enumerable.Range(0, push.Times).Select(i => Write([(uint)i, (uint)(i & 1), (uint)jobs]))], push.Kernel, () =>
+        {
+            Add(Step.Hear, Rows(push.News), Slot(push.Changed));
+            Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
+            Add(Step.Break, Rows(push.News));
+        });
+        finished.Add(jobs);
+        rule = -1;
+    }
+
+    /// <summary>The same without rounds: one kernel goes on until nothing is left. Each row is in its queue once at most.</summary>
+    void RecordSpread(Push push)
+    {
+        var (counted, jobs, queue) = (NewSlot(), NewSlot(), NewSlot());
+        var (numbers, entries, room) = (Scaled(Rows(Schedule.One), 4 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs), NewCount());
+        Add(Step.Scale, room, Rows(push.Facts[0]), 1);
+        foreach (var fact in push.Facts.Skip(1)) Add(Step.Add, room, room, Rows(fact));
+        Place(counted, numbers);
+        Place(jobs, entries);
+        Place(queue, room);
+        Run(CudaCommands.Fill, [numbers, counted, 0, 4]);
+        Run(CudaCommands.Fill, [entries, jobs, 0, 4]);
+        Run(CudaCommands.Fill, [room, queue, -1, 4]);
+        Flush();
+        Run(null, [0, counted, jobs, queue, room], push.Kernel);
+        finished.AddRange([counted, jobs, queue]);
+        Flush();
+        Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), Rows(Schedule.One));
+        rule = -1;
     }
 
     void Record(Collapse collapse)
@@ -465,13 +558,6 @@ sealed class CudaRecording
                 finished.Add(counted);
                 break;
             }
-
-            case Push push:
-                for (var i = 0; i < push.Times; i++) Run(null, [i & 1], push.Kernel);
-                yield return default;
-                Add(Step.Hear, Rows(push.News), Slot(push.Changed));
-                Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
-                break;
 
             case Unpack unpack:
             {

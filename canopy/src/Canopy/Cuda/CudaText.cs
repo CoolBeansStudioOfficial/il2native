@@ -89,7 +89,8 @@ abstract record CudaStatement
     public sealed record Block(IReadOnlyList<CudaStatement> Statements) : CudaStatement;
 
     /// <summary>A new variable. Without a type it has the one of its value.</summary>
-    public sealed record Declare(string Name, CudaType? Type, CudaExpr? Value) : CudaStatement;
+    /// <param name="IsInMemory">Whether it is in memory of the thread's own, and not in registers.</param>
+    public sealed record Declare(string Name, CudaType? Type, CudaExpr? Value, bool IsInMemory = false) : CudaStatement;
 
     public sealed record Assign(CudaExpr Target, string Operator, CudaExpr Value) : CudaStatement;
 
@@ -123,8 +124,8 @@ sealed record CudaFunction(string Name, IReadOnlyList<(string Name, CudaType Typ
 
 /// <summary>
 /// Reads what the CUDA back end's kernels are written in: C with NVIDIA's operations on warps, 64-bit numbers and pointers.
-/// <c>shared</c> declares what a block shares, <c>own</c> what each thread keeps, and <c>kernel(n)</c> is where blocks of n
-/// threads begin.
+/// <c>shared</c> declares what a block shares, <c>own</c> what each thread keeps, <c>stack</c> an array in memory of the thread's
+/// own, whose content is not known at first, and <c>kernel(n)</c> is where blocks of n threads begin.
 /// </summary>
 sealed class CudaText
 {
@@ -382,6 +383,13 @@ sealed class CudaText
             case "continue":
                 next++;
                 return new CudaStatement.Continue();
+        }
+
+        if (Is("stack"))
+        {
+            var type = ReadType();
+            var name = Take();
+            return new CudaStatement.Declare(name, ReadLength(type), null, IsInMemory: true);
         }
 
         if (tokens[next] == "shared" || (IsType(next) && tokens[next + 1] != "("))

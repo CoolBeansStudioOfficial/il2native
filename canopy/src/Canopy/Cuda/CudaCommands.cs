@@ -12,86 +12,184 @@ namespace Canopy.Cuda;
 static class CudaCommands
 {
     /// <summary>
-    /// Carries out the small steps between commands: frees and places columns, and works with row counts. It is one thread.
-    /// After a failure, and in what is left of a loop's last round, it does nothing, and neither does any other kernel.
+    /// Carries out the small steps between commands: frees and places columns, and works with row counts. One thread computes with
+    /// counts. Whatever goes over the list of places is done by all threads of the block together, so its length hardly matters.
+    /// After a failure, and in what is left of a loop's last round, nothing is done, by this kernel or any other.
     /// </summary>
     public static readonly string Prepare = """
+        shared uint found[2];
         ulong taken(ulong size) { return (size + 15ul) & ~15ul; }
+
+        // All threads: where two slots are in the list of places.
+        void locate(uint a, uint b) {
+            var places_ = (uint)state[8];
+            var count = (uint)state[5];
+            if (tid < 2u) { found[tid] = none; }
+            sync();
+            for (uint i = tid; i < count; i += 256u) {
+                var slot = (uint)state[places_ + i];
+                if (slot == a) { found[0] = i; }
+                if (slot == b) { found[1] = i; }
+            }
+            sync();
+        }
+
+        // All threads: takes an entry out of the list, or makes room for one.
+        void take_out(uint at_) {
+            var places_ = (uint)state[8];
+            var count = (uint)state[5];
+            for (uint first = at_; first + 1u < count; first += 256u) {
+                ulong next = 0ul;
+                if (first + tid + 1u < count) { next = state[places_ + first + tid + 1u]; }
+                sync();
+                if (first + tid + 1u < count) { state[places_ + first + tid] = next; }
+                sync();
+            }
+            sync();
+            if (tid == 0u) { state[5] = count - 1u; }
+        }
+        void make_room(uint at_) {
+            var places_ = (uint)state[8];
+            var count = (uint)state[5];
+            for (uint left = count - at_; left > 0u; left = left > 256u ? left - 256u : 0u) {
+                ulong mine = 0ul;
+                if (tid < left) { mine = state[places_ + at_ + left - 1u - tid]; }
+                sync();
+                if (tid < left) { state[places_ + at_ + left - tid] = mine; }
+                sync();
+            }
+            sync();
+            if (tid == 0u) { state[5] = count + 1u; }
+        }
 
         void release_column(uint slot) {
             var size = state[slot + 1u];
             if (size == 0ul) { return; }
-            var places_ = (uint)state[8];
-            var count = (uint)state[5];
-            uint i = 0u;
-            while (state[places_ + i] != (ulong)slot) { i++; }
-            count -= 1u;
-            for (; i < count; i++) { state[places_ + i] = state[places_ + i + 1u]; }
-            state[5] = count;
-            state[2] -= taken(size);
-            state[slot + 1u] = 0ul;
+            locate(slot, slot);
+            take_out(found[0]);
+            if (tid == 0u) {
+                state[2] -= taken(size);
+                state[slot + 1u] = 0ul;
+            }
+            sync();
         }
 
         // Gives a slot what another one has.
         void hand(uint to, uint from) {
             release_column(to);
-            state[to] = state[from];
-            var size = state[from + 1u];
-            if (size == 0ul) { return; }
-            state[to + 1u] = size;
-            state[from + 1u] = 0ul;
-            var i = (uint)state[8];
-            while (state[i] != (ulong)from) { i++; }
-            state[i] = to;
+            locate(from, from);
+            if (tid == 0u) {
+                state[to] = state[from];
+                state[to + 1u] = state[from + 1u];
+                if (found[0] != none) { state[(uint)state[8] + found[0]] = to; }
+                state[from + 1u] = 0ul;
+            }
+            sync();
         }
 
         void exchange(uint a, uint b) {
-            var places_ = (uint)state[8];
-            for (uint i = 0u; i < (uint)state[5]; i++) {
-                var slot = state[places_ + i];
-                if (slot == (ulong)a) { state[places_ + i] = b; } else if (slot == (ulong)b) { state[places_ + i] = a; }
+            locate(a, b);
+            if (tid == 0u) {
+                if (found[0] != none) { state[(uint)state[8] + found[0]] = b; }
+                if (found[1] != none) { state[(uint)state[8] + found[1]] = a; }
+                var start = state[a];
+                var size = state[a + 1u];
+                state[a] = state[b];
+                state[a + 1u] = state[b + 1u];
+                state[b] = start;
+                state[b + 1u] = size;
             }
-            var start = state[a];
-            var size = state[a + 1u];
-            state[a] = state[b];
-            state[a + 1u] = state[b + 1u];
-            state[b] = start;
-            state[b + 1u] = size;
+            sync();
         }
 
+        // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
         void place_column(uint slot, ulong size) {
-            state[slot] = state[7];
-            state[slot + 1u] = 0ul;
-            if (size == 0ul) { return; }
             var places_ = (uint)state[8];
             var count = (uint)state[5];
             var needs = taken(size);
-            var start = state[7];
-            uint i = 0u;
-            for (; i < count; i++) {
-                var other = (uint)state[places_ + i];
-                if (state[other] - start >= needs) { break; }
-                start = state[other] + taken(state[other + 1u]);
+            if (tid == 0u) { found[0] = none; }
+            sync();
+            for (uint i = tid; i <= count && size != 0ul; i += 256u) {
+                var start = state[7];
+                if (i > 0u) {
+                    var before = (uint)state[places_ + i - 1u];
+                    start = state[before] + taken(state[before + 1u]);
+                }
+                var end = i < count ? state[(uint)state[places_ + i]] : state[7] + state[4];
+                if (end - start >= needs) { atomicMin(&found[0], i); }
             }
-            var used = state[2] + needs;
-            state[3] = max(state[3], used);
-            if (i == count && state[7] + state[4] - start < needs) {
-                state[0] = 1ul;
-                state[6] = used <= state[4] ? state[4] + needs : used;
-                return;
+            sync();
+            var at_ = found[0];
+            var used = state[2];
+            ulong start = state[7];
+            if (at_ != none && at_ > 0u) {
+                var before = (uint)state[places_ + at_ - 1u];
+                start = state[before] + taken(state[before + 1u]);
             }
-            for (uint j = count; j > i; j -= 1u) { state[places_ + j] = state[places_ + j - 1u]; }
-            state[places_ + i] = slot;
-            state[slot] = start;
-            state[slot + 1u] = size;
-            state[5] = count + 1u;
-            state[2] = used;
+            sync();
+            if (at_ != none) { make_room(at_); }
+            if (tid == 0u) {
+                state[slot] = start;
+                state[slot + 1u] = at_ == none ? 0ul : size;
+                if (size != 0ul) {
+                    state[3] = max(state[3], used + needs);
+                    if (at_ == none) {
+                        state[0] = 1ul;
+                        state[6] = used + needs <= state[4] ? state[4] + needs : used + needs;
+                    } else {
+                        state[places_ + at_] = slot;
+                        state[2] = used + needs;
+                    }
+                }
+            }
+            sync();
         }
 
-        kernel(1) {
-            note();
-            uint next = 0u;
-            while (true) {
+        // What one thread computes.
+        void count_step(uint step, uint a, uint b, uint c, uint d, uint e) {
+            if (step == 1u) {
+                // The kernels that follow begin with their first tile, in an epoch of their own.
+                for (uint i = 0u; i < b * c; i++) { counter[a + i] = 0u; }
+                var epoch = (state[11] & 0x3ffffful) + state[14];
+                state[14] = b;
+                if (epoch + b > 0x3ffffful) {
+                    for (ulong i = 0ul; i < state[12]; i++) { status[i] = 0ul; }
+                    epoch = 1ul;
+                }
+                state[11] = epoch;
+            }
+            else if (step == 3u) { state[a] = state[b] * c + d; }
+            else if (step == 4u) { state[a] = state[b] + state[c]; }
+            else if (step == 5u) { state[a] = (state[b] + c - 1ul) / c; }
+            else if (step == 6u) {
+                var from = (uint*)state[b];
+                state[a] = from[c];
+                from[c] = 0u;
+            }
+            else if (step == 9u) {
+                if (state[a] != state[b]) {
+                    state[0] = 2ul;
+                    state[6] = c;
+                }
+            }
+            else if (step == 11u) { state[1] = state[a] == 0ul ? 1ul : 0ul; }
+            else if (step == 17u) { state[a] = state[b] - state[c]; }
+            else if (step == 18u) { state[a] = state[c] != 0ul ? state[b] : d != 0u ? state[d] : 0ul; }
+            else if (step == 19u) { state[a] = state[c] == 0ul ? state[b] : 0ul; }
+            else if (step == 12u) {
+                // Whether there is another round.
+                var goes = !is_idle();
+                state[b] += 1ul;
+                if (a != 0u && state[b] >= (ulong)a) { goes = false; }
+                if (!goes) { state[b] = 0ul; }
+                state[1] = 0ul;
+                goes_on(goes);
+            }
+        }
+
+        kernel(256) {
+            if (tid == 0u) { note(); }
+            for (uint next = 0u; ; next += 6u) {
                 var step = arg(next);
                 if (step == 0u) { break; }
                 var a = arg(next + 1u);
@@ -99,86 +197,57 @@ static class CudaCommands
                 var c = arg(next + 3u);
                 var d = arg(next + 4u);
                 var e = arg(next + 5u);
-                next += 6u;
-                if (step == 12u) {
-                    // Whether there is another round.
-                    var goes = !is_idle();
-                    state[b] += 1ul;
-                    if (a != 0u && state[b] >= (ulong)a) { goes = false; }
-                    if (!goes) { state[b] = 0ul; }
-                    state[1] = 0ul;
-                    goes_on(goes);
+                if (step != 2u && step != 7u && step != 8u && step != 10u && step != 13u && step != 14u && step != 15u && step != 16u) {
+                    if (tid == 0u) { if (step == 12u || !is_idle()) { count_step(step, a, b, c, d, e); } }
                     continue;
                 }
-                if (is_idle()) { continue; }
-                if (step == 1u) {
-                    // The kernels that follow begin with their first tile, in an epoch of their own.
-                    for (uint i = 0u; i < b; i++) { counter[a + i] = 0u; }
-                    var epoch = (state[11] & 0x3ffffful) + state[14];
-                    state[14] = b;
-                    if (epoch + b > 0x3ffffful) {
-                        for (ulong i = 0ul; i < state[12]; i++) { status[i] = 0ul; }
-                        epoch = 1ul;
-                    }
-                    state[11] = epoch;
-                }
-                else if (step == 2u) { release_column(a); }
-                else if (step == 3u) { state[a] = state[b] * c + d; }
-                else if (step == 4u) { state[a] = state[b] + state[c]; }
-                else if (step == 5u) { state[a] = (state[b] + c - 1ul) / c; }
-                else if (step == 6u) {
-                    var from = (uint*)state[b];
-                    state[a] = from[c];
-                    from[c] = 0u;
-                }
-                else if (step == 7u) { place_column(a, state[b] * c + d); }
+                sync();
+                var is_over = is_idle();
+                var first = state[b];
+                var third = state[c];
+                var had = state[(step == 14u || step == 15u ? b : a) + 1u];
+                sync();
+                if (is_over) { continue; }
+                if (step == 2u) { release_column(a); }
+                else if (step == 7u) { place_column(a, first * c + d); }
                 else if (step == 8u) {
                     // Gives back what a column has beyond so many rows.
-                    var size = state[b] * c + d;
-                    var had = state[a + 1u];
+                    var size = first * c + d;
                     if (size == 0ul) { release_column(a); }
-                    else if (size < had) {
+                    else if (size < had && tid == 0u) {
                         state[2] -= taken(had) - taken(size);
                         state[a + 1u] = size;
                     }
                 }
-                else if (step == 9u) {
-                    if (state[a] != state[b]) {
-                        state[0] = 2ul;
-                        state[6] = c;
-                    }
-                }
                 else if (step == 10u) { hand(a, b); }
-                else if (step == 11u) { state[1] = state[a] == 0ul ? 1ul : 0ul; }
-                else if (step == 13u) { if (state[c] != 0ul) { exchange(a, b); } }
+                else if (step == 13u) { if (third != 0ul) { exchange(a, b); } }
                 else if (step == 14u) {
                     // Gives a column that is too short for so many rows a larger place, and says how many rows that has and how
                     // many it had. What was there is still in the old one. A new column has room for some rows.
-                    var had = state[b + 1u] / d;
-                    state[e] = 0ul;
-                    state[e + 1u] = had;
-                    if (had == 0ul || state[c] > had) {
-                        var rows = max(max(state[c], had * 2ul), 64ul);
-                        place_column(a, rows * d);
-                        state[e] = rows;
+                    var old = had / d;
+                    var is_short = old == 0ul || third > old;
+                    var rows = max(max(third, old * 2ul), 64ul);
+                    if (is_short) { place_column(a, rows * d); }
+                    if (tid == 0u) {
+                        state[e] = is_short ? rows : 0ul;
+                        state[e + 1u] = old;
                     }
                 }
-                else if (step == 15u) { if (state[b + 1u] != 0ul) { hand(a, b); } }
+                else if (step == 15u) { if (had != 0ul) { hand(a, b); } }
                 else if (step == 16u) {
                     // The same for one whose content is made again, which starts a count over.
-                    var had = state[a + 1u] / c;
-                    state[d] = 0ul;
-                    if (had == 0ul || state[b] > had) {
-                        var rows = max(max(state[b], had * 2ul), 64ul);
+                    var old = had / c;
+                    var is_short = old == 0ul || first > old;
+                    var rows = max(max(first, old * 2ul), 64ul);
+                    if (is_short) {
                         release_column(a);
                         place_column(a, rows * c);
-                        state[d] = rows;
-                        if (e != 0u) { state[e] = 0ul; }
+                    }
+                    if (tid == 0u) {
+                        state[d] = is_short ? rows : 0ul;
+                        if (is_short && e != 0u) { state[e] = 0ul; }
                     }
                 }
-                else if (step == 17u) { state[a] = state[b] - state[c]; }
-                else if (step == 18u) { state[a] = state[c] != 0ul ? state[b] : d != 0u ? state[d] : 0ul; }
-                else if (step == 19u) { state[a] = state[c] == 0ul ? state[b] : 0ul; }
             }
         }
         """;
@@ -200,9 +269,9 @@ static class CudaCommands
             var epoch = epoch_of(arg(0u));
             var before_ = wides(5u);
             while (true) {
-                var tile = next_tile();
+                var tile = next_tile(rows, 2048u);
+                if (tile == none) { break; }
                 var first = tile * 2048u;
-                if (tile != 0u && first >= rows) { break; }
                 var row = first + warp * 256u + lane;
                 ulong total = 0ul;
                 {{CudaLibrary.Each(8, j => $"ulong v{j} = 0ul; if (row + {32 * j}u < rows) {{ v{j} = value_of(row + {32 * j}u); }} var s{j} = total + warp_sum_wide(v{j}); total = shuffle(s{j}, 31u); s{j} -= v{j};\n")}}
@@ -349,9 +418,9 @@ static class CudaCommands
             var shift = arg(8u) * 8u;
             var epoch = epoch_of(arg(0u));
             while (true) {
-                var tile = next_tile();
+                var tile = next_tile(rows, {{RowsInSort}}u);
+                if (tile == none) { break; }
                 var first = tile * {{RowsInSort}}u;
-                if (first >= rows) { break; }
                 for (uint i = tid; i < 2048u; i += 256u) { counts[i] = 0u; }
                 sync();
 

@@ -21,8 +21,8 @@ int[] reached = [], owned = [];
 Simple("reachability", () => reached = Copied(graph.Reach().Reached, graph.Methods));
 Simple("ownership", () => owned = Copied(graph.Own(), graph.Parameters));
 using var cuda = args.Contains("cpu") ? null : Canopy.Cuda.CudaDriver.Open();
-using var library = args.Contains("cpu") ? null : WebGpuLibrary.Open(Devices.LibraryPath);
-foreach (var device in (Device[])[.. args.Contains("parallel") || args.Contains("cards") || library is null ? (Device[])[] : [Device.Scalar], .. args.Contains("cards") ? (Device[])[] : [Device.SingleCore, Device.Cores], .. library?.Devices ?? [], .. cuda?.Devices ?? []])
+using var library = args.Contains("cpu") || args.Contains("cuda") ? null : WebGpuLibrary.Open(Devices.LibraryPath);
+foreach (var device in (Device[])[.. args.Contains("parallel") || args.Contains("cards") || args.Contains("cuda") || library is null ? (Device[])[] : [Device.Scalar], .. args.Contains("cards") || args.Contains("cuda") ? (Device[])[] : [Device.SingleCore, Device.Cores], .. library?.Devices ?? [], .. cuda?.Devices ?? []])
 {
     Console.WriteLine($"\n{device.Name}");
     var runs = device == Device.Scalar ? 1 : warm;

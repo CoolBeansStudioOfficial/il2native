@@ -175,6 +175,7 @@ sealed unsafe class CudaSession : IDisposable
         parameters[6] = given;
         var (script, own) = (prepared.Recording.Script, kernels[program].Kernels);
         var nobody = program.CudaSchedule.Rules.Count;
+        const uint Notes = 1u << 31;
         Add(graph, prepared.Recording.Nodes, 0);
         Check(Driver.GraphInstantiate(&run, graph, 0));
         (prepared.Run, prepared.Memory) = (run, memory);
@@ -182,6 +183,7 @@ sealed unsafe class CudaSession : IDisposable
         void Add(nint into, IReadOnlyList<CudaNode> nodes, ulong handle)
         {
             nint before = 0, node;
+            int? rule = null;
             foreach (var one in nodes)
             {
                 if (one is CudaLoop loop)
@@ -192,14 +194,15 @@ sealed unsafe class CudaSession : IDisposable
                     var what = new Driver.LoopNode { Kind = Driver.Conditional, Handle = condition, Condition = Driver.While, Bodies = 1, Context = context };
                     Check(Driver.GraphAddLoop(&node, into, &before, before == 0 ? 0u : 1, &what));
                     Add(what.Made[0], loop.Body, condition);
-                    before = node;
+                    (before, rule) = (node, null);
                     continue;
                 }
 
                 var step = (CudaStep)one;
                 var (function, threads) = step.Command is { } command ? commands[command] : own[step.Kernel];
                 (values[0], values[1], values[2]) = (state.Address, prepared.Script + (ulong)step.Script * 4, status.Address);
-                (values[3], values[4], values[5]) = (counters.Address + (ulong)step.Counter * 4, handle, (ulong)(step.Rule < 0 ? nobody : step.Rule));
+                (values[3], values[4], values[5]) = (counters.Address + (ulong)step.Counter * 4, handle, (uint)(step.Rule < 0 ? nobody : step.Rule) | (rule == step.Rule && !ReferenceEquals(one, nodes[^1]) ? 0 : Notes));
+                rule = step.Rule;
                 for (var i = 0; i < PtxWriter.NumbersGiven; i++) given[i] = step.Script + i < script.Length ? script[step.Script + i] : 0;
                 var kernel = new Driver.KernelNode
                 {

@@ -81,9 +81,9 @@ sealed partial class CudaKernels
                 var rows = (uint){{CountAt(rows)}};
                 find_columns();
                 while (true) {
-                    var tile = next_tile();
+                    var tile = next_tile(rows, {{256 * RowsInFold}}u);
+                    if (tile == none) { break; }
                     var first = tile * {{256 * RowsInFold}}u;
-                    if (tile != 0u && first >= rows) { break; }
                     var row = first + tid * {{RowsInFold}}u;
                     {{sums}}
                     {{store}}
