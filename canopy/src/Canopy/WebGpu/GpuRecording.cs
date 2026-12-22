@@ -319,6 +319,23 @@ sealed class GpuRecording
         return places;
     }
 
+    /// <summary>
+    /// The totals before each group of rows, for <see cref="GpuCommands.Placed"/>, and after them the total of all.
+    /// </summary>
+    /// <param name="groups">Where the state says how many groups there are.</param>
+    int PlacesOf(int source, int rows, out int groups, string? reduce = null)
+    {
+        groups = NewCount();
+        Add(Step.Divide, groups, rows, GpuCommands.RowsInTotal);
+        var places = NewSlot();
+        Place(places, groups, more: 1);
+        Run(reduce ?? GpuCommands.ReduceNarrow, rows, [rows, source, 0, places], group: GpuCommands.RowsInTotal);
+        Total(places, 0, groups, places, isWide: false);
+        return places;
+    }
+
+    void RunPlaced(string command, int rows, int[] numbers, int least = 0) => Run(command, rows, numbers, group: GpuCommands.RowsInTotal, least: least);
+
     IEnumerable<Pause> Expand(int starts, int sizes, int rows, int expanded, int owner, int row)
     {
         var places = TotalsOf(sizes, rows);
@@ -473,12 +490,12 @@ sealed class GpuRecording
         // Keeps the links that have a flag. The kernels always read from the same list, so the two lists change places.
         void Compact(int all, int list, int result = -1)
         {
-            var places = TotalsOf(flags, all);
+            var places = PlacesOf(flags, all, out var groups);
             Flush();
             finished.Add(places);
-            Add(Step.Read, result < 0 ? count : result, places, all);
-            if (list == 0) Run(GpuCommands.Keep, all, [all, flags, places, left]);
-            else Run(GpuComponents.Compact, all, [all, left, flags, places, next]);
+            Add(Step.Read, result < 0 ? count : result, places, groups);
+            if (list == 0) RunPlaced(GpuCommands.Keep, all, [all, flags, places, left]);
+            else RunPlaced(GpuComponents.Compact, all, [all, flags, places, left, next]);
             Flush();
             if (list != 0) Add(Step.Exchange, left, next, ends, -1);
         }
@@ -501,12 +518,12 @@ sealed class GpuRecording
 
             case Keep keep:
             {
-                var places = TotalsOf(Slot(keep.Flags), Rows(keep.Rows));
+                var places = PlacesOf(Slot(keep.Flags), Rows(keep.Rows), out var groups);
                 yield return default;
                 finished.Add(places);
-                Add(Step.Read, Rows(keep.Kept), places, Rows(keep.Rows));
+                Add(Step.Read, Rows(keep.Kept), places, groups);
                 PlaceColumn(keep.Index, Rows(keep.Kept));
-                Run(GpuCommands.Keep, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), places, Slot(keep.Index)]);
+                RunPlaced(GpuCommands.Keep, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), places, Slot(keep.Index)]);
                 break;
             }
 
@@ -527,12 +544,12 @@ sealed class GpuRecording
                 Place(flags, rows);
                 Run(GpuCommands.Begins, rows, [rows, SlotOrNone(divide.Order), flags, divide.Words.Length, .. divide.Words.Select(Slot)]);
                 yield return default;
-                var places = TotalsOf(flags, rows);
+                var places = PlacesOf(flags, rows, out var groups);
                 yield return default;
                 finished.AddRange([flags, places]);
-                Add(Step.Read, Rows(divide.Groups), places, rows);
+                Add(Step.Read, Rows(divide.Groups), places, groups);
                 PlaceColumn(divide.Start, Rows(divide.Groups), more: 1);
-                Run(GpuCommands.Starts, Scaled(rows, 1, 1), [rows, places, Slot(divide.Start), Rows(divide.Groups)]);
+                RunPlaced(GpuCommands.Starts, rows, [rows, flags, places, Slot(divide.Start), Rows(divide.Groups)], least: 1);
                 break;
             }
 
@@ -627,16 +644,12 @@ sealed class GpuRecording
 
             case Unpack unpack:
             {
-                var counted = NewSlot();
-                Place(counted, Rows(unpack.Words));
-                Run(GpuCommands.CountBits, Rows(unpack.Words), [Rows(unpack.Words), Slot(unpack.Bits), counted]);
+                var places = PlacesOf(Slot(unpack.Bits), Rows(unpack.Words), out var groups, GpuCommands.ReduceBits);
                 yield return default;
-                var places = TotalsOf(counted, Rows(unpack.Words));
-                yield return default;
-                finished.AddRange([counted, places]);
-                Add(Step.Read, Rows(unpack.Kept), places, Rows(unpack.Words));
+                finished.Add(places);
+                Add(Step.Read, Rows(unpack.Kept), places, groups);
                 PlaceColumn(unpack.Index, Rows(unpack.Kept));
-                Run(GpuCommands.Unpack, Rows(unpack.Words), [Rows(unpack.Words), Slot(unpack.Bits), places, Slot(unpack.Index)]);
+                RunPlaced(GpuCommands.Unpack, Rows(unpack.Words), [Rows(unpack.Words), Slot(unpack.Bits), places, Slot(unpack.Index)]);
                 break;
             }
 
@@ -829,12 +842,12 @@ sealed class GpuRecording
                     .. merge.Words.Take(identity).Select(Slot), .. held.Take(identity).Select(Slot),
                 ]);
         yield return default;
-        var places = TotalsOf(flags, candidates);
+        var places = PlacesOf(flags, candidates, out var groups);
         yield return default;
 
         // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
         var (added, before, after, copied) = (NewCount(), NewCount(), NewCount(), NewCount());
-        Add(Step.Read, added, places, candidates);
+        Add(Step.Read, added, places, groups);
         Add(Step.Scale, before, known, 1);
         Add(Step.Add, after, known, added);
         List<(int Column, int Words)> grown = [.. merge.Known.Select(c => (c, WordsPerRow(c))), .. held.Append(merge.Next).Where(c => c >= 0).Select(c => (c, 1))];
@@ -856,7 +869,7 @@ sealed class GpuRecording
 
         List<int[]> columns = [.. merge.From.Zip(merge.Known, (a, b) => new[] { Slot(a), Slot(b), WordsPerRow(a) })];
         List<int[]> words = [.. merge.Words.Zip(held, (a, b) => (a, b)).Where(p => p.b >= 0).Select(p => new[] { Slot(p.a), Slot(p.b), 1 })];
-        Run(GpuGrowing.Add, candidates, [candidates, flags, places, found, before, columns.Count + words.Count, .. columns.Concat(words).SelectMany(c => c)]);
+        RunPlaced(GpuGrowing.Add, candidates, [candidates, flags, places, found, before, columns.Count + words.Count, .. columns.Concat(words).SelectMany(c => c)]);
         yield return default;
         Add(Step.Scale, known, after, 1);
         var keys = Slot(merge.Known[0]);
@@ -880,11 +893,11 @@ sealed class GpuRecording
             Place(isFirst, added);
             Run(GpuGrowing.Stamp, added, [added, before, keys, Slot(merge.Stamps), isFirst]);
             yield return default;
-            var firsts = TotalsOf(isFirst, added);
+            var firsts = PlacesOf(isFirst, added, out groups);
             yield return default;
-            Add(Step.Read, Rows(merge.ChangedRows), firsts, added);
+            Add(Step.Read, Rows(merge.ChangedRows), firsts, groups);
             PlaceColumn(merge.Changed, Rows(merge.ChangedRows));
-            Run(GpuGrowing.ListSets, added, [added, before, keys, Slot(merge.Stamps), isFirst, firsts, changed]);
+            RunPlaced(GpuGrowing.ListSets, added, [added, isFirst, firsts, before, keys, Slot(merge.Stamps), changed]);
             finished.AddRange([isFirst, firsts]);
             yield break;
         }
@@ -925,13 +938,13 @@ sealed class GpuRecording
         List<int[]> values = [.. columns.Concat(words)];
         Run(GpuGrowing.Improve, candidates, [candidates, flags, found, best, before, better, values.Count, .. values.SelectMany(c => c)]);
         yield return default;
-        var improved = TotalsOf(better, candidates);
+        var improved = PlacesOf(better, candidates, out groups);
         yield return default;
         var (count, all) = (NewCount(), NewCount());
-        Add(Step.Read, count, improved, candidates);
+        Add(Step.Read, count, improved, groups);
         Add(Step.Add, all, added, count);
         ListAll(all);
-        Run(GpuGrowing.ListBetter, candidates, [candidates, better, improved, added, found, Slot(merge.New), changed, isDirect ? Slot(merge.From[0]) : 0]);
+        RunPlaced(GpuGrowing.ListBetter, candidates, [candidates, better, improved, added, found, Slot(merge.New), changed, isDirect ? Slot(merge.From[0]) : 0]);
         finished.AddRange([flags, found, best, better, broken, improved]);
 
         void ListAll(int rows)

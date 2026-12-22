@@ -107,9 +107,8 @@ static class GpuGrowing
         """, isShared: true, Claim);
 
     /// <summary>Candidates, flags, places, found, rows before, columns, and for each where it is, where it goes and its words.</summary>
-    public static readonly string Add = ForEach("""
-        if (heap[at(1u) + row] == 0u) { return; }
-        let to_ = at(4u) + heap[at(2u) + row];
+    public static readonly string Add = GpuCommands.Placed("""
+        let to_ = at(4u) + place;
         heap[heap[at(3u) + row]] = to_;
         for (var i = 0u; i < script[5]; i++) {
             let words = script[8u + 3u * i];
@@ -185,11 +184,10 @@ static class GpuGrowing
         """);
 
     /// <summary>Candidates, better, places, how many are new, found, new, changed or 0, keys.</summary>
-    public static readonly string ListBetter = ForEach("""
-        if (heap[at(1u) + row] == 0u) { return; }
-        let place = at(3u) + heap[at(2u) + row];
-        heap[at(5u) + place] = heap[heap[at(4u) + row]];
-        if (script[6] != 0u) { heap[at(6u) + place] = heap[at(7u) + row]; }
+    public static readonly string ListBetter = GpuCommands.Placed("""
+        let to_ = at(3u) + place;
+        heap[at(5u) + to_] = heap[heap[at(4u) + row]];
+        if (script[6] != 0u) { heap[at(6u) + to_] = heap[at(7u) + row]; }
         """);
 
     /// <summary>New rows, rows before, keys, stamps, flags. One of the new members of each set stands for all of them.</summary>
@@ -198,12 +196,11 @@ static class GpuGrowing
         atomicStore(&heap[at(4u) + row], 1u - atomicExchange(&heap[at(3u) + key], 1u));
         """, isShared: true);
 
-    /// <summary>New rows, rows before, keys, stamps, flags, places, changed.</summary>
-    public static readonly string ListSets = ForEach("""
-        if (heap[at(4u) + row] == 0u) { return; }
-        let key = heap[at(2u) + at(1u) + row];
-        heap[at(6u) + heap[at(5u) + row]] = key;
-        heap[at(3u) + key] = 0u;
+    /// <summary>New rows, flags, places, rows before, keys, stamps, changed.</summary>
+    public static readonly string ListSets = GpuCommands.Placed("""
+        let key = heap[at(4u) + at(3u) + row];
+        heap[at(6u) + place] = key;
+        heap[at(5u) + key] = 0u;
         """);
 
     public static IReadOnlyList<string> All { get; } =

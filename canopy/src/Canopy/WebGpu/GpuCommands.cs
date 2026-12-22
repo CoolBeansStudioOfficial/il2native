@@ -276,6 +276,7 @@ static class GpuCommands
         """;
 
     public static readonly string ReduceNarrow = Total(Narrow, true);
+    public static readonly string ReduceBits = Total(Narrow.Replace("return heap[place + row];", "return countOneBits(heap[place + row]);"), true);
     public static readonly string ReduceWide = Total(Wide, true);
     public static readonly string TotalNarrow = Total(Narrow, false);
     public static readonly string TotalWide = Total(Wide, false);
@@ -547,8 +548,50 @@ static class GpuCommands
         }
         """;
 
+    /// <summary>
+    /// A kernel that handles only the rows that have an amount, and knows the total of the amounts before each. That total is
+    /// stored for whole workgroups only, so nothing is written for rows that are left out. The first numbers of its script are
+    /// where the row count, the amounts and the totals of the groups are.
+    /// </summary>
+    /// <param name="body">What to do with a <c>row</c>, whose results begin at <c>place</c>.</param>
+    /// <param name="end">What the last group's last thread does besides.</param>
+    public static string Placed(string body, string amount = "heap[at(1u) + row]", string end = "") => Common + $$"""
+        var<workgroup> sums: array<u32, 256>;
+
+        @compute @workgroup_size(256)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let group = id.y * 32768u + id.x;
+            let rows = at(0u);
+            let first = group * 1024u + member * 4u;
+            var own: array<u32, 4>;
+            var sum = 0u;
+            for (var n = 0u; n < 4u; n++) {
+                let row = first + n;
+                if (row >= rows) { break; }
+                own[n] = {{amount}};
+                sum += own[n];
+            }
+            sums[member] = sum;
+            workgroupBarrier();
+            for (var bit = 0u; bit < 8u; bit++) {
+                if (((member >> bit) & 1u) != 0u) { sums[member] += sums[((member >> bit) << bit) - 1u]; }
+                workgroupBarrier();
+            }
+            if (member == 255u && group == (max(rows, 1u) - 1u) / 1024u) { {{end}} }
+            if (sum == 0u) { return; }
+            var place = heap[at(2u) + group];
+            if (member != 0u) { place += sums[member - 1u]; }
+            for (var n = 0u; n < 4u; n++) {
+                let row = first + n;
+                if (own[n] == 0u) { continue; }
+                {{body}}
+                place += own[n];
+            }
+        }
+        """;
+
     // Rows, flags, places, index.
-    public static readonly string Keep = ForEach("if (heap[at(1u) + row] != 0u) { heap[at(3u) + heap[at(2u) + row]] = row; }");
+    public static readonly string Keep = Placed("heap[at(3u) + place] = row;");
 
     /// <summary>How many steps one thread takes along the merged rows. More than any logarithm of a row count, so that finding where to begin costs less than going on.</summary>
     public const int StepsInShare = 32;
@@ -593,15 +636,8 @@ static class GpuCommands
         heap[at(2u) + row] = select(0u, 1u, begins);
         """, Compare);
 
-    // Rows, places, starts, groups. There is one entry after the last row.
-    public static readonly string Starts = ForEach("""
-        let rows = at(0u);
-        if (row == rows) {
-            heap[at(2u) + at(3u)] = rows;
-        } else if (heap[at(1u) + row] != heap[at(1u) + row + 1u]) {
-            heap[at(2u) + heap[at(1u) + row]] = row;
-        }
-        """, rows: "at(0u) + 1u");
+    // Rows, flags, places, starts, groups. There is one entry after the last group.
+    public static readonly string Starts = Placed("heap[at(3u) + place] = row;", end: "heap[at(3u) + at(4u)] = rows;");
 
     // Groups, order, starts, whether to take the last, result.
     public static readonly string Pick = ForEach("""
@@ -663,19 +699,14 @@ static class GpuCommands
         atomicStore(&heap[at(6u) + place], value);
         """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
 
-    // Words, bits, counts.
-    public static readonly string CountBits = ForEach("heap[at(2u) + row] = countOneBits(heap[at(1u) + row]);");
-
     // Words, bits, places, result.
-    public static readonly string Unpack = ForEach("""
+    public static readonly string Unpack = Placed("""
         var bits = heap[at(1u) + row];
-        var place = at(3u) + heap[at(2u) + row];
-        while (bits != 0u) {
-            heap[place] = row * 32u + firstTrailingBit(bits);
-            place += 1u;
+        for (var to_ = at(3u) + place; bits != 0u; to_++) {
+            heap[to_] = row * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
         }
-        """);
+        """, "countOneBits(heap[at(1u) + row])");
 
     // Rows, places, values, result, each of 64 bits.
     public static readonly string ScatterWide = ForEach("""
@@ -721,7 +752,7 @@ static class GpuCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
+        Prepare, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
     ];
 }

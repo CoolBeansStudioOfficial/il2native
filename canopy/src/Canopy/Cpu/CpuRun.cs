@@ -869,17 +869,22 @@ class CpuRun
         var places = new long[workers.PartsOf(rows)];
         workers.For(rows, (part, from, to) =>
         {
-            var kept = 0L;
-            for (var i = from; i < to; i++) kept += flags[i];
-            places[part] = kept;
+            var (kept, i) = (Vector<int>.Zero, from);
+            for (; i <= to - Vector<int>.Count; i += Vector<int>.Count) kept += new Vector<int>(flags, i);
+            var rest = Vector.Sum(kept);
+            for (; i < to; i++) rest += flags[i];
+            places[part] = rest;
         });
         var index = NewNarrow(keep.Index, counts[keep.Kept] = (int)Workers.Accumulate(places));
         workers.For(rows, (part, from, to) =>
         {
-            var at = (int)places[part];
-            for (var i = from; i < to; i++)
-                if (flags[i] != 0)
-                    index[at++] = i;
+            // Whether a row stays cannot be foreseen, so every one is written, and the next one over it if it does not.
+            var (at, end) = ((int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[keep.Kept]);
+            for (var i = from; at < end; i++)
+            {
+                index[at] = i;
+                at += flags[i];
+            }
         });
     }
 

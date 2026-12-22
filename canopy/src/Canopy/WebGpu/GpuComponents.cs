@@ -87,11 +87,8 @@ static class GpuComponents
         if (above == load(at(2u) + row)) { atomicStore(&heap[at(3u) + row], above); }
         """);
 
-    /// <summary>Links, links left, flags, places, links that stay.</summary>
-    public static readonly string Compact = ForEach("""
-        if (load(at(2u) + row) == 0u) { return; }
-        atomicStore(&heap[at(4u) + load(at(3u) + row)], load(at(1u) + row));
-        """);
+    /// <summary>Links, flags, places, list, next list. Keeps the links of a list that have a flag.</summary>
+    public static readonly string Compact = GpuCommands.Placed("heap[at(4u) + place] = heap[at(3u) + row];");
 
     /// <summary>Rows, group, first. A row that no link was left for is a group of its own.</summary>
     public static readonly string First = ForEach("""
