@@ -33,7 +33,7 @@ public sealed partial class IlCompiler
     EcmaModule? _programModule;
     readonly List<EcmaModule> _assemblyList = [];
     readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction Factory)>> _assemblyAttributes = new();
-    readonly HashSet<(EcmaModule, CustomAttributeHandle)> _attributesDone = [];
+    readonly HashSet<AttributeDefinition> _attributesDone = [];
     Blob? _assemblyTable, _resourceTable;
     LowFunction? _resourceInit, _resourceUnpack;
     LowData? _resourceSegment;
@@ -273,18 +273,16 @@ public sealed partial class IlCompiler
         foreach (var m in _assemblyList.ToList())
         {
             if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];
-            var md = m.MetadataReader;
-            foreach (var h in md.GetAssemblyDefinition().GetCustomAttributes())
+            foreach (var definition in _attempt.Sources.ReadModule(m).AssemblyAttributes)
             {
-                if (_attributesDone.Contains((m, h))) continue;
-                var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { _attributesDone.Add((m, h)); continue; }
+                if (_attributesDone.Contains(definition)) continue;
+                if (definition.Constructor is not { } ctor) { _attributesDone.Add(definition); continue; }
                 var at = ctor.OwningType;
                 bool wanted = all;
                 wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
                 if (!wanted) continue;
-                _attributesDone.Add((m, h));
-                var f = PrepareAttributeFactory(m, ca, ctor);
+                _attributesDone.Add(definition);
+                var f = PrepareAttributeFactory(m, ctor, definition.Read);
                 if (f == null) continue;
                 list.Add((at, f));
                 any = true;
@@ -293,10 +291,13 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    LowFunction? PrepareAttributeFactory(EcmaModule module, CustomAttribute attribute, MethodDesc constructor)
+    LowFunction? PrepareAttributeFactory(EcmaModule module, CustomAttribute attribute, MethodDesc constructor) =>
+        PrepareAttributeFactory(module, constructor, () => AttributeSource.Read(module, attribute, constructor));
+
+    LowFunction? PrepareAttributeFactory(EcmaModule module, MethodDesc constructor, Func<AttributeSource> read)
     {
         AttributeSource source;
-        try { source = AttributeSource.Read(module, attribute, constructor); }
+        try { source = read(); }
         catch (Exception e) when (e is BadImageFormatException or TypeSystemException)
         {
             Warn(DiagnosticIds.AttributeNotKept, $"the attribute {constructor.OwningType} of {module.Assembly.GetName().Name} cannot be decoded ({e.GetType().Name}): not kept");
