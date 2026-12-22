@@ -184,6 +184,15 @@ was not given.
 
 ## 3. From rules to kernels
 
+**Canopy solves rules; it does not translate them.** All rules of a pipeline form one system of equations over its
+facts. Canopy solves that system when the pipeline is built, eliminating every fact that is neither an output nor needed
+by a part that must wait. The result is the **general form**: uniform operations over flat arrays, in dense or packed
+blocks. Only what provably cannot be solved in advance remains as rounds. Back ends start from the general form, never
+from single rules.
+
+**Combining kernels means combining equations.** Several general forms over the same rows compose into one, and that one
+is a single operation.
+
 ```text
 rules (C#) → plan → division into kernels ─┬→ WebGPU
                                            ├→ CUDA
