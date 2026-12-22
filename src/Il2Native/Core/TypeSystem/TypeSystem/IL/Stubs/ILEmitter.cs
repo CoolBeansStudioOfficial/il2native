@@ -625,7 +625,7 @@ namespace Internal.IL.Stubs
 
         public bool StubILHasGeneratedTokens => _stubILHasGeneratedTokens;
 
-        public override byte[] GetILBytes()
+        internal override byte[] GetILBytes()
         {
             return _ilBytes;
         }
