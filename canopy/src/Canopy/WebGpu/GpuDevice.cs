@@ -22,6 +22,9 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     /// <summary>From how many rows on, as a power of two, sorting goes by digits and not by merging.</summary>
     internal int DigitsFrom { get; set; } = GpuRecording.UsualDigitsFrom;
 
+    /// <summary>For tests: the most words of the heap that a kernel may see through one binding, as a power of two. Set it before the first run.</summary>
+    internal int WindowBits { get; set; } = 30;
+
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
 
@@ -49,7 +52,7 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
 
             try
             {
-                session ??= new(library, native, choice, FirstRounds);
+                session ??= new(library, native, choice, FirstRounds, WindowBits);
                 var result = session.Run(program, input, options, DigitsFrom, AfterSubmit);
                 Submissions = session.Submissions;
                 return result;
@@ -101,7 +104,10 @@ sealed unsafe class GpuSession : IDisposable
         public ulong Size;
     }
 
-    sealed record Prepared(GpuRecording Recording, Buffer Script, IReadOnlyList<nint> Pipelines, uint Results);
+    /// <summary>What a heap in some number of windows needs.</summary>
+    sealed record Views(nint Layout, nint PipelineLayout, Dictionary<string, nint> Commands);
+
+    sealed record Prepared(GpuRecording Recording, Buffer Script, Views Views, int Windows, IReadOnlyList<nint> Pipelines, uint Results);
 
     readonly WebGpuLibrary library;
     readonly Native native;
@@ -109,14 +115,13 @@ sealed unsafe class GpuSession : IDisposable
     readonly GCHandle signalsHandle;
     readonly nint device;
     readonly nint queue;
-    readonly nint firstLayout;
     readonly nint secondLayout;
-    readonly nint pipelineLayout;
     readonly nint times;
     readonly long mostWords;
     readonly uint alignment;
-    readonly Dictionary<string, nint> commands = [];
-    readonly Dictionary<(ParallelProgram, bool, int, int, int, uint, int), Prepared> programs = [];
+    readonly int windowBits;
+    readonly Dictionary<int, Views> views = [];
+    readonly Dictionary<(ParallelProgram, bool, int, int, int, uint, int, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
 
     readonly int firstRounds;
@@ -125,12 +130,12 @@ sealed unsafe class GpuSession : IDisposable
     /// <summary>The most rounds that a program may have without the host being asked. Fewer are recorded once it is known how many it takes.</summary>
     readonly Dictionary<ParallelProgram, int> granted = [];
 
-    readonly Dictionary<ParallelProgram, IReadOnlyList<nint>> kernels = [];
+    readonly Dictionary<(ParallelProgram, int), IReadOnlyList<nint>> kernels = [];
     /// <summary>How many words of memory a program took for each word of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
     readonly Buffer heap = new(), state = new(), arguments = new(), result = new(), answer = new(), resolved = new();
 
-    public GpuSession(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice, int firstRounds)
+    public GpuSession(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice, int firstRounds, int mostBits)
     {
         this.firstRounds = firstRounds;
         (this.library, this.native) = (library, native);
@@ -168,21 +173,31 @@ sealed unsafe class GpuSession : IDisposable
         device = completions[0].Handle;
         queue = native.DeviceGetQueue(device);
 
-        mostWords = (long)Math.Min(Math.Min(limits.MaxStorageBufferBindingSize, limits.MaxBufferSize) / 4, 1u << 30);
+        windowBits = Math.Min(BitOperations.Log2(limits.MaxStorageBufferBindingSize / 4), mostBits);
+        var windows = Math.Min(Windows.Most, (int)limits.MaxStorageBuffersPerShaderStage - Windows.FirstBinding);
+        mostWords = Math.Min((long)Math.Max(1, windows) << windowBits, (long)Math.Min(limits.MaxBufferSize / 4, 1u << 31));
         alignment = limits.MinStorageBufferOffsetAlignment / 4;
-        firstLayout = Layout([(3, false), (3, false), (4, true)]);
         secondLayout = Layout([(3, false)]);
-        var layouts = stackalloc nint[2] { firstLayout, secondLayout };
-        var layout = new Native.PipelineLayoutDescriptor { LayoutCount = 2, Layouts = layouts };
-        pipelineLayout = native.DeviceCreatePipelineLayout(device, &layout);
         if (hasTimes)
         {
             var queries = new Native.QuerySetDescriptor { Type = 2, Count = 2 * MostPasses };
             times = native.DeviceCreateQuerySet(device, &queries);
         }
 
-        var made = Pipelines(GpuCommands.All);
-        for (var i = 0; i < made.Count; i++) commands.Add(GpuCommands.All[i], made[i]);
+        ViewsOf(1);
+    }
+
+    /// <summary>The commands and the layouts for a heap in so many windows.</summary>
+    Views ViewsOf(int windows)
+    {
+        if (views.TryGetValue(windows, out var known)) return known;
+        var first = Layout([(3, false), (3, false), (4, true), .. Enumerable.Repeat((3, false), windows - 1)]);
+        var layouts = stackalloc nint[2] { first, secondLayout };
+        var layout = new Native.PipelineLayoutDescriptor { LayoutCount = 2, Layouts = layouts };
+        var result = new Views(first, native.DeviceCreatePipelineLayout(device, &layout), []);
+        var made = Pipelines(GpuCommands.All, windows, result.PipelineLayout);
+        for (var i = 0; i < made.Count; i++) result.Commands.Add(GpuCommands.All[i], made[i]);
+        return views[windows] = result;
     }
 
     public bool IsLost => signals.Lost is not null;
@@ -237,8 +252,9 @@ sealed unsafe class GpuSession : IDisposable
     }
 
     /// <summary>Has the driver translate kernels, as many at a time as the library sees fit.</summary>
-    IReadOnlyList<nint> Pipelines(IReadOnlyList<string> texts)
+    IReadOnlyList<nint> Pipelines(IReadOnlyList<string> written, int windows, nint layout)
     {
+        IReadOnlyList<string> texts = [.. written.Select(t => Windows.In(t, windows, windowBits))];
         var completions = Complete(texts.Count, handle =>
         {
             var futures = new ulong[texts.Count];
@@ -253,7 +269,7 @@ sealed unsafe class GpuSession : IDisposable
                         var source = new Native.ShaderSource { Chain = new() { Type = Wgsl }, Code = new() { Data = code, Length = (nuint)bytes.Length } };
                         var module = new Native.ShaderModuleDescriptor { Next = &source };
                         var shader = native.DeviceCreateShaderModule(device, &module);
-                        var description = new Native.ComputePipelineDescriptor { Layout = pipelineLayout, Module = shader, EntryPoint = new() { Data = main, Length = 4 } };
+                        var description = new Native.ComputePipelineDescriptor { Layout = layout, Module = shader, EntryPoint = new() { Data = main, Length = 4 } };
                         futures[i] = native.DeviceCreateComputePipelineAsync(device, &description, Native.Gives(handle, i));
                         native.ShaderModuleRelease(shader);
                     }
@@ -313,16 +329,18 @@ sealed unsafe class GpuSession : IDisposable
 
         // Runs of about the same size have the same recording.
         var doublings = BitOperations.Log2((uint)longest) + 1;
+        var windows = (int)((room + (1L << windowBits) - 1) >> windowBits);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
         var given = results.GetValueOrDefault((program, capture), FewestResults);
-        var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given, digitsFrom);
+        var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows);
         if (programs.TryGetValue(key, out var known)) return known;
-        if (!kernels.TryGetValue(program, out var made)) kernels[program] = made = Pipelines(program.WebGpu);
+        var view = ViewsOf(windows);
+        if (!kernels.TryGetValue((program, windows), out var made)) kernels[(program, windows)] = made = Pipelines(program.WebGpu, windows, view.PipelineLayout);
         var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, doublings, digitsFrom);
         var script = new Buffer();
         Reserve(script, (ulong)recording.Script.Length * 4, Storage | CopyTarget);
         Write<uint>(script.Handle, 0, recording.Script);
-        return programs[key] = new(recording, script, made, given);
+        return programs[key] = new(recording, script, view, windows, made, given);
     }
 
     public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
@@ -490,10 +508,10 @@ sealed unsafe class GpuSession : IDisposable
         Write<byte>(heap.Handle, place + whole / 4, rest);
     }
 
-    nint Group(nint layout, ReadOnlySpan<(nint Buffer, ulong Size)> buffers)
+    nint Group(nint layout, ReadOnlySpan<(nint Buffer, ulong Offset, ulong Size)> buffers)
     {
         var entries = stackalloc Native.BindGroupEntry[buffers.Length];
-        for (var i = 0; i < buffers.Length; i++) entries[i] = new() { Binding = (uint)i, Buffer = buffers[i].Buffer, Size = buffers[i].Size };
+        for (var i = 0; i < buffers.Length; i++) entries[i] = new() { Binding = (uint)i, Buffer = buffers[i].Buffer, Offset = buffers[i].Offset, Size = buffers[i].Size };
         var description = new Native.BindGroupDescriptor { Layout = layout, EntryCount = (nuint)buffers.Length, Entries = entries };
         return native.DeviceCreateBindGroup(device, &description);
     }
@@ -502,9 +520,15 @@ sealed unsafe class GpuSession : IDisposable
     List<int> Submit(Prepared prepared, int stateWords, ulong stateBytes)
     {
         var recording = prepared.Recording;
-        var first = Group(firstLayout, [(heap.Handle, heap.Size), (state.Handle, state.Size), (prepared.Script.Handle, (ulong)recording.PartSize * 4)]);
-        var toArguments = Group(secondLayout, [(arguments.Handle, arguments.Size)]);
-        var toResult = Group(secondLayout, [(result.Handle, result.Size)]);
+        var window = 4UL << windowBits;
+        (nint, ulong, ulong) WindowAt(int i) => (heap.Handle, (ulong)i * window, Math.Min(heap.Size - (ulong)i * window, window));
+        var first = Group(prepared.Views.Layout,
+        [
+            WindowAt(0), (state.Handle, 0, state.Size), (prepared.Script.Handle, 0, (ulong)recording.PartSize * 4),
+            .. Enumerable.Range(1, prepared.Windows - 1).Select(WindowAt),
+        ]);
+        var toArguments = Group(secondLayout, [(arguments.Handle, 0, arguments.Size)]);
+        var toResult = Group(secondLayout, [(result.Handle, 0, result.Size)]);
         var encoder = native.DeviceCreateCommandEncoder(device, null);
         var passes = new List<int>();
         nint pass = 0, second = 0, pipeline = 0;
@@ -524,7 +548,7 @@ sealed unsafe class GpuSession : IDisposable
                 (second, pipeline) = (0, 0);
             }
 
-            var wanted = step.Command is { } command ? commands[command] : prepared.Pipelines[step.Kernel];
+            var wanted = step.Command is { } command ? prepared.Views.Commands[command] : prepared.Pipelines[step.Kernel];
             if (wanted != pipeline) native.PassSetPipeline(pass, pipeline = wanted);
             var offset = (uint)step.Script * 4;
             native.PassSetBindGroup(pass, 0, first, 1, &offset);
@@ -658,10 +682,14 @@ sealed unsafe class GpuSession : IDisposable
     public void Dispose()
     {
         foreach (var buffer in (Buffer[])[heap, state, arguments, result, answer, resolved, .. programs.Values.Select(p => p.Script)]) Free(buffer);
-        foreach (var pipeline in commands.Values.Concat(kernels.Values.SelectMany(k => k))) native.PipelineRelease(pipeline);
+        foreach (var pipeline in views.Values.SelectMany(v => v.Commands.Values).Concat(kernels.Values.SelectMany(k => k))) native.PipelineRelease(pipeline);
         if (times != 0) native.QuerySetRelease(times);
-        native.PipelineLayoutRelease(pipelineLayout);
-        native.BindGroupLayoutRelease(firstLayout);
+        foreach (var view in views.Values)
+        {
+            native.PipelineLayoutRelease(view.PipelineLayout);
+            native.BindGroupLayoutRelease(view.Layout);
+        }
+
         native.BindGroupLayoutRelease(secondLayout);
         native.QueueRelease(queue);
         native.DeviceDestroy(device);

@@ -25,13 +25,13 @@ foreach (var device in (Device[])[.. args.Contains("parallel") || args.Contains(
 {
     Console.WriteLine($"\n{device.Name}");
     var runs = device == Device.Scalar ? 1 : warm;
-    Time("reachability", () => Reachable.Run(reachable, device), runs, o => o.Reached.Select(r => r.Method.Index), reached);
-    Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    Time("ownership by tree", () => OwnedByTree.Run(byTree, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    Time("ownership by group", () => OwnedByGroup.Run(byGroup, device), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    Time("one chain of 1M", () => OwnedByTree.Run(chain, device), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
-    Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true, Memory = Large }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
-    Time("10M ops solved", () => Encoded.Run(encoded, device, new() { Memory = Large }), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);
+    Time("reachability", () => Reachable.Run(reachable, device), past => Reachable.Estimate(reachable, device, past), runs, o => o.Reached.Select(r => r.Method.Index), reached);
+    Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), past => OwnedInRounds.Estimate(inRounds, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
+    Time("ownership by tree", () => OwnedByTree.Run(byTree, device), past => OwnedByTree.Estimate(byTree, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
+    Time("ownership by group", () => OwnedByGroup.Run(byGroup, device), past => OwnedByGroup.Estimate(byGroup, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
+    Time("one chain of 1M", () => OwnedByTree.Run(chain, device), past => OwnedByTree.Estimate(chain, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
+    Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true, Memory = Large }), past => Encoded.Estimate(encoded, device, past, new() { Unsolved = true }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
+    Time("10M ops solved", () => Encoded.Run(encoded, device, new() { Memory = Large }), past => Encoded.Estimate(encoded, device, past), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);
 }
 
 // The answer for every copy of the graph.
@@ -68,7 +68,7 @@ void Simple(string name, Action run)
 }
 
 // The first run also prepares the kernels, and learns how many rounds and how much memory there must be.
-void Time<O>(string name, Func<RunResult<O>> run, int runs, Func<O, IEnumerable<int>> answer, IEnumerable<int> expected) where O : class
+void Time<O>(string name, Func<RunResult<O>> run, Func<IEnumerable<RunResult<O>>?, Estimate> estimate, int runs, Func<O, IEnumerable<int>> answer, IEnumerable<int> expected) where O : class
 {
     var start = Stopwatch.GetTimestamp();
     RunResult<O> result;
@@ -100,5 +100,5 @@ void Time<O>(string name, Func<RunResult<O>> run, int runs, Func<O, IEnumerable<
     Console.WriteLine(
         $"  {name,-20} first {first,8:N1} ms in {tries} run{(tries == 1 ? " " : "s")}   then {times[runs / 2],8:N1} ms ({times[0]:N1} to {times[^1]:N1})   computing {computing[runs / 2],7:N2} ms   "
         + (isRight ? "" : "WRONG ANSWER   ")
-        + $"{result.Costs.Max(c => c.Rounds)} rounds, {result.MemoryNeeded >> 20} MB");
+        + $"{result.Costs.Max(c => c.Rounds)} rounds, {result.MemoryNeeded >> 20} MB   expected {estimate(null).Time.TotalMilliseconds:N1} ms, and {estimate([result]).Time.TotalMilliseconds:N1} after one run");
 }

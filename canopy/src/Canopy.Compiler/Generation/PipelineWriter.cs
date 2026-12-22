@@ -79,6 +79,11 @@ static class PipelineWriter
         code.Line("return global::Canopy.Parallel.PipelineRun.Execute(input, device, options, Schedule, Program, Solution, static results => new Output(results));");
         code.Close();
         code.Line();
+        code.Line("/// <summary>What a run would take on a device. With earlier results of this pipeline it is much more exact.</summary>");
+        code.Open("public static global::Canopy.Estimate Estimate(Input input, global::Canopy.Device device, global::System.Collections.Generic.IEnumerable<global::Canopy.RunResult<Output>>? past = null, global::Canopy.RunOptions? options = null)");
+        code.Line("return global::Canopy.Parallel.PipelineRun.Estimate(input, device, options, Program, Solution, past);");
+        code.Close();
+        code.Line();
         code.Open($"static void Schedule({Run} run)");
         WriteSchedule(code, plan.Contents.Stages, plan.Contents.Tables);
         code.Close();

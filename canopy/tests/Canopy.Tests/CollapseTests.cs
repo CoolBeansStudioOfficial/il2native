@@ -6,7 +6,7 @@ namespace CanopyTests;
 /// <summary>Groups of rows that lead to each other, in graphs that are hard in different ways.</summary>
 public class CollapseTests
 {
-    static Collapsed.Input Graph(int nodes, IEnumerable<(int From, int To)> links, int seed)
+    internal static Collapsed.Input Graph(int nodes, IEnumerable<(int From, int To)> links, int seed)
     {
         var input = new Collapsed.Input();
         var rows = input.Node.AddRange([.. Enumerable.Range(0, nodes).Select(i => new Node(null, Kind.Leaf, i, Canopy.Range<byte>.Empty))]);

@@ -124,6 +124,9 @@ public sealed class RunResult<O> where O : class
         (this.store, this.options) = (store, options);
     }
 
+    /// <summary>What a finished run took, for estimates of others.</summary>
+    internal Measurement? Measurement { get; set; }
+
     /// <summary>The store that knows why facts hold.</summary>
     internal Store? Reasons { get => field ?? store; init; }
 

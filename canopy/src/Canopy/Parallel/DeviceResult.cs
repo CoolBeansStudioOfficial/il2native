@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using Canopy.Scalar;
 
 namespace Canopy.Parallel;
@@ -68,11 +69,17 @@ public static class PipelineRun
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(device);
         options ??= new();
-        if (device.IsScalar) return ScalarRun.Execute(input, options, scalar, output);
+        var start = Stopwatch.GetTimestamp();
+        if (device.IsScalar)
+        {
+            var plain = ScalarRun.Execute(input, options, scalar, output);
+            plain.Measurement = new(device.Name, Estimates.SizeOf(input.ToColumns(1)), Stopwatch.GetElapsedTime(start), plain.MemoryNeeded);
+            return plain;
+        }
 
         var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
         // Looking at every table needs the form that has all of them.
-        if (solution is not null && !options.Capture && !options.Unsolved && device.RunsSolutions && device.Has(solution) && solution.Assumes.All(a => a.Holds(columns))) program = solution;
+        program = Chosen(device, options, program, solution, columns);
         var result = device.Run(program, columns, options);
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);
@@ -85,6 +92,24 @@ public static class PipelineRun
 
         // Devices agree, so scalar can say why their facts hold.
         var reasons = options.Why ? ScalarRun.Execute(input, new() { Why = true }, scalar, _ => "").Reasons : null;
-        return new(RunStatus.Done, output(new(store, result.Written)), null, result.Memory, result.Costs, store, options) { Reasons = reasons, Computation = result.Computation, Operations = Limits.Of(device.ScheduleOf(program), device.IsGpu) };
+        var made = output(new(store, result.Written));
+        return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
+        {
+            Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start), result.Memory),
+            Reasons = reasons,
+            Computation = result.Computation,
+            Operations = Limits.Of(device.ScheduleOf(program), device.IsGpu),
+        };
+    }
+
+    static ParallelProgram Chosen(Device device, RunOptions options, ParallelProgram program, ParallelProgram? solution, InputColumns input) =>
+        solution is not null && !options.Capture && !options.Unsolved && device.RunsSolutions && device.Has(solution) && solution.Assumes.All(a => a.Holds(input)) ? solution : program;
+
+    public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, ParallelProgram program, ParallelProgram? solution, IEnumerable<RunResult<O>>? past) where O : class
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(device);
+        var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
+        return Estimates.Of(device, device.ScheduleOf(Chosen(device, options ?? new(), program, solution, columns)), columns, (past ?? []).Select(p => p.Measurement).OfType<Measurement>());
     }
 }

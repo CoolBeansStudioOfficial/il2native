@@ -127,7 +127,7 @@ public class ExampleTests
         Assert.Throws<ArgumentException>(() => Specification.Run(unfilled, Device.Scalar));
     }
 
-    static CoverageRun.Input Forest(int seed, int size)
+    internal static CoverageRun.Input Forest(int seed, int size)
     {
         var random = new Random(seed);
         var input = new CoverageRun.Input();
