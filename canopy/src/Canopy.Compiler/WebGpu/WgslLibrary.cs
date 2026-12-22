@@ -52,6 +52,10 @@ static class WgslLibrary
             return mixed ^ (mixed >> 15u);
         }
 
+        fn is_sampled(row: i32) -> bool {
+            return (hash_word(0u, bitcast<u32>(row)) & 31u) == 0u;
+        }
+
         fn next_of_set(next: u32, row: i32, is_unknown: bool, everything: i32) -> i32 {
             if (is_unknown) { return select(-1i, row + 1i, row + 1i < everything); }
             return bitcast<i32>(heap[next + bitcast<u32>(row)]);

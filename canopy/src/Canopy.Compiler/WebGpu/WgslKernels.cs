@@ -86,9 +86,10 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// </summary>
     /// <param name="writes">The columns with one entry for each row, which are zero unless the body stores something.</param>
     /// <param name="made">If the body counts what it makes: the column for that.</param>
-    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows)
+    /// <param name="changes">Columns that exist already, in which the body changes something.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows, IReadOnlyList<int>? changes = null)
     {
-        var writer = Stage(body, writes);
+        var writer = Stage(body, [.. writes, .. changes ?? []]);
         called.Append(Main(rows));
         foreach (var column in writes) called.Append($"    heap[{Place(column)} + row] = 0u;\n");
         called.Append("    each(bitcast<i32>(row));\n");
@@ -573,6 +574,17 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
             OwnReads.Add(next);
             return $"c{next}";
         }
+
+        protected override string LoopText => "loop {";
+
+        public override string NewArray(int count)
+        {
+            var name = NewName();
+            Line($"var {name}: array<i32, {count}>;");
+            return name;
+        }
+
+        public override Leaf IsSampled(Leaf row) => new(Let($"is_sampled({row.Text})", Primitive.Bool), Primitive.Bool);
 
         public override void CountMade() => Line("made += 1u;");
 

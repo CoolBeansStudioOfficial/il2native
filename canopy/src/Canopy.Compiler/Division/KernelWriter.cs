@@ -193,6 +193,31 @@ abstract class KernelWriter(Layouts layouts)
         for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place.Text, values[i]);
     }
 
+    /// <summary>Does something again and again for as long as a condition holds.</summary>
+    public void Repeat(Func<Leaf> condition, Action body)
+    {
+        var outer = new HashSet<int>(variables.Keys);
+        Line(LoopText);
+        Enter();
+        Line($"if (!({condition().Text})) {{ break; }}");
+        body();
+        Leave();
+        Line("}");
+        foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
+    }
+
+    protected virtual string LoopText => throw new NotSupportedException();
+
+    /// <summary>A place for so many numbers that only this row uses.</summary>
+    public virtual string NewArray(int count) => throw new NotSupportedException();
+
+    public Leaf LoadArray(string array, Leaf place) => Keep(new($"{array}[{place.Text}]", Primitive.I32));
+
+    public void StoreArray(string array, Leaf place, Leaf value) => Line($"{array}[{place.Text}] = {value.Text};");
+
+    /// <summary>Whether a row is one of the few that are picked as if at random. It always is, or never.</summary>
+    public virtual Leaf IsSampled(Leaf row) => throw new NotSupportedException();
+
     /// <summary>Counts one more row that the kernel makes.</summary>
     public virtual void CountMade() => throw new NotSupportedException();
 

@@ -145,6 +145,7 @@ sealed partial class Divider
 
     static string Text(object part) => part switch
     {
+        object[] parts => string.Join(", ", parts.Select(Text)),
         IEnumerable<IReadOnlyList<int>> lists => $"[{string.Join(", ", lists.Select(Text))}]",
         IEnumerable<int> list => $"[{string.Join(", ", list)}]",
         bool b => b ? "true" : "false",

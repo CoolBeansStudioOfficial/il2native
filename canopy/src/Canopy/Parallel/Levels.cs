@@ -58,6 +58,8 @@ static class Levels
         Take c => ([c.Rows], []),
         Concat c => (c.Rows, [c.Total]),
         Scatter c => ([c.Rows, c.Places], []),
+        Update c => ([c.Rows, .. c.Counts], []),
+        Either c => ([c.Rows, c.Condition], [c.Result]),
         Mark c => ([c.Rows, .. c.Counts], []),
         Break c => (c.Counts, []),
         Carry c => (c.CountsFrom, c.CountsTo),

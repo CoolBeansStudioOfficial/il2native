@@ -1,0 +1,349 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Division;
+
+/// <summary>
+/// The WebGPU back end's trees. One row of 32 is picked as if at random. Each picked row climbs to the next picked one, and
+/// what happens on the way becomes one step. These few rows are solved by doubling, where each round looks at all of them.
+/// Then each picked row climbs once more and gives the rows on its way what they need, and what is still open climbs to
+/// the first row that is solved. A climb takes 32 steps on average whatever the tree looks like, and a row is on the way of
+/// as many picked rows as there are among those below it, up to the next. So the work grows with the number of rows and no
+/// faster: 32 is more than the logarithm of any row count, which is what doubling costs for each row.
+/// (After Hellman and JáJá's list ranking, which does the same on lists.)
+/// </summary>
+sealed partial class Divider
+{
+    /// <summary>
+    /// How far a row climbs before it gives up. For a climb to be longer by chance is less likely than a fault of the
+    /// machine. If one is, or if links form a loop, every row is solved by doubling instead.
+    /// </summary>
+    const int Furthest = 4096;
+
+    /// <summary>How many rows of its way a thread remembers. A longer way is done in parts.</summary>
+    const int Remembered = 64;
+
+    /// <summary>The picked rows, which include every root.</summary>
+    /// <param name="Flags">Whether each row is one of them.</param>
+    /// <param name="Ids">Their numbers.</param>
+    /// <param name="Places">Where each row is among them, or -1.</param>
+    /// <param name="Link">The place of the next one above, or the row's own if it gave up.</param>
+    /// <param name="Steps">How many rows are in between.</param>
+    sealed record Picked(int Flags, int Rows, int Ids, int Places, int Link, int Steps);
+
+    /// <summary>Picks rows, and lets each climb to the next.</summary>
+    /// <param name="entries">How many entries of what it gathers a row has.</param>
+    /// <param name="begin">What a row gathers of itself. With the second argument, also of another one further up.</param>
+    (Picked Rows, int Gathered) Pick(int rows, int link, int entries, Action<KernelWriter, Leaf> begin, Action<KernelWriter, Leaf> extend, Func<KernelWriter, int, Leaf> gathered)
+    {
+        var plain = new Frame(rows, NoVariables);
+        var flags = Column();
+        Apply(plain, [flags], w => w.Store(flags, w.Op(BinaryKind.Or, w.Op(BinaryKind.Less, w.Column(link), w.Int(0)), w.IsSampled(w.Here))));
+        var (count, ids) = Keep(flags, rows);
+        var places = Column();
+        Command("Scatter", ids, RowNumber, count, rows, places, -1);
+        var (next, steps, all) = (Column(), Column(), entries > 0 ? Column() : RowNumber);
+        Apply(new(count, NoVariables), entries > 0 ? [next, steps, all] : [next, steps], w =>
+        {
+            var row = w.Column(ids);
+            var to = w.Declare(w.ColumnAt(link, row));
+            var taken = w.Declare(w.Int(0));
+            begin(w, row);
+            w.Repeat(() => w.Op(BinaryKind.And, IsRow(w, to), w.Op(BinaryKind.And, w.Op(BinaryKind.Less, taken, w.Int(Furthest)), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(flags, to), w.Int(0)))), () =>
+            {
+                extend(w, w.Keep(to));
+                w.Assign(taken, w.Op(BinaryKind.Add, taken, w.Int(1)));
+                w.Assign(to, w.ColumnAt(link, w.Keep(to)));
+            });
+            w.StoreAt([next], [w.If(IsRow(w, to), w.If(w.Op(BinaryKind.Less, taken, w.Int(Furthest)), w.ColumnAtOrNothing(places, to), w.Current), w.Int(-1))], w.Current);
+            w.StoreAt([steps], [taken], w.Current);
+            for (var i = 0; i < entries; i++) w.Store(all, gathered(w, i), entries, i);
+        }, Math.Max(entries, 1));
+        return (new(flags, count, ids, places, next, steps), all);
+    }
+
+    /// <summary>
+    /// Goes along a way of so many links that begins at a row, from its upper end down, and stops above that row.
+    /// </summary>
+    /// <param name="visit">Gets a row, and how many steps it is below the upper end.</param>
+    static void Along(KernelWriter w, int link, Leaf row, Leaf length, Action<Leaf, Leaf> visit)
+    {
+        var path = w.NewArray(Remembered);
+        var left = w.Declare(length);
+        w.Repeat(() => w.Op(BinaryKind.Greater, left, w.Int(0)), () =>
+        {
+            // The rows are counted from the lower end. This turn has those from after the first up to the last.
+            var last = w.Keep(left);
+            var first = w.Op(BinaryKind.Max, w.Op(BinaryKind.Subtract, last, w.Int(Remembered)), w.Int(0));
+            var (at, number) = (w.Declare(row), w.Declare(w.Int(0)));
+            w.Repeat(() => w.Op(BinaryKind.Less, number, last), () =>
+            {
+                w.Assign(at, w.ColumnAt(link, w.Keep(at)));
+                var place = w.Op(BinaryKind.Subtract, number, first);
+                w.When(IsRow(w, place), () => w.StoreArray(path, place, at));
+                w.Assign(number, w.Op(BinaryKind.Add, number, w.Int(1)));
+            });
+            var below = w.Declare(w.Op(BinaryKind.Subtract, w.Op(BinaryKind.Subtract, last, first), w.Int(1)));
+            w.Repeat(() => IsRow(w, below), () =>
+            {
+                visit(w.LoadArray(path, w.Keep(below)), w.Op(BinaryKind.Subtract, length, w.Op(BinaryKind.Add, w.Op(BinaryKind.Add, first, below), w.Int(1))));
+                w.Assign(below, w.Op(BinaryKind.Subtract, below, w.Int(1)));
+            });
+            w.Assign(left, first);
+        });
+    }
+
+    /// <summary>How many rows there are if some number is not zero, and otherwise none.</summary>
+    int RowsIf(int rows, int condition)
+    {
+        var result = Count();
+        Command("Either", rows, condition, result);
+        return result;
+    }
+
+    Frame DivideInParts(SolveDown down, HashSet<int> needed)
+    {
+        var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
+        var link = Links(rows, down.Parent);
+        var states = new States(layouts, down.Start.Type);
+        Leaf Next(KernelWriter w, Leaf row, Leaf state) => states.NumberOf(
+            w, w.Assume([(down.Step.Row.Id, new(down.Step.Row.Type, [row])), (down.Step.State.Id, states.ValueOf(w, state))], down.Step.Result));
+
+        // What a row makes of each state that the row it climbed to could have.
+        string? map = null;
+        var (picked, maps) = Pick(rows.Rows, link, states.Count, (w, row) =>
+        {
+            w.Bind(rows.Variables);
+            map = w.NewArray(states.Count);
+            for (var s = 0; s < states.Count; s++) w.StoreArray(map, w.Int(s), Next(w, row, w.Int(s)));
+        }, (w, row) =>
+        {
+            var changed = Enumerable.Range(0, states.Count).Select(s => w.LoadArray(map!, Next(w, row, w.Int(s)))).ToList();
+            for (var s = 0; s < changed.Count; s++) w.StoreArray(map!, w.Int(s), changed[s]);
+        }, (w, s) => w.LoadArray(map!, w.Int(s)));
+        var open = Follow(down.Table, picked.Rows, picked.Link, [maps], states.Count, (w, to, isLinked, together) =>
+        {
+            for (var s = 0; s < states.Count; s++)
+            {
+                var before = w.If(isLinked, w.ColumnAtOrNothing(maps, Entry(w, to, states.Count, w.Int(s))), w.Int(s));
+                w.Store(together[0], w.ColumnAt(maps, Entry(w, w.Here, states.Count, before)), states.Count, s);
+            }
+        });
+        var (some, known) = (Column(), Column());
+        Apply(new(picked.Rows, NoVariables), [some], w =>
+            w.Store(some, w.If(IsRow(w, w.Column(open)), w.Int(-1), w.ColumnAt(maps, Entry(w, w.Here, states.Count, states.NumberOf(w, w.Evaluate(down.Start)))))));
+        Command("Scatter", picked.Ids, some, picked.Rows, rows.Rows, known, -1);
+        Fill(rows, link, picked, known, (w, row, length, above) =>
+        {
+            var state = w.Declare(w.ColumnAt(known, above));
+            Along(w, link, row, length, (at, _) =>
+            {
+                w.Assign(state, Next(w, at, w.Keep(state)));
+                w.StoreAt([known], [state], at);
+            });
+            return () => w.StoreAt([known], [Next(w, row, w.Keep(state))], row);
+        }, [known]);
+
+        // Whatever is left lies above a loop, or was not found by a chance that never comes.
+        var rest = RowsIf(rows.Rows, CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))));
+        var (all, left) = MapsAlong(down.Table, new(rest, rows.Variables), link, down.Step, states);
+        RequireNoLoop(down.Table, rest, w => IsRow(w, w.Column(left)));
+        Command("Update", AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.ColumnAt(all, Entry(w, w.Here, states.Count, states.NumberOf(w, w.Evaluate(down.Start))))], w.Current)));
+
+        Give(rows, needed, states, down.Before, down.After, w =>
+        {
+            var above = w.Column(link);
+            return (w.If(IsRow(w, above), w.ColumnAtOrNothing(known, above), states.NumberOf(w, w.Evaluate(down.Start))), w.Column(known));
+        });
+        return rows;
+    }
+
+    /// <summary>
+    /// Lets each picked row solve those between it and the next one above, and then each row that is still open those from it
+    /// up to the first that is solved.
+    /// </summary>
+    /// <param name="solve">
+    /// Solves the rows of a way of so many links that begins at a row, but not the row itself. Gets the row above the way too.
+    /// Returns what solves the row itself after that.
+    /// </param>
+    void Fill(Frame rows, int link, Picked picked, int known, Func<KernelWriter, Leaf, Leaf, Leaf, Action> solve, IReadOnlyList<int> changes)
+    {
+        FillWays(rows, picked, known, (w, row, length, above) => solve(w, row, length, above), changes);
+        Command("Update", AddUpdate(rows, changes, w =>
+        {
+            w.Require(w.Op(BinaryKind.Less, w.Column(known), w.Int(0)));
+            var above = w.Declare(w.Column(link));
+            var length = w.Declare(w.Int(0));
+            w.Repeat(() => w.Op(BinaryKind.And, IsRow(w, above), w.Op(BinaryKind.And, w.Op(BinaryKind.Less, length, w.Int(Furthest)), w.Op(BinaryKind.Less, w.ColumnAtOrNothing(known, above), w.Int(0)))), () =>
+            {
+                w.Assign(above, w.ColumnAt(link, w.Keep(above)));
+                w.Assign(length, w.Op(BinaryKind.Add, length, w.Int(1)));
+            });
+            w.Require(w.Op(BinaryKind.And, IsRow(w, above), w.Op(BinaryKind.Less, length, w.Int(Furthest))));
+            solve(w, w.Here, length, above)();
+        }));
+    }
+
+    /// <summary>Lets each picked row solve those between it and the next one above.</summary>
+    void FillWays(Frame rows, Picked picked, int known, Action<KernelWriter, Leaf, Leaf, Leaf> solve, IReadOnlyList<int> changes) =>
+        Command("Update", AddUpdate(new(picked.Rows, NoVariables), changes, w =>
+        {
+            w.Bind(rows.Variables);
+            var (row, next) = (w.Column(picked.Ids), w.Column(picked.Link));
+            w.Require(w.Op(BinaryKind.And, IsRow(w, next), w.Op(BinaryKind.NotEqual, next, w.Here)));
+            var above = w.ColumnAtOrNothing(picked.Ids, next);
+            w.Require(IsRow(w, w.ColumnAtOrNothing(known, above)));
+            solve(w, row, w.Column(picked.Steps), above);
+        }));
+
+    /// <summary>Adds a kernel that changes columns in place, and gives the parts of its command.</summary>
+    object[] AddUpdate(Frame rows, IReadOnlyList<int> changes, Action<KernelWriter> body)
+    {
+        var (reads, looked) = webGpu.AddStage(w =>
+        {
+            w.Bind(rows.Variables);
+            body(w);
+        }, [], -1, rows.Rows, changes);
+        return [kernels++, rows.Rows, reads, looked, changes];
+    }
+
+    /// <summary>Where each row's chain ends, or -1 if in a loop, and after how many steps.</summary>
+    (int End, int Steps, Picked Picked) Ends(string table, int rows, int link)
+    {
+        var (picked, _) = Pick(rows, link, 0, (_, _) => { }, (_, _) => { }, (w, _) => w.Int(0));
+        var (last, far) = (Column(), Column());
+        Apply(new(picked.Rows, NoVariables), [last, far], w =>
+        {
+            var next = w.Column(picked.Link);
+            w.Store(last, w.If(IsRow(w, next), next, w.Here));
+            w.Store(far, w.If(IsRow(w, next), w.Op(BinaryKind.Add, w.Column(picked.Steps), w.Int(1)), w.Int(0)));
+        });
+        var open = Follow(table, picked.Rows, picked.Link, [last, far], 1, JoinEnds(last, far));
+        var (found, end, steps) = (Column(), Column(), Column());
+        Apply(new(picked.Rows, NoVariables), [found], w => w.Store(found, w.If(IsRow(w, w.Column(open)), w.Int(-1), w.ColumnAt(picked.Ids, w.Column(last)))));
+        Command("Scatter", picked.Ids, found, picked.Rows, rows, end, -1);
+        Command("Scatter", picked.Ids, far, picked.Rows, rows, steps, 0);
+        FillWays(new(rows, NoVariables), picked, end, (w, row, length, above) =>
+        {
+            // The distance from above is enough, so the rows can be gone over in any order.
+            var (last, before) = (w.ColumnAt(end, above), w.ColumnAt(steps, above));
+            var (at, number) = (w.Declare(row), w.Declare(w.Int(0)));
+            w.Repeat(() => w.Op(BinaryKind.Less, number, length), () =>
+            {
+                w.Assign(at, w.ColumnAt(link, w.Keep(at)));
+                w.StoreAt([end, steps], [last, w.Op(BinaryKind.Add, before, w.Op(BinaryKind.Subtract, length, number))], at);
+                w.Assign(number, w.Op(BinaryKind.Add, number, w.Int(1)));
+            });
+        }, [end, steps]);
+
+        // What rows find here goes elsewhere, because one that is solved meanwhile could show its end before its steps.
+        var (firstEnd, firstSteps) = (end, steps);
+        (end, steps) = (Column(), Column());
+        Apply(new(rows, NoVariables), [end, steps], w =>
+        {
+            var (at, length) = (w.Declare(w.Here), w.Declare(w.Int(0)));
+            w.Repeat(() => w.Op(BinaryKind.And, w.Op(BinaryKind.Less, w.ColumnAt(firstEnd, w.Keep(at)), w.Int(0)), w.Op(BinaryKind.And, IsRow(w, w.ColumnAt(link, w.Keep(at))), w.Op(BinaryKind.Less, length, w.Int(Furthest)))), () =>
+            {
+                w.Assign(at, w.ColumnAt(link, w.Keep(at)));
+                w.Assign(length, w.Op(BinaryKind.Add, length, w.Int(1)));
+            });
+            w.Store(end, w.ColumnAt(firstEnd, w.Keep(at)));
+            w.Store(steps, w.Op(BinaryKind.Add, w.ColumnAt(firstSteps, w.Keep(at)), length));
+        });
+
+        var rest = RowsIf(rows, CountOf(rows, w => w.Op(BinaryKind.Less, w.Column(end), w.Int(0))));
+        var (slowEnd, slowSteps) = (Column(), Column());
+        Apply(new(rest, NoVariables), [slowEnd, slowSteps], w =>
+        {
+            var next = w.Column(link);
+            w.Store(slowEnd, w.If(IsRow(w, next), next, w.Here));
+            w.Store(slowSteps, w.If(IsRow(w, next), w.Int(1), w.Int(0)));
+        });
+        var left = Follow(table, rest, link, [slowEnd, slowSteps], 1, JoinEnds(slowEnd, slowSteps));
+        Command("Update", AddUpdate(new(rest, NoVariables), [end, steps], w =>
+            w.StoreAt([end, steps], [w.If(IsRow(w, w.Column(left)), w.Int(-1), w.Column(slowEnd)), w.Column(slowSteps)], w.Current)));
+        return (end, steps, picked);
+    }
+
+    static Action<KernelWriter, Leaf, Leaf, IReadOnlyList<int>> JoinEnds(int end, int steps) => (w, to, isLinked, together) =>
+    {
+        w.Store(together[0], w.If(isLinked, w.ColumnAtOrNothing(end, to), w.Column(end)));
+        w.Store(together[1], w.If(isLinked, w.Op(BinaryKind.Add, w.Column(steps), w.ColumnAtOrNothing(steps, to)), w.Column(steps)));
+    };
+
+    Frame DivideInParts(Follow follow, HashSet<int> needed)
+    {
+        var rows = Table(follow.Table, follow.From, follow.Row);
+        var (end, steps, _) = Ends(follow.Table, rows.Rows, Links(rows, follow.Next));
+        RequireNoLoop(follow.Table, rows.Rows, w => w.Op(BinaryKind.Less, w.Column(end), w.Int(0)));
+        rows.Variables[follow.End.Id] = new(follow.End.Type, [end]);
+        rows.Variables[follow.Steps.Id] = new(follow.Steps.Type, [steps]);
+        return rows;
+    }
+
+    /// <summary>
+    /// Every start climbs and marks rows until it meets a picked one, or one that is marked. Doubling marks the picked rows
+    /// above those, and each of these marks the rows on its way.
+    /// </summary>
+    Frame DivideInParts(Visit visit, HashSet<int> needed)
+    {
+        var rows = Table(visit.Table, visit.From, visit.Row);
+        var link = Links(rows, visit.Next);
+        var starts = Column();
+        Apply(rows, [starts], w => w.Store(starts, w.Evaluate(visit.Starts).Only));
+
+        // A loop that no chain enters does no harm.
+        var (end, _, picked) = Ends(visit.Table, rows.Rows, link);
+        RequireNoLoop(visit.Table, rows.Rows, w => w.Op(BinaryKind.And, w.Column(starts, Primitive.Bool), w.Op(BinaryKind.Less, w.Column(end), w.Int(0))));
+        var marks = Column();
+        Apply(rows, [marks], w => w.Store(marks, w.Column(starts)));
+
+        var (plain, few) = (new Frame(rows.Rows, NoVariables), new Frame(picked.Rows, NoVariables));
+        void Climb(Frame from, Func<KernelWriter, Leaf> isMarked, Func<KernelWriter, Leaf> row, bool stopsAtMarks) => Command("Update", AddUpdate(from, [marks], w =>
+        {
+            w.Require(isMarked(w));
+            var (at, number) = (w.Declare(w.ColumnAt(link, row(w))), w.Declare(w.Int(0)));
+            w.Repeat(() => w.Op(BinaryKind.And, IsRow(w, at), w.Op(BinaryKind.And, w.Op(BinaryKind.Less, number, w.Int(Furthest)), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(stopsAtMarks ? marks : picked.Flags, at), w.Int(0)))), () =>
+            {
+                w.StoreAt([marks], [w.Int(1)], w.Keep(at));
+                if (stopsAtMarks) w.When(w.ColumnAt(picked.Flags, w.Keep(at), Primitive.Bool), () => w.Assign(number, w.Int(Furthest)));
+                w.Assign(at, w.ColumnAt(link, w.Keep(at)));
+                w.Assign(number, w.Op(BinaryKind.Add, number, w.Int(1)));
+            });
+        }));
+        Climb(plain, w => w.Column(starts, Primitive.Bool), w => w.Here, stopsAtMarks: true);
+        var (mark, jump) = (Column(), Column());
+        Apply(few, [mark, jump], w =>
+        {
+            w.Store(mark, w.ColumnAt(marks, w.Column(picked.Ids)));
+            w.Store(jump, w.Column(picked.Link));
+        });
+        Loop(Doublings, layouts.Tables[visit.Table].Table is InputTable, () =>
+        {
+            Command("Break", new List<int> { CountOf(picked.Rows, w => w.Op(BinaryKind.And, IsRow(w, w.Column(jump)), w.Column(mark, Primitive.Bool))) });
+            Command("Update", AddUpdate(few, [mark], w =>
+            {
+                w.Require(w.Op(BinaryKind.And, w.Column(mark, Primitive.Bool), IsRow(w, w.Column(jump))));
+                w.StoreAt([mark], [w.Int(1)], w.Column(jump));
+            }));
+            var next = Column();
+            Apply(few, [next], w => w.Store(next, w.If(IsRow(w, w.Column(jump)), w.ColumnAtOrNothing(jump, w.Column(jump)), w.Int(-1))));
+            Command("Carry", new List<int> { next }, new List<int> { jump }, new List<int>(), new List<int>());
+        });
+        Command("Update", AddUpdate(few, [marks], w =>
+        {
+            w.Require(w.Column(mark, Primitive.Bool));
+            w.StoreAt([marks], [w.Int(1)], w.Column(picked.Ids));
+        }));
+        Climb(few, w => w.Column(mark, Primitive.Bool), w => w.Column(picked.Ids), stopsAtMarks: false);
+
+        // Only a climb that gave up leaves something open.
+        Loop(0, false, () =>
+        {
+            Leaf IsOpen(KernelWriter w) => w.Op(BinaryKind.And, w.Column(marks, Primitive.Bool), w.Op(BinaryKind.And, IsRow(w, w.Column(link)), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(marks, w.Column(link)), w.Int(0))));
+            Command("Break", new List<int> { CountOf(rows.Rows, IsOpen) });
+            Climb(plain, IsOpen, w => w.Here, stopsAtMarks: true);
+        });
+        var (kept, index) = Keep(marks, rows.Rows);
+        return Gather(rows, index, kept, needed);
+    }
+}

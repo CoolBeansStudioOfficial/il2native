@@ -224,7 +224,15 @@ public sealed record Merge(
 /// <summary>Lets a growing fact have places for rows that were added to the table its keys refer to.</summary>
 public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;
 
-// Commands of the WebGPU back end's own division. A fact that only says that something is so is one bit for each row.
+// Commands of the WebGPU back end's own division.
+
+/// <summary>Changes columns in place. Rows may see what others change meanwhile.</summary>
+public sealed record Update(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Changes) : Command;
+
+/// <summary>A row count if another one is not zero, and otherwise zero.</summary>
+public sealed record Either(int Rows, int Condition, int Result) : Command;
+
+// A fact that only says that something is so is one bit for each row.
 
 /// <summary>Divides a row count, rounding up.</summary>
 public sealed record Quotient(int Rows, int By, int Result) : Command;
@@ -256,8 +264,8 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 
 /// <summary>
 /// Runs commands again and again until a <see cref="Break"/> among them finds nothing to do. What they write is gone
-/// after each round, except what a <see cref="Carry"/> hands on and what a <see cref="Scatter"/>
-/// or a <see cref="Push"/> changes in place.
+/// after each round, except what a <see cref="Carry"/> hands on and what a <see cref="Scatter"/>,
+/// an <see cref="Update"/> or a <see cref="Push"/> changes in place.
 /// Loops are not nested.
 /// </summary>
 /// <param name="Limit">The most rounds, after which it ends all the same. Zero if only having nothing to do ends it.</param>
@@ -267,7 +275,7 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 public sealed record Loop(int Limit, bool IsInInput, Command[] Body) : Command
 {
     /// <summary>The columns that are written anew in each round.</summary>
-    internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Push or Cover or Chain or Scatter { Rest: null }))
+    internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Update or Push or Cover or Chain or Scatter { Rest: null }))
         .SelectMany(c => c is Merge merge ? [merge.New, merge.Changed] : Liveness.WrittenBy(c)).Where(c => c >= 0).ToHashSet();
 }
 

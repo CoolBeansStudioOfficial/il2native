@@ -311,68 +311,15 @@ sealed partial class Divider
         return Gather(rows, index, kept, needed);
     }
 
-    Frame Divide(SolveDown down, HashSet<int> needed)
-    {
-        if (isMerged && !isGpu) return DivideOnce(down, needed);
-        var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
-        var link = Links(rows, down.Parent);
-        var states = new States(layouts, down.Start.Type);
-        var (map, left) = MapsAlong(down.Table, rows, link, down.Step, states);
-        RequireNoLoop(down.Table, rows.Rows, w => IsRow(w, w.Column(left)));
-        Give(rows, needed, states, down.Before, down.After, w => Along(w, map, link, states, w.Evaluate(down.Start)));
-        return rows;
-    }
+    Frame Divide(SolveDown down, HashSet<int> needed) => isGpu ? DivideInParts(down, needed) : DivideOnce(down, needed);
 
-    Frame Divide(Follow follow, HashSet<int> needed)
-    {
-        if (isMerged && !isGpu) return DivideOnce(follow, needed);
-        var rows = Table(follow.Table, follow.From, follow.Row);
-        var link = Links(rows, follow.Next);
-        var (end, steps) = (Column(), Column());
-        Apply(rows, [end, steps], w =>
-        {
-            var next = w.Column(link);
-            w.Store(end, w.If(IsRow(w, next), next, w.Here));
-            w.Store(steps, w.If(IsRow(w, next), w.Int(1), w.Int(0)));
-        });
-        var left = Follow(follow.Table, rows.Rows, link, [end, steps], 1, (w, to, isLinked, together) =>
-        {
-            w.Store(together[0], w.If(isLinked, w.ColumnAtOrNothing(end, to), w.Column(end)));
-            w.Store(together[1], w.If(isLinked, w.Op(BinaryKind.Add, w.Column(steps), w.ColumnAtOrNothing(steps, to)), w.Column(steps)));
-        });
-        RequireNoLoop(follow.Table, rows.Rows, w => IsRow(w, w.Column(left)));
-        rows.Variables[follow.End.Id] = new(follow.End.Type, [end]);
-        rows.Variables[follow.Steps.Id] = new(follow.Steps.Type, [steps]);
-        return rows;
-    }
+    Frame Divide(Follow follow, HashSet<int> needed) => isGpu ? DivideInParts(follow, needed) : DivideOnce(follow, needed);
 
-    Frame Divide(Visit visit, HashSet<int> needed)
-    {
-        if (isMerged && !isGpu) return DivideOnce(visit, needed);
-        var rows = Table(visit.Table, visit.From, visit.Row);
-        var link = Links(rows, visit.Next);
-        var starts = Column();
-        Apply(rows, [starts], w => w.Store(starts, w.Evaluate(visit.Starts).Only));
-
-        // A loop that no chain enters does no harm. Without its links, the rest is a forest.
-        var left = Follow(visit.Table, rows.Rows, link, [], 1, (_, _, _, _) => { });
-        RequireNoLoop(visit.Table, rows.Rows, w => w.Op(BinaryKind.And, w.Column(starts, Primitive.Bool), IsRow(w, w.Column(left))));
-        var links = Column();
-        Apply(rows, [links], w => w.Store(links, w.If(IsRow(w, w.Column(left)), w.Int(-1), w.Column(link))));
-
-        // A row is visited if it is a start, or if a row that leads to it is.
-        Leaf Either(KernelWriter w, Leaf a, Leaf b) => w.If(w.Op(BinaryKind.Or, w.Op(BinaryKind.Equal, a, w.Int(1)), w.Op(BinaryKind.Equal, b, w.Int(1))), w.Int(1), w.Int(0));
-        Leaf Start(KernelWriter w) => w.If(w.Column(starts, Primitive.Bool), w.Int(1), w.Int(0));
-        var (child, known) = Upwards(rows, links, 2, w => w.Int(0), (w, before, below) => Either(w, before, Either(w, below, Start(w))));
-        var flags = Column();
-        Apply(rows, [flags], w => w.Store(flags, w.Op(BinaryKind.Equal, Either(w, Start(w), Below(w, child, known, w.Int(0))), w.Int(1))));
-        var (kept, index) = Keep(flags, rows.Rows);
-        return Gather(rows, index, kept, needed);
-    }
+    Frame Divide(Visit visit, HashSet<int> needed) => isGpu ? DivideInParts(visit, needed) : DivideOnce(visit, needed);
 
     Frame Divide(SolveUp up, HashSet<int> needed)
     {
-        if (isMerged && !isGpu) return DivideOnce(up, needed);
+        if (!isGpu) return DivideOnce(up, needed);
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
         var left = Follow(up.Table, rows.Rows, link, [], 1, (_, _, _, _) => { });
