@@ -9,6 +9,11 @@ namespace Il2Native.IL.Reach.Dataflow;
 internal enum ReadKind : byte { Value, Types, Set, Marked, Ask }
 internal readonly record struct ScanRead(Cell Cell, ReadKind Kind, object? Answer, int Count = 0);
 internal enum DependencyOrigin : byte { ExternalObligation, ManagedFlow }
+internal sealed record AssemblyAttributeRowsNode : DepNode
+{
+    internal static readonly AssemblyAttributeRowsNode Instance = new();
+    public override string ToString() => "assembly attribute rows";
+}
 internal readonly struct ScanDependency
 {
     // A managed-flow declaration is unconditional. Share the guard slot with
@@ -37,6 +42,7 @@ internal sealed class ScanReachInputs
 {
     internal readonly IReadOnlyList<MethodDesc> Methods;
     internal readonly IReadOnlyList<TypeDesc> Constructed;
+    internal readonly bool AssemblyAttributeRows;
     readonly HashSet<MethodDesc> _external = [];
 
     internal ScanReachInputs(Result scan)
@@ -51,6 +57,7 @@ internal sealed class ScanReachInputs
                 _external.Add(method.Method);
         Methods = methods.AsReadOnly();
         Constructed = types.AsReadOnly();
+        AssemblyAttributeRows = scan.IsLive(AssemblyAttributeRowsNode.Instance);
     }
 
     internal bool IsExternal(MethodDesc method) => _external.Contains(method);

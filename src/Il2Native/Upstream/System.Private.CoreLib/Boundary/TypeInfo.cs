@@ -30,6 +30,8 @@ namespace Il2Native.Runtime
         [Intrinsic] public static extern int GenericParamMethod(int id);
         /// <summary>The assembly table: [count, full name...] (string addresses).</summary>
         [Intrinsic] public static extern int AssemblyNames();
+        /// <summary>The same table, with the attribute rows used by reflection.</summary>
+        [Intrinsic] public static extern int AssemblyAttributeRows();
         /// <summary>The manifest resources: [count, (assembly name, resource name, offset, length, packed length)...]
         /// (string addresses; where the bytes are in their segment: ResourceInit).</summary>
         [Intrinsic] public static extern int ManifestResources();

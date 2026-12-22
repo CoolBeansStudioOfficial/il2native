@@ -1335,6 +1335,10 @@ public sealed partial class IlCompiler
             // type has no reflection record and no generic parameter is a type with an id)
             // (the assemblies and their kept attributes, the manifest resources: Assemblies.cs)
             case "InternPool.Literals": _internWanted = true; e.I32Addr(new LateAddr(() => _internTable!.Address)); fl.SetResult(n); return true;
+            case "TypeInfo.AssemblyAttributeRows":
+                if (_scanReachInputs is { AssemblyAttributeRows: false })
+                    throw new InvalidOperationException($"{fl.Method}: assembly attribute table lookup was not declared in scan.");
+                goto case "TypeInfo.AssemblyNames";
             case "TypeInfo.AssemblyNames": _assembliesWanted = true; e.I32Addr(new LateAddr(() => _assemblyTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.ManifestResources": _assembliesWanted = true; _resourcesWanted = true; e.I32Addr(new LateAddr(() => _resourceTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.FieldPlans":

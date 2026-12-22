@@ -54,7 +54,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -386,6 +386,11 @@ public sealed partial class IlCompiler
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
             {
+                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc table &&
+                    table.GetName() == "AssemblyAttributeRows" && table.OwningType is MetadataType owner &&
+                    owner.Module == _ctx.SystemModule && IntrinsicKey(table) == "TypeInfo.AssemblyAttributeRows" &&
+                    seen.Add(AssemblyAttributeRowsNode.Instance))
+                    r.Add((AssemblyAttributeRowsNode.Instance, "an assembly attribute table lookup"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate. IL2NATIVE_NO_SCAN_DELEGATE_NULL=1: not declared)
                 if (n.Op == Il2Native.IL.Ir.Opc.NewObj && !s_noScanDelegateNull && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2

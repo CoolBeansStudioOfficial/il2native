@@ -131,7 +131,7 @@ public static class IntrinsicSignatures
         // ---- TypeInfo (31): the reflection tables are read-only; resources are unpacked into raw memory; Invoke
         // calls a thunk
         (Pure, "TypeInfo.FullName TypeInfo.Name TypeInfo.Namespace TypeInfo.Flags TypeInfo.Flags2 TypeInfo.BaseId TypeInfo.ElementId "
-            + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames "
+            + "TypeInfo.AssemblyOf TypeInfo.GenericParam TypeInfo.GenericConstraints TypeInfo.GenericParamMethod TypeInfo.AssemblyNames TypeInfo.AssemblyAttributeRows "
             + "TypeInfo.ManifestResources TypeInfo.DeclaringId TypeInfo.Rank TypeInfo.Attributes TypeInfo.CorElementType TypeInfo.Size "
             + "TypeInfo.BoxOffset TypeInfo.FieldPlans TypeInfo.EnumInfo TypeInfo.GenericArgs TypeInfo.ArrayOf TypeInfo.Meta TypeInfo.Marshaling TypeInfo.NullableInfo TypeInfo.Variance Rt.GenTrack TypeInfo.Interfaces "
             + "TypeInfo.NameTable TypeInfo.ProgramTypes TypeInfo.MemberTokens TypeInfo.Nested TypeInfo.Instances TypeInfo.AttributeData DynTypes.Info DynLayout.Info DynTypes.ExactTypeId DynTypes.UnivTypeElemSize DynTypes.UnivMadeDesc"),
