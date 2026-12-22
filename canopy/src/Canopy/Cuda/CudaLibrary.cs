@@ -110,14 +110,24 @@ static class CudaLibrary
     /// </summary>
     /// <remarks>
     /// Its script: 0, what all warps count together, the jobs, the queue, and how many rows that has room for. Each row may be found
-    /// once. The kernel's functions are <c>waiting(part, row)</c>, which says how much there is to do for a row, and
+    /// once, or once at a time if the queue is a ring. The kernel's functions are <c>waiting(part, row)</c>, which says how much there is to do for a row, and
     /// <c>spread(part, row, first)</c>, which does one of that and calls <c>found</c> for new rows. The four highest bits of a row
     /// are its part.
     /// </remarks>
     /// <param name="shares">How many shares there are to begin with.</param>
     /// <param name="seeds">Puts the rows of a <c>share</c> in the warp's list and says how many there are.</param>
     /// <param name="hasFences">Whether a row's work looks at what is so of other rows. Then the order in which all is seen matters.</param>
-    public static string Queue(string shares, string seeds, bool hasFences, string before = "")
+    /// <param name="isRing">
+    /// Whether a row may be found again once its work has begun. Its places in the queue are then used again and again. The
+    /// function <c>began(row)</c> is told of every row whose work begins, and what happens to a row after that must find it again.
+    ///
+    /// What is done early may have to be done again, so rows that are far from done wait. <c>is_far(key)</c> says which: those
+    /// whose key is not below a limit that all warps share. When nothing else is left, one warp raises the limit, and then all of
+    /// them go through the shares again for rows that are due, in the next <c>phase</c>. How far the limit goes depends on how much there
+    /// was to do before (delta-stepping without rounds, as in Wang, Fussell and Lin, "A Fast Work-Efficient SSSP Algorithm for
+    /// GPUs", PPoPP 2021). Until many rows are found again, which they count in <c>agains</c>, there is no limit. <c>key_of(row)</c> gives the key of a row in the queue.
+    /// </param>
+    public static string Queue(string shares, string seeds, bool hasFences, string before = "", bool isRing = false)
     {
         var fence = hasFences ? "fence();" : "";
         return $$"""
@@ -127,8 +137,60 @@ static class CudaLibrary
             shared uint starts[2048];
             shared uint founds[2048];
             shared uint numbers[8];
-            // What all warps count, each number in a line of its own: jobs, rows taken from the queue and put there, and what is not finished.
+            {{(isRing ? "shared uint agains[8];" : "")}}
+            // What all warps count, each number in a line of its own: jobs, rows taken from the queue and put there, and what is not
+            // finished. Then the phase with its shares, which phase has someone to end it, the limit, the least key that is not below it,
+            // how many rows the phase had, how far the limit goes, whether all is over, the first key, and how often a row was found again.
             uint* counted(uint which) { return words(1u) + 32u * which; }
+
+            // Each lane may have a place in the queue where it waits for a row, and perhaps the row already.
+            own uint place_of;
+            own uint row_of_lane;
+            uint take_from(uint number) {
+                {{(isRing ? "" : "if (number >= (uint)at(4u)) { return none; }")}}
+                var place = words(3u) + {{(isRing ? "number % (uint)at(4u)" : "number")}};
+                var row = read(place);
+                {{(isRing ? "if (row != none) { write(place, none); }" : "")}}
+                return row;
+            }
+            {{(isRing ? """
+            bool is_far(uint key) {
+                var limit = *counted(6u);
+                if (limit == 0u || key < limit || key == none) { return false; }
+                atomicMax(counted(7u), ~key);
+                return true;
+            }
+            void end_phase(uint phase, uint all_) {
+                var least = ~read(counted(7u));
+                if (least == none) {
+                    write(counted(10u), 1u);
+                    return;
+                }
+                var step = max(read(counted(9u)), 1u);
+                var rows = read(counted(8u));
+                if (rows < blocks * 8u) { step = min(step * 2u, 0x40000000u); } else if (rows > blocks * 64u) { step = max(step / 2u, 1u); }
+                var limit = max(read(counted(6u)), least);
+                write(counted(9u), step);
+                write(counted(6u), limit + step < limit ? 0u : limit + step);
+                write(counted(7u), 0u);
+                write(counted(8u), 0u);
+                atomicAdd(counted(3u), all_);
+                fence();
+                write((ulong*)counted(4u), (ulong)(phase + 1u) << 32);
+            }
+
+            """ : "")}}
+            void put(uint number, uint row) {
+                var place = words(3u) + {{(isRing ? "number % (uint)at(4u)" : "number")}};
+                {{(isRing ? """
+                // Whoever has this place may not have looked yet. While it waits, this lane looks at its own, so nobody waits forever.
+                while (read(place) != none) {
+                    if (place_of != none && row_of_lane == none) { row_of_lane = take_from(place_of); }
+                    pause(50u);
+                }
+                """ : "")}}
+                write(place, row);
+            }
             void found(uint row) {
                 var number = atomicAdd(&numbers[warp], 1u);
                 if (number < 256u) {
@@ -136,8 +198,7 @@ static class CudaLibrary
                     return;
                 }
                 atomicAdd(counted(3u), 1u);
-                {{fence}}
-                write(words(3u) + atomicAdd(counted(2u), 1u), row);
+                put(atomicAdd(counted(2u), 1u), row);
             }
 
 
@@ -145,17 +206,17 @@ static class CudaLibrary
                 if (is_idle()) { return; }
                 {{before}}
                 var all_ = {{shares}};
-                var room = (uint)at(4u);
                 var jobs = wides(2u);
-                var queue = words(3u);
+                place_of = none;
+                row_of_lane = none;
+                {{(isRing ? "if (lane == 0u) { agains[warp] = 0u; }" : "")}}
                 var before = (1u << lane) - 1u;
                 var list = warp * 256u;
                 var is_over = false;
                 uint count = 0u;
                 uint credits = 0u;
-                uint ticket = 0u;
-                uint tickets = 0u;
                 uint job = 0u;
+                uint phase = 0u;
                 while (true) {
                     uint chunk = none;
                     uint total = 0u;
@@ -169,10 +230,10 @@ static class CudaLibrary
                             // has not begun, because it may not begin until others end, and they wait for all shares.
                             uint share = 0u;
                             if (lane == 0u) {
-                                share = atomicAdd(counter, 1u);
-                                if (share == 0u) { note(); }
+                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32); if (next == 0ul) { note(); }" : "share = atomicAdd(counter, 1u); if (share == 0u) { note(); }")}}
                             }
                             share = shuffle(share, 0u);
+                            {{(isRing ? "phase = shuffle(phase, 0u);" : "")}}
                             if (share >= all_) {
                                 is_over = true;
                                 continue;
@@ -209,8 +270,9 @@ static class CudaLibrary
                             }
                             if (chunk == none) {
                                 // A few places of the queue belong to this warp, whether or not something is there yet.
-                                if (tickets == 0u) {
+                                if (!any(place_of != none)) {
                                     uint more = 0u;
+                                    uint ticket = 0u;
                                     if (lane == 0u) {
                                         var waits = (int)(read(counted(2u)) - read(counted(1u)));
                                         more = (uint)min(max(waits / (int)(blocks * 8u), 1), 32);
@@ -218,35 +280,53 @@ static class CudaLibrary
                                     }
                                     more = shuffle(more, 0u);
                                     ticket = shuffle(ticket, 0u);
-                                    tickets = more == 32u ? none : (1u << more) - 1u;
+                                    if (lane < more) { place_of = ticket + lane; }
                                 }
-                                uint row = none;
-                                if ((tickets >> lane & 1u) != 0u && ticket + lane < room) { row = read(queue + ticket + lane); }
+                                if (place_of != none && row_of_lane == none) { row_of_lane = take_from(place_of); }
+                                var row = row_of_lane;
                                 var mask = ballot(row != none);
                                 if (mask == 0u) {
                                     var is_done = lane == 0u && read(counted(3u)) == 0u - all_;
+                                    {{(isRing ? """
+                                    if (is_done) {
+                                        // Whoever ends the phase finds that all is over, or begins the next one.
+                                        if (atomicCas(counted(5u), phase, phase + 1u) == phase) { end_phase(phase, all_); }
+                                        is_done = false;
+                                    }
+                                    if (lane == 0u) { is_done = read(counted(10u)) != 0u; }
+                                    var is_new = lane == 0u && (uint)(read((ulong*)counted(4u)) >> 32) != phase;
+                                    if (any(is_new)) {
+                                        is_over = false;
+                                        continue;
+                                    }
+                                    """ : "")}}
                                     if (any(is_done)) { return; }
                                     pause(200u);
                                     continue;
                                 }
-                                if (row != none) { listed[list + popc(mask & before)] = row; }
-                                tickets = tickets & ~mask;
+                                if (row != none) {
+                                    listed[list + popc(mask & before)] = row;
+                                    place_of = none;
+                                    row_of_lane = none;
+                                }
                                 count = popc(mask);
                                 credits = count;
                                 any(true);
                             }
                         }
                     }
-                    {{fence}}
                     if (lane == 0u) { numbers[warp] = 0u; }
+                    {{(isRing ? "var is_many = lane == 0u && (int)(read(counted(2u)) - read(counted(1u))) > (int)(blocks * 8u);" : "")}}
                     any(true);
                     if (chunk != none) {
+                        {{fence}}
                         for (uint mine = chunk + lane; mine < min(chunk + 256u, (uint)(what >> 32)); mine += 32u) { spread((uint)what >> 28, (uint)what & 0xfffffffu, mine); }
                     } else {
                         for (uint i = lane; i < ((count + 31u) & ~31u); i += 32u) {
                             uint degree = 0u;
                             if (i < count) {
                                 var row = listed[list + i];
+                                {{(isRing ? "began(row);" : "")}}
                                 degree = waiting(row >> 28, row & 0xfffffffu);
                                 if (degree >= {{LargeJob}}u) {
                                     var number = atomicAdd(counted(0u), 1u);
@@ -261,6 +341,28 @@ static class CudaLibrary
                             if (i < count) { starts[list + i] = total + sum - degree; }
                             total += shuffle(sum, 31u);
                         }
+                        {{(isRing ? """
+                        if (lane == 0u && count > 0u) {
+                            if (phase != 0u || *counted(6u) != 0u) { atomicAdd(counted(8u), count); }
+                            else {
+                                var rows = atomicAdd(counted(8u), count) + count;
+                                var key = key_of(listed[list]);
+                                if (*counted(11u) == 0u) { atomicMax(counted(11u), ~key); }
+                                var again = atomicExchange(&agains[warp], 0u);
+                                if (again != 0u) { again += atomicAdd(counted(12u), again); }
+
+                                // Much is done again, so it is time for an order. How far keys have come until now says what far is.
+                                if ((rows > blocks * 32u && again > rows / 4u) || (int)(read(counted(2u)) - read(counted(1u))) > (int)(blocks * 32u)) {
+                                    var first_ = ~read(counted(11u));
+                                    if (key > first_) {
+                                        atomicMax(counted(9u), max((key - first_) / 4u, 1u));
+                                        atomicCas(counted(6u), 0u, key + 1u);
+                                    }
+                                }
+                            }
+                        }
+                        """ : "")}}
+                        {{fence}}
                         any(true);
 
                         // Each lane takes every 32nd of what waits, and none waits for another.
@@ -275,19 +377,22 @@ static class CudaLibrary
                     }
                     any(true);
 
-                    // The warp goes on with as many as it has lanes. The others are for whoever has nothing to do.
+                    // The warp goes on with as many as it has lanes. The others are for whoever has nothing to do. Where rows can be found
+                    // again, all of them wait in line for as long as others wait, because what is done early may have to be done again.
+                    {{(isRing ? "is_many = any(is_many);" : "")}}
                     var news = min(shuffle(numbers[warp], 0u), 256u);
-                    count = min(news, 32u);
+                    uint keep = 32u;
+                    {{(isRing ? "if (is_many) { keep = 0u; }" : "")}}
+                    count = min(news, keep);
                     if (lane < count) { listed[list + lane] = founds[list + lane]; }
-                    if (news > 32u) {
+                    if (news > keep) {
                         uint place = 0u;
                         if (lane == 0u) {
-                            atomicAdd(counted(3u), news - 32u);
-                            place = atomicAdd(counted(2u), news - 32u);
+                            atomicAdd(counted(3u), news - keep);
+                            place = atomicAdd(counted(2u), news - keep);
                         }
-                        {{fence}}
                         place = shuffle(place, 0u);
-                        for (uint i = lane; i < news - 32u; i += 32u) { write(queue + place + i, founds[list + 32u + i]); }
+                        for (uint i = lane; i < news - keep; i += 32u) { put(place + i, founds[list + keep + i]); }
                     }
                     any(true);
                 }

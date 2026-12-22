@@ -5,13 +5,13 @@ using Canopy.Cuda;
 namespace Canopy.Compiler.Cuda;
 
 /// <summary>
-/// The CUDA back end's kernel for facts that only say that something is so. It has no rounds: new rows go through a queue until
-/// nothing is left.
+/// The CUDA back end's kernel for facts that spread. It has no rounds: new rows, and those with a better value, go through a queue
+/// until nothing is left.
 /// </summary>
 sealed partial class CudaKernels
 {
-    /// <summary>Whether facts can spread without rounds: each row then is in the queue once at most.</summary>
-    static bool IsWithoutRounds(IReadOnlyList<Spreading> facts) => facts.All(f => f.Words < 0) && facts.Count(f => f.Uses.Count > 0) <= CudaLibrary.MostSpread;
+    /// <summary>Whether there are few enough facts for an entry of the queue to say which it is of.</summary>
+    static bool IsWithoutRounds(IReadOnlyList<Spreading> facts) => facts.Count(f => f.Uses.Count > 0) <= CudaLibrary.MostSpread;
 
     KernelReads AddSpread(IReadOnlyList<Spreading> given)
     {
@@ -55,9 +55,55 @@ sealed partial class CudaKernels
         degrees.Append("    return 0u;\n}\n");
         bodies.Append("}\n");
         var marks = new StringBuilder();
+        var keys = new StringBuilder("uint key_of(uint entry) {\n    var row = entry & 0xfffffffu;\n");
+        var due = new StringBuilder("bool is_due(uint part, uint row) {\n    var bit = 1u << (row & 31u);\n    var word = row >> 5;\n");
+        var began = new StringBuilder("void began(uint entry) {\n    var row = entry & 0xfffffffu;\n    var bit = 1u << (row & 31u);\n    var word = row >> 5;\n");
         for (var i = 0; i < all.Count; i++)
         {
             pointers.Add(all[i].Known);
+            if (all[i].Words >= 0)
+            {
+                // A value that is the worst there can be says nothing about whether the row is known, but any other says that it is.
+                // The bits of what is new say which rows are in the queue. A row whose value gets better while it is there is taken out
+                // with the better one, because the bit is taken away first and the value read after that.
+                pointers.Add(all[i].Words);
+                var (isSmallest, known) = (all[i].IsSmallest, all[i].Known);
+                marks.Append($"void mark{known}(uint row, uint value) {{\n    if (row >= (uint){CountAt(all[i].Rows)}) {{ return; }}\n    var bit = 1u << (row & 31u);\n    var word = row >> 5;\n")
+                    .Append($"    var best = read(&c{all[i].Words}[row]);\n    if (best {(isSmallest ? "<=" : ">=")} value && best != {(isSmallest ? "none" : "0u")}) {{ return; }}\n")
+                    .Append($"    best = atomic{(isSmallest ? "Min" : "Max")}(&c{all[i].Words}[row], value);\n    var had = best != {(isSmallest ? "none" : "0u")};\n")
+                    .Append($"    if (had) {{ if (best {(isSmallest ? "<=" : ">=")} value) {{ return; }} }} else {{ if ((atomicOr(&c{known}[word], bit) & bit) != 0u && best {(isSmallest ? "<=" : ">=")} value) {{ return; }} }}\n")
+                    .Append(i >= facts.Count ? "}\n" : $$"""
+                            if (had) { atomicAdd(&agains[warp], 1u); }
+                            if (is_far({{(isSmallest ? "value" : "~value")}})) {
+                                atomicOrOrdered(&c{{all[i].Next[1]}}[word], bit);
+                                return;
+                            }
+                            if ((atomicOrOrdered(&c{{all[i].Next[0]}}[word], bit) & bit) == 0u) { found(({{i}}u << 28) | row); }
+                        }
+
+                        """);
+                if (i >= facts.Count) continue;
+                pointers.Add(all[i].Next[1]);
+                var key = $"{(isSmallest ? "" : "~")}read(&c{all[i].Words}[row])";
+                keys.Append($"    if (entry >> 28 == {i}u) {{ return {key}; }}\n");
+                began.Append($$"""
+                        if (entry >> 28 == {{i}}u) {
+                            atomicAndOrdered(&c{{all[i].Next[0]}}[word], ~bit);
+                            if ((read(&c{{all[i].Next[1]}}[word]) & bit) != 0u) { atomicAndOrdered(&c{{all[i].Next[1]}}[word], ~bit); }
+                        }
+
+                    """);
+                due.Append($$"""
+                        if (part == {{i}}u) {
+                            if (is_far({{key}})) { return false; }
+                            atomicAndOrdered(&c{{all[i].Next[1]}}[word], ~bit);
+                            return (atomicOrOrdered(&c{{all[i].Next[0]}}[word], bit) & bit) == 0u;
+                        }
+
+                    """);
+                continue;
+            }
+
             marks.Append($"void mark{all[i].Known}(uint row) {{\n    if (row >= (uint){CountAt(all[i].Rows)}) {{ return; }}\n    var bit = 1u << (row & 31u);\n    var word = row >> 5;\n")
                 .Append($"    if ((read(&c{all[i].Known}[word]) & bit) != 0u) {{ return; }}\n    if ((atomicOr(&c{all[i].Known}[word], bit) & bit) != 0u) {{ return; }}\n")
                 .Append(i < facts.Count ? $"    found(({i}u << 28) | row);\n}}\n" : "}\n");
@@ -65,21 +111,27 @@ sealed partial class CudaKernels
 
         foreach (var fact in facts) pointers.Add(fact.Next[0]);
 
+        began.Append("}\n");
+        keys.Append("    return 0u;\n}\n");
+        due.Append("    return false;\n}\n");
+
         // Two rows that need each other may become known at the same time. Whoever comes later in the order of all fences sees both.
         var hasFences = facts.Any(f => f.Uses.Any(u => u.Target < 0));
+        var isRing = all.Any(f => f.Words >= 0);
         var shares = string.Concat(facts.Select((f, i) => $$"""
             if (part == none) {
                 var rows = (uint){{CountAt(f.Rows)}};
                 var own_ = (rows + 255u) / 256u;
                 if (share < own_) {
                     part = {{i}}u;
-                    if (share * 32u + lane < (rows + 7u) / 8u) { bits = ((byte*)c{{f.Next[0]}})[share * 32u + lane]; }
+                    if (share * 32u + lane < (rows + 7u) / 8u) { bits = {{(f.Words >= 0 ? $"phase == 0u ? ((byte*)c{f.Next[0]})[share * 32u + lane] : ((byte*)c{f.Next[1]})[share * 32u + lane]" : isRing ? $"phase == 0u ? ((byte*)c{f.Next[0]})[share * 32u + lane] : 0u" : $"((byte*)c{f.Next[0]})[share * 32u + lane]")}}; }
                 } else { share -= own_; }
             }
 
             """));
-        Finish("", $"{marks}{degrees}{bodies}" + CudaLibrary.Queue(
-            string.Join(" + ", facts.Select(f => $"((uint){CountAt(f.Rows)} + 255u) / 256u")), $"var part = none;\nuint bits = 0u;\n{shares}{CudaLibrary.ListBits}", hasFences, Find));
+        if (isRing) shares += "if (phase != 0u) { for (uint i = 0u; i < 8u; i++) { if ((bits >> i & 1u) != 0u) { if (!is_due(part, share * 256u + lane * 8u + i)) { bits = bits & ~(1u << i); } } } }\n";
+        Finish("", $"{marks}{degrees}{bodies}{(isRing ? $"{began}{keys}{due}" : "")}" + CudaLibrary.Queue(
+            string.Join(" + ", facts.Select(f => $"((uint){CountAt(f.Rows)} + 255u) / 256u")), $"var part = none;\nuint bits = 0u;\n{shares}{CudaLibrary.ListBits}", hasFences, Find, isRing));
         return new(reads, looked);
     }
 }

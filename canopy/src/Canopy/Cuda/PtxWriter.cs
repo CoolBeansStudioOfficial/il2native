@@ -873,7 +873,8 @@ sealed class PtxWriter
         var kind = KindOf(to.Type);
         var given = values.Skip(1).Select(v => Reg(Convert(v, to.Type))).ToList();
         var result = Register(kind);
-        Line($"atom.{to.Space}.{function switch
+        var order = function.EndsWith("Ordered", StringComparison.Ordinal) ? "acq_rel.gpu." : "";
+        Line($"atom.{order}{to.Space}.{function.Replace("Ordered", "") switch
         {
             "atomicAdd" => $"add.{(IsWide(kind) ? "u64" : "u32")}",
             "atomicMin" => $"min.{Name(kind)}",

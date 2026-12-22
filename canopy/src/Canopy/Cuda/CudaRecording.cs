@@ -309,7 +309,7 @@ sealed class CudaRecording
         rule = push.Rule;
         Flush();
 
-        if (push.Spreads.All(s => s.Words < 0) && push.Facts.Length <= CudaLibrary.MostSpread)
+        if (push.Facts.Length <= CudaLibrary.MostSpread)
         {
             RecordSpread(push);
             return;
@@ -334,6 +334,9 @@ sealed class CudaRecording
         var room = NewCount();
         Add(Step.Scale, room, Rows(push.Facts[0]), 1);
         foreach (var fact in push.Facts.Skip(1)) Add(Step.Add, room, room, Rows(fact));
+
+        // Rows with values may be in the queue again. A place is used again only long after a row was taken from it.
+        if (push.Spreads.Any(s => s.Words >= 0)) Add(Step.Scale, room, room, 1, 1 << 17);
         RunQueue(null, push.Kernel, room, []);
         Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), Rows(Schedule.One));
         rule = -1;
@@ -345,7 +348,7 @@ sealed class CudaRecording
     void RunQueue(string? command, int kernel, int room, int[] numbers)
     {
         var (counted, jobs, queue) = (NewSlot(), NewSlot(), NewSlot());
-        var (counts, entries) = (Scaled(Rows(Schedule.One), 4 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
+        var (counts, entries) = (Scaled(Rows(Schedule.One), 13 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
         Place(counted, counts);
         Place(jobs, entries);
         Place(queue, room);
