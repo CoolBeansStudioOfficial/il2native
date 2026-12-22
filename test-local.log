@@ -1,0 +1,96 @@
+== front end: lexical control transfers before SSA or reachability
+   ok   switch records the next instruction and the previous offset
+   ok   switch preserves case order and duplicate target edges
+   ok   a short conditional branch records its own fallthrough and target
+   ok   branch adjacency preserves a call token without resolving its meaning
+   ok   branch adjacency preserves a box token without guessing nullability
+   ok   a truncated switch cannot publish a control directory
+   ok   the front-end source keeps exception region boundaries unchanged
+   ok   implicit, short and wide storage operands keep class, index and offset in IL order
+   ok   definitions without filters keep only storage writes and address-taking facts
+   ok   a lexical finally candidate never reads beyond the handler boundary
+== front end: one lexical source per metadata definition and build
+   ok   independent readers and closed arguments receive exactly one published definition source
+   ok   a shared member identity does not merge distinct generated bodies
+   ok   the next lifetime does not keep the old definition entries
+   ok   resolved static accesses and the call preserve their source order
+   ok   front publishes raw user strings independently of imported method bodies
+   ok   front resolves external type tokens but not type definitions in the same module
+   ok   readers share the same immutable module source facts within this attempt
+   ok   the next lifetime does not share mutable module source state
+   ok   published member uses survive release of the front-end cache
+   ok   runtime lookup ids are local to their body, not to a process
+   ok   ordinary integer operands do not acquire runtime bindings
+   ok   a copied body carries the lookup bindings for its own nodes
+   ok   two real imports each number their first runtime operand locally
+== importer: SSA
+   ok   a counting loop: phis for s and i at its head
+   ok   the phis are in one block (the loop head) with two predecessors
+   ok   no variables besides SSA values
+   ok   a value on the stack across a join (b ? x : 2): one phi
+   ok   the phi feeds the call
+== importer: exception regions
+   ok   regions: a try in a try (catch inside finally)
+   ok   a catch with its type and a finally
+   ok   the catch's entry takes the exception (CatchVal)
+   ok   r, written in the try, is a variable of its own
+   ok   leaves out of the try
+   ok   an endfinally
+== importer: addresses, the typed stack
+   ok   ldarga: the argument is in the frame
+   ok   int32 + int64 is widened first (conv.i8), the add is 64-bit
+== ownership: naive counting
+   ok   an argument is counted on entry and released after its last use
+   ok   the call's result is returned with its count (a move)
+   ok   a field's value returned: the load counts it, the return takes the count
+   ok   a stored argument: its entry count moves into the field
+== importer: huge methods stay linear
+mem 215
+   ok   every if of the large method is a select
+   ok   24000 ifs import and convert in under 30 s (small 153 ms, large 692 ms)
+end 42 0 3157 235
+mem 224
+mem 260
+mem 194
+mem 214
+mem 226
+   ok   f02_md_arrays: every live object is reachable from the statics at exit
+   f02_md_arrays: 149085 bytes
+   ok   f02_md_arrays
+time 349 8397 103
+end 2 0 8929 280
+mem 312
+mem 242
+mem 292
+mem 335
+mem 356
+   ok   f481_md_array_ops: every live object is reachable from the statics at exit
+   f481_md_array_ops: 249222 bytes
+   ok   f481_md_array_ops
+time 242 9973 102
+end 2 0 10456 368
+mem 256
+mem 306
+mem 365
+mem 391
+mem 392
+   ok   f680_md_rank_from_input: every live object is reachable from the statics at exit
+   f680_md_rank_from_input: 367420 bytes
+   ok   f680_md_rank_from_input
+time 131 10405 105
+end 2 0 10801 408
+mem 385
+mem 361
+mem 418
+   ok   f822_get_type_generic_names: every live object is reachable from the statics at exit
+   f822_get_type_generic_names: 264953 bytes
+   ok   f822_get_type_generic_names
+time 105 5407 98
+end 2 0 5757 440
+mem 283
+mem 376
+   ok   f174_array_createinstance_setvalue: every live object is reachable from the statics at exit
+   f174_array_createinstance_setvalue: 242716 bytes
+   ok   f174_array_createinstance_setvalue
+time 111 3913 98
+end 2 0 4249 440

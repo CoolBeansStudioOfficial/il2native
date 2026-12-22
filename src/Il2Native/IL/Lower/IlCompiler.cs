@@ -127,13 +127,13 @@ public sealed partial class IlCompiler
         internal readonly DefinitionSources Sources;
         internal readonly ImmutableArray<ArtifactSection> ArtifactSections;
 
-        internal BuildAttempt(IlContext context, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections)
+        internal BuildAttempt(DefinitionSources sources, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections)
         {
             Target = target ?? throw new ArgumentNullException(nameof(target));
             Features = features;
             Substitutions = new Substitutions(features);
             Resources = new ResourceStrings(Substitutions);
-            Sources = new DefinitionSources(context);
+            Sources = sources;
             ArtifactSections = artifactSections;
         }
         internal readonly AttemptFeatureFacts FeatureFacts = new();
@@ -148,10 +148,14 @@ public sealed partial class IlCompiler
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
     public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null)
-        : this(ctx, target, features, []) { }
+        : this(ctx, new BuildAttempt(new DefinitionSources(ctx), target, features ?? Features.Default, [])) { }
 
-    internal IlCompiler(IlContext ctx, TargetCapabilities target, Features? features, ImmutableArray<ArtifactSection> artifactSections)
-        : this(ctx, new BuildAttempt(ctx, target, features ?? Features.Default, artifactSections)) { }
+    internal IlCompiler(LoadedAssemblies program, TargetCapabilities target, Features? features)
+        : this(program.Context, new BuildAttempt(program.Sources, target, features ?? Features.Default, program.ArtifactSections))
+    {
+        ProgramModule = program.Main;
+        ExportModules.AddRange(program.RootModules);
+    }
 
     IlCompiler(IlContext ctx, BuildAttempt attempt)
     {

@@ -15,6 +15,18 @@ internal sealed class DefinitionSources(TypeSystemContext context)
     readonly ConcurrentDictionary<EcmaMethod, Lazy<MethodSourceShape>> _sources = new();
     readonly ConcurrentDictionary<EcmaModule, ModuleSourceFacts> _modules = new();
     readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceMemberUse>>> _memberUses = new();
+    readonly ConcurrentDictionary<EcmaMethod, Lazy<ImmutableArray<SourceOperandHint>>> _operandHints = new();
+
+    internal ImmutableArray<SourceOperandHint> ReadOperandHints(EcmaMethod method)
+    {
+        if (!ReferenceEquals(method.Context, context))
+            throw new InvalidOperationException("A definition came from another compilation's type context.");
+        return _operandHints.GetOrAdd(method, static (m, sources) => new(() =>
+        {
+            if (EcmaMethodIL.Create(m) is not { } il) return [];
+            return SourceOperandHint.Read(il, sources.Read(il));
+        }), this).Value;
+    }
 
     internal ImmutableArray<SourceMemberUse> ReadMemberUses(EcmaMethod method)
     {
@@ -55,5 +67,6 @@ internal sealed class DefinitionSources(TypeSystemContext context)
         _sources.Clear();
         _modules.Clear();
         _memberUses.Clear();
+        _operandHints.Clear();
     }
 }

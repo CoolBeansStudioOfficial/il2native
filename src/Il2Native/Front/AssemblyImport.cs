@@ -10,7 +10,7 @@ namespace Il2Native.IL.Types;
 // Assembly/type loading, not the specification's frozen middle-end Program.
 // The typed-SSA import still has legacy callers that consume reach facts.
 internal sealed record LoadedAssemblies(IlContext Context, EcmaModule Main, MethodDesc? Entry,
-    ImmutableArray<EcmaModule> RootModules, ImmutableArray<ArtifactSection> ArtifactSections);
+    ImmutableArray<EcmaModule> RootModules, ImmutableArray<ArtifactSection> ArtifactSections, DefinitionSources Sources);
 
 internal static class AssemblyImport
 {
@@ -33,7 +33,7 @@ internal static class AssemblyImport
         var main = context.Load(Path.GetFileNameWithoutExtension(mainPath));
         var entry = main.EntryPoint;
         ImmutableArray<EcmaModule> roots = [.. application.Select(path => context.Load(Path.GetFileNameWithoutExtension(path)))];
-        return new(context, main, entry, roots, ReadArtifactSections(main, roots));
+        return new(context, main, entry, roots, ReadArtifactSections(main, roots), new DefinitionSources(context));
     }
 
     // Program and package payloads in assembly-name and metadata order, not framework resources.

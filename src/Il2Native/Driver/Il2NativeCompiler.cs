@@ -83,10 +83,9 @@ public static class Il2NativeCompiler
         var assets = PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
             appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!));
         var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
-        var c = new IlCompiler(assemblies.Context, target, features, assemblies.ArtifactSections) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var c = new IlCompiler(assemblies, target, features) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
-        c.ProgramModule = assemblies.Main;
-        c.ExportModules.AddRange(assemblies.RootModules);
+
         if (o.StateExports) c.StateExports = true;
         foreach (var p in o.Plugins) c.Plugins.AddRange(Plugins.PluginLoader.Load(p));
         c.UseNativeInputs(assets);

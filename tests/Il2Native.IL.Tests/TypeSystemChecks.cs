@@ -74,6 +74,11 @@ static class TypeSystemChecks
             typeof(IlContext).Assembly.GetReferencedAssemblies()
                 .Where(a => a.Name?.StartsWith("Il2Native.", StringComparison.Ordinal) == true)
                 .Select(a => a.Name).SequenceEqual(["Il2Native.Core"]));
+        var compiler = new Il2Native.IL.Lower.IlCompiler(loaded, TestConfiguration.BuildTarget(), features: null);
+        var source = Internal.IL.EcmaMethodIL.Create((EcmaMethod)loaded.Entry!);
+        c.True("the front publication supplies lexical sources and the middle's program roots",
+            loaded.Sources.Read(source).Bytes.Length > 0 && compiler.ProgramModule == m &&
+            compiler.ExportModules.SequenceEqual(loaded.RootModules));
         c.Eq("pointer size", ctx.Target.PointerSize, 4);
         var nativeLayout = new TargetDetails(TargetArchitecture.X64, TargetOS.Linux, TargetAbi.NativeAot);
         var otherLayout = new IlContext(nativeLayout);
