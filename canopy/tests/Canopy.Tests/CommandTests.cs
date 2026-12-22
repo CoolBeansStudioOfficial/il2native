@@ -149,8 +149,18 @@ public class CommandTests
         }
     }
 
+    /// <summary>Graphics cards sort long inputs by digits. Here they do it at every size.</summary>
+    [Fact]
+    public void Sort_by_digits() => Devices.WithOwn(library =>
+    {
+        foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? []) card.DigitsFrom = 0;
+        foreach (var size in ((IEnumerable<object[]>)Sizes).Select(s => (int)s[0]).Append(300_000)) SortOn(size, Devices.On(library));
+    });
+
     [Theory, MemberData(nameof(Sizes))]
-    public void Sort(int size)
+    public void Sort(int size) => SortOn(size, null);
+
+    static void SortOn(int size, IEnumerable<Device>? devices)
     {
         var random = new Random(size);
         int[][] shapes = [[int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue]];
@@ -161,7 +171,7 @@ public class CommandTests
             var (rows, table) = bench.Input(words);
             var order = bench.Column();
             bench.Output(rows, order);
-            bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]]);
+            bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]], devices: devices);
         }
     }
 

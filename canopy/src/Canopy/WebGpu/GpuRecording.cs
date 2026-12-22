@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -33,6 +33,7 @@ sealed class GpuRecording
     readonly long room;
     readonly int rounds;
     readonly int doublings;
+    readonly int digitsFrom;
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
@@ -46,11 +47,12 @@ sealed class GpuRecording
     /// <param name="room">The most words the heap can have, which bounds how many rows there can be to sort.</param>
     /// <param name="result">How many words of outputs are copied out of the heap in the same submission.</param>
     /// <param name="rounds">How many rounds are recorded of a loop that has no limit of its own.</param>
+    /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, int rounds, int doublings)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, int rounds, int doublings, int digitsFrom)
     {
-        (this.schedule, this.alignment, this.room, this.rounds, this.doublings) = (schedule, alignment, room, rounds, doublings);
-        
+        (this.schedule, this.alignment, this.room, this.rounds, this.doublings, this.digitsFrom) = (schedule, alignment, room, rounds, doublings, digitsFrom);
+
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
@@ -240,6 +242,62 @@ sealed class GpuRecording
         finished.Add(second);
     }
 
+    /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
+    public const int UsualDigitsFrom = 20;
+
+    /// <summary>
+    /// Sorts by 4 bits at a time, from the last word to the first. Digits that do not differ take no time. A kernel always
+    /// reads from the same slots, and slots exchange what they have after each digit that was sorted by.
+    /// </summary>
+    IEnumerable<Pause> SortByDigits(IReadOnlyList<int> words, int rows, int order)
+    {
+        var (few, many) = (NewCount(), NewCount());
+        Add(Step.Only, few, rows, GpuCommands.RowsInRun);
+        Add(Step.Only, many, rows, GpuCommands.RowsInRun, 1);
+        var (spare, keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        Place(spare, rows);
+        int[] list = [words.Count, .. words.Select(Slot)];
+        Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
+        var blocks = NewCount();
+        Add(Step.Divide, blocks, many, GpuCommands.RowsInDigits);
+        Place(keys, many);
+        Place(nextKeys, many);
+        Place(counts_, blocks, 16);
+        var difference = NewSlot();
+        Place(difference, Rows(Schedule.One));
+        Run(GpuCommands.Number, many, [many, order]);
+        foreach (var word in words.Reverse())
+        {
+            Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), difference, 0]);
+            Run(GpuCommands.SortLoad, many, [many, Slot(word), order, keys, difference], group: 256);
+            yield return default;
+            var differs = NewCount();
+            Add(Step.Hear, differs, difference);
+            for (var shift = 0; shift < 32; shift += 4)
+            {
+                var (active, places) = (NewCount(), NewCount());
+                Add(Step.Digit, active, many, differs, shift);
+                Add(Step.Divide, blocks, active, GpuCommands.RowsInDigits);
+                Add(Step.Scale, places, blocks, 16);
+                Run(GpuCommands.SortCount, active, [active, keys, counts_, shift], group: GpuCommands.RowsInDigits);
+                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                Run(GpuCommands.SortScatter, active, [active, keys, order, counts_, nextKeys, spare, shift], group: GpuCommands.RowsInDigits);
+                yield return default;
+                Add(Step.Exchange, keys, nextKeys, differs, shift);
+                Add(Step.Exchange, order, spare, differs, shift);
+            }
+        }
+
+        finished.AddRange([spare, keys, nextKeys, counts_, difference]);
+    }
+
+    IEnumerable<Pause> SortInto(IReadOnlyList<int> words, int rows, int order)
+    {
+        if (doublings >= digitsFrom) return SortByDigits(words, rows, order);
+        Sort(words, rows, order);
+        return [];
+    }
+
     void Sort(IReadOnlyList<int> words, int rows, int order)
     {
         var spare = NewSlot();
@@ -367,7 +425,7 @@ sealed class GpuRecording
                 var (left, right) = (Rows(match.LeftRows), Rows(match.RightRows));
                 var (order, starts, sizes) = (NewSlot(), NewSlot(), NewSlot());
                 Place(order, right);
-                Sort(match.Right, right, order);
+                foreach (var pause in SortInto(match.Right, right, order)) yield return pause;
                 yield return default;
                 Place(starts, left);
                 Place(sizes, left);
@@ -380,7 +438,7 @@ sealed class GpuRecording
 
             case Sort sort:
                 PlaceColumn(sort.Order, Rows(sort.Rows));
-                Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order));
+                foreach (var pause in SortInto(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
                 break;
 
             case Divide divide:

@@ -19,6 +19,9 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     /// <summary>How many rounds of a repeat are recorded until a run needed more. Set it before the first run.</summary>
     internal int FirstRounds { get; set; } = 64;
 
+    /// <summary>From how many rows on, as a power of two, sorting goes by digits and not by merging.</summary>
+    internal int DigitsFrom { get; set; } = GpuRecording.UsualDigitsFrom;
+
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
 
@@ -47,7 +50,7 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
             try
             {
                 session ??= new(library, native, choice, FirstRounds);
-                var result = session.Run(program, input, options, AfterSubmit);
+                var result = session.Run(program, input, options, DigitsFrom, AfterSubmit);
                 Submissions = session.Submissions;
                 return result;
             }
@@ -113,7 +116,7 @@ sealed unsafe class GpuSession : IDisposable
     readonly long mostWords;
     readonly uint alignment;
     readonly Dictionary<string, nint> commands = [];
-    readonly Dictionary<(ParallelProgram, bool, int, int, int, uint), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram, bool, int, int, int, uint, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
 
     readonly int firstRounds;
@@ -300,7 +303,7 @@ sealed unsafe class GpuSession : IDisposable
         fixed (T* data = values) native.QueueWriteBuffer(queue, buffer, (ulong)word * 4, data, (nuint)(values.Length * sizeof(T)));
     }
 
-    Prepared Prepare(ParallelProgram program, bool capture, int longest, long room)
+    Prepared Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
     {
         var recorded = rounds.GetValueOrDefault(program, firstRounds);
 
@@ -308,17 +311,17 @@ sealed unsafe class GpuSession : IDisposable
         var doublings = BitOperations.Log2((uint)longest) + 1;
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
         var given = results.GetValueOrDefault((program, capture), FewestResults);
-        var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given);
+        var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given, digitsFrom);
         if (programs.TryGetValue(key, out var known)) return known;
         if (!kernels.TryGetValue(program, out var made)) kernels[program] = made = Pipelines(program.WebGpu);
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, doublings);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, doublings, digitsFrom);
         var script = new Buffer();
         Reserve(script, (ulong)recording.Script.Length * 4, Storage | CopyTarget);
         Write<uint>(script.Handle, 0, recording.Script);
         return programs[key] = new(recording, script, made, given);
     }
 
-    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, Action? afterSubmit)
+    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
     {
         Submissions = 0;
         signals.Error = null;
@@ -330,7 +333,7 @@ sealed unsafe class GpuSession : IDisposable
             allowed,
             Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess))));
         if (words > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.", words * 4, []);
-        var prepared = Prepare(program, options.Capture, longest, room);
+        var prepared = Prepare(program, options.Capture, longest, room, digitsFrom);
         var recording = prepared.Recording;
 
         var initial = new uint[recording.StateSize];
@@ -393,7 +396,7 @@ sealed unsafe class GpuSession : IDisposable
         });
 
         // Only the first guess was too small, and not what the host allows. The attempt left nothing behind.
-        return finished ?? Run(program, input, options, afterSubmit);
+        return finished ?? Run(program, input, options, digitsFrom, afterSubmit);
     }
 
     /// <summary>Says in the state where the inputs will be: one after another from the start of the heap.</summary>
