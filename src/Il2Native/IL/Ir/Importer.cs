@@ -422,12 +422,7 @@ public sealed partial class Importer
         if (m.OwningType is MetadataType ot && ot.HasStaticConstructor && !ot.IsBeforeFieldInit) return null;
         if (m.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em || em.IsPInvoke || em.IsInternalCall || em.IsAbstract) return null;
         if (em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")) return null;
-        var il = Internal.IL.EcmaMethodIL.Create(em);
-        if (il == null) return null;
-        var b = il.GetILBytes();
-        if (b.Length == 2 && b[1] == (byte)ILOpcode.ret && b[0] >= (byte)ILOpcode.ldc_i4_m1 && b[0] <= (byte)ILOpcode.ldc_i4_8) return b[0] - (byte)ILOpcode.ldc_i4_0;
-        if (b.Length == 3 && b[0] == (byte)ILOpcode.ldc_i4_s && b[2] == (byte)ILOpcode.ret) return (sbyte)b[1];
-        return null;
+        return MethodSourceShape.ReadSimpleIntReturn(em);
     }
 
     static readonly bool s_noTypeQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_QUERY_FOLD") == "1";

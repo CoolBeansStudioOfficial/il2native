@@ -59,6 +59,15 @@ static class ImporterChecks
             shape.Targets(sw).SequenceEqual([20, 19, 20]) &&
             shape.Transfers.Skip(1).Select(row => row.End).SequenceEqual([19, 20, 21]));
 
+        c.True("the front end reports small literal returns with their signed values",
+            MethodSourceShape.ReadSimpleIntReturn([(byte)ILOpcode.ldc_i4_m1, (byte)ILOpcode.ret]) == -1 &&
+            MethodSourceShape.ReadSimpleIntReturn([(byte)ILOpcode.ldc_i4_8, (byte)ILOpcode.ret]) == 8 &&
+            MethodSourceShape.ReadSimpleIntReturn([(byte)ILOpcode.ldc_i4_s, 0x80, (byte)ILOpcode.ret]) == -128);
+        c.True("the literal return fact does not describe a truncated or different body",
+            MethodSourceShape.ReadSimpleIntReturn([(byte)ILOpcode.ldc_i4_0]) == null &&
+            MethodSourceShape.ReadSimpleIntReturn([(byte)ILOpcode.ldc_i4_s, 42, (byte)ILOpcode.pop, (byte)ILOpcode.ret]) == null &&
+            MethodSourceShape.ReadSimpleIntReturn([(byte)ILOpcode.ldc_i4, 42, 0, 0, 0, (byte)ILOpcode.ret]) == null);
+
         var branch = MethodSourceShape.Read(new byte[] { 0x16, 0x2d, 1, 0x2a, 0x2a });
         c.True("a short conditional branch records its own fallthrough and target",
             branch.Transfers[0].Kind == TransferKind.WhenTrue && branch.Transfers[0].End == 3 &&
