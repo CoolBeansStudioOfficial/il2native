@@ -1,0 +1,24 @@
+mem 117
+mem 153
+mem 193
+mem 224
+mem 284
+mem 338
+mem 340
+mem 346
+   ok   f798_ctor_metadata_only: every live object is reachable from the statics at exit
+   f798_ctor_metadata_only: 433202 bytes
+   ok   f798_ctor_metadata_only
+time 732 16207 123
+end 2 0 17298 359
+mem 348
+mem 430
+mem 353
+mem 425
+mem 444
+mem 450
+   ok   f799_ctor_reflection_invoked: every live object is reachable from the statics at exit
+   f799_ctor_reflection_invoked: 447920 bytes
+   ok   f799_ctor_reflection_invoked
+time 166 12046 100
+end 2 0 12511 476
