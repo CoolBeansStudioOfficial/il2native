@@ -594,7 +594,10 @@ abstract class KernelWriter(Layouts layouts)
 
     static bool IsName(string text) => text.All(c => char.IsLetterOrDigit(c) || c == '_') || (text[0] == '(' && char.IsDigit(text[text.Length - 2]) && text.All(c => char.IsDigit(c) || c is '(' or ')' or '-'));
 
-    protected string NewName() => $"t{names++}";
+    /// <summary>What the names of this part of a kernel begin with, if other parts share its scope.</summary>
+    public string Prefix { get; init; } = "t";
+
+    protected string NewName() => $"{Prefix}{names++}";
 
     protected void Line(string line) => lines.Add(new string(' ', 4 * depth) + line);
 

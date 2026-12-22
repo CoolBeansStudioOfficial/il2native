@@ -247,6 +247,9 @@ sealed class CpuRun
 
             case Produce produce: Execute(produce); break;
             case Along along: Execute(along); break;
+            case Climb climb: Execute(climb); break;
+            case Descend descend: Execute(descend); break;
+            case Walk walk: Execute(walk); break;
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
             case Merge merge:
@@ -322,6 +325,81 @@ sealed class CpuRun
             for (var part = 0; part < parts.Length; part++) Copy(part);
         else
             workers.Each(parts.Length, Copy);
+    }
+
+    void Execute(Climb climb)
+    {
+        var rows = counts[climb.Rows];
+        foreach (var column in climb.Writes) New(column, rows);
+        Array.Clear(NewNarrow(climb.Done, rows));
+        var kernel = program.Cpu[climb.Kernel];
+        var loops = 0;
+        workers.For(rows, (_, from, to) =>
+        {
+            var result = new CpuRows("");
+            kernel(columns, from, to, result);
+            if (result.Count != 0) Volatile.Write(ref loops, 1);
+        });
+        counts[climb.Loops] = loops;
+    }
+
+    void Execute(Descend descend)
+    {
+        var rows = counts[descend.Rows];
+        var (link, starts, members, order) = (columns.Narrow(descend.Link), columns.Narrow(descend.Start), columns.Narrow(descend.Members), NewNarrow(descend.Order, rows));
+        foreach (var column in descend.Writes) New(column, rows);
+
+        // Where rows that are deeper begin. Each level is the children of the one before.
+        var levels = new List<int> { 0 };
+        var placed = 0;
+        for (var i = 0; i < rows; i++)
+            if (link[i] < 0)
+                order[placed++] = i;
+        for (var at = 0; at < placed;)
+        {
+            var end = placed;
+            for (; at < end; at++)
+                for (var j = starts[order[at]]; j < starts[order[at] + 1]; j++) order[placed++] = members[j];
+            levels.Add(end);
+        }
+
+        counts[descend.Loops] = placed == rows ? 0 : 1;
+        if (placed != rows) return;
+        var kernel = program.Cpu[descend.Kernel];
+
+        // The kernel goes from the last place to the first, so narrow levels can be done together by one core.
+        for (var level = levels.Count - 1; level > 0;)
+        {
+            var (begin, end) = (levels[level - 1], levels[level]);
+            level--;
+            if (workers.PartsOf(end - begin) > 1)
+            {
+                workers.For(end - begin, (_, from, to) => kernel(columns, begin + from, begin + to, null!));
+                continue;
+            }
+
+            while (level > 0 && workers.PartsOf(levels[level] - levels[level - 1]) == 1) begin = levels[--level];
+            kernel(columns, begin, end, null!);
+        }
+    }
+
+    void Execute(Walk walk)
+    {
+        var rows = counts[walk.Rows];
+        var (from, link, marks) = (columns.Narrow(walk.From), columns.Narrow(walk.Link), NewNarrow(walk.Marks, rows));
+        var walks = Narrow(rows);
+        Array.Clear(walks);
+        counts[walk.Loops] = 0;
+        for (var i = 0; i < rows; i++)
+        {
+            if (from[i] == 0) continue;
+            var row = i;
+            for (; row >= 0 && walks[row] == 0; row = link[row]) walks[row] = i + 1;
+            if (row >= 0 && walks[row] == i + 1) counts[walk.Loops] = 1;
+        }
+
+        for (var i = 0; i < rows; i++) marks[i] = walks[i] == 0 ? 0 : 1;
+        Return(walks);
     }
 
     void Execute(Along along)

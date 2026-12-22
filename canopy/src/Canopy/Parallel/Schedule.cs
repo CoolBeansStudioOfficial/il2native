@@ -138,6 +138,27 @@ public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[]
 public sealed record AlongResult(int Rows, int[] Columns, int Bytes, int Every);
 
 /// <summary>
+/// Solves a tree from its roots down. From each row it climbs to the first one above that is solved, and solves everything
+/// on the way back, so each row is solved once however deep the tree is. Cores that meet do the same work twice at most.
+/// </summary>
+/// <param name="Link">The parent of each row, or -1.</param>
+/// <param name="Done">Whether each row is solved. A column of its own.</param>
+/// <param name="Loops">The row count that is not zero if links form a loop.</param>
+public sealed record Climb(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Done, int[] Writes, int Loops) : Command;
+
+/// <summary>
+/// Solves a tree from its leaves up. The rows are put in an order that has parents first, and solved from its end. Rows
+/// that are equally deep are divided among cores.
+/// </summary>
+/// <param name="Start">Where the children of each row begin among <paramref name="Members"/>, which are in the order of rows.</param>
+/// <param name="Order">A column of its own.</param>
+public sealed record Descend(int Kernel, int Rows, int[] Reads, int[] Counts, int Link, int Start, int Members, int Order, int[] Writes, int Loops) : Command;
+
+/// <summary>Marks every row on the chains of links that begin at some rows.</summary>
+/// <param name="From">Whether each row is one of those.</param>
+public sealed record Walk(int From, int Link, int Rows, int Marks, int Loops) : Command;
+
+/// <summary>
 /// Makes rows findable by the words of a key. Each row leads to another one with the same hash. In a loop, only rows that
 /// were added since the last round are looked at.
 /// </summary>

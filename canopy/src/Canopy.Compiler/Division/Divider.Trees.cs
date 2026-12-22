@@ -221,8 +221,99 @@ sealed partial class Divider
         return (before, w.ColumnAt(map, Entry(w, w.Here, states.Count, first)));
     }
 
+    /// <summary>Requires that a count of loops is zero.</summary>
+    void RequireNoLoops(string table, int loops) =>
+        Command("MustEqual", never, loops, $"\"References between rows of {Reading.ProgramReader.LastName(table)} form a loop.\"");
+
+    /// <summary>Columns for the state before each row, if it is needed, and after it.</summary>
+    (IReadOnlyList<int> Before, IReadOnlyList<int> After) StatesOf(Frame rows, HashSet<int> needed, Local before, Local after)
+    {
+        var (first, second) = (needed.Contains(before.Id) ? ColumnsFor(before.Type) : [], ColumnsFor(after.Type));
+        if (first.Count > 0) rows.Variables[before.Id] = new(before.Type, first);
+        if (needed.Contains(after.Id)) rows.Variables[after.Id] = new(after.Type, second);
+        return (first, second);
+    }
+
+    Frame DivideOnce(SolveDown down, HashSet<int> needed)
+    {
+        var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
+        var link = Links(rows, down.Parent);
+        var (before, after) = StatesOf(rows, needed, down.Before, down.After);
+        var (done, loops) = (Column(), Count());
+        var (reads, looked) = cpu.AddClimb(
+            link, done, after, [.. before, .. after], layouts.Leaves(down.Start.Type), w => [.. w.Evaluate(down.Start).Leaves.Select(w.Keep)],
+            (w, state) =>
+            {
+                w.Bind(rows.Variables);
+                w.Store(before, new Value(down.Before.Type, state));
+                var next = w.Assume([(down.Step.State.Id, new(down.Before.Type, state))], down.Step.Result);
+                w.Store(after, next);
+                return next.Leaves;
+            });
+        Command("Climb", kernels++, rows.Rows, reads, looked, link, done, before.Concat(after), loops);
+        RequireNoLoops(down.Table, loops);
+        return rows;
+    }
+
+    Frame DivideOnce(Follow follow, HashSet<int> needed)
+    {
+        var rows = Table(follow.Table, follow.From, follow.Row);
+        var link = Links(rows, follow.Next);
+        var (end, steps, done, loops) = (Column(), Column(), Column(), Count());
+        var (reads, looked) = cpu.AddClimb(
+            link, done, [end, steps], [end, steps], [Primitive.I32, Primitive.I32], w => [w.Int(-1), w.Int(-1)],
+            (w, known) =>
+            {
+                var isLast = w.Op(BinaryKind.Less, known[0], w.Int(0));
+                var (last, count) = (w.If(isLast, w.Here, known[0]), w.Op(BinaryKind.Add, known[1], w.Int(1)));
+                w.Store(end, last);
+                w.Store(steps, count);
+                return [last, count];
+            });
+        Command("Climb", kernels++, rows.Rows, reads, looked, link, done, new List<int> { end, steps }, loops);
+        RequireNoLoops(follow.Table, loops);
+        rows.Variables[follow.End.Id] = new(follow.End.Type, [end]);
+        rows.Variables[follow.Steps.Id] = new(follow.Steps.Type, [steps]);
+        return rows;
+    }
+
+    Frame DivideOnce(SolveUp up, HashSet<int> needed)
+    {
+        var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
+        var link = Links(rows, up.Parent);
+        var (start, members, order, loops) = (Column(), Column(), Column(), Count());
+        Command("Gather", link, RowNumber, rows.Rows, rows.Rows, start, members);
+        var (before, after) = StatesOf(rows, needed, up.Before, up.After);
+        Value Of(IReadOnlyList<Leaf> leaves) => new(up.Start.Type, leaves);
+        var (reads, looked) = cpu.AddDescend(
+            order, start, members, after, [.. before, .. after], layouts.Leaves(up.Start.Type), w => [.. w.Evaluate(up.Start).Leaves.Select(w.Keep)],
+            (w, soFar, child) => w.Assume([(up.SoFar.Id, Of(soFar)), (up.Child.Id, Of(child))], up.Combined).Leaves,
+            (w, state) =>
+            {
+                w.Bind(rows.Variables);
+                w.Store(before, Of(state));
+                w.Store(after, w.Assume([(up.Step.State.Id, Of(state))], up.Step.Result));
+            });
+        Command("Descend", kernels++, rows.Rows, reads, looked, link, start, members, order, before.Concat(after), loops);
+        RequireNoLoops(up.Table, loops);
+        return rows;
+    }
+
+    Frame DivideOnce(Visit visit, HashSet<int> needed)
+    {
+        var rows = Table(visit.Table, visit.From, visit.Row);
+        var link = Links(rows, visit.Next);
+        var (starts, marks, loops) = (Column(), Column(), Count());
+        Apply(rows, [starts], w => w.Store(starts, w.Evaluate(visit.Starts).Only));
+        Command("Walk", starts, link, rows.Rows, marks, loops);
+        RequireNoLoops(visit.Table, loops);
+        var (kept, index) = Keep(marks, rows.Rows);
+        return Gather(rows, index, kept, needed);
+    }
+
     Frame Divide(SolveDown down, HashSet<int> needed)
     {
+        if (isMerged) return DivideOnce(down, needed);
         var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
         var link = Links(rows, down.Parent);
         var states = new States(layouts, down.Start.Type);
@@ -234,6 +325,7 @@ sealed partial class Divider
 
     Frame Divide(Follow follow, HashSet<int> needed)
     {
+        if (isMerged) return DivideOnce(follow, needed);
         var rows = Table(follow.Table, follow.From, follow.Row);
         var link = Links(rows, follow.Next);
         var (end, steps) = (Column(), Column());
@@ -256,6 +348,7 @@ sealed partial class Divider
 
     Frame Divide(Visit visit, HashSet<int> needed)
     {
+        if (isMerged) return DivideOnce(visit, needed);
         var rows = Table(visit.Table, visit.From, visit.Row);
         var link = Links(rows, visit.Next);
         var starts = Column();
@@ -279,6 +372,7 @@ sealed partial class Divider
 
     Frame Divide(SolveUp up, HashSet<int> needed)
     {
+        if (isMerged) return DivideOnce(up, needed);
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
         var left = Follow(up.Table, rows.Rows, link, [], 1, (_, _, _, _) => { });

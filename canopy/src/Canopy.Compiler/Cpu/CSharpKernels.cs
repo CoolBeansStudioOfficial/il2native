@@ -137,6 +137,85 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);
     }
 
+    /// <summary>
+    /// Adds a kernel that solves rows from their parents'. See <see cref="Canopy.Compiler.Division"/>'s command Climb.
+    /// </summary>
+    /// <param name="begin">What a row without a parent gets.</param>
+    /// <param name="step">What is known after a row, from what is known before it. Stores what is wanted of both.</param>
+    /// <param name="known">The columns of what is known after each row, which its children read.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddClimb(
+        int link, int done, IReadOnlyList<int> known, IReadOnlyList<int> writes, IReadOnlyList<Primitive> kinds,
+        Func<KernelWriter, IReadOnlyList<Leaf>> begin, Func<KernelWriter, IReadOnlyList<Leaf>, IReadOnlyList<Leaf>> step)
+    {
+        var (starts, writer) = (new CSharpWriter(layouts, this) { Prefix = "b" }, new CSharpWriter(layouts, this));
+        var first = begin(starts);
+        var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
+        var next = step(writer, state).Select(writer.Keep).ToList();
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done).Distinct())
+            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
+        text.Append($$"""
+                    var path = new int[64];
+                    for (var start = from; start < to; start++)
+                    {
+                        var above = start;
+                        var length = 0;
+                        while (above >= 0 && global::System.Threading.Volatile.Read(ref c{{done}}[above]) == 0)
+                        {
+                            if (length == path.Length)
+                            {
+                                if (length > c{{done}}.Length) { o.Count = 1; return; }
+                                global::System.Array.Resize(ref path, 2 * length);
+                            }
+
+                            path[length++] = above;
+                            above = c{{link}}[above];
+                        }
+
+                        if (length == 0) continue;
+
+            """.Replace("\r", ""));
+        for (var i = 0; i < kinds.Count; i++)
+            text.Append($"            var s{i} = above < 0 ? {first[i].Text} : {CSharpWriter.Unpacked($"c{known[i]}[above]", kinds[i])};\n");
+        text.Append("            while (length > 0)\n            {\n                var i = path[--length];\n");
+        foreach (var line in writer.Body) text.Append("                ").Append(line).Append('\n');
+        for (var i = 0; i < kinds.Count; i++) text.Append($"                s{i} = {next[i].Text};\n");
+        text.Append($"                global::System.Threading.Volatile.Write(ref c{done}[i], 1);\n            }}\n        }}\n    }}\n}}\n");
+        return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);
+    }
+
+    /// <summary>Adds a kernel that solves rows from their children, from the last place of an order to the first.</summary>
+    /// <param name="fold">Combines what is known of the children before one with that one.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddDescend(
+        int order, int start, int members, IReadOnlyList<int> known, IReadOnlyList<int> writes, IReadOnlyList<Primitive> kinds,
+        Func<KernelWriter, IReadOnlyList<Leaf>> begin, Func<KernelWriter, IReadOnlyList<Leaf>, IReadOnlyList<Leaf>, IReadOnlyList<Leaf>> fold, Action<KernelWriter, IReadOnlyList<Leaf>> step)
+    {
+        CSharpWriter starts = new(layouts, this) { Prefix = "b" }, folding = new(layouts, this) { Prefix = "f" }, writer = new(layouts, this);
+        var first = begin(starts);
+        var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
+        var combined = fold(folding, state, [.. kinds.Select((kind, i) => new Leaf($"a{i}", kind))]).Select(folding.Keep).ToList();
+        step(writer, state);
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in starts.OwnReads.Concat(folding.OwnReads).Concat(writer.OwnReads).Concat(writes).Concat([order, start, members]).Distinct())
+            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
+        text.Append($"        for (var at = to - 1; at >= from; at--)\n        {{\n            var i = c{order}[at];\n");
+        for (var i = 0; i < kinds.Count; i++) text.Append($"            var s{i} = {first[i].Text};\n");
+        text.Append($"            for (var j = c{start}[i]; j < c{start}[i + 1]; j++)\n            {{\n                var child = c{members}[j];\n");
+        for (var i = 0; i < kinds.Count; i++) text.Append($"                var a{i} = {CSharpWriter.Unpacked($"c{known[i]}[child]", kinds[i])};\n");
+        foreach (var line in folding.Body) text.Append("                ").Append(line).Append('\n');
+        for (var i = 0; i < kinds.Count; i++) text.Append($"                s{i} = {combined[i].Text};\n");
+        text.Append("            }\n\n");
+
+        // The names inside a block may be those outside it.
+        text.Append("            {\n");
+        foreach (var line in writer.Body) text.Append("                ").Append(line).Append('\n');
+        text.Append("            }\n        }\n    }\n}\n");
+        CSharpWriter[] all = [starts, folding, writer];
+        return ([.. all.SelectMany(w => w.Reads).Distinct()], [.. all.SelectMany(w => w.Counts).Distinct()]);
+    }
+
     string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" };
 
     /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
