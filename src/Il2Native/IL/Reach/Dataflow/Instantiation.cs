@@ -66,10 +66,10 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
 
     /// <summary>The runtime-determined type a node of shared code names, when the method can look it up (null: not a lookup).
     /// For a call of a generic method or of a shared struct's method the first runtime-determined argument stands for them all.</summary>
-    public static TypeDesc? RdTypeOf(MethodDesc m, Node n, Func<TypeDesc, bool> expressible)
+    public static TypeDesc? RdTypeOf(Body body, Node n, Func<TypeDesc, bool> expressible)
     {
-        if (n.I == 0 || !IsShared(m)) return null;
-        var rd = RdRegistry.Get(n.I);
+        if (n.I == 0 || !IsShared(body.Method)) return null;
+        var rd = body.RuntimeTarget(n);
         // (a method or constructor of a shared generic struct: the arguments of the struct must have expressions; the first stands for them)
         if ((n.Op == Opc.Call || n.Op == Opc.NewObj) && rd is MethodDesc { HasInstantiation: false } sm0 && sm0.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } so)
         {
@@ -116,11 +116,11 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     /// <summary>Every runtime-determined type a lookup node loads at entry (the node's own, and for a call of a shared
     /// struct's method or a generic method each runtime-determined argument of the record it passes), in the order lowering
     /// makes them in PrepareRdLookups. Empty for a node that is not a lookup.</summary>
-    public static IEnumerable<TypeDesc> LoadedTypes(MethodDesc m, Node n, Func<TypeDesc, bool> expressible)
+    public static IEnumerable<TypeDesc> LoadedTypes(Body body, Node n, Func<TypeDesc, bool> expressible)
     {
-        if (n.I == 0 || RdTypeOf(m, n, expressible) is not { } t) yield break;
+        if (n.I == 0 || RdTypeOf(body, n, expressible) is not { } t) yield break;
         yield return t;
-        var rd = RdRegistry.Get(n.I);
+        var rd = body.RuntimeTarget(n);
         if (n.Op is Opc.Call or Opc.NewObj && rd is MethodDesc { HasInstantiation: false, OwningType: { IsValueType: true, IsRuntimeDeterminedSubtype: true } } sc)
             for (int i = 0; i < sc.OwningType.Instantiation.Length; i++)
                 if (sc.OwningType.Instantiation[i].IsRuntimeDeterminedSubtype) yield return sc.OwningType.Instantiation[i];
@@ -148,7 +148,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
-                if (n.I == 0 || RdTypeOf(m, n, Expressible) is not { } owner) continue;
+                if (n.I == 0 || RdTypeOf(body, n, Expressible) is not { } owner) continue;
                 if (!any)
                 {
                     any = true;
@@ -163,11 +163,11 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
                     }
                     else sink.Static(Helper(ctx, "DynTypes", LookupHelper(m)), "lookup of " + m);
                 }
-                foreach (var t in LoadedTypes(m, n, Expressible)) ExpressionNeeds(t, sink, "lookup in " + m);
+                foreach (var t in LoadedTypes(body, n, Expressible)) ExpressionNeeds(t, sink, "lookup in " + m);
                 // (a static generic method of a made instance: the record carries the instance, looked up where the call is)
-                if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true, Signature.IsStatic: true } sg && sg.OwningType is { IsRuntimeDeterminedSubtype: true, IsValueType: false } sgo)
+                if (body.RuntimeTarget(n) is MethodDesc { HasInstantiation: true, Signature.IsStatic: true } sg && sg.OwningType is { IsRuntimeDeterminedSubtype: true, IsValueType: false } sgo)
                     ExpressionNeeds(sgo, sink, "lookup in " + m);
-                NodeNeeds(m, n, owner, delegateLdFtns.Contains(n), sink);
+                NodeNeeds(m, n, body.RuntimeTarget(n), owner, delegateLdFtns.Contains(n), sink);
             }
     }
 
@@ -176,11 +176,11 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
 
     /// <summary>What lowering a lookup node calls and makes (CanonicalLookups: TryRdOp, TryRdStaticAddr, PushContextValue;
     /// FunctionLowering's newobj and delegate creation of a looked-up type).</summary>
-    static void NodeNeeds(MethodDesc m, Node n, TypeDesc owner, bool delegateTarget, IDepSink sink)
+    static void NodeNeeds(MethodDesc m, Node n, TypeSystemEntity? rd, TypeDesc owner, bool delegateTarget, IDepSink sink)
     {
         var ctx = m.Context;
         string why = n.Op + " in " + m;
-        var rd = RdRegistry.Get(n.I);
+
         switch (n.Op)
         {
             case Opc.TypeOf:

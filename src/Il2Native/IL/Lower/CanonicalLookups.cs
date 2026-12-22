@@ -14,12 +14,12 @@ namespace Il2Native.IL.Lower;
 // that names a type argument (typeof(T), `o is T`, (T)o, new List<T>(), new T[n]) is lowered to the exact type's id, found from `this` (the object's
 // exact type, seen as an instance of the method's own definition) by evaluating the node's type expression over that instance's arguments
 // (Boundary/DynTypes.cs: Lookup). The node itself carries the canonical form (X), which every pass sees; Node.I is the index of its runtime-determined
-// form (Ir/RdRegistry.cs). A static method or a generic method has no `this` to ask: its operations still throw (the hidden context parameter is the
+// form (the high body's RuntimeTargets table). A static method or a generic method has no `this` to ask: its operations still throw (the hidden context parameter is the
 // next step).
 sealed partial class FunctionLowering
 {
     /// <summary>The runtime-determined type a node of shared code names, when this method can look it up (an instance method of a template).</summary>
-    TypeDesc? RdTypeOf(Node n) => n.I == 0 ? null : InstantiationSource.RdTypeOf(_body.Method, n, _rdExpressible ??= t => C.RdExpression(t) != null);
+    TypeDesc? RdTypeOf(Node n) => n.I == 0 ? null : InstantiationSource.RdTypeOf(_body, n, _rdExpressible ??= t => C.RdExpression(t) != null);
     System.Func<TypeDesc, bool>? _rdExpressible;
 
     readonly System.Collections.Generic.Dictionary<TypeDesc, int> _rdTids = new();
@@ -65,7 +65,7 @@ sealed partial class FunctionLowering
             foreach (var n in b.Code)
             {
                 if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
-                if (n.I != 0) foreach (var t in InstantiationSource.LoadedTypes(_body.Method, n, _rdExpressible ??= x => C.RdExpression(x) != null)) if (!_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
+                if (n.I != 0) foreach (var t in InstantiationSource.LoadedTypes(_body, n, _rdExpressible ??= x => C.RdExpression(x) != null)) if (!_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
             }
     }
 
@@ -137,7 +137,7 @@ sealed partial class FunctionLowering
     void PushContextValue(Node n)
     {
         var owner = RdTypeOf(n)!;
-        if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: false } smm && smm.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } sowner)
+        if (_body.RuntimeTarget(n) is MethodDesc { HasInstantiation: false } smm && smm.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } sowner)
         {
             // (a shared generic struct's method: the record of the struct's type arguments, chained like a generic method's)
             int stotal = sowner.Instantiation.Length, schunks = (stotal + 2) / 3;
@@ -161,7 +161,7 @@ sealed partial class FunctionLowering
             E.Get(smore);
             return;
         }
-        if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true } gm)
+        if (_body.RuntimeTarget(n) is MethodDesc { HasInstantiation: true } gm)
         {
             // (a generic method over type arguments: the record of its instantiation, with the instance a static method of a made instance runs for)
             var gids = new System.Collections.Generic.List<TypeDesc>();

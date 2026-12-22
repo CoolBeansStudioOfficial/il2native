@@ -36,6 +36,11 @@ static class ImporterChecks
             public static int UseStatics(int n) { Flag = n; return Twice(Flag); }
         }
         public class Box { public object Value; }
+        public sealed class GenericVector<T, U>
+        {
+            public static T[] First(int count) => new T[count];
+            public static U[] Second(int count) => new U[count];
+        }
         public class Program { public static void Main() { } }
         """;
 
@@ -183,6 +188,42 @@ static class ImporterChecks
         sources.Clear();
         c.True("the next lifetime does not share mutable module source state", !ReferenceEquals(metadata, sources.ReadModule(lexicalModule)));
         c.Eq("published member uses survive release of the front-end cache", memberUses.Length, 3);
+        var root = new Region();
+        var block = new Block { Region = root };
+        root.Entry = block;
+        root.Blocks.Add(block);
+        var one = new Body { Root = root, RuntimeTargets = [ctx.GetWellKnownType(WellKnownType.String)] };
+        one.Regions.Add(root);
+        one.Blocks.Add(block);
+        var lookup = new Node { Op = Opc.TypeOf, I = 1, Block = block, Id = one.NextId() };
+        block.Code.Add(lookup);
+        var two = new Body { RuntimeTargets = [ctx.GetWellKnownType(WellKnownType.Int32)] };
+        c.True("runtime lookup ids are local to their body, not to a process",
+            one.RuntimeTarget(lookup) == ctx.GetWellKnownType(WellKnownType.String) &&
+            two.RuntimeTarget(lookup) == ctx.GetWellKnownType(WellKnownType.Int32));
+        c.True("ordinary integer operands do not acquire runtime bindings",
+            one.RuntimeTarget(new Node { Op = Opc.Const, I = 1 }) == null);
+        var copy = BodyCopy.Of(one);
+        var copiedLookup = copy.Blocks[0].Code[0];
+        c.True("a copied body carries the lookup bindings for its own nodes",
+            !ReferenceEquals(copiedLookup, lookup) && copy.RuntimeTarget(copiedLookup) == one.RuntimeTarget(lookup));
+        if (IlContext.CanonEnabled)
+        {
+            var definition = (MetadataType)m.GetType(""u8, "GenericVector\u00602"u8);
+            var shared = ctx.GetInstantiatedType(definition, new Instantiation(ctx.CanonType, ctx.CanonType));
+            Body SharedVector(string name)
+            {
+                var original = (EcmaMethod)definition.GetMethods().Single(x => x.GetName() == name);
+                var bound = ctx.GetMethodForInstantiatedType(original, shared);
+                return Importer.Import(bound, new InstantiatedMethodIL(bound, EcmaMethodIL.Create(original)));
+            }
+            var second = SharedVector("Second");
+            var first = SharedVector("First");
+            var x = first.Nodes().Single(n => n.Op == Opc.NewArr);
+            var y = second.Nodes().Single(n => n.Op == Opc.NewArr);
+            c.True("two real imports each number their first runtime operand locally",
+                x.I == 1 && y.I == 1 && first.RuntimeTarget(x) is TypeDesc firstType && second.RuntimeTarget(y) is TypeDesc secondType && firstType != secondType);
+        }
         Body Import(string name)
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);

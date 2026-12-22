@@ -174,7 +174,7 @@ public static class ImportHarness
         if (u.Body != null)
         {
             sb.Append(u.Body.Dump()).Append('\n');
-            // (every node's I, which the dump shows only for constants and variables: a shared-code node's is an RdRegistry
+            // (every node's I, which the dump shows only for constants and variables: a shared-code node's is a local runtime-target
             // index, numbered in first-registration order)
             foreach (var b in u.Body.Blocks) foreach (var n in b.Code) if (n.I != 0) sb.Append('v').Append(n.Id).Append(".I=").Append(n.I).Append(' ');
             sb.Append('\n');
