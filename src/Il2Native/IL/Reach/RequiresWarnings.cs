@@ -1,11 +1,13 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Runtime.ExceptionServices;
 using System.Text;
-using Internal.IL;
+using Il2Native.IL.Types;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
@@ -43,67 +45,72 @@ public static class RequiresWarnings
         ("RequiresAssemblyFilesAttribute", "IL3002", "when embedded in a single-file app"),
     ];
 
-    /// <summary>The warnings of the live methods whose module <paramref name="analyzed"/> says to check, in a stable
-    /// order (the methods by name, then IL offset).</summary>
-    public static List<Finding> Find(IEnumerable<MethodDesc> live, Func<EcmaModule, bool> analyzed)
+    internal readonly record struct Input(EcmaMethod Caller, ImmutableArray<SourceMemberUse> Uses, ExceptionDispatchInfo? InvalidBody = null);
+
+    /// <summary>Freeze the annotated-use inputs for this scan publication before memory and lowering.</summary>
+    internal static ImmutableArray<Input> Prepare(IEnumerable<MethodDesc> declared, Func<EcmaModule, bool> analyzed, DefinitionSources source)
+    {
+        if (Off) return [];
+        var callers = new HashSet<EcmaMethod>();
+        var inputs = ImmutableArray.CreateBuilder<Input>();
+        foreach (var m in declared)
+        {
+            if (m.GetTypicalMethodDefinition() is not EcmaMethod caller || !analyzed(caller.Module) || !callers.Add(caller))
+                continue;
+            try { inputs.Add(new(caller, source.ReadMemberUses(caller))); }
+            catch (Exception e) when (e is InvalidProgramException or BadImageFormatException or OverflowException)
+            {
+                // A declared body need not become live. Report its original
+                // source-reading failure only if it would have been inspected.
+                inputs.Add(new(caller, [], ExceptionDispatchInfo.Capture(e)));
+            }
+        }
+        return inputs.ToImmutable();
+    }
+
+    /// <summary>The warnings in predecessor order (method identity, then instruction offset).</summary>
+    internal static List<Finding> Find(ImmutableArray<Input> inputs, IEnumerable<MethodDesc> live)
     {
         var r = new List<Finding>();
-        if (Off) return r;
-        var callers = new SortedDictionary<string, EcmaMethod>(StringComparer.Ordinal);
+        if (inputs.IsDefaultOrEmpty) return r;
+        var selected = new HashSet<EcmaMethod>();
         foreach (var m in live)
-            if (m.GetTypicalMethodDefinition() is EcmaMethod em && analyzed(em.Module))
-                callers.TryAdd(em.Module.Assembly.GetName().Name + "|" + MetadataTokens.GetToken(em.Handle).ToString("X8"), em);
-        var seen = new HashSet<(MethodDesc, int, string)>();
-        foreach (var caller in callers.Values)
+            if (m.GetTypicalMethodDefinition() is EcmaMethod definition) selected.Add(definition);
+        var ordered = new SortedDictionary<string, Input>(StringComparer.Ordinal);
+        foreach (var input in inputs)
         {
-            var il = EcmaMethodIL.Create(caller);
-            if (il == null) continue;
-            var code = il.GetILBytes();
-            var rd = new ILReader(code);
-            while (rd.HasNext)
+            var caller = input.Caller;
+            if (selected.Contains(caller))
+                ordered.TryAdd(caller.Module.Assembly.GetName().Name + "|" + MetadataTokens.GetToken(caller.Handle).ToString("X8"), input);
+        }
+        var seen = new HashSet<(MethodDesc, int, string)>();
+        foreach (var (caller, uses, invalidBody) in ordered.Values)
+        {
+            invalidBody?.Throw();
+            foreach (var (at, member) in uses)
             {
-                int at = rd.Offset;
-                var op = rd.ReadILOpcode();
-                switch (op)
+                if (member is MethodDesc target)
                 {
-                    case ILOpcode.call or ILOpcode.callvirt or ILOpcode.newobj or ILOpcode.ldftn or ILOpcode.ldvirtftn:
+                    foreach (var (attr, id, when) in s_kinds)
                     {
-                        if (Resolve(il, rd.ReadILToken()) is not MethodDesc target) break;
-                        var t = target.GetTypicalMethodDefinition();
-                        foreach (var (attr, id, when) in s_kinds)
-                        {
-                            var on = AttributeOn(t, attr);
-                            if (on == null || Suppressed(caller, attr, id) || !seen.Add((caller, at, id))) continue;
-                            r.Add(new Finding(caller, at, id, Message(Display(t), attr, when, on.Value)));
-                        }
-                        break;
+                        var on = AttributeOn(target, attr);
+                        if (on == null || Suppressed(caller, attr, id) || !seen.Add((caller, at, id))) continue;
+                        r.Add(new Finding(caller, at, id, Message(Display(target), attr, when, on.Value)));
                     }
-                    case ILOpcode.ldsfld or ILOpcode.stsfld or ILOpcode.ldsflda:
+                }
+                else if (member is FieldDesc f && f.OwningType.GetTypeDefinition() is EcmaType ft)
+                {
+                    foreach (var (attr, id, when) in s_kinds)
                     {
-                        if (Resolve(il, rd.ReadILToken()) is not FieldDesc f || f.OwningType.GetTypeDefinition() is not EcmaType ft) break;
-                        foreach (var (attr, id, when) in s_kinds)
-                        {
-                            var on = Attribute(ft, attr);
-                            // (a type's own static constructor and members use its statics: they are inside the attribute's scope)
-                            if (on == null || Suppressed(caller, attr, id) || !seen.Add((caller, at, id))) continue;
-                            r.Add(new Finding(caller, at, id, Message(Display(ft) + "." + f.GetName(), attr, when, on.Value)));
-                        }
-                        break;
+                        var on = Attribute(ft, attr);
+                        // (a type's own static constructor and members use its statics: they are inside the attribute's scope)
+                        if (on == null || Suppressed(caller, attr, id) || !seen.Add((caller, at, id))) continue;
+                        r.Add(new Finding(caller, at, id, Message(Display(ft) + "." + f.GetName(), attr, when, on.Value)));
                     }
-                    default: rd.Skip(op); break;
                 }
             }
         }
         return r;
-    }
-
-    // (through the method's IL, which also knows its synthetic tokens: a synchronized method's IL calls the lock's Enter and Exit
-    // by tokens no module has, EcmaMethodIL.SyntheticToken)
-    static object? Resolve(MethodIL il, int token)
-    {
-        try { return il.GetObject(token, NotFoundBehavior.ReturnNull); }
-        catch (TypeSystemException) { return null; }
-        catch (BadImageFormatException) { return null; }
     }
 
     /// <summary>The attribute a use of the method answers to: the method's own; for a static method or a constructor (not a

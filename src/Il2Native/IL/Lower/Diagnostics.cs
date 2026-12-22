@@ -114,10 +114,10 @@ namespace Il2Native.IL.Lower
         /// <summary>The trimming analysis' warnings (SPEC 4.3) at the live methods' uses of members marked
         /// [RequiresUnreferencedCode], [RequiresDynamicCode] or [RequiresAssemblyFiles] (Reach/RequiresWarnings.cs), each at
         /// its source line.</summary>
-        void ReportRequiresWarnings(Il2Native.IL.Reach.Dataflow.Result r)
+        void ReportRequiresWarnings(System.Collections.Immutable.ImmutableArray<Il2Native.IL.Reach.RequiresWarnings.Input> inputs, Il2Native.IL.Reach.Dataflow.Result scan)
         {
-            var live = r.LiveNodes.OfType<Il2Native.IL.Reach.Dataflow.MethodNode>().Select(n => n.Method);
-            foreach (var f in Il2Native.IL.Reach.RequiresWarnings.Find(live, m => m != _ctx.SystemModule && !IsFrameworkName(m.Assembly.GetName().Name ?? "")))
+            var live = scan.LiveNodes.OfType<Il2Native.IL.Reach.Dataflow.MethodNode>().Select(n => n.Method);
+            foreach (var f in Il2Native.IL.Reach.RequiresWarnings.Find(inputs, live))
                 Warn(f.Id, f.Message, f.Caller, f.ILOffset);
         }
     }
