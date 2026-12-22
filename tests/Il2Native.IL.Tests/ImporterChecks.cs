@@ -29,6 +29,8 @@ static class ImporterChecks
             public static string Addr(int v) => v.ToString();
             public static string Concat(string a) => a + a;
             public static object Field(Box b) => b.Value;
+            public static ref int Forward(Box b) => ref b.Cell;
+            public static ref int Address(Box first, Box second) => ref Forward(first);
             public static int Receiver(Box b) => b.Read();
             public static void Store(Box b, object o) { b.Value = o; }
             public static long Wide(int a, long b) => a + b;
@@ -36,7 +38,7 @@ static class ImporterChecks
             static int Flag;
             public static int UseStatics(int n) { Flag = n; return Twice(Flag); }
         }
-        public class Box { public object Value; public virtual int Read() => 1; }
+        public class Box { public object Value; public virtual int Read() => 1; public int Cell; }
         public sealed class GenericVector<T, U>
         {
             public static T[] First(int count) => new T[count];
@@ -171,6 +173,22 @@ static class ImporterChecks
         var generic = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic");
         CheckDefinitionSources(c, ctx, generic);
         CheckArrayOperandHints(c, ctx, generic);
+        var addressMethod = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Address");
+        var address = Importer.Import(addressMethod, EcmaMethodIL.Create(addressMethod));
+        var addressCall = address.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call);
+        var field = m.GetType(""u8, "Box"u8).GetFields().Single(f => f.GetName() == "Value");
+        var reloadBlock = addressCall.Block;
+        var baseValue = new Node
+        {
+            Op = Opc.LdFld, Kind = VK.Ref, SType = StackType.ObjRef, Type = field.FieldType,
+            X = field, A = [address.Args[1]], Block = reloadBlock, Id = address.NextId(),
+        };
+        reloadBlock.Code.Insert(reloadBlock.Code.IndexOf(addressCall) + 1, baseValue);
+        var withReload = Ownership.Analyze(address, new Dictionary<Node, Node> { [addressCall] = baseValue });
+        var withoutReload = Ownership.Analyze(address);
+        c.True("the analysis reads an explicit reloaded base but does not remember it for another analysis",
+            withReload.Bases.TryGetValue(addressCall, out var allBases) && allBases.Contains(baseValue) &&
+            withoutReload.Bases.TryGetValue(addressCall, out var naturalBases) && !naturalBases.Contains(baseValue));
         var receiver = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Receiver");
         var guardedBody = Importer.Import(receiver, EcmaMethodIL.Create(receiver));
         var guardedCall = guardedBody.Blocks.SelectMany(b => b.Code).Single(n => n.Op == Opc.Call);

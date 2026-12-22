@@ -813,7 +813,7 @@ public static class Plan
             Moves.Prepare(_ctx);
             _init = InitStores.Find(_ctx);
             InsertReloads();
-            var info = Ownership.Analyze(_body);
+            var info = Ownership.Analyze(_body, _reloads);
             var borrows = Borrows.Analyze(_ctx, info);
             _conv = ConventionOf(_ctx.Solution, _ctx.Method, _ctx.Entry);
             _keeper = KeeperCalls(_ctx.Method.Context);
@@ -1227,8 +1227,8 @@ public static class Plan
         // ---- keepers, caller side
 
         /// <summary>After a direct call whose callee leaves its returned address's replaceable object to its callers (ReloadPath):
-        /// the chain read again, from the call's operand, a base of the result (Ownership.ExtraBases, before the analysis,
-        /// so the borrow decision sees the result's whole life).</summary>
+        /// the chain read again from the call's operand. The resulting base is
+        /// passed directly to ownership analysis before it decides the borrow.</summary>
         void InsertReloads()
         {
             if (!Pipeline.Planned || s_noReload || s_noReplaceableKeep) return;
@@ -1238,7 +1238,7 @@ public static class Plan
                     var n = b.Code[i];
                     if (n.Op != Opc.Call || n.Sub != (byte)CallKind.Direct || n.X is not MethodDesc c || !ReturnsAddress(c)) continue;
                     if (n.Kind != VK.Ptr && !Ownership.ByRefLike(n)) continue;
-                    if (ReloadPath(_ctx.Solution, c) is not { } path || path.Arg >= n.A.Length) { Ownership.ExtraBases.Remove(n); continue; }
+                    if (ReloadPath(_ctx.Solution, c) is not { } path || path.Arg >= n.A.Length) continue;
                     Node cur = n.A[path.Arg];
                     if (cur.Kind is not (VK.Ref or VK.Ptr)) continue;
                     foreach (var f in path.Steps)
@@ -1248,7 +1248,6 @@ public static class Plan
                         b.Code.Insert(++i, x);
                         cur = x;
                     }
-                    Ownership.ExtraBases.AddOrUpdate(n, [cur]);
                     (_reloads ??= new())[n] = cur;
                 }
         }
