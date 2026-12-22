@@ -63,6 +63,25 @@ static class TypeSystemChecks
 
         c.Section("type system: wasm32 target");
         var ring = T("Ring");
+        var field = F(ring, "Next");
+        var early = new Il2Native.IL.Lower.Preinit.PCls((DefType)ring);
+        var late = new Il2Native.IL.Lower.Preinit.PArr(ring.MakeArrayType(), [early]);
+        early.F[field] = late;
+        var statics = new Dictionary<FieldDesc, object?> { [field] = early };
+        var graph = Il2Native.IL.Lower.Preinit.PreinitGraph.Collect(statics, _ => true);
+        c.True("scan preinitialization declares an aliased cyclic image once in first-encounter order",
+            graph.Refusal == null && graph.Objects.SequenceEqual([early, late]));
+        statics[field] = late;
+        var remaining = Il2Native.IL.Lower.Preinit.PreinitGraph.Collect(statics, _ => true,
+            new HashSet<Il2Native.IL.Lower.Preinit.PObj> { early });
+        c.True("materialization uses the same walk and does not register already-published objects again",
+            remaining.Refusal == null && remaining.Objects.SequenceEqual([late]));
+        late.E[0] = new Il2Native.IL.Lower.Preinit.PTypeObj(ring);
+        c.True("the shared preinitialization rule rejects an unsupported type object",
+            Il2Native.IL.Lower.Preinit.PreinitGraph.Collect(statics, _ => false).Refusal == "a Type object in the data");
+        late.E[0] = double.NaN;
+        c.True("the shared preinitialization rule checks nested scalar contents",
+            Il2Native.IL.Lower.Preinit.PreinitGraph.Collect(statics, _ => true).Refusal == "a NaN in the data");
         var groupsBeforeSolve = Il2Native.IL.Memory.StoreKinds.For(null, [ring]).Any;
         c.True("the actual front assembly supplies the entry and cannot see middle or backend contracts",
             loaded.Entry == m.EntryPoint && loaded.RootModules.IsEmpty &&

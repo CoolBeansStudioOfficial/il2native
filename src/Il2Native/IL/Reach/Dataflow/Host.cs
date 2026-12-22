@@ -38,32 +38,8 @@ public sealed partial class IlCompiler : IDataflowHost
         if (PreinitOff) return null;
         var res = PreMgr.Scan(mt);
         if (!res.Ok || res.Statics == null) return null;
-        var found = new List<PObj>();
-        var seen = new HashSet<PObj>(System.Collections.Generic.ReferenceEqualityComparer.Instance);
-        bool bad = false;
-        void Walk(object? v)
-        {
-            if (bad) return;
-            switch (v)
-            {
-                case float fl when float.IsNaN(fl): bad = true; return;
-                case double db when double.IsNaN(db): bad = true; return;
-                case PStruct st: foreach (var x in st.F.Values) Walk(x); return;
-                case PObj o:
-                    if (!seen.Add(o)) return;
-                    found.Add(o);
-                    switch (o)
-                    {
-                        case PTypeObj to: if (!PreinitTypeObject(to.T)) bad = true; break;
-                        case PCls c: foreach (var x in c.F.Values) Walk(x); break;
-                        case PArr a: foreach (var x in a.E) Walk(x); break;
-                        case PBox b: Walk(b.V); break;
-                    }
-                    return;
-            }
-        }
-        foreach (var v in res.Statics.Values) Walk(v);
-        if (bad) return null;
+        var (found, refusal) = PreinitGraph.Collect(res.Statics, PreinitTypeObject);
+        if (refusal != null) return null;
         var statics = new List<(FieldDesc, bool)>(res.Statics.Count);
         foreach (var p in res.Statics) statics.Add((p.Key, p.Value != null && Il2Native.IL.Ir.Kinds.Counted(p.Key.FieldType)));
         var objects = new List<TypeDesc>();
