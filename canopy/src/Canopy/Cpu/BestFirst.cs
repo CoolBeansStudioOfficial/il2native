@@ -41,6 +41,8 @@ sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, 
 
     public static long Entry(int place, uint word) => (long)place << 32 | word;
 
+    public static int PlaceOf(long entry) => (int)(entry >> 32);
+
     Bucket NewBucket(uint worst) => new(worst, [.. Enumerable.Range(0, facts).Select(_ => new List<long>())]);
 
     uint RankOf(long entry) => isLargest ? ~(uint)entry : (uint)entry;

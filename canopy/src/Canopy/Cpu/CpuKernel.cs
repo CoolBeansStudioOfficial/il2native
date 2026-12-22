@@ -140,7 +140,7 @@ public sealed class CpuColumns
     readonly int[] counts;
 
     /// <summary>The facts that the current repeat produces, by number.</summary>
-    internal Dictionary<int, Grown> Grown { get; } = [];
+    internal Dictionary<int, GrownTable> Grown { get; } = [];
 
     /// <summary>What decides which facts of the current repeat are next, if anything does.</summary>
     internal BestFirst? Choice { get; set; }

@@ -63,7 +63,7 @@ public class CommandTests
         {
             var schedule = Schedule(commands);
             var program = new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule);
-            foreach (var device in devices ?? Devices.Parallel)
+            foreach (var device in devices ?? Devices.For(given.Tables.Select(t => t.Rows).Append(given.Bytes?.Length ?? 0).Max()))
             {
                 var result = device.Run(program, given, new() { Memory = memory });
                 Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");

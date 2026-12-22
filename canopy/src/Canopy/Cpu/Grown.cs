@@ -4,13 +4,20 @@ using Canopy.Scalar;
 
 namespace Canopy.Cpu;
 
+/// <summary>What kernels ask of a fact while a repeat produces it.</summary>
+abstract class GrownTable
+{
+    /// <summary>Whether a set has a member, by the words of its key and of the member.</summary>
+    public abstract bool Has(ReadOnlySpan<int> looked);
+}
+
 /// <summary>
 /// The table of a fact while a repeat produces it. Rows are only added, so each keeps its number. What finds a fact, by
 /// the row it is about or by a hash of its words, holds the number of a row or, as long as a round has not ended, the best
 /// candidate for it. Cores claim these places from each other, so each candidate is looked at once however many cores
 /// there are. Which number a row gets depends on that, and means nothing: the repeat's end gives every table its order.
 /// </summary>
-sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers workers, Arrays arrays, Func<int, int, Array> make)
+sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers workers, Arrays arrays, Func<int, int, Array> make) : GrownTable
 {
     /// <summary>What a place holds that nothing is known of. Below it is a candidate.</summary>
     const int Nothing = -1;
@@ -402,8 +409,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         counts[merge.ChangedRows] = sets.Length;
     }
 
-    /// <summary>Whether a set has a member, by the words of its key and of the member.</summary>
-    public bool Has(ReadOnlySpan<int> looked)
+    public override bool Has(ReadOnlySpan<int> looked)
     {
         if (slots.Length == 0) return false;
         var hash = 17u;

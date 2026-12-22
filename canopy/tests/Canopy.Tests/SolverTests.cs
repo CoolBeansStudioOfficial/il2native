@@ -127,7 +127,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             }
 
             var expected = Agreement.Run(typeof(Encoded), input, Device.Scalar);
-            foreach (var device in Devices.Parallel) Agreement.SameSolved(typeof(Encoded), input, expected, device, $"{size} rows, {device.Name}");
+            foreach (var device in Devices.For(size)) Agreement.SameSolved(typeof(Encoded), input, expected, device, $"{size} rows, {device.Name}");
         }
 
         static Canopy.Range<Op> Part(Canopy.Range<Op> all, int start, int count) => new(all.Store, all.Start + start, count);
@@ -146,7 +146,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             {
                 var given = input(run);
                 var expected = Agreement.Run(pipeline, given, Device.Scalar);
-                foreach (var device in Devices.On(null)) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
+                foreach (var device in Devices.References.Concat(Devices.On(null))) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
             }
         }
     }

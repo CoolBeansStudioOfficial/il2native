@@ -177,7 +177,7 @@ public class ExampleTests
         {
             var input = size == 0 ? new() : Forest(seed, size);
             var expected = Agreement.Run(typeof(CoverageRun), input, Device.Scalar);
-            foreach (var device in Devices.Parallel)
+            foreach (var device in Devices.For(10 * size))
                 {
                 Agreement.Same(typeof(CoverageRun), expected, Agreement.Run(typeof(CoverageRun), input, device), $"seed {seed}, {device.Name}");
                 Agreement.SameSolved(typeof(CoverageRun), input, expected, device, $"seed {seed}, {device.Name}");
@@ -205,7 +205,7 @@ public class ExampleTests
             for (var i = 0; i < size * 2; i++) input.Edge.Add(new(nodes[random.Next(size)], nodes[random.Next(size)], random.Next(-1, 9)));
             var expected = Agreement.Run(typeof(Flat), input, Device.Scalar);
             if (size <= 7) Agreement.Check(typeof(Flat), expected, seed);
-            foreach (var device in Devices.Parallel)
+            foreach (var device in Devices.For(size))
             {
                 Agreement.Same(typeof(Flat), expected, Agreement.Run(typeof(Flat), input, device), $"seed {seed}, {device.Name}");
                 Agreement.SameSolved(typeof(Flat), input, expected, device, $"seed {seed}, {device.Name}");
@@ -225,7 +225,7 @@ public class ExampleTests
         for (var order = 0; order < 3; order++)
         {
             random.Shuffle(edges);
-            foreach (var device in Devices.Parallel.Prepend(Device.Scalar))
+            foreach (var device in Devices.For(Size).Prepend(Device.Scalar))
             {
                 var result = Flat.Run(Given(), device);
                 Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Problem}");

@@ -91,7 +91,7 @@ public class JoinTests
                 var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [seed + run, run * 12, 2 + run * 2])!;
                 var expected = Agreement.Run(pipeline, input, Device.Scalar);
                 SolverTests.Check(plan, Agreement.Inputs(pipeline, plan, expected), plan.Outputs, $"seed {seed}, run {run}\n{source}");
-                foreach (var device in Devices.Parallel) Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}\n{source}");
+                foreach (var device in Devices.For(run * 12)) Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}\n{source}");
             }
         }
     }

@@ -90,7 +90,7 @@ public class RoundTests
         var type = Program.Value.GetType(pipeline)!;
         var input = Program.Value.GetType("Fill")!.GetMethod("Nodes")!.Invoke(null, [type.GetNestedType("Input")!, up, up.Length, starts, links ?? []])!;
         var expected = Agreement.TryRun(type, input, Device.Scalar);
-        foreach (var device in Devices.Parallel)
+        foreach (var device in Devices.For(up.Length))
         {
             var actual = Agreement.TryRun(type, input, device);
             Assert.True(expected.Status == actual.Status, $"{where}, {device.Name}: {actual.Status} {actual.Problem} instead of {expected.Status} {expected.Problem}");

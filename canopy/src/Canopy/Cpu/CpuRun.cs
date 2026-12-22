@@ -6,7 +6,7 @@ using Canopy.Scalar;
 namespace Canopy.Cpu;
 
 /// <summary>One run of a schedule on the processor. Each command finishes before the next begins.</summary>
-sealed class CpuRun
+class CpuRun
 {
     readonly ParallelProgram program;
     readonly Schedule schedule;
@@ -32,6 +32,16 @@ sealed class CpuRun
         liveness = new(schedule, options.Capture, schedule.Commands);
         ticks = new long[schedule.Rules.Count];
     }
+
+    // What the reference versions of commands need too.
+
+    protected ParallelProgram Program => program;
+
+    protected Schedule Schedule => schedule;
+
+    protected CpuColumns Columns => columns;
+
+    protected int[] Counts => counts;
 
     public DeviceResult Execute(InputColumns input)
     {
@@ -129,9 +139,9 @@ sealed class CpuRun
     IReadOnlyList<RuleCost> Costs() =>
         [.. schedule.Rules.Select((rule, i) => rule.Cost(rule.Rows < 0 ? -1 : counts[rule.Rows], counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
 
-    static long SizeOf(Array column) => (long)column.Length * (column switch { int[] => 4, long[] => 8, _ => 1 });
+    protected static long SizeOf(Array column) => (long)column.Length * (column switch { int[] => 4, long[] => 8, _ => 1 });
 
-    void Charge(long bytes)
+    protected void Charge(long bytes)
     {
         used += bytes;
         most = Math.Max(most, used);
@@ -139,7 +149,7 @@ sealed class CpuRun
             throw new RunStopped(RunStatus.NeedsMoreRoom, $"The run needs at least {used} bytes.");
     }
 
-    void Release(int column)
+    protected void Release(int column)
     {
         if (columns[column] is not { } array) return;
         used -= SizeOf(array);
@@ -148,7 +158,7 @@ sealed class CpuRun
     }
 
     /// <summary>A number of rows, which must fit in an array.</summary>
-    int Rows(long count, int bytesPerRow)
+    protected int Rows(long count, int bytesPerRow)
     {
         if (count > Array.MaxLength)
         {
@@ -167,14 +177,14 @@ sealed class CpuRun
         return array;
     }
 
-    int[] NewNarrow(int column, int rows)
+    protected int[] NewNarrow(int column, int rows)
     {
         var array = Narrow(rows);
         columns[column] = array;
         return array;
     }
 
-    long[] NewWide(int column, int rows)
+    protected long[] NewWide(int column, int rows)
     {
         columns[column] = Wide(rows);
         return columns.Wide(column);
@@ -188,7 +198,7 @@ sealed class CpuRun
         return array;
     }
 
-    void New(int column, int rows)
+    protected void New(int column, int rows)
     {
         if (schedule.Columns[column] == 'w') NewWide(column, rows);
         else NewNarrow(column, rows);
@@ -209,7 +219,7 @@ sealed class CpuRun
         arrays.Return(temporary);
     }
 
-    void Execute(Command command)
+    protected virtual void Execute(Command command)
     {
         switch (command)
         {
@@ -262,16 +272,16 @@ sealed class CpuRun
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
             case Merge merge:
-                if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new(merge, columns, counts, workers, arrays, Replace));
-                table.Add(merge);
+                if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new Grown(merge, columns, counts, workers, arrays, Replace));
+                ((Grown)table).Add(merge);
                 break;
             case Prefer prefer when counts[prefer.Improving] == 0:
-                Grown[] growing = [.. prefer.Facts.Select(f => columns.Grown[f])];
+                Grown[] growing = [.. prefer.Facts.Select(f => (Grown)columns.Grown[f])];
                 var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
                 for (var i = 0; i < growing.Length; i++) growing[i].GoOnWith(next[i]);
                 break;
             case Prefer: break;
-            case Cover cover: columns.Grown[cover.Fact].Cover(); break;
+            case Cover cover: ((Grown)columns.Grown[cover.Fact]).Cover(); break;
             case Collapse collapse:
                 Components.Find(
                     columns.Narrow(collapse.From), columns.Narrow(collapse.To), counts[collapse.Links], NewNarrow(collapse.Group, counts[collapse.Rows]), counts[collapse.Rows], workers, arrays);
@@ -690,7 +700,7 @@ sealed class CpuRun
         }
     }
 
-    string Kinds(int[] of) => string.Concat(of.Select(c => schedule.Columns[c]));
+    protected string Kinds(int[] of) => string.Concat(of.Select(c => schedule.Columns[c]));
 
     /// <summary>
     /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to

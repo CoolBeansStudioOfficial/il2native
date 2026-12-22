@@ -2,6 +2,7 @@ using System.Reflection;
 using Canopy;
 using Canopy.Cpu;
 using Canopy.Cuda;
+using Canopy.Reference;
 using Canopy.WebGpu;
 
 namespace CanopyTests;
@@ -11,6 +12,11 @@ static class Devices
 {
     /// <summary>Processor cores that are given one or a few rows at a time, so that small tables are divided too.</summary>
     static readonly Device FineGrained = new CpuDevice(new(4, Grain: 3));
+
+    /// <summary>
+    /// The same programs with nothing but "apply to every row", "total" and "running total", in another order of rows each time.
+    /// </summary>
+    public static IReadOnlyList<Device> References { get; } = [new ReferenceDevice(seed: 1), new ReferenceDevice(seed: 2, isSolved: false)];
 
     /// <summary>
     /// Whether graphics cards take part. Preparing their kernels takes most of the time, so work on the language or the
@@ -74,6 +80,12 @@ static class Devices
         library.Devices is { Count: > 0 } found ? found : throw new InvalidOperationException("WebGPU found no graphics card.");
 
     public static IEnumerable<Device> Parallel => On(HasCards ? Library.Value : null);
+
+    /// <summary>The same, and the reference if the input has few enough rows for it.</summary>
+    public static IEnumerable<Device> For(int rows) => rows > MostForReference ? Parallel : [.. References, .. Parallel];
+
+    /// <summary>The reference goes over rows for each bit that it sorts by.</summary>
+    const int MostForReference = 3000;
 
     /// <summary>The same devices, with the cards as this library opened them, if they take part.</summary>
     public static IEnumerable<Device> On(WebGpuLibrary? library) =>

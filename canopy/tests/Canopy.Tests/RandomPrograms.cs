@@ -24,7 +24,7 @@ public abstract class RandomPrograms
                     var status = result.GetType().GetProperty("Status")!.GetValue(result);
                     Assert.True(RunStatus.Done.Equals(status), $"seed {seed}: {result.GetType().GetProperty("Problem")!.GetValue(result)}");
                     Agreement.Check(pipeline, result, run);
-                    foreach (var device in Devices.On(library).Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0)) // The cards take turns.
+                    foreach (var device in Devices.References.Concat(Devices.On(library).Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0))) // The cards take turns.
                     {
                         Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
                         Agreement.SameSolved(pipeline, input, result, device, $"seed {seed}, run {run}, {device.Name}");
@@ -48,7 +48,7 @@ public abstract class RandomPrograms
                     var input = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4);
                     var expected = Agreement.Run(pipeline, input, Device.Scalar);
                     if (run is > 0 and < 5) Agreement.Check(pipeline, expected, run);
-                    foreach (var device in Devices.On(library))
+                    foreach (var device in run == 5 ? Devices.On(library) : Devices.References.Concat(Devices.On(library)))
                     {
                         Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
                         Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}");
