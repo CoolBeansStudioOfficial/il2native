@@ -55,7 +55,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode or LiteralMemberTypeNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or DynamicDelegateStorageNode or AssemblyAttributeRowsNode or AssemblyAttributeDataDefinitionNode or AssemblyAttributeMemberDemandNode or LiteralMemberTypeNode or AssemblyAttributeFactoryCandidateNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -204,6 +204,29 @@ public sealed partial class IlCompiler
         }
         switch (n)
         {
+            case AssemblyAttributeRowsNode { MetadataOnly: false }:
+                var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
+                var attributeTypes = facts.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().ToHashSet();
+                bool allAttributes = Il2Native.IL.Reach.ProgramFacts.Off ||
+                    attributeType != null && attributeTypes.Contains(attributeType);
+                foreach (var module in facts.Set(ReachableModules).OfType<EcmaModule>()
+                    .OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal))
+                    foreach (var definition in _attempt.Sources.ReadModule(module).AssemblyAttributes)
+                    {
+                        if (definition.Constructor is not { } constructor) continue;
+                        if (!allAttributes && !Il2Native.IL.Reach.ProgramFacts.ContainsInChain(
+                            attributeTypes, constructor.OwningType, attributeType)) continue;
+                        sink.Conditional(AttributeInstantiationNode.Instance, new AssemblyAttributeFactoryCandidateNode(definition),
+                            "a reachable assembly attribute factory may run");
+                    }
+                break;
+            case AssemblyAttributeFactoryCandidateNode { Definition: var factoryDefinition }:
+                if (factoryDefinition.Constructor == null) break;
+                AttributeFactoryRecipe? factoryRecipe;
+                try { factoryRecipe = BindAttributeFactory(factoryDefinition.Read()); }
+                catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { break; }
+                if (factoryRecipe != null) DeclareAttributeFactoryEffects(factoryRecipe, sink);
+                break;
             case AssemblyAttributeRowsNode { MetadataOnly: true }:
                 foreach (var module in facts.Set(ReachableModules).OfType<EcmaModule>()
                     .OrderBy(m => m.Assembly.GetName().Name, StringComparer.Ordinal))
@@ -425,6 +448,48 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The type's constructor without parameters, or null.</summary>
+    void DeclareAttributeFactoryEffects(AttributeFactoryRecipe recipe, IDepSink sink)
+    {
+        var (_, constructor, _) = recipe.Source;
+        sink.Static(new ConstructedNode(constructor.OwningType), "a reflected attribute instance");
+        RuntimeHelper(sink, constructor, "constructor called by a reflected attribute factory");
+        sink.Static(new InitNode(constructor.OwningType), "attribute constructor initialization");
+        for (TypeDesc? t = constructor.OwningType; t != null && !t.IsObject; t = t.BaseType)
+            sink.Static(new ConstructedNode(t.MakeArrayType()), "results of attribute lookup");
+        if (_ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false) is { } usage)
+            sink.Static(new ConstructedNode(usage.MakeArrayType()), "results of attribute usage lookup");
+        void Value(AttributeValueRecipe value)
+        {
+            switch (value.Kind)
+            {
+                case AttributeValueKind.Type:
+                    sink.Static(new GeneratedNode(GenKind.ReflectionRecord, value.Type!), "type named by an attribute value");
+                    Helper(sink, "System", "Type", "FromId", "type value of a reflected attribute");
+                    break;
+                case AttributeValueKind.Array:
+                    sink.Static(new ConstructedNode(value.Type!), "array value of a reflected attribute");
+                    foreach (var element in value.Elements) Value(element);
+                    break;
+                case AttributeValueKind.Box:
+                    sink.Static(new ConstructedNode(value.Type!), "boxed value of a reflected attribute");
+                    Value((AttributeValueRecipe)value.Value!);
+                    break;
+            }
+        }
+        foreach (var parameter in recipe.Parameters) Value(parameter);
+        foreach (var assignment in recipe.Assignments)
+        {
+            Value(assignment.Value);
+            if (assignment.Field is { } field)
+                sink.Contribute(new Cell('f', field), Val.Bottom);
+            else if (assignment.Setter is { } setter)
+            {
+                RuntimeHelper(sink, setter, "named setter called by a reflected attribute factory");
+                Helper(sink, "Il2Native.Runtime", "Meta", "AttributeSetter", "reflected attribute setter error context");
+            }
+        }
+    }
+
     static MethodDesc? DefaultConstructor(DefType t)
     {
         foreach (var x in t.GetMethods()) if (x.IsConstructor && x.Signature.Length == 0) return x;
