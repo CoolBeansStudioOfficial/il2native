@@ -1,0 +1,42 @@
+== solver: release effects on the IL CoreLib
+   ok   Comparer<int>.Default: GenericComparer<int> constructed
+   ok   Comparer<int>.Default: the dead branches' ObjectComparer<int> and EnumComparer<int> are not
+   ok   type sets: an element store reaches a read through a span (the call's targets: [typesets_span]C.F())
+mem 166
+   ok   type sets: an unannotated raw store of a reference lands in Slot(its type): Slot(Marker) {[typesets_raw]Marker}
+   ok   type sets: under [RawStores("elements")] it lands in Elem(its type): Elem(Other) {[typesets_raw]Other}, Slot(Other) {}
+   ok   type sets: a field whose address does not escape is read as what is stored in it: h.F {[typesets_escape]Other}
+   ok   type sets: one whose address escaped into a span sees the span's store: h.G {[typesets_escape]Marker, [typesets_escape]Other}
+mem 231
+   ok   type sets: a span made over the middle field does not reach the first: t.A {string}
+   ok   type sets: a span made over the middle field reaches the last: t.C {[typesets_siblings]M1, string}
+   ok   type sets: Unsafe.Subtract from the last field reaches the first: u.A {[typesets_siblings]M2, string}
+   ok   type sets: Unsafe.Add by an unknown offset reaches the first: w.A {[typesets_siblings]M3, string}
+   ok   solver: EventSource.IsEnabled(), an ILLink stub, is in the solution with no effects (covered True, Mods {})
+mem 274
+   ok   borrows: a load held across a call on a receiver that can only be null
+   ok   solver: Array.Clear of a char[] writes its elements only on return (Wild False; of a string[]: Wild True)
+   ok   type sets: a write through GetArrayDataReference reaches the elements: Elem(A) {[typesets_array_data]A, [typesets_array_data]B, [typesets_array_data]C}
+   ok   type sets: a write through Unsafe.Add of it too: Elem(A) {[typesets_array_data]A, [typesets_array_data]B, [typesets_array_data]C}
+mem 336
+   ok   solver: a destroy of a holder whose object field holds only strings does not run Fin's finalizer (finalizer id 761, runs False)
+   ok   solver: the old value of the holder's field is a string (string)
+   ok   solver: SpanHelpers.ClearWithoutReferences writes no key (Wild False, 0 keys)
+   ok   solver_plain: every Rt.Release / ReleaseElements operand is a released type (808 bodies)
+   ok   solver_plain: a further round still leaves them out
+   ok   solver_plain: a late import with no reference in it asks for no other round
+   ok   solver_plain: one the type sets may not have seen does
+   ok   solver_plain: the late setter does not fail the compile; the round asks for another
+   ok   solver_plain: that round's module may not be encoded (a hard error if it were the last)
+mem 415
+   ok   solver_plain: the next round counts the dependents' releases
+   FAIL solver_plain: a new build sharing metadata uses a fresh first solve   [solver: release effects on the IL CoreLib]
+   ok   solver_plain: round 0 counts the dependents' releases
+   ok   solver_plain: round 1 counts them not (none can)
+   ok   solver_dependents: every Rt.Release / ReleaseElements operand is a released type (840 bodies)
+   ok   solver_dependents: ObjectMarks.OnDestroy is in the solution once a mark can be set
+   ok   solver_dependents: a string's destroy has OnDestroy's effects (Wild only if they are)
+   FAIL solver_dependents: a new build sharing metadata uses a fresh first solve   [solver: release effects on the IL CoreLib]
+   ok   solver_dependents: round 0 counts the dependents' releases
+   ok   solver_dependents: round 1 counts them (a dependent handle can be made)
+end 33 2 11403 478
