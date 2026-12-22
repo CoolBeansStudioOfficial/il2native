@@ -28,7 +28,7 @@ sealed class CudaRecording
 {
     enum Step
     {
-        End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot,
+        End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore,
     }
 
     readonly Schedule schedule;
@@ -328,72 +328,120 @@ sealed class CudaRecording
         rule = -1;
     }
 
-    /// <summary>The same without rounds: one kernel goes on until nothing is left. Each row is in its queue once at most.</summary>
+    /// <summary>The same without rounds: one kernel goes on until nothing is left.</summary>
     void RecordSpread(Push push)
     {
-        var (counted, jobs, queue) = (NewSlot(), NewSlot(), NewSlot());
-        var (numbers, entries, room) = (Scaled(Rows(Schedule.One), 4 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs), NewCount());
+        var room = NewCount();
         Add(Step.Scale, room, Rows(push.Facts[0]), 1);
         foreach (var fact in push.Facts.Skip(1)) Add(Step.Add, room, room, Rows(fact));
-        Place(counted, numbers);
+        RunQueue(null, push.Kernel, room, []);
+        Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), Rows(Schedule.One));
+        rule = -1;
+    }
+
+    /// <summary>Runs a kernel in which work makes more work. What is being prepared and what has been added are done before.</summary>
+    /// <param name="room">Where the state says how often rows can be put in its queue.</param>
+    /// <param name="numbers">What the kernel needs besides.</param>
+    void RunQueue(string? command, int kernel, int room, int[] numbers)
+    {
+        var (counted, jobs, queue) = (NewSlot(), NewSlot(), NewSlot());
+        var (counts, entries) = (Scaled(Rows(Schedule.One), 4 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
+        Place(counted, counts);
         Place(jobs, entries);
         Place(queue, room);
-        Run(CudaCommands.Fill, [numbers, counted, 0, 4]);
+        Run(CudaCommands.Fill, [counts, counted, 0, 4]);
         Run(CudaCommands.Fill, [entries, jobs, 0, 4]);
         Run(CudaCommands.Fill, [room, queue, -1, 4]);
         Flush();
-        Run(null, [0, counted, jobs, queue, room], push.Kernel);
+        Run(command, [0, counted, jobs, queue, room, .. numbers], kernel);
         finished.AddRange([counted, jobs, queue]);
         Flush();
-        Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), Rows(Schedule.One));
-        rule = -1;
     }
 
     void Record(Collapse collapse)
     {
         rule = collapse.Rule;
         Flush();
-        var (links, rows) = (Rows(collapse.Links), Rows(collapse.Rows));
+        var (links, rows, one) = (Rows(collapse.Links), Rows(collapse.Rows), Rows(Schedule.One));
         var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
-        var (learned, left, next, changed, lowest) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
-        var (count, ends, vertices) = (NewCount(), NewCount(), NewCount());
+        var (left, next) = (NewSlot(), NewSlot());
+        var (all, count) = (NewCount(), NewCount());
         PlaceColumn(collapse.Group, rows);
-        Place(learned, rows, 8);
         Place(left, links);
-        Place(changed, Rows(Schedule.One));
         Run(CudaCommands.Fill, [rows, group, 0, 4]);
-        RunChain(CudaComponents.Exists, [links, from, to, rows, left, count]);
+        RunChain(CudaComponents.Exists, [links, from, to, rows, left, all]);
         Flush();
-        Add(Step.Trim, left, count, 4);
-        Place(next, count);
+        Add(Step.Trim, left, all, 4);
+        var (outs, ins, outStart, inStart, outTo, inFrom, marks, best) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        foreach (var slot in new[] { outs, ins })
+        {
+            Place(slot, rows);
+            Run(CudaCommands.Fill, [rows, slot, 0, 4]);
+        }
+
+        // The links of each row, in both directions.
+        Run(CudaComponents.CountEnds, [all, left, from, to, outs, ins]);
+        Flush();
+        Total(outs, rows, outStart, NewCount());
+        Total(ins, rows, inStart, NewCount());
+        foreach (var slot in new[] { outTo, inFrom }) Place(slot, all);
+        Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom]);
+        RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group]);
+
+        // Everything there and back from one row.
+        Place(best, one, 8);
+        Place(marks, rows);
+        Run(CudaCommands.Fill, [one, best, 0, 8]);
+        Run(CudaCommands.Fill, [rows, marks, 0, 4]);
+        Run(CudaComponents.Pivot, [rows, group, outStart, inStart, best]);
+        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group]);
+        finished.AddRange([outs, ins, outStart, inStart, outTo, inFrom]);
+        ReleaseFinished();
+        Place(next, all);
+        Run(CudaComponents.Settle, [rows, marks, best, group]);
+        RunChain(CudaComponents.Remain, [all, left, from, to, marks, group, next, count]);
+        Flush();
+        Add(Step.Exchange, left, next, one);
+        finished.AddRange([marks, best]);
+        ReleaseFinished();
 
         // Rounds until nobody learns more, and then the next phase, are all the same round here. A phase begins if the last
-        // one ended, and ends if nothing changed. In between its kernels have no rows.
-        Add(Step.Scale, ends, Rows(Schedule.One), 1);
+        // one ended, and ends if nothing changed. In between its kernels have no rows. If there are only few links, or once there
+        // are, one block does all that is left.
+        var (learned, changed) = (NewSlot(), NewSlot());
+        var (isMany, few, busy, ends, vertices, many) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Add(Step.IfMore, isMany, count, CudaComponents.Few, one);
+        Add(Step.IfNot, few, count, isMany);
+        Add(Step.If, busy, count, isMany);
+        Add(Step.Scale, ends, isMany, 1);
+        Place(learned, rows, 8);
+        Place(changed, one);
         Repeat(0, () =>
         {
             Add(Step.If, vertices, rows, ends);
             Run(CudaComponents.Begin, [vertices, learned, group]);
-            Run(CudaCommands.Fill, [Rows(Schedule.One), changed, 0, 4]);
-            for (var i = 0; i < 4; i++)
-            {
-                Run(CudaComponents.Spread, [count, left, from, to, learned, changed]);
-                Run(CudaComponents.Shorten, [rows, learned, group, changed]);
-            }
-
+            Run(CudaCommands.Fill, [one, changed, 0, 4]);
+            for (var i = 0; i < 4; i++) Run(CudaComponents.Spread, [busy, left, from, to, learned, changed]);
             Flush();
             var (news, active, kept) = (NewCount(), NewCount(), NewCount());
             Add(Step.Hear, news, changed);
-            Add(Step.IfNot, ends, Rows(Schedule.One), news);
-            Add(Step.IfNot, active, count, news);
-            Add(Step.IfNot, vertices, rows, news);
+            Add(Step.IfNot, ends, busy, news);
+            Add(Step.IfNot, active, busy, news);
+            Add(Step.If, vertices, rows, ends);
             RunChain(CudaComponents.Stays, [active, left, from, to, learned, next, kept]);
             Run(CudaComponents.Assign, [vertices, learned, group]);
             Flush();
             Add(Step.Exchange, left, next, ends);
-            Add(Step.If, count, kept, ends, count);
-            Add(Step.Break, count);
+            Add(Step.If, busy, kept, ends, busy);
+            Add(Step.IfMore, many, busy, CudaComponents.Few, ends);
+            Add(Step.If, many, many, busy);
+            Add(Step.Break, many);
         });
+        var rest = NewCount();
+        Add(Step.Add, rest, few, busy);
+        Run(CudaComponents.Finish, [rest, left, from, to, learned, next, group], isAlone: true);
+        Flush();
+        var lowest = NewSlot();
         Place(lowest, rows);
         Run(CudaCommands.Fill, [rows, lowest, -1, 4]);
         Flush();

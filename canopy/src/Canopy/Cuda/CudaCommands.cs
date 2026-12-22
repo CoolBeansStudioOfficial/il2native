@@ -176,6 +176,7 @@ static class CudaCommands
             else if (step == 17u) { state[a] = state[b] - state[c]; }
             else if (step == 18u) { state[a] = state[c] != 0ul ? state[b] : d != 0u ? state[d] : 0ul; }
             else if (step == 19u) { state[a] = state[c] == 0ul ? state[b] : 0ul; }
+            else if (step == 20u) { state[a] = state[b] > (ulong)c || state[d] == 0ul ? 1ul : 0ul; }
             else if (step == 12u) {
                 // Whether there is another round.
                 var goes = !is_idle();

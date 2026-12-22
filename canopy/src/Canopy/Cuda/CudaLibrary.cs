@@ -14,7 +14,7 @@ static class CudaLibrary
     public const int MostSpread = 15;
 
     /// <summary>A kernel that handles each row by itself. The first number of its script is where the row count is.</summary>
-    public static string ForEach(string body, string helpers = "", string rows = "at(0u)") => helpers + "void each(uint row) {\n" + body + "\n}\n" + RowsOf(rows);
+    public static string ForEach(string body, string helpers = "", string rows = "at(0u)", string after = "") => helpers + "void each(uint row) {\n" + body + "\n}\n" + RowsOf(rows, after);
 
     /// <summary>The kernel that calls <c>each</c> for every row.</summary>
     /// <param name="before">What each thread does first, and what it does after its last row.</param>
@@ -88,6 +88,208 @@ static class CudaLibrary
                     {{(isLoop
                         ? $"for (uint j = 0u; j < {each}u; j++) {{ {Storing("j")} if (row + 32u * j < rows) {{ store_row(row + 32u * j, place, number); }} }}\n"
                         : Each(each, j => $"{{ {Storing($"{j}u")} if (row + {32 * j}u < rows) {{ {give!(j)}store_row(row + {32 * j}u, place, number); }} }}\n"))}}
+                }
+            }
+            """;
+    }
+
+    /// <summary>Lists the rows of a share, 256 to each and 8 to a lane, whose bit is set in <c>bits</c>, as rows of <c>part</c>.</summary>
+    public const string ListBits = """
+        for (uint i = 0u; i < 8u; i++) {
+            var mask = ballot((bits >> i & 1u) != 0u);
+            if ((bits >> i & 1u) != 0u) { listed[list + count + popc(mask & before)] = (part << 28) | (share * 256u + lane * 8u + i); }
+            count += popc(mask);
+        }
+        """;
+
+    /// <summary>
+    /// A kernel in which work makes more work until nothing is left. A warp that finds rows goes on with some at once and puts the
+    /// others in a queue, from which warps without work take them. So nobody waits for the longest chain before going on, as in
+    /// rounds. It relies on a block that has begun going on whatever others do, which only this device promises (Chen and others,
+    /// "Atos", ICPP 2022).
+    /// </summary>
+    /// <remarks>
+    /// Its script: 0, what all warps count together, the jobs, the queue, and how many rows that has room for. Each row may be found
+    /// once. The kernel's functions are <c>waiting(part, row)</c>, which says how much there is to do for a row, and
+    /// <c>spread(part, row, first)</c>, which does one of that and calls <c>found</c> for new rows. The four highest bits of a row
+    /// are its part.
+    /// </remarks>
+    /// <param name="shares">How many shares there are to begin with.</param>
+    /// <param name="seeds">Puts the rows of a <c>share</c> in the warp's list and says how many there are.</param>
+    /// <param name="hasFences">Whether a row's work looks at what is so of other rows. Then the order in which all is seen matters.</param>
+    public static string Queue(string shares, string seeds, bool hasFences, string before = "")
+    {
+        var fence = hasFences ? "fence();" : "";
+        return $$"""
+            const uint JOBS = {{MostJobs}}u;
+            // For each warp: the rows it goes on with, and how much waits for those before, and then the rows that it finds.
+            shared uint listed[2048];
+            shared uint starts[2048];
+            shared uint founds[2048];
+            shared uint numbers[8];
+            // What all warps count, each number in a line of its own: jobs, rows taken from the queue and put there, and what is not finished.
+            uint* counted(uint which) { return words(1u) + 32u * which; }
+            void found(uint row) {
+                var number = atomicAdd(&numbers[warp], 1u);
+                if (number < 256u) {
+                    founds[warp * 256u + number] = row;
+                    return;
+                }
+                atomicAdd(counted(3u), 1u);
+                {{fence}}
+                write(words(3u) + atomicAdd(counted(2u), 1u), row);
+            }
+
+
+            kernel(256) {
+                if (is_idle()) { return; }
+                {{before}}
+                var all_ = {{shares}};
+                var room = (uint)at(4u);
+                var jobs = wides(2u);
+                var queue = words(3u);
+                var before = (1u << lane) - 1u;
+                var list = warp * 256u;
+                var is_over = false;
+                uint count = 0u;
+                uint credits = 0u;
+                uint ticket = 0u;
+                uint tickets = 0u;
+                uint job = 0u;
+                while (true) {
+                    uint chunk = none;
+                    uint total = 0u;
+                    ulong what = 0ul;
+                    if (count == 0u) {
+                        // All that this warp took is finished, with everything that came of it.
+                        if (credits != 0u && lane == 0u) { atomicAdd(counted(3u), 0u - credits); }
+                        credits = 0u;
+                        if (!is_over) {
+                            // At first there are the rows that rules found without knowing anything. No share may belong to a block that
+                            // has not begun, because it may not begin until others end, and they wait for all shares.
+                            uint share = 0u;
+                            if (lane == 0u) {
+                                share = atomicAdd(counter, 1u);
+                                if (share == 0u) { note(); }
+                            }
+                            share = shuffle(share, 0u);
+                            if (share >= all_) {
+                                is_over = true;
+                                continue;
+                            }
+                            {{seeds}}
+                            credits = 1u;
+                            any(true);
+                        } else {
+                            // Rows that very many wait for are for all warps together.
+                            while (true) {
+                                ulong taken = 0ul;
+                                uint state_ = 0u;
+                                if (lane == 0u && job < JOBS) {
+                                    if (job < read(counted(0u))) {
+                                        what = acquire(jobs + 2u * job);
+                                        if (what != 0ul) {
+                                            state_ = 2u;
+                                            if (read(jobs + 2u * job + 1) < (what >> 32)) {
+                                                taken = atomicAdd(jobs + 2u * job + 1, 256ul);
+                                                if (taken < (what >> 32)) { state_ = 1u; }
+                                            }
+                                        }
+                                    }
+                                }
+                                state_ = shuffle(state_, 0u);
+                                if (state_ == 0u) { break; }
+                                if (state_ == 1u) {
+                                    what = shuffle(what, 0u);
+                                    chunk = (uint)shuffle(taken, 0u);
+                                    credits = 1u;
+                                    break;
+                                }
+                                job += 1u;
+                            }
+                            if (chunk == none) {
+                                // A few places of the queue belong to this warp, whether or not something is there yet.
+                                if (tickets == 0u) {
+                                    uint more = 0u;
+                                    if (lane == 0u) {
+                                        var waits = (int)(read(counted(2u)) - read(counted(1u)));
+                                        more = (uint)min(max(waits / (int)(blocks * 8u), 1), 32);
+                                        ticket = atomicAdd(counted(1u), more);
+                                    }
+                                    more = shuffle(more, 0u);
+                                    ticket = shuffle(ticket, 0u);
+                                    tickets = more == 32u ? none : (1u << more) - 1u;
+                                }
+                                uint row = none;
+                                if ((tickets >> lane & 1u) != 0u && ticket + lane < room) { row = read(queue + ticket + lane); }
+                                var mask = ballot(row != none);
+                                if (mask == 0u) {
+                                    var is_done = lane == 0u && read(counted(3u)) == 0u - all_;
+                                    if (any(is_done)) { return; }
+                                    pause(200u);
+                                    continue;
+                                }
+                                if (row != none) { listed[list + popc(mask & before)] = row; }
+                                tickets = tickets & ~mask;
+                                count = popc(mask);
+                                credits = count;
+                                any(true);
+                            }
+                        }
+                    }
+                    {{fence}}
+                    if (lane == 0u) { numbers[warp] = 0u; }
+                    any(true);
+                    if (chunk != none) {
+                        for (uint mine = chunk + lane; mine < min(chunk + 256u, (uint)(what >> 32)); mine += 32u) { spread((uint)what >> 28, (uint)what & 0xfffffffu, mine); }
+                    } else {
+                        for (uint i = lane; i < ((count + 31u) & ~31u); i += 32u) {
+                            uint degree = 0u;
+                            if (i < count) {
+                                var row = listed[list + i];
+                                degree = waiting(row >> 28, row & 0xfffffffu);
+                                if (degree >= {{LargeJob}}u) {
+                                    var number = atomicAdd(counted(0u), 1u);
+                                    if (number < JOBS) {
+                                        atomicAdd(counted(3u), (degree + 255u) / 256u);
+                                        release(jobs + 2u * number, ((ulong)degree << 32) | row);
+                                        degree = 0u;
+                                    }
+                                }
+                            }
+                            var sum = warp_sum(degree);
+                            if (i < count) { starts[list + i] = total + sum - degree; }
+                            total += shuffle(sum, 31u);
+                        }
+                        any(true);
+
+                        // Each lane takes every 32nd of what waits, and none waits for another.
+                        for (uint mine = lane; mine < total; mine += 32u) {
+                            uint low = 0u;
+                            for (uint step = 128u; step > 0u; step = step / 2u) {
+                                if (low + step < count) { if (starts[list + low + step] <= mine) { low += step; } }
+                            }
+                            var row = listed[list + low];
+                            spread(row >> 28, row & 0xfffffffu, mine - starts[list + low]);
+                        }
+                    }
+                    any(true);
+
+                    // The warp goes on with as many as it has lanes. The others are for whoever has nothing to do.
+                    var news = min(shuffle(numbers[warp], 0u), 256u);
+                    count = min(news, 32u);
+                    if (lane < count) { listed[list + lane] = founds[list + lane]; }
+                    if (news > 32u) {
+                        uint place = 0u;
+                        if (lane == 0u) {
+                            atomicAdd(counted(3u), news - 32u);
+                            place = atomicAdd(counted(2u), news - 32u);
+                        }
+                        {{fence}}
+                        place = shuffle(place, 0u);
+                        for (uint i = lane; i < news - 32u; i += 32u) { write(queue + place + i, founds[list + 32u + i]); }
+                    }
+                    any(true);
                 }
             }
             """;
