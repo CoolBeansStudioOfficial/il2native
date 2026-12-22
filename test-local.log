@@ -1,0 +1,132 @@
+== solver: release effects on the IL CoreLib
+   ok   Comparer<int>.Default: GenericComparer<int> constructed
+   ok   Comparer<int>.Default: the dead branches' ObjectComparer<int> and EnumComparer<int> are not
+   ok   type sets: an element store reaches a read through a span (the call's targets: [typesets_span]C.F())
+mem 170
+   ok   type sets: an unannotated raw store of a reference lands in Slot(its type): Slot(Marker) {[typesets_raw]Marker}
+   ok   type sets: under [RawStores("elements")] it lands in Elem(its type): Elem(Other) {[typesets_raw]Other}, Slot(Other) {}
+   ok   type sets: a field whose address does not escape is read as what is stored in it: h.F {[typesets_escape]Other}
+   ok   type sets: one whose address escaped into a span sees the span's store: h.G {[typesets_escape]Marker, [typesets_escape]Other}
+   ok   type sets: a span made over the middle field does not reach the first: t.A {string}
+   ok   type sets: a span made over the middle field reaches the last: t.C {[typesets_siblings]M1, string}
+   ok   type sets: Unsafe.Subtract from the last field reaches the first: u.A {[typesets_siblings]M2, string}
+   ok   type sets: Unsafe.Add by an unknown offset reaches the first: w.A {[typesets_siblings]M3, string}
+mem 255
+   ok   solver: EventSource.IsEnabled(), an ILLink stub, is in the solution with no effects (covered True, Mods {})
+   ok   borrows: a load held across a call on a receiver that can only be null
+mem 282
+   ok   solver: Array.Clear of a char[] writes its elements only on return (Wild False; of a string[]: Wild True)
+   ok   type sets: a write through GetArrayDataReference reaches the elements: Elem(A) {[typesets_array_data]A, [typesets_array_data]B, [typesets_array_data]C}
+   ok   type sets: a write through Unsafe.Add of it too: Elem(A) {[typesets_array_data]A, [typesets_array_data]B, [typesets_array_data]C}
+   ok   solver: a destroy of a holder whose object field holds only strings does not run Fin's finalizer (finalizer id 761, runs False)
+   ok   solver: the old value of the holder's field is a string (string)
+   ok   solver: SpanHelpers.ClearWithoutReferences writes no key (Wild False, 0 keys)
+mem 366
+   ok   solver_plain: every Rt.Release / ReleaseElements operand is a released type (808 bodies)
+   ok   solver_plain: a further round still leaves them out
+   ok   solver_plain: a late import with no reference in it asks for no other round
+   ok   solver_plain: one the type sets may not have seen does
+   ok   solver_plain: the late setter does not fail the compile; the round asks for another
+   ok   solver_plain: that round's module may not be encoded (a hard error if it were the last)
+   ok   solver_plain: the next round counts the dependents' releases
+   ok   solver_plain: a new build sharing metadata uses a fresh first solve
+   ok   solver_plain: round 0 counts the dependents' releases
+   ok   solver_plain: round 1 counts them not (none can)
+mem 468
+   ok   solver_dependents: every Rt.Release / ReleaseElements operand is a released type (840 bodies)
+   ok   solver_dependents: ObjectMarks.OnDestroy is in the solution once a mark can be set
+   ok   solver_dependents: a string's destroy has OnDestroy's effects (Wild only if they are)
+   ok   solver_dependents: a new build sharing metadata uses a fresh first solve
+   ok   solver_dependents: round 0 counts the dependents' releases
+   ok   solver_dependents: round 1 counts them (a dependent handle can be made)
+end 35 0 10560 479
+== plugins: the Invisible API sample (interface version 8) against .NET
+mem 195
+mem 282
+mem 308
+mem 314
+mem 320
+   ok   invisible-api slice: plays as .NET does; gate, marks and solved timer agree
+mem 350
+mem 420
+mem 465
+mem 515
+   ok   invisible-api slice built in Debug: the same classification (variables as the source names them), the same play
+mem 656
+mem 531
+   ok   snapshot, restore and partial runs (SPEC 12.2): the Arena game with state exports
+mem 290
+   ok   snapshot, restore and parking with a worker thread: a threaded module with state exports
+mem 322
+   ok   snapshot, restore and parking with a worker that only computes (a safe point in its loop)
+== plugins: the interface's parts against a small program
+   ok   the loader finds the plugins of a library
+mem 322
+   ok   a plugin written against interface version 7 is refused
+mem 342
+mem 393
+   position plugfeat0.cs:20
+   exports work
+   loops 1
+   loop rules Add step 1
+   Pow rules Add factor - step 1 [i(n) = i(0) + n * 1]; Multiply factor 2 step - [x(n) = x(0) * (2)^n]
+   Aff rules Add factor - step 1 [i(n) = i(0) + n * 1]; Affine factor 3 step 7 [y(n) = a^n * y(0) + b * (a^n - 1) / (a - 1), a = 3, b = 7]
+   targets Square.Area
+   callees of Work App.Notify
+   callers of Work App.Main,App.WorkExport
+   threaded False
+   constructed [plugfeat]Square reach Square.Area True
+   uses of the call's operand 4
+   paths App.Main:Entry:1|App.WorkExport:Entry:1
+   reachable Round.Area False
+   ok   main: hooks before the import call and after the write, the import called
+   ok   an export of the program: the import is called
+   ok   the clone with the import suppressed: the same work, the import not called, the hooks still run
+   ok   an export again after the clone: the suppression is let go
+   ok   the custom section is in the module
+   ok   an existing method exported under a name
+   ok   the warning carries the source position (got: plugfeat0.cs(20,13): warning T001: features: a call to the host)
+   ok   the position of the call: position plugfeat0.cs:20
+   ok   one loop in Work, one rule: i += 1
+   ok   Pow's loop: x *= 2 is a multiplication by 2
+   ok   Aff's loop: y = 3*y + 7 is affine, factor 3 step 7
+   ok   an interface call has only the constructed type's target
+   ok   Round.Area is not reachable (Round is never made)
+   ok   no thread: not threaded
+   ok   the exports are found
+mem 488
+mem 445
+   threaded True
+   worker touches s_shared True
+   worker touches s_mainOnly False
+   worker runs Worker True
+   worker runs MainOnly False
+   MainOnly scheduling-dependent False
+   Shared scheduling-dependent True
+   Mine's box may escape False
+   Mine scheduling-dependent False
+   ok   threaded: a worker is started
+   ok   the worker touches s_shared
+   ok   no worker touches s_mainOnly
+   ok   a worker runs Worker
+   ok   no worker runs MainOnly
+   ok   a load of s_mainOnly does not depend on scheduling
+   ok   a load of s_shared depends on scheduling
+   ok   a box Main's callee keeps to itself does not escape
+   ok   a value through the local box does not depend on scheduling
+mem 319
+mem 388
+   ok   rule broken (IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE=1): a load of s_mainOnly is answered scheduling-dependent
+   ok   rule broken: the static only Main touches is answered as a worker's
+end 33 0 40890 673
+mem 281
+mem 346
+   ok   f110_preinit_data: every live object is reachable from the statics at exit
+   f110_preinit_data: 215169 bytes
+   ok   f110_preinit_data
+time 136 2646 102
+end 2 0 3001 673
+   ok   exports: add runs
+   ok   exports: an exception that escapes is reported with its type, message and trace (got: failing | Unhandled exception. System.InvalidOperationException: boom from export |    at Program.Fail() in r00_exports0.cs:line 9 | )
+== runtime: programs on the IL CoreLib under host/run.mjs, against .NET
+end 2 0 1077 673

@@ -44,12 +44,14 @@ public sealed partial class Solver
 
     readonly ResourceStrings? _resources;
     readonly DefinitionSources? _sources;
+    readonly ProgramState _state;
     public Solver(IReachHost host, ResourceStrings? resources = null) : this(host, resources, null) { }
     internal Solver(IReachHost host, ResourceStrings? resources, DefinitionSources? sources)
     {
         _host = host;
         _resources = resources;
         _sources = sources;
+        _state = host.SolveState ?? new ProgramState();
     }
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     static readonly bool s_heap = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE_HEAP") == "1";
@@ -268,7 +270,7 @@ public sealed partial class Solver
         {
             // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
             // wrong: another round must be made, whose solve counts them)
-            ProgramState.Of(u.Method.Context).DependentsSeen = true;
+            _state.DependentsSeen = true;
             if (_skipDependents) _lateRound = true;
         }
     }
@@ -324,18 +326,22 @@ public sealed partial class Solver
 
     public ProgramSolution Solve()
     {
-        var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound, ResourcePolicy = _resources, Sources = _sources };
-        // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
-        sol.BodyOf = m => _units.TryGetValue(m, out var u) ? u?.ReadBody() : null;
+
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
         // ExchangeDependent can run, in any round of this program, a late import included; round 0 cannot know its own
         // late imports yet, so the rule starts at round 1)
-        var state = ProgramState.Of(_order.Count > 0 ? _order[0].Context : null);
+        var state = _state;
         if (_order.Any(ProgramState.IsDependentSetter)) state.DependentsSeen = true;
         bool skip = !state.DependentsSeen && state.Solves > 0;
         state.Solves++;
         _skipDependents = skip;
-        sol.DependentsReleased = !skip;
+        var sol = new ProgramSolution(_host)
+        {
+            Entry = Entry, FinalRound = _host.FinalRound, ResourcePolicy = _resources, Sources = _sources,
+            DependentsReleased = !skip, DependentHandlesSeen = state.DependentsSeen,
+        };
+        // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
+        sol.BodyOf = m => _units.TryGetValue(m, out var u) ? u?.ReadBody() : null;
         foreach (var m in _order)
         {
             // (an ILLink substitution's stub: it returns its constant and does nothing else, so it is in the solution with
@@ -990,6 +996,7 @@ public sealed partial class ProgramSolution
     /// <summary>The dependents' releases count (a dependent can exist: WeakSlots.LinkDependent or ExchangeDependent
     /// reached in some round, or this is round 0); false: ObjectMarks' [ReleasesDependents] methods release none.</summary>
     public bool DependentsReleased { get; internal set; } = true;
+    internal bool DependentHandlesSeen { get; init; }
 
     /// <summary>This round's module is the one encoded (IReachHost.FinalRound). The solve's passes that only shape the encoded module run in it alone: OwnedStores'
     /// cases that read the ownership facts, as Moves' takes do in the plan.</summary>
@@ -1813,12 +1820,8 @@ public sealed partial class ProgramSolution
 /// ran, and whether a dependent handle's setter was ever reached or imported late.</summary>
 sealed class ProgramState
 {
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ProgramState> s_of = new();
-    static readonly ProgramState s_none = new();
     public int Solves;
     public bool DependentsSeen;
-
-    public static ProgramState Of(TypeSystemContext? ctx) { if (ctx == null) return s_none; lock (s_of) return s_of.GetValue(ctx, _ => new ProgramState()); }
 
     /// <summary>WeakSlots.LinkDependent or ExchangeDependent: the only ways a dependent comes to exist.</summary>
     public static bool IsDependentSetter(MethodDesc m) => m.GetName() is "LinkDependent" or "ExchangeDependent"

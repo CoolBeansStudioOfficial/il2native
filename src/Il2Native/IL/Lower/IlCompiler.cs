@@ -136,11 +136,14 @@ public sealed partial class IlCompiler
             ArtifactSections = artifactSections;
         }
         internal readonly AttemptFeatureFacts FeatureFacts = new();
+        internal readonly Il2Native.IL.Memory.ProgramState SolveState = new();
         internal PreinitManager? Preinit;
         internal Il2Native.IL.Reach.ImportCache? CompletedImports;
     }
 
     readonly BuildAttempt _attempt;
+    Il2Native.IL.Memory.ProgramState? _pluginSolveState;
+    Il2Native.IL.Memory.ProgramState? Il2Native.IL.Memory.IReachHost.SolveState => _pluginSolveState ?? _attempt.SolveState;
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
     public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null)
