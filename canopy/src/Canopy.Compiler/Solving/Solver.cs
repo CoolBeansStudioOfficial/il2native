@@ -47,6 +47,7 @@ sealed class Solver
         var solver = new Solver(plan);
         solver.Tile();
         solver.Eliminate();
+        solver.Share();
         return solver.Combined();
     }
 
@@ -287,6 +288,66 @@ sealed class Solver
         return result;
 
         T In<T>(T node) where T : notnull => Nodes.Rewrite(node, inner => inner is ColumnOf column && column.Row.Equals(scan.Row) ? columns[column.Name] : inner);
+    }
+
+    // Repeats.
+
+    /// <summary>
+    /// Lets repeats grow together. A repeat may see what another one has found so far if that can only add to what it finds
+    /// itself. Both then need as many rounds as the longer one, and not as many as both.
+    /// </summary>
+    void Share()
+    {
+        for (var i = 0; i < steps.Count; i++)
+        {
+            if (steps[i].Plan is not Repeat first || !IsPlain(first)) continue;
+            for (var j = i + 1; j < steps.Count; j++)
+            {
+                if (steps[j].Plan is not Repeat second || !IsPlain(second) || !IsReachedOnlyThrough(steps[i], steps[j])) continue;
+                var rules = first.Rules.Concat(second.Rules).ToSeq();
+                var grows = first.Grows.Concat(second.Grows).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToSeq();
+                if (!Growth.Holds(rules, [.. grows], f => functions[f], t => tables[t])) continue;
+                first = new Repeat(first.Name + " with " + second.Name, first.BoundedBy + "; " + second.BoundedBy, grows, rules);
+                steps[i].Plan = first;
+                steps.RemoveAt(j);
+                j = i;
+            }
+        }
+
+        Sort();
+
+        // Values that still improve would be passed on again and again, so only facts without one are worth it.
+        bool IsPlain(Repeat repeat) => repeat.Grows.All(f => tables[f] is FactTable { HasValue: false, Nesting: 0 } or FactTable { Combine: Combining.Union, Nesting: 0 });
+    }
+
+    /// <summary>Puts every step after those that produce what it reads.</summary>
+    void Sort()
+    {
+        var (waiting, sorted) = (steps.ToList(), new List<Step>());
+        while (waiting.Count > 0)
+        {
+            var next = waiting.First(step => !waiting.Any(other => other != step && Produces(other).Any(f => Reads(step).Contains(f))));
+            sorted.Add(next);
+            waiting.Remove(next);
+        }
+
+        steps = sorted;
+    }
+
+    /// <summary>Whether nothing between two steps needs the first and is needed by the second.</summary>
+    bool IsReachedOnlyThrough(Step first, Step second)
+    {
+        var (from, to) = (steps.IndexOf(first), steps.IndexOf(second));
+        var made = new HashSet<string>(Produces(first));
+        for (var i = from + 1; i < to; i++)
+        {
+            if (!Reads(steps[i]).Any(made.Contains)) continue;
+            var produced = Produces(steps[i]).ToList();
+            if (produced.Any(f => Reads(second).Contains(f) || Produces(second).Contains(f))) return false;
+            made.UnionWith(produced);
+        }
+
+        return true;
     }
 
     // Combination.

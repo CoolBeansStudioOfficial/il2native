@@ -8,20 +8,36 @@ namespace Canopy.Compiler.Checks;
 /// Checks that the facts of a repeat only grow. Each value is followed from the unfinished facts it depends on: as
 /// they grow it is fixed, only rises, only falls, or could go either way. False is below true.
 /// </summary>
-sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
+sealed class Growth(Func<string, Function> functions, Func<string, TableDeclaration> tables, HashSet<string> unfinished, Location? place)
 {
     enum Way { Fixed, Rises, Falls, Either }
 
     readonly Dictionary<Local, Way> variables = [];
 
-    public static void Check(Rule rule, HashSet<string> unfinished, Model model, Location? place)
+    public static void Check(Rule rule, HashSet<string> unfinished, Model model, Location? place) => Check(rule, unfinished, model.Function, model.Table, place);
+
+    /// <summary>Whether rules only add to facts, if some facts are still unfinished.</summary>
+    public static bool Holds(IEnumerable<Rule> rules, HashSet<string> unfinished, Func<string, Function> functions, Func<string, TableDeclaration> tables)
     {
-        var growth = new Growth(model, unfinished, place);
+        try
+        {
+            foreach (var rule in rules) Check(rule, unfinished, functions, tables, null);
+            return true;
+        }
+        catch (Rejected)
+        {
+            return false;
+        }
+    }
+
+    static void Check(Rule rule, HashSet<string> unfinished, Func<string, Function> functions, Func<string, TableDeclaration> tables, Location? place)
+    {
+        var growth = new Growth(functions, tables, unfinished, place);
         growth.CheckPositions(rule);
         growth.Follow(rule.Rows);
         if (rule.Output is not Emit emit)
             throw new Rejected(Problems.Withdrawal, place, "A rule in a repeat cannot write bytes, which would be written again each round.");
-        var fact = (FactTable)model.Table(emit.Fact);
+        var fact = (FactTable)tables(emit.Fact);
         if (fact.Combine == Combining.Sum)
             throw new Rejected(Problems.Withdrawal, place, "A total changes with every round, so a fact combined by Sum cannot be produced inside a repeat.");
 
@@ -55,7 +71,7 @@ sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
                     "A row of an unfinished fact has no fixed place yet. Use its columns instead of the row, or let the fact state how deep its rows may refer to each other, as in [Fact(Combine.Any, Nesting = 8)].");
     }
 
-    bool IsNested(RefType row) => model.Table(row.Table) is FactTable { Nesting: > 0 };
+    bool IsNested(RefType row) => tables(row.Table) is FactTable { Nesting: > 0 };
 
     /// <summary>Whether a value is a row that has no final place among the others yet.</summary>
     bool IsUnfinishedRow(PlanType type) => (type is OptionalType optional ? optional.Of : type) is RefType row && unfinished.Contains(row.Table);
@@ -88,7 +104,7 @@ sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
                 return grows || CanAppear(present.Optional);
             case Members members:
                 grows = Follow(members.Input);
-                if (IsUnfinishedRow(members.Member.Type) && members.Set is FactOf { Fact: var of } && ((FactTable)model.Table(of)).Limit > 0)
+                if (IsUnfinishedRow(members.Member.Type) && members.Set is FactOf { Fact: var of } && ((FactTable)tables(of)).Limit > 0)
                     throw Withdraws("A set that may become unknown contains every row, and the repeat has not finished making these.");
                 return WayOf(members.Set) switch
                 {
@@ -105,7 +121,7 @@ sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
                 return left || right;
             default:
                 // Groups, numbers and trees need all of their input.
-                if (Dependencies.TablesReadBy(relation, model).FirstOrDefault(unfinished.Contains) is { } table)
+                if (Dependencies.TablesReadBy(relation, functions, tables).FirstOrDefault(unfinished.Contains) is { } table)
                     throw Withdraws(
                         $"A total, an order or a tree needs every {table.Substring(table.LastIndexOf('.') + 1)}, and the repeat has not finished producing them.");
                 return false;
@@ -130,7 +146,7 @@ sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
     };
 
     /// <summary>The way a fact's value moves once it exists.</summary>
-    Way DirectionOf(string fact) => ((FactTable)model.Table(fact)).Combine switch
+    Way DirectionOf(string fact) => ((FactTable)tables(fact)).Combine switch
     {
         Combining.Any or Combining.Max or Combining.Union => Way.Rises,
         Combining.All or Combining.Min => Way.Falls,
@@ -145,7 +161,7 @@ sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
             case Const or None: return Way.Fixed;
 
             case ColumnOf column when unfinished.Contains(column.Table):
-                var table = (FactTable)model.Table(column.Table);
+                var table = (FactTable)tables(column.Table);
                 return WayOf(column.Row) != Way.Fixed ? Way.Either
                     : table.HasValue && column.Name == table.Columns[table.Keys].Name && table.Combine != Combining.Union
                         ? DirectionOf(table.Name)
@@ -172,7 +188,7 @@ sealed class Growth(Model model, HashSet<string> unfinished, Location? place)
             case Choose choose when WayOf(choose.Condition) == Way.Fixed:
                 return Together(WayOf(choose.IfTrue), WayOf(choose.IfFalse));
 
-            case Call call when Dependencies.TablesReadBy(model.Function(call.Function), model).Any(unfinished.Contains): return Way.Either;
+            case Call call when Dependencies.TablesReadBy(functions(call.Function), functions, tables).Any(unfinished.Contains): return Way.Either;
             default: return Nodes.Children(expr).OfType<Expr>().All(part => WayOf(part) == Way.Fixed) ? Way.Fixed : Way.Either;
         }
     }

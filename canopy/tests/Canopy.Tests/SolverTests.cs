@@ -150,4 +150,37 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             }
         }
     }
+
+    [Fact]
+    public void Repeats_that_can_grow_together_share_their_rounds()
+    {
+        var plan = PlanText.Read<Pipeline>((string)Build.Load("""
+            [Table] public readonly partial record struct N(bool Start);
+            [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To);
+            [Fact(Combine.Any)] public readonly partial record struct A(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct B(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct C(Ref<N> N);
+            [Repeat(BoundedBy = "path")] static class First
+            {
+                [Rule] static Facts<A> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new A(n);
+                [Rule] static Facts<A> Go(Table<L> ls) => from l in ls where l.From.A select new A(l.To);
+            }
+            [Repeat(BoundedBy = "path")] static class Second
+            {
+                [Rule] static Facts<B> Begin(Table<N> ns) => from n in ns.Rows where n.A && !n.Start select new B(n);
+                [Rule] static Facts<B> Back(Table<L> ls) => from l in ls where l.To.B select new B(l.From);
+            }
+            [Repeat(BoundedBy = "path")] static class Third
+            {
+                [Rule] static Facts<C> Begin(Table<N> ns) => from n in ns.Rows where !n.B select new C(n);
+                [Rule] static Facts<C> Go(Table<L> ls) => from l in ls where l.From.C select new C(l.To);
+            }
+            [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(First), typeof(Second), typeof(Third)])] public static class S;
+            [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(A), typeof(C)])] public static partial class P;
+            """).GetType("P")!.GetField("Plan")!.GetValue(null)!);
+        var repeats = Solver.Solve(plan).Contents.Stages[0].Steps.OfType<Repeat>().ToList();
+
+        // The third tests whether facts of the second are missing, so it has to wait for all of them.
+        Assert.Equal([4, 2], repeats.Select(r => r.Rules.Count));
+    }
 }
