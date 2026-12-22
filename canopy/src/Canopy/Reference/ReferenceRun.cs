@@ -8,7 +8,7 @@ namespace Canopy.Reference;
 /// <summary>
 /// Every command, made of <see cref="Primitives"/> alone. Kernels are the CPU's, which are given one row at a time.
 /// </summary>
-sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions options) : CpuRun(program, new(1, int.MaxValue), options)
+sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions options) : CpuRun(program, new(1, int.MaxValue), options, new())
 {
     protected override void Execute(Command command)
     {

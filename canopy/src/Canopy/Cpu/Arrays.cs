@@ -3,16 +3,22 @@ using System.Numerics;
 namespace Canopy.Cpu;
 
 /// <summary>
-/// The memory of one run. An array that no later command needs is used again for the next one of about its size. Fresh
-/// memory costs more than most commands do with it, because the system gives it out page by page and one core at a time.
-/// What a used array holds has no meaning.
+/// The memory of a run. An array that no later command needs is used again for the next one of about its size, and in the next
+/// run. Fresh memory costs more than most commands do with it, because the system gives it out page by page and one core at a
+/// time. What a used array holds has no meaning.
 /// </summary>
 sealed class Arrays
 {
     /// <summary>The fewest entries for which it matters.</summary>
     const int Large = 1 << 12;
 
-    readonly Dictionary<(int, bool), Stack<Array>> free = [];
+    Dictionary<(int, bool), Stack<Array>> free = [];
+
+    /// <summary>What the run before used and this one has not yet.</summary>
+    Dictionary<(int, bool), Stack<Array>> old = [];
+
+    /// <summary>Ends a run. Only what it used is kept for the next one.</summary>
+    public void EndRun() => (old, free) = (free, []);
 
     /// <summary>An array with at least so many entries, and at most an eighth more.</summary>
     public T[] Rent<T>(int entries) where T : struct
@@ -21,8 +27,12 @@ sealed class Arrays
         var size = SizeOf(entries, isUp: true);
         lock (free)
             for (var i = 0; i < 2; i++)
-                if (free.TryGetValue((size + i, typeof(T) == typeof(long)), out var known) && known.TryPop(out var array))
+            {
+                var key = (size + i, typeof(T) == typeof(long));
+                if ((free.TryGetValue(key, out var known) && known.TryPop(out var array)) || (old.TryGetValue(key, out known) && known.TryPop(out array)))
                     return (T[])array;
+            }
+
         return GC.AllocateUninitializedArray<T>((int)Math.Min(EntriesOf(size), Array.MaxLength));
     }
 
@@ -47,4 +57,45 @@ sealed class Arrays
     }
 
     static long EntriesOf(int size) => (1L << (size / 8)) + (size % 8) * (1L << (size / 8 - 3));
+}
+
+/// <summary>
+/// The arrays that a device keeps between runs, as a graphics card keeps its memory. They go when the garbage collector has
+/// looked at all memory twice without a run between, so a program that is done with Canopy gets them back.
+/// </summary>
+sealed class KeptArrays
+{
+    Arrays? held;
+    int age;
+
+    public KeptArrays() => _ = new Watcher(new(this));
+
+    /// <summary>The arrays of the last run, or none if another run has them.</summary>
+    public Arrays Take()
+    {
+        Volatile.Write(ref age, 0);
+        return Interlocked.Exchange(ref held, null) ?? new();
+    }
+
+    public void GiveBack(Arrays arrays)
+    {
+        arrays.EndRun();
+        Volatile.Write(ref held, arrays);
+    }
+
+    void GrowOld()
+    {
+        if (Interlocked.Increment(ref age) > 2) Interlocked.Exchange(ref held, null);
+    }
+
+    /// <summary>Nothing refers to it, so the garbage collector finishes it each time it looks at all memory.</summary>
+    sealed class Watcher(WeakReference<KeptArrays> of)
+    {
+        ~Watcher()
+        {
+            if (!of.TryGetTarget(out var arrays) || Environment.HasShutdownStarted) return;
+            if (GC.GetGeneration(this) == GC.MaxGeneration) arrays.GrowOld();
+            GC.ReRegisterForFinalize(this);
+        }
+    }
 }

@@ -16,16 +16,16 @@ class CpuRun
     readonly int[] counts;
     readonly Liveness liveness;
     readonly long[] ticks;
-    readonly Arrays arrays = new();
+    readonly Arrays arrays;
 
     /// <summary>The input, which the next run may be given again.</summary>
     readonly HashSet<Array> given = new(ReferenceEqualityComparer.Instance);
     long used;
     long most;
 
-    public CpuRun(ParallelProgram program, Workers workers, RunOptions options)
+    public CpuRun(ParallelProgram program, Workers workers, RunOptions options, Arrays arrays)
     {
-        (this.program, schedule, this.workers, this.options) = (program, program.CpuSchedule, workers, options);
+        (this.program, schedule, this.workers, this.options, this.arrays) = (program, program.CpuSchedule, workers, options, arrays);
         counts = new int[schedule.Counts];
         columns = new(schedule.Columns.Length, counts);
         counts[Schedule.One] = 1;
@@ -130,11 +130,21 @@ class CpuRun
     Array[] Gather(int[] table, int rows) =>
         [.. table.Select(c => columns[c] switch
         {
-            int[] narrow when narrow.Length > rows => narrow[..rows],
-            long[] wide when wide.Length > rows => wide[..rows],
+            int[] narrow when narrow.Length > rows => Cut(c, narrow, rows),
+            long[] wide when wide.Length > rows => Cut(c, wide, rows),
             { } whole => whole,
             null => schedule.Columns[c] == 'w' ? (Array)new long[rows] : new int[rows],
         })];
+
+    /// <summary>The first entries of a column, so that its longer array can be used again. Another table may have the same column.</summary>
+    T[] Cut<T>(int number, T[] column, int rows)
+    {
+        var cut = GC.AllocateUninitializedArray<T>(rows);
+        workers.For(rows, (_, from, to) => column.AsSpan(from, to - from).CopyTo(cut.AsSpan(from)));
+        if (!given.Contains(column)) arrays.Return(column);
+        columns[number] = cut;
+        return cut;
+    }
 
     IReadOnlyList<RuleCost> Costs() =>
         [.. schedule.Rules.Select((rule, i) => rule.Cost(rule.Rows < 0 ? -1 : counts[rule.Rows], counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
