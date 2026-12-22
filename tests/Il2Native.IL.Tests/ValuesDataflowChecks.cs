@@ -1,4 +1,5 @@
 using Internal.TypeSystem;
+using Il2Native.IL.Ir;
 using Il2Native.IL.Lower;
 using Il2Native.IL.Reach;
 using Il2Native.IL.Reach.Dataflow;
@@ -239,6 +240,35 @@ static class ValuesDataflowChecks
             var s = new Il2Native.IL.Memory.MethodSummary(main);
             s.Calls.Add(toString!);
             var receiver = new Cell('a', toString!, -1);
+            var end = new Engine([new ReceiverValueSource(receiver)]);
+            end.Root(new RootNode("receiver-cell test"), "test");
+            var unrelated = end.Run();
+            var block = new Block();
+            var root = new Region { Entry = block };
+            block.Region = root;
+            var body = new Body { Method = toString!, Root = root };
+            body.Regions.Add(root);
+            body.Blocks.Add(block);
+            var arg = new Node { Id = body.NextId(), Op = Opc.Arg, Kind = VK.Ptr, Type = i64 };
+            var read = new Node { Id = body.NextId(), Op = Opc.LdInd, Kind = VK.I64, Type = i64, A = [arg] };
+            block.Code.Add(arg);
+            block.Code.Add(read);
+            Val ReadReceiver(Result provider)
+            {
+                var oldView = RoundFacts.Current;
+                RoundFacts.Current = unrelated;
+                try
+                {
+                    var oracle = new ProgramFacts
+                    {
+                        Previous = new RoundFacts(),
+                    };
+                    return Sccp.Solve(body, oracle).ValueOf(read);
+                }
+                finally { RoundFacts.Current = oldView; }
+            }
+            c.Eq("779 receiver fold needs a provider in the current phase's inputs", ReadReceiver(unrelated), Val.Bottom);
+            c.Eq("779 receiver fold consumes a value when the predecessor supplies the provider", ReadReceiver(recv.R), Val.Of(7));
             string Contributed(Il2Native.IL.Ir.ImportFacts? f, Func<MethodDesc, bool>? executable)
             {
                 var sink = new RecordingSink();
@@ -252,6 +282,12 @@ static class ValuesDataflowChecks
             f7.Receivers.Add((toString!, Val.Of(7)));
             c.Eq("779 the call with its receiver recorded: the receiver", Contributed(f7, _ => true), Val.Of(7).ToString());
         }
+    }
+
+    sealed class ReceiverValueSource(Cell receiver) : IDependencySource
+    {
+        public bool Handles(DepNode n) => n is RootNode;
+        public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => sink.Contribute(receiver, Val.Of(7));
     }
 
     /// <summary>A sink that keeps the value contributions in order (and drops everything else).</summary>

@@ -1,0 +1,61 @@
+== dataflow values: facts inside the fixed point (770-779)
+   ok   770 a constant through nine returns: A8..A0 are marked
+   ok   770 a constant through nine returns: the error path behind it (FailA) is not marked
+   ok   771 twin: an input-dependent return keeps the error path (FailB is marked)
+   ok   770: the check is clean
+   ok   770 hello world: the console's errno exception (Interop.GetIOException) is not marked
+   ok   770 hello world: the write itself is live
+   ok   770 hello world: 42's culture path (NumberFormatInfo.GetInstance) is not marked
+   ok   770 hello world: the check is clean
+   ok   772 a cast proved: CastA's castclass and isinst are proved (True,True)
+   ok   773 twin: CastB's castclass (a Dog or a Cat) is kept (False)
+   ok   772: the check is clean
+   ok   774 a constant through a virtual call: Sq.Run's error path (FailC) is not marked
+   ok   774 through two slots of one implementation: Both.Go's error path (FailE) is not marked
+   ok   775 twin: a second site with another value keeps P2.Run's error path (FailD)
+   ok   775 twin: a second slot's site with another value keeps Mixed.Go's error path (FailF)
+   ok   774: the check is clean
+   ok   776 a format argument from null to a boxed int: the check is clean
+mem 204
+   ok   777 a condition Top behind a callee that always throws: the check is clean
+   ok   777 the callee is marked and live
+   ok   778 Is<Dog>(a Dog) proved, Is<string>(a Dog) kept
+   ok   778 IsList<string>(a List<string>) proved, IsList<object>(a List<string>) kept
+   ok   778 no type test in a canonical body is proved
+   ok   778 a cast of an exact string to __Canon is not proved
+   ok   778 a cast of an exact string to __UniversalCanon is not proved
+   ok   778 a cast of an exact List<string> to List<__Canon> is not proved
+   ok   778 a cast of an exact List<__Canon> to object is not proved (its instances are made at run time)
+   ok   778 the same casts of exact types are proved
+   ok   778 a canonical parameter filters a dispatched value as object (not exact)
+   ok   778: the check is clean
+   ok   766: the check is clean
+   ok   766 typeof(A) == typeof(B) through an argument folds: B.Boom and C.Other are not marked
+   ok   766 twin: Either is called with both types, both paths stay (D.NotA is live)
+   ok   766 IL2NATIVE_NO_TYPE_EQUALITY_FOLD: B.Boom is marked
+   ok   767: the check is clean
+   ok   767 Speak on an exact Dog: Dog.Speak live, Cat.Speak not marked
+   ok   767 twin: Eat on a Dog or a Cat keeps both
+   ok   767 GetType() is a RuntimeType: Noisy.ToString is not marked, RuntimeType.ToString is live
+   ok   769 GetType().ToString() is the type's name: Noisy.ToString and RuntimeType.ToString are not marked, TypeInfo.ObjectTypeName is live
+   ok   769: the check is clean
+   ok   769 every GetType().ToString() goes by the name table: RuntimeType.ToString is not marked
+   ok   769 IL2NATIVE_NO_TYPE_NAME_IDIOM: RuntimeType.ToString is live
+   ok   768: the check is clean
+   ok   768 Shape.Describe, which only Square inherits, calls Square.Name directly: Circle.Name is not marked
+   ok   768 twin: Animal.Greet is inherited by Dog and Cow, both sounds live
+   ok   768 IL2NATIVE_NO_IMPL_RECEIVERS: Circle.Name is marked
+   ok   767 an interface call on an exact sealed class: Named.Name live
+mem 201
+   ok   767 IL2NATIVE_NO_EXACT_DEVIRT: Cat.Speak is marked
+   ok   779 a primitive's receiver in a block that starts to run late: the check is clean
+   ok   779 the late block runs: Program.G0 and the long's ToString are live
+   ok   779 twin: the block behind H8's false never runs, so the short's CompareTo is not marked from it
+   ok   779 Never() & dead, AllOnes() | x, Zero() * x and [5, 1000] & 0x40000000 fold; their twins keep Fail(5..8)
+   FAIL 779 receiver fold needs a provider in the current phase's inputs (got 7, expected Bottom)   [dataflow values: facts inside the fixed point (770-779)]
+   ok   779 receiver fold consumes a value when the predecessor supplies the provider
+   ok   779 a call whose block does not run yet, no receiver recorded: no receiver contribution
+   ok   779 the same call once its block runs, no receiver recorded: Bottom
+   ok   779 no final body (every call counts), no receiver recorded: Bottom
+   ok   779 the call with its receiver recorded: the receiver
+end 56 1 4826 274
