@@ -62,24 +62,10 @@ public sealed partial class IlCompiler : IDataflowHost
         return new PreinitStatics(statics, objects, stores);
     }
 
-    /// <summary>IReachHost.PreinitHolds: the exact types the compile-time runs of static constructors so far left in each key (a
-    /// static's value, an instance field's or an array's elements in the objects they made), worked out again when more types
-    /// have been run. A value the type sets cannot name (a Type object without a preallocated RuntimeType) makes its key unknown.</summary>
-    IReadOnlyCollection<TypeDesc>? Il2Native.IL.Memory.IReachHost.PreinitHolds(Il2Native.IL.Memory.MemKey k)
-    {
-        Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?> map;
-        lock (_preinitSeen)
-        {
-            if (PreinitOff) return System.Array.Empty<TypeDesc>();
-            int at = PreMgr.ResultCount;
-            if (_preinitHolds == null || _preinitHoldsAt != at) { _preinitHolds = PreinitHoldsMap(); _preinitHoldsAt = at; }
-            map = _preinitHolds;
-        }
-        return map.TryGetValue(k, out var set) ? set : System.Array.Empty<TypeDesc>();
-    }
-
-    Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?>? _preinitHolds;
-    int _preinitHoldsAt = -1;
+    /// <summary>Read the reached initializer image once. Solving and planning
+    /// cannot request another live view of the preinitialization manager.</summary>
+    Il2Native.IL.Memory.PreinitHoldInputs Il2Native.IL.Memory.IReachHost.CapturePreinitHolds() =>
+        PreinitOff ? Il2Native.IL.Memory.PreinitHoldInputs.Empty : new(PreinitHoldsMap());
 
     Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?> PreinitHoldsMap()
     {

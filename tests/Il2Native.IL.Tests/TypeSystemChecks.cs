@@ -101,6 +101,16 @@ static class TypeSystemChecks
         late.E[0] = double.NaN;
         c.True("the shared preinitialization rule checks nested scalar contents",
             Il2Native.IL.Lower.Preinit.PreinitGraph.Collect(statics, _ => true).Refusal == "a NaN in the data");
+        var memoryKey = Il2Native.IL.Memory.MemKey.Field(F(ring, "Next"));
+        var unknownKey = Il2Native.IL.Memory.MemKey.Field(F(T("A"), "a"));
+        var roots = new HashSet<TypeDesc> { ring };
+        var facts = new Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?> { [memoryKey] = roots, [unknownKey] = null };
+        var publishedHolds = new Il2Native.IL.Memory.PreinitHoldInputs(facts);
+        roots.Clear();
+        facts.Clear();
+        c.True("solved holder seeds do not query or retain any mutable source sets",
+            publishedHolds.Read(memoryKey) is { } saved && saved.Span.SequenceEqual([ring]) && publishedHolds.Read(unknownKey) == null &&
+            publishedHolds.Read(Il2Native.IL.Memory.MemKey.Field(F(T("B"), "f"))) is { IsEmpty: true });
         var groupsBeforeSolve = Il2Native.IL.Memory.StoreKinds.For(null, [ring]).Any;
         c.True("the actual front assembly supplies the entry and cannot see middle or backend contracts",
             loaded.Entry == m.EntryPoint && loaded.RootModules.IsEmpty &&
