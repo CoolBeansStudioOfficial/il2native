@@ -1,7 +1,9 @@
 namespace Canopy.Cpu;
 
 /// <summary>
-/// Finds the groups of rows that lead to each other. Rounds on every core split the rows first: each row learns the
+/// Finds the groups of rows that lead to each other. A row that nothing leads to, or that leads nowhere, is in no group with
+/// others. Without it, the same may be so of the next, and in most graphs few rows are left after that. On several cores
+/// rounds split these: each row learns the
 /// highest row that leads to it and the highest one it leads to. If both are the same, the row is in the group of that
 /// one. A link between rows that learned different things joins no group and is dropped. What leads to a row that leads
 /// here leads here, so long chains take few rounds. Whatever little is left is finished by one walk through it.
@@ -14,13 +16,19 @@ static class Components
     const int MostRounds = 64;
 
     /// <summary>Gives each row the first row of its group. Links with an end that is not a row are left out.</summary>
-    public static void Find(int[] from, int[] to, int links, int[] group, Workers workers)
+    public static void Find(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays arrays)
     {
-        var rows = group.Length;
         for (var i = 0; i < rows; i++) group[i] = -1;
         var (sources, targets, count) = (from, to, links);
-        if (workers.Count > 1) (sources, targets, count) = Split(from, to, links, group, workers);
-        Walk(sources, targets, count, group);
+        if (workers.PartsOf(links) > 1)
+        {
+            Peel(from, to, links, group, rows, workers, arrays);
+            (sources, targets, count) = Keep((from, to, links), i =>
+                (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i] && group[from[i]] < 0 && group[to[i]] < 0, workers);
+            (sources, targets, count) = Split(sources, targets, count, group, rows, workers);
+        }
+
+        Walk(sources, targets, count, group, rows);
 
         // So far a group has the name of any of its rows.
         var first = new int[rows];
@@ -32,9 +40,54 @@ static class Components
         });
     }
 
-    static (int[] From, int[] To, int Count) Split(int[] from, int[] to, int links, int[] group, Workers workers)
+    /// <summary>Takes off rows that nothing leads to or that lead nowhere, one after another.</summary>
+    static void Peel(int[] from, int[] to, int links, int[] group, int rows, Workers workers, Arrays arrays)
     {
-        var rows = group.Length;
+        // A link that does not count has no key on either side.
+        var (sources, targets) = (arrays.Rent<int>(links), arrays.Rent<int>(links));
+        workers.For(links, (_, start, end) =>
+        {
+            for (var i = start; i < end; i++)
+            {
+                var counts = (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i];
+                (sources[i], targets[i]) = counts ? (from[i], to[i]) : (-1, -1);
+            }
+        });
+        var (firstOut, firstIn) = (arrays.Rent<int>(rows + 1), arrays.Rent<int>(rows + 1));
+        var outs = Lists.Make(sources, targets, links, rows, firstOut, arrays.Rent<int>, false, workers, arrays);
+        var ins = Lists.Make(targets, sources, links, rows, firstIn, arrays.Rent<int>, false, workers, arrays);
+        var (outLeft, inLeft) = (arrays.Rent<int>(rows), arrays.Rent<int>(rows));
+        workers.For(rows, (_, start, end) =>
+        {
+            for (var i = start; i < end; i++) (outLeft[i], inLeft[i]) = (firstOut[i + 1] - firstOut[i], firstIn[i + 1] - firstIn[i]);
+        });
+        workers.For(rows, (_, start, end) =>
+        {
+            var open = new Stack<int>();
+            for (var i = start; i < end; i++)
+            {
+                if (firstOut[i + 1] == firstOut[i] || firstIn[i + 1] == firstIn[i]) Take(i);
+                while (open.TryPop(out var row))
+                {
+                    for (var j = firstOut[row]; j < firstOut[row + 1]; j++)
+                        if (Interlocked.Decrement(ref inLeft[outs[j]]) == 0)
+                            Take(outs[j]);
+                    for (var j = firstIn[row]; j < firstIn[row + 1]; j++)
+                        if (Interlocked.Decrement(ref outLeft[ins[j]]) == 0)
+                            Take(ins[j]);
+                }
+            }
+
+            void Take(int row)
+            {
+                if (Volatile.Read(ref group[row]) < 0 && Interlocked.CompareExchange(ref group[row], row, -1) == -1) open.Push(row);
+            }
+        });
+        foreach (var array in new[] { sources, targets, firstOut, firstIn, outs, ins, outLeft, inLeft }) arrays.Return(array);
+    }
+
+    static (int[] From, int[] To, int Count) Split(int[] from, int[] to, int links, int[] group, int rows, Workers workers)
+    {
         int[] above = new int[rows], below = new int[rows];
         (int[] From, int[] To, int Count) left = (from, to, links);
         for (var rounds = 0; left.Count >= WorthDividing && rounds < MostRounds;)
@@ -130,9 +183,8 @@ static class Components
     }
 
     /// <summary>Tarjan's walk, over rows that have no group yet.</summary>
-    static void Walk(int[] from, int[] to, int links, int[] group)
+    static void Walk(int[] from, int[] to, int links, int[] group, int rows)
     {
-        var rows = group.Length;
         var starts = new int[rows + 1];
         for (var i = 0; i < links; i++)
             if (IsLink(i))
