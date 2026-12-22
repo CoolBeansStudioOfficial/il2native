@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Internal.TypeSystem;
@@ -51,7 +52,7 @@ public sealed class PluginState
     readonly Dictionary<MethodDesc, List<HookSpec>> _hooks = new();
     internal readonly List<EcmaModule> Modules = [];
     internal readonly List<(MethodDesc Method, HashSet<MethodDesc> Imports, string Export)> Clones = [];
-    internal readonly List<(string Name, byte[] Data)> Sections = [];
+    internal readonly List<(string Name, ImmutableArray<byte> Data)> Sections = [];
     internal readonly List<PluginDiagnostic> Diagnostics = [];
     internal readonly List<(string Name, MethodDesc Method)> Exports = [];
     /// <summary>Each import a clone suppresses, with the clones' bit (one per clone).</summary>

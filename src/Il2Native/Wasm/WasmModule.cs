@@ -536,7 +536,7 @@ internal sealed class WasmModule
         foreach (var cs in CustomSections)
         {
             var s = new Writer();
-            s.Name(cs.Name); s.Bytes(cs.Data);
+            s.Name(cs.Name); s.ByteSpan(cs.Data.Span);
             w.Byte(0); w.U32(s.Length); w.Bytes(s.ToArray());
         }
         result.Bytes = w.ToArray();
@@ -618,6 +618,7 @@ internal sealed class Writer
     public int Length => (int)_ms.Length;
     public void Byte(byte b) => _ms.WriteByte(b);
     public void Bytes(params byte[] b) => _ms.Write(b);
+    public void ByteSpan(ReadOnlySpan<byte> data) => _ms.Write(data);
     public void U32(int v)
     {
         uint u = (uint)v;

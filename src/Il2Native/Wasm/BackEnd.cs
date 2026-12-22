@@ -159,7 +159,7 @@ internal sealed class LowTranslation
             t.Data[d] = seg;
             w.Data.Add(seg);
         }
-        foreach (var s in m.Sections) w.CustomSections.Add(new CustomSection(s.Name, s.Data));
+        foreach (var s in m.Sections) w.CustomSections.Add(new CustomSection(s.Name, s.Data.AsMemory()));
         foreach (var f in m.Functions)
         {
             var wf = new WasmFunction(f.Name, t.Type(f.Sig))

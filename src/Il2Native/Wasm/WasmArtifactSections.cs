@@ -32,7 +32,7 @@ internal static class WasmArtifactSections
                 diagnostics.Add(new(DiagnosticSeverity.Warning, DiagnosticIds.ReservedSection,
                     $"the resource {section.OriginName} names a section the compiler writes itself; left out") { Assembly = section.Assembly });
             else
-                module.CustomSections.Add(new CustomSection(name, section.Bytes.ToArray()));
+                module.CustomSections.Add(new CustomSection(name, section.Bytes.AsMemory()));
         }
     }
 

@@ -161,6 +161,6 @@ public sealed partial class IlCompiler
     void AddPluginSections()
     {
         if (_pluginState is not { } s) return;
-        foreach (var (name, data) in s.Sections) Module.Sections.Add(new LowSection(name, data));
+        Module.Sections = [.. s.Sections.Select(section => new LowSection(section.Name, section.Data))];
     }
 }
