@@ -302,74 +302,56 @@ public sealed partial class IlCompiler
             Warn(DiagnosticIds.AttributeNotKept, $"the attribute {constructor.OwningType} of {module.Assembly.GetName().Name} cannot be decoded ({e.GetType().Name}): not kept");
             return null;
         }
-        return AttributeFactory(source);
+        if (BindAttributeFactory(source) is not { } recipe)
+        {
+            Warn(DiagnosticIds.AttributeNotKept, $"the attribute {constructor.OwningType} of {module.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
+            return null;
+        }
+        return AttributeFactory(recipe);
     }
 
-    LowFunction? AttributeFactory(AttributeSource source)
+    LowFunction AttributeFactory(AttributeFactoryRecipe recipe)
     {
-        var (m, ctor, v) = source;
+        var (m, ctor, v) = recipe.Source;
         var t = (DefType)ctor.OwningType;
         var f = Module.AddFunction($"attribute {t} of {m.Assembly.GetName().Name}", ThunkType);
         f.TableRoot = true;
         var e = new LowBuilder(f);
         int o = e.AddLocal(VK.I32);
-        bool ok = true;
         _attributeTemps.Clear(); _attributeTempsAll.Clear();
         AnnotatedAttributeArguments(m, ctor, t, v);
         Constructed(t);
         Reflectable(t);
-        // (GetCustomAttributes makes an array of the attribute's type, and reads AttributeUsage of it)
+        // GetCustomAttributes makes an array of the attribute's type and reads AttributeUsage of it.
         for (TypeDesc? b = t; b != null && !b.IsObject; b = b.BaseType) Constructed(b.MakeArrayType());
         if (_ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false) is { } au) Constructed(au.MakeArrayType());
         CctorCheckForCall(e, ctor);
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
-        // (an exception out of the constructor or a setter lets the attribute go, and the values made for the call)
+        // An exception out of the constructor or a setter lets the attribute and argument values go.
         var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(o);
-        for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value, v.FixedArguments[i].Type);
-        if (ok) { e.Call(FunctionFor(ctor)); ReleaseAttributeTemps(e); }
-        foreach (var na in v.NamedArguments)
+        foreach (var arg in recipe.Parameters) EmitAttributeValue(e, arg);
+        e.Call(FunctionFor(ctor));
+        ReleaseAttributeTemps(e);
+        foreach (var assignment in recipe.Assignments)
         {
-            if (!ok) break;
-            if (na.Kind == CustomAttributeNamedArgumentKind.Field)
+            e.Get(o);
+            EmitAttributeValue(e, assignment.Value);
+            if (assignment.Field is { } field)
             {
-                FieldDesc? fd = null;
-                for (TypeDesc? b = t; b != null && fd == null; b = b.BaseType) fd = b.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == na.Name);
-                if (fd == null || Il2Native.IL.Ir.Kinds.Of(fd.FieldType) is Il2Native.IL.Ir.VK.Struct) { ok = false; break; }
-                e.Get(o);
-                ok = AttributeValue(e, fd.FieldType, na.Value, na.Type);
-                if (!ok) break;
-                var k = Il2Native.IL.Ir.Kinds.Of(fd.FieldType);
-                if (k == Il2Native.IL.Ir.VK.Ref) e.Call(Rt.Retain);
-                int off = IlContext.FieldOffset(fd);
-                switch (Il2Native.IL.Ir.Kinds.SizeOf(fd.FieldType), k)
-                {
-                    case (1, _): e.Store(LOp.I32Store8, off); break;
-                    case (2, _): e.Store(LOp.I32Store16, off); break;
-                    case (_, Il2Native.IL.Ir.VK.I64): e.Store(LOp.I64Store, off); break;
-                    case (_, Il2Native.IL.Ir.VK.F32): e.Store(LOp.F32Store, off); break;
-                    case (_, Il2Native.IL.Ir.VK.F64): e.Store(LOp.F64Store, off); break;
-                    default: e.Store(LOp.I32Store, off); break;
-                }
-                ReleaseAttributeTemps(e);
+                var kind = Kinds.Of(field.FieldType);
+                if (kind == VK.Ref) e.Call(Rt.Retain);
+                StoreAttributeValue(e, Kinds.SizeOf(field.FieldType), kind, IlContext.FieldOffset(field));
             }
             else
             {
-                MethodDesc? setter = null;
-                for (TypeDesc? b = t; b != null && setter == null; b = b.BaseType) setter = b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + na.Name);
-                if (setter == null) { ok = false; break; }
-                e.Get(o);
-                ok = AttributeValue(e, setter.Signature[0], na.Value, na.Type);
-                // (an exception out of the setter is wrapped by the query: Meta.Attributes)
-                if (ok) { e.I32Addr(StringLiteral(na.Name)); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "Meta", "AttributeSetter"))); e.Call(FunctionFor(setter)); ReleaseAttributeTemps(e); }
+                // An exception out of the setter is wrapped by the query: Meta.Attributes.
+                e.I32Addr(StringLiteral(assignment.Name!));
+                e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "Meta", "AttributeSetter")));
+                e.Call(FunctionFor(assignment.Setter!));
             }
-        }
-        if (!ok)
-        {
-            Warn(DiagnosticIds.AttributeNotKept, $"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
-            f.ResetBody(); new LowBuilder(f).I32(0);
-            return null;
+            ReleaseAttributeTemps(e);
         }
         e.Get(o);
         e.Return();
@@ -383,89 +365,6 @@ public sealed partial class IlCompiler
         e.Get(thrown); e.Throw(ExceptionTag);
         _attributeValues[f] = (ctor, v);
         return f;
-    }
-
-    /// <summary>A constructor argument or named value of the attribute blob, as the parameter takes it.</summary>
-    bool AttributeValue(LowBuilder e, TypeDesc pt, object? value, TypeDesc? valueType = null, bool intoArray = false)
-    {
-        // (an object parameter takes what the blob says: a value is boxed as the type the blob names (an enum's too), a string, a
-        // Type or an array is made as for a parameter of that type)
-        if (pt.IsObject && value != null && valueType != null && !valueType.IsObject)
-        {
-            if (valueType.IsValueType && valueType.Category != TypeFlags.Nullable)
-            {
-                Boxed(valueType);
-                int size = Kinds.SizeOf(valueType), b = e.AddLocal(VK.I32);
-                e.I32(IlContext.ObjectHeader + Math.Max(4, size)); e.Tid(TypeId(valueType)); e.Call(Rt.AllocObject); e.Set(b);
-                e.Get(b);
-                if (!AttributeValue(e, valueType, value)) return false;
-                var k = Kinds.Of(valueType.IsEnum ? valueType.UnderlyingType : valueType);
-                switch (size, k)
-                {
-                    case (1, _): e.Store(LOp.I32Store8, IlContext.ObjectHeader); break;
-                    case (2, _): e.Store(LOp.I32Store16, IlContext.ObjectHeader); break;
-                    case (_, VK.I64): e.Store(LOp.I64Store, IlContext.ObjectHeader); break;
-                    case (_, VK.F32): e.Store(LOp.F32Store, IlContext.ObjectHeader); break;
-                    case (_, VK.F64): e.Store(LOp.F64Store, IlContext.ObjectHeader); break;
-                    default: e.Store(LOp.I32Store, IlContext.ObjectHeader); break;
-                }
-                e.Get(b);
-                if (!intoArray) _attributeTemps.Add(b); // (an array element adopts the box)
-                return true;
-            }
-            return AttributeValue(e, valueType, value, null, intoArray);
-        }
-        var t = pt.IsEnum ? pt.UnderlyingType : pt;
-        switch (t.Category)
-        {
-            case TypeFlags.Boolean: e.I32(value is true ? 1 : 0); return true;
-            case TypeFlags.Char: e.I32(value is char c ? c : 0); return true;
-            case TypeFlags.SByte: case TypeFlags.Byte: case TypeFlags.Int16: case TypeFlags.UInt16: case TypeFlags.Int32: case TypeFlags.UInt32:
-                e.I32(unchecked((int)Convert.ToInt64(value ?? 0))); return true;
-            case TypeFlags.Int64: e.I64(Convert.ToInt64(value ?? 0L)); return true;
-            case TypeFlags.UInt64: e.I64(unchecked((long)Convert.ToUInt64(value ?? 0UL))); return true;
-            case TypeFlags.Single: e.F32(Convert.ToSingle(value ?? 0f)); return true;
-            case TypeFlags.Double: e.F64(Convert.ToDouble(value ?? 0d)); return true;
-        }
-        if (t.IsString) { if (value is string s) e.I32Addr(StringLiteral(s)); else e.I32(0); return true; }
-        if (t is MetadataType { Name: var _ } mt && mt.GetName() == "Type" && mt.GetNamespace() == "System")
-        {
-            if (value is not TypeDesc td) { e.I32(0); return true; }
-            Reflectable(td);
-            e.Tid(TypeId(td)); e.Call(FunctionFor(CoreMethod("System", "Type", "FromId")));
-            return true;
-        }
-        // (an array of primitives, strings, enums or Types: made here, owned by the call that takes it: AttributeFactory releases it after)
-        if (t is ArrayType { IsSzArray: true } sz && Kinds.Of(sz.ElementType) is not (VK.Struct or VK.Ptr))
-        {
-            if (value == null) { e.I32(0); return true; }
-            if (value is not System.Collections.Immutable.ImmutableArray<CustomAttributeTypedArgument<TypeDesc>> items) return false;
-            var et = sz.ElementType;
-            Constructed(sz);
-            Reflectable(sz);
-            int size = Kinds.SizeOf(et), data = ArrayDataOffset(sz), arr = e.AddLocal(VK.I32);
-            e.I32(items.Length); e.I32(size); e.Tid(TypeId(sz)); e.Call(Rt.AllocArray); e.Set(arr);
-            for (int i = 0; i < items.Length; i++)
-            {
-                e.Get(arr);
-                if (!AttributeValue(e, et, items[i].Value, items[i].Type, intoArray: true)) return false;
-                int off = data + i * size;
-                switch (size, Kinds.Of(et))
-                {
-                    case (1, _): e.Store(LOp.I32Store8, off); break;
-                    case (2, _): e.Store(LOp.I32Store16, off); break;
-                    case (_, VK.I64): e.Store(LOp.I64Store, off); break;
-                    case (_, VK.F32): e.Store(LOp.F32Store, off); break;
-                    case (_, VK.F64): e.Store(LOp.F64Store, off); break;
-                    default: e.Store(LOp.I32Store, off); break;
-                }
-            }
-            e.Get(arr);
-            if (!intoArray) _attributeTemps.Add(arr); // (an element of an outer array is adopted by it)
-            return true;
-        }
-        if (value == null && !t.IsValueType) { e.I32(0); return true; }
-        return false;
     }
 
     /// <summary>The arrays an attribute factory made for the arguments of the call it is about to make (released after it).</summary>
