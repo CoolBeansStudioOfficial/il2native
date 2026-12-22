@@ -178,7 +178,10 @@ public class ExampleTests
             var input = size == 0 ? new() : Forest(seed, size);
             var expected = Agreement.Run(typeof(CoverageRun), input, Device.Scalar);
             foreach (var device in Devices.Parallel)
+                {
                 Agreement.Same(typeof(CoverageRun), expected, Agreement.Run(typeof(CoverageRun), input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(typeof(CoverageRun), input, expected, device, $"seed {seed}, {device.Name}");
+            }
         }
     }
 
@@ -203,7 +206,10 @@ public class ExampleTests
             var expected = Agreement.Run(typeof(Flat), input, Device.Scalar);
             if (size <= 7) Agreement.Check(typeof(Flat), expected, seed);
             foreach (var device in Devices.Parallel)
+            {
                 Agreement.Same(typeof(Flat), expected, Agreement.Run(typeof(Flat), input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(typeof(Flat), input, expected, device, $"seed {seed}, {device.Name}");
+            }
         }
     }
 

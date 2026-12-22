@@ -110,7 +110,15 @@ sealed class CpuRun
         }
     }
 
-    Array[] Gather(int[] table, int rows) => [.. table.Select(c => columns[c] ?? (schedule.Columns[c] == 'w' ? new long[rows] : new int[rows]))];
+    /// <summary>A finished table's columns. A kernel may have made room for more rows than there are.</summary>
+    Array[] Gather(int[] table, int rows) =>
+        [.. table.Select(c => columns[c] switch
+        {
+            int[] narrow when narrow.Length > rows => narrow[..rows],
+            long[] wide when wide.Length > rows => wide[..rows],
+            { } whole => whole,
+            null => schedule.Columns[c] == 'w' ? (Array)new long[rows] : new int[rows],
+        })];
 
     IReadOnlyList<RuleCost> Costs() =>
         [.. schedule.Rules.Select((rule, i) => new RuleCost(
@@ -238,6 +246,7 @@ sealed class CpuRun
             }
 
             case Produce produce: Execute(produce); break;
+            case Along along: Execute(along); break;
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
             case Merge merge:
@@ -284,30 +293,121 @@ sealed class CpuRun
     void Execute(Produce produce)
     {
         var rows = counts[produce.Rows];
-        var kinds = string.Concat(produce.Writes.Select(w => schedule.Columns[w]));
         var parts = new CpuRows[workers.PartsOf(rows)];
-        var kernel = program.Cpu[produce.Kernel];
+        var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         workers.For(rows, (part, from, to) => kernel(columns, from, to, parts[part] = new(kinds)));
+        Collect(parts, produce.Made, produce.Writes);
+    }
+
+    /// <summary>Puts the rows that several cores made one after another.</summary>
+    void Collect(CpuRows[] parts, int count, int[] writes)
+    {
         if (parts.Length == 1)
         {
-            counts[produce.Made] = parts[0].Count;
-            for (var i = 0; i < produce.Writes.Length; i++) Charge(SizeOf(columns[produce.Writes[i]] = parts[0].Columns[i]));
+            counts[count] = parts[0].Count;
+            for (var i = 0; i < writes.Length; i++) Charge(SizeOf(columns[writes[i]] = parts[0].Columns[i]));
             return;
         }
 
         var places = new long[parts.Length];
         for (var i = 0; i < parts.Length; i++) places[i] = parts[i].Count;
-        var made = counts[produce.Made] = Rows(Workers.Accumulate(places), kinds.Sum(k => k == 'w' ? 8 : 4));
-        foreach (var column in produce.Writes) New(column, made);
+        var made = counts[count] = Rows(Workers.Accumulate(places), Kinds(writes).Sum(k => k == 'w' ? 8 : 4));
+        foreach (var column in writes) New(column, made);
         void Copy(int part)
         {
-            for (var i = 0; i < produce.Writes.Length; i++) Array.Copy(parts[part].Columns[i], 0, columns[produce.Writes[i]]!, places[part], parts[part].Count);
+            for (var i = 0; i < writes.Length; i++) Array.Copy(parts[part].Columns[i], 0, columns[writes[i]]!, places[part], parts[part].Count);
         }
 
         if (made < 1 << 14)
             for (var part = 0; part < parts.Length; part++) Copy(part);
         else
             workers.Each(parts.Length, Copy);
+    }
+
+    void Execute(Along along)
+    {
+        var rows = counts[along.Rows];
+        var parts = workers.PartsOf(rows);
+        var starts = new long[parts][];
+        starts[0] = new long[along.States[0].Length + along.Totals];
+        if (along.Measure >= 0 && parts > 1) Measure(along, rows, starts);
+        var made = new CpuRows[parts];
+        var kernel = program.Cpu[along.Kernel];
+        workers.For(rows, (part, from, to) => kernel(columns, from, to, made[part] = new("")
+        {
+            Carried = starts[part] ?? [],
+            Results = [.. along.Results.Select(r => r.Bytes < 0 ? new CpuRows(Kinds(r.Columns)) : null!)],
+            Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
+        }));
+        for (var i = 0; i < along.Results.Length; i++)
+        {
+            var (result, at) = (along.Results[i], i);
+            if (result.Bytes < 0)
+            {
+                Collect([.. made.Select(m => m.Results[at])], result.Rows, result.Columns);
+                continue;
+            }
+
+            var output = new byte[counts[result.Rows] = Rows(made.Sum(m => (long)m.Written[at].Count), 1)];
+            Charge(output.Length);
+            columns[result.Bytes] = output;
+            var place = 0;
+            foreach (var part in made)
+            {
+                part.Written[at].Written.CopyTo(output.AsSpan(place));
+                place += part.Written[at].Count;
+            }
+        }
+    }
+
+    string Kinds(int[] of) => string.Concat(of.Select(c => schedule.Columns[c]));
+
+    /// <summary>
+    /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to
+    /// the same one, and from then on there is only one to follow.
+    /// </summary>
+    void Measure(Along along, int rows, long[][] starts)
+    {
+        var kernel = program.Cpu[along.Measure];
+        var size = along.States[0].Length;
+        var maps = new long[starts.Length][][];
+        workers.For(rows, (part, from, to) =>
+        {
+            // The first part begins with the start itself, and nothing follows the last.
+            if (part == starts.Length - 1) return;
+            var all = part == 0 ? [starts[0].ToArray()] : along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToArray();
+            for (var step = 256; from < to; step *= 2)
+            {
+                var end = Math.Min(to, from + step);
+                var isOne = all.All(a => a.AsSpan(0, size).SequenceEqual(all[0].AsSpan(0, size)));
+                if (isOne)
+                {
+                    // Everything that differs from here on is how much there was before.
+                    var one = (long[])[.. all[0].Take(size), .. new long[along.Totals]];
+                    kernel(columns, from, to, new("") { Carried = one });
+                    foreach (var carried in all)
+                    {
+                        one.AsSpan(0, size).CopyTo(carried);
+                        for (var t = size; t < one.Length; t++) carried[t] = unchecked(carried[t] + one[t]);
+                    }
+
+                    break;
+                }
+
+                foreach (var carried in all) kernel(columns, from, end, new("") { Carried = carried });
+                from = end;
+            }
+
+            maps[part] = all;
+        });
+        for (var part = 1; part < starts.Length; part++)
+        {
+            var before = starts[part - 1];
+            var which = part == 1 ? 0 : Array.FindIndex(along.States, s => s.AsSpan().SequenceEqual(before.AsSpan(0, size)));
+            starts[part] = [.. maps[part - 1][which]];
+            if (part > 1)
+                for (var t = size; t < before.Length; t++) starts[part][t] = unchecked(starts[part][t] + before[t]);
+        }
     }
 
     /// <summary>Puts rows into the lists of rows with the same hash. Rows that are in one already stay there.</summary>

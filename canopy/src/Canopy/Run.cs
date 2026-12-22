@@ -25,6 +25,9 @@ public abstract class Device
 
     internal virtual bool IsScalar => false;
 
+    /// <summary>Whether it runs solved programs. Otherwise it runs rules one by one.</summary>
+    internal virtual bool RunsSolutions => false;
+
     /// <summary>Some of the processor's cores.</summary>
     public static Device OnCores(int count)
     {

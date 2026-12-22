@@ -123,6 +123,20 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes) : Command;
 
 /// <summary>
+/// Runs the general form. What is carried along the rows is the same however the rows are divided, because doing one row
+/// after another is associative.
+/// </summary>
+/// <param name="Measure">The kernel that only finds what rows do to what is carried, or -1 if nothing is.</param>
+/// <param name="States">Every state that could be carried to a block of rows, each as the values it is made of.</param>
+/// <param name="Totals">How many totals are carried after the state.</param>
+public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[] Counts, long[][] States, int Totals, AlongResult[] Results) : Command;
+
+/// <summary>What one rule makes in <see cref="Along"/>.</summary>
+/// <param name="Rows">The row count, or the number of bytes.</param>
+/// <param name="Bytes">The column of the bytes it writes, or -1 if it makes rows.</param>
+public sealed record AlongResult(int Rows, int[] Columns, int Bytes);
+
+/// <summary>
 /// Makes rows findable by the words of a key. Each row leads to another one with the same hash. In a loop, only rows that
 /// were added since the last round are looked at.
 /// </summary>

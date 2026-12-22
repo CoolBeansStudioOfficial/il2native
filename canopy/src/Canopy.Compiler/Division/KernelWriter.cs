@@ -189,6 +189,41 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>The variables of the row being computed.</summary>
     public void Bind(IReadOnlyDictionary<int, Source> row) => sources = row;
 
+    /// <summary>A variable that later rows see changed.</summary>
+    public Leaf Declare(Leaf value) => new(Variable(value.Text, value.Kind), value.Kind);
+
+    public void Assign(Leaf variable, Leaf value) => Line($"{variable.Text} = {value.Text};");
+
+    /// <summary>Gives a leaf a name of its own that keeps what it is now.</summary>
+    public Leaf Keep(Leaf value) => new(Let(value.Text, value.Kind), value.Kind);
+
+    /// <summary>Does something only if a condition holds. What is computed for that is computed only then.</summary>
+    public void When(Leaf condition, Action then, Action? otherwise = null)
+    {
+        if (condition.Text == "true")
+        {
+            then();
+            return;
+        }
+
+        Line($"if ({condition.Text})");
+        Block(then);
+        if (otherwise is null) return;
+        Line("else");
+        Block(otherwise);
+
+        void Block(Action body)
+        {
+            var outer = new HashSet<int>(variables.Keys);
+            Line("{");
+            Enter();
+            body();
+            Leave();
+            Line("}");
+            foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
+        }
+    }
+
     /// <summary>The variables of another row than the one being computed.</summary>
     public void Attach(IReadOnlyDictionary<int, Source> row, Leaf at)
     {

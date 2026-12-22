@@ -20,6 +20,11 @@ sealed partial class Divider
 
         public int Count => leaves.Aggregate(1, (count, leaf) => count * leaf.Values.Count);
 
+        /// <summary>Every value, as the 64-bit numbers of its leaves.</summary>
+        public IReadOnlyList<IReadOnlyList<string>> Values => leaves.Aggregate(
+            (IReadOnlyList<IReadOnlyList<string>>)[[]],
+            (before, leaf) => [.. before.SelectMany(b => leaf.Values.Select(v => (IReadOnlyList<string>)[.. b, v switch { "true" => "1L", "false" => "0L", _ => leaf.Kind == Primitive.U64 ? $"unchecked((long){v}ul)" : v + "L" }]))]);
+
         static IEnumerable<(Primitive, IReadOnlyList<string>)> LeavesOf(Layouts layouts, PlanType type) =>
             layouts.Structure(type) is { } structure ? structure.Fields.SelectMany(f => LeavesOf(layouts, f.Type))
             : type is NamedType named ? [(layouts.Leaves(type)[0], [.. layouts.Enumeration(named).Values.Select(v => v.Number).Distinct()])]

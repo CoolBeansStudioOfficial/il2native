@@ -9,13 +9,16 @@ static class ScheduleWriter
 {
     const string Parallel = "global::Canopy.Parallel";
 
-    /// <summary>The name of the property that holds the program.</summary>
+    /// <summary>Writes a class that holds a program, and returns the name of the property that has it.</summary>
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
-    public static string Write(CodeWriter code, Pipeline plan, Func<string, string> typeName, bool isMerged)
+    public static string Write(CodeWriter code, Pipeline plan, Func<string, string> typeName, bool isMerged, string name)
     {
-        var (cpu, webGpu) = (Divider.Divide(plan, isGpu: false, isMerged), Divider.Divide(plan, isGpu: true, isMerged));
+        var cpu = Divider.Divide(plan, isGpu: false, isMerged);
+
+        // The WebGPU back end does not run the general form yet.
+        var webGpu = plan.Contents.Stages.SelectMany(s => s.Steps).Any(s => s is Solved) ? cpu with { WebGpu = [], Commands = [$"new {Parallel}.Unsupported(\"the general form\")"] } : Divider.Divide(plan, isGpu: true, isMerged);
         code.Line();
-        code.Open("static class ParallelParts");
+        code.Open($"static class {name}");
         code.Line($"public static {Parallel}.ParallelProgram Program {{ get; }} = new(");
         Schedule(cpu);
         code.Line("Tables,");
@@ -24,7 +27,10 @@ static class ScheduleWriter
         foreach (var kernel in webGpu.WebGpu) code.Line($"@\"{kernel.Replace("\"", "\"\"")}\",");
         code.Line("],");
         Schedule(webGpu);
-        code.Line(");");
+        code.Line(")");
+        code.Line("{");
+        code.Line($"Assumes = [{string.Join(", ", plan.Assumes.Select(Assumed))}],");
+        code.Line("};");
         code.Line();
         code.Open($"static void Tables({Parallel}.FinishedTables tables)");
         var position = 0;
@@ -39,7 +45,16 @@ static class ScheduleWriter
         foreach (var line in cpu.Cpu.Split('\n')) code.Line(line.TrimEnd());
         code.Line("#pragma warning restore CS1718");
         code.Close();
-        return "ParallelParts.Program";
+        return $"{name}.Program";
+
+        // Where the starts and the counts of the ranges are, and the table they cover.
+        string Assumed(Tiling tiling)
+        {
+            var tables = plan.Inputs.Where(i => i != Model.Bytes.Name).ToList();
+            var layout = cpu.Inputs.First(t => t.Table.Name == tiling.Owner);
+            var column = layout.Table.Columns.ToList().FindIndex(c => c.Name == tiling.Column);
+            return $"new({tables.IndexOf(tiling.Owner)}, {layout.Columns.Take(column).Sum(c => c.Count)}, {(tiling.Table == Model.Bytes.Name ? -1 : tables.IndexOf(tiling.Table))})";
+        }
 
         void Schedule(DividedPipeline divided)
         {

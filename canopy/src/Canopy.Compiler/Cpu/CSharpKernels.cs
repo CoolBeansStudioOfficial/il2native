@@ -85,6 +85,55 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         return (writer.Reads, writer.Counts);
     }
 
+    /// <summary>
+    /// Adds a kernel of the general form. Its body goes over one row, or over the range of one, and changes the leaves
+    /// that are carried.
+    /// </summary>
+    /// <param name="carried">The kinds of what is carried from outside, and how each begins at the very first row.</param>
+    /// <param name="writes">The columns of each result, or null for one that writes bytes.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddAlong(
+        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<CSharpWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes)
+    {
+        var writer = new CSharpWriter(layouts, this);
+        var starts = new CSharpWriter(layouts, this);
+        var first = begin(starts);
+        var variables = carried.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
+        body(writer, variables);
+        writer.CloseLoops();
+        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
+        foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        for (var r = 0; r < writes.Count; r++)
+        {
+            if (writes[r] is not { } columns)
+            {
+                text.Append($"        var w{r} = o.Written[{r}];\n");
+                continue;
+            }
+
+            text.Append($"        var r{r} = o.Results[{r}];\n        var made{r} = 0;\n");
+            for (var i = 0; i < columns.Count; i++) text.Append($"        var r{r}_{i} = r{r}.{Accessor(columns[i])}({i});\n");
+        }
+
+        for (var i = 0; i < carried.Count; i++) text.Append($"        var s{i} = {CSharpWriter.Unpacked($"o.Carried[{i}]", carried[i])};\n");
+        if (first.Count > 0)
+        {
+            text.Append("        if (from == 0)\n        {\n");
+            foreach (var line in starts.Body) text.Append("            ").Append(line).Append('\n');
+            for (var i = 0; i < first.Count; i++) text.Append($"            s{i} = {first[i].Text};\n");
+            text.Append("        }\n\n");
+        }
+
+        text.Append("        for (var i = from; i < to; i++)\n        {\n");
+        foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
+        text.Append("        }\n\n");
+        for (var i = 0; i < carried.Count; i++) text.Append($"        o.Carried[{i}] = {CSharpWriter.Packed(variables[i])};\n");
+        for (var r = 0; r < writes.Count; r++)
+            if (writes[r] is not null)
+                text.Append($"        r{r}.Count = made{r};\n");
+        text.Append("    }\n}\n");
+        return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);
+    }
+
     string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' => "Bytes", _ => "Narrow" };
 
     /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
@@ -130,7 +179,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
     sealed record CSharpFunction(string Name, IReadOnlyCollection<int> Reads);
 
-    sealed class CSharpWriter(Layouts layouts, CSharpKernels kernels) : KernelWriter(layouts)
+    public sealed class CSharpWriter(Layouts layouts, CSharpKernels kernels) : KernelWriter(layouts)
     {
         const string Access = "global::Canopy.Cpu.CpuColumns";
         const string Bits = "global::System.BitConverter";
@@ -231,6 +280,39 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         protected override Leaf LoadBit(int column, Leaf row) => throw new NotSupportedException();
 
         public override void SetBit(Leaf condition, int column, Leaf row) => throw new NotSupportedException();
+
+        /// <summary>A leaf as the 64 bits that carry it from one block of rows to the next.</summary>
+        public static string Packed(Leaf leaf) => leaf.Kind == Primitive.Bool ? $"{leaf.Text} ? 1L : 0L" : $"(long){leaf.Text}";
+
+        public static string Unpacked(string text, Primitive kind) => kind == Primitive.Bool ? $"{text} != 0" : $"({Type(kind)}){text}";
+
+        /// <summary>Adds a row to one result of the general form.</summary>
+        public void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+        {
+            Line($"if (made{result} == r{result}.Size) {{ r{result}.Grow(); {string.Concat(writes.Select((w, i) => $"r{result}_{i} = r{result}.{kernels.Accessor(w)}({i}); "))}}}");
+            for (var i = 0; i < writes.Count; i++) Line($"r{result}_{i}[made{result}] = {Stored(values[i], StorageOf(writes[i]) == 'w')};");
+            Line($"made{result}++;");
+        }
+
+        /// <summary>Writes pieces of bytes to one result of the general form.</summary>
+        public void Write(int result, IEnumerable<Piece> pieces)
+        {
+            foreach (var piece in pieces)
+                switch (piece)
+                {
+                    case FixedPiece number: Line($"w{result}.Fixed((ulong){Evaluate(number.Value).Only.Text}, {number.Size});"); break;
+                    case LebPiece { Signed: true } leb: Line($"w{result}.Signed({Evaluate(leb.Value).Only.Text});"); break;
+                    case LebPiece leb: Line($"w{result}.Unsigned({Evaluate(leb.Value).Only.Text});"); break;
+                    case RangePiece range:
+                        var (bytes, input) = (Evaluate(range.Bytes), Layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0]);
+                        Reads.Add(input);
+                        OwnReads.Add(input);
+                        Line($"w{result}.Range(c{input}, {bytes.Leaves[0].Text}, {bytes.Leaves[1].Text});");
+                        break;
+                    case ChoosePiece choose: When(Evaluate(choose.Condition).Only, () => Write(result, choose.IfTrue), () => Write(result, choose.IfFalse)); break;
+                    default: throw new NotSupportedException(piece.GetType().Name);
+                }
+        }
 
         public void Make(IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
         {

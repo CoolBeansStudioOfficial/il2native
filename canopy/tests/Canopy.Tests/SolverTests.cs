@@ -81,7 +81,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             for (var run = 0; run < 5; run++)
             {
                 var inputs = Agreement.Inputs(pipeline, plan, Agreement.Run(pipeline, input(run), Device.Scalar));
-                var outputs = plan.Outputs.Where(_ => run == 0 || random.Next(5) == 0).ToList();
+                var outputs = plan.Contents.Tables.OfType<FactTable>().Select(f => f.Name).Where(_ => run == 0 || random.Next(5) == 0).ToList();
                 var solved = Check(plan, inputs, outputs, $"seed {seed}, run {run}");
                 if (run == 0) continue;
                 (facts, factsLeft) = (facts + Facts(plan), factsLeft + Facts(solved));
@@ -105,5 +105,31 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         var solved = Solver.Solve(plan);
         log.WriteLine($"{Facts(plan)} facts became {Facts(solved)}, {Steps(plan)} steps became {Steps(solved)}");
         log.WriteLine(PlanText.Write(solved.Contents.Stages));
+    }
+
+    /// <summary>The example of CANOPY.md section 3.2 on every device, where blocks of rows begin in the middle of things.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Solved_programs_run_whether_or_not_ranges_cover_the_table(bool isCovered)
+    {
+        var random = new Random(3);
+        for (var size = 0; size < 3000; size = size * 2 + 1)
+        {
+            var input = new Encoded.Input();
+            var ops = input.Op.AddRange([.. Enumerable.Range(0, size).Select(_ => new Op((OpKind)random.Next(3)))]);
+            for (var at = 0; at < size;)
+            {
+                var count = Math.Min(random.Next(40), size - at);
+                input.Method.Add(new(default, Part(ops, at, count)));
+                at += isCovered ? count : count + random.Next(2);
+                if (!isCovered && random.Next(9) == 0) at = Math.Max(0, at - 3);
+            }
+
+            var expected = Agreement.Run(typeof(Encoded), input, Device.Scalar);
+            foreach (var device in Devices.On(null)) Agreement.SameSolved(typeof(Encoded), input, expected, device, $"{size} rows, {device.Name}");
+        }
+
+        static Canopy.Range<Op> Part(Canopy.Range<Op> all, int start, int count) => new(all.Store, all.Start + start, count);
     }
 }

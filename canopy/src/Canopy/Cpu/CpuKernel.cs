@@ -14,6 +14,14 @@ public sealed class CpuRows(string kinds)
 {
     const int First = 64;
 
+    /// <summary>For the general form: the rows of each result, and the bytes of each that writes some.</summary>
+    public CpuRows[] Results { get; internal init; } = [];
+
+    public CpuBytes[] Written { get; internal init; } = [];
+
+    /// <summary>For the general form: what is carried to the first row and, afterwards, what the last row leaves.</summary>
+    public long[] Carried { get; internal init; } = [];
+
     internal Array[] Columns { get; } = [.. kinds.Select(kind => kind == 'w' ? (Array)new long[First] : new int[First])];
 
     /// <summary>How many rows there are.</summary>

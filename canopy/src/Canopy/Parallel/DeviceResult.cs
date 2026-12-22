@@ -62,7 +62,7 @@ public sealed class FinishedTables
 public static class PipelineRun
 {
     public static RunResult<O> Execute<O>(
-        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, ParallelProgram program,
+        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, ParallelProgram program, ParallelProgram? solution,
         Func<Results, O> output) where O : class
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -71,6 +71,8 @@ public static class PipelineRun
         if (device.IsScalar) return ScalarRun.Execute(input, options, scalar, output);
 
         var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
+        // Looking at every table needs the form that has all of them.
+        if (solution is not null && !options.Capture && device.RunsSolutions && solution.Assumes.All(a => a.Holds(columns))) program = solution;
         var result = device.Run(program, columns, options);
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);

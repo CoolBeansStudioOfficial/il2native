@@ -25,7 +25,10 @@ public abstract class RandomPrograms
                     Assert.True(RunStatus.Done.Equals(status), $"seed {seed}: {result.GetType().GetProperty("Problem")!.GetValue(result)}");
                     Agreement.Check(pipeline, result, run);
                     foreach (var device in Devices.On(library).Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0)) // The cards take turns.
+                    {
                         Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
+                        Agreement.SameSolved(pipeline, input, result, device, $"seed {seed}, run {run}, {device.Name}");
+                    }
                 }
             });
         }
@@ -46,7 +49,10 @@ public abstract class RandomPrograms
                     var expected = Agreement.Run(pipeline, input, Device.Scalar);
                     if (run is > 0 and < 5) Agreement.Check(pipeline, expected, run);
                     foreach (var device in Devices.On(library))
+                    {
                         Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
+                        Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}");
+                    }
                 }
             });
         }
@@ -143,12 +149,16 @@ public abstract class RandomPrograms
             for (var i = 0; i < 8; i++) Rule(late);
             for (var i = 0; i < 2; i++) late.Add(Writing());
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
+
+            // A fact that is no output may be solved away. Some programs have most of them as outputs, and some few.
+            var share = random.Next(1, 8);
+            var outputs = string.Join(", ", names.Split(", ").Where((_, i) => i == 0 || random.Next(share) == 0));
             return Tables + string.Join("\n", facts) + $$"""
 
                 static class Fn { {{string.Join("\n", functions)}} }
                 [Stage(Reads = [typeof(N), typeof(M), typeof(L)])]
                 public static class One { {{string.Join("\n", rules)}} {{string.Join("\n", repeats)}} {{string.Join("\n", late)}} }
-                [Pipeline(Inputs = [typeof(N), typeof(M), typeof(L)], Stages = [typeof(One)], Outputs = [{{names}}])]
+                [Pipeline(Inputs = [typeof(N), typeof(M), typeof(L)], Stages = [typeof(One)], Outputs = [{{outputs}}])]
                 public static partial class P;
                 """;
         }

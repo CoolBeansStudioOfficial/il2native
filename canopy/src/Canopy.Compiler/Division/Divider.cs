@@ -87,6 +87,10 @@ sealed partial class Divider
             {
                 Run(repeat);
             }
+            else if (step is Solved solved)
+            {
+                Run(solved);
+            }
             else
             {
                 rule = rules.Count;

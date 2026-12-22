@@ -85,6 +85,43 @@ static class Agreement
             .Cast<object>().Select(Cell).Cast<Cells>().Select(c => new Cells(c.Items[..^1]));
     }
 
+    /// <summary>
+    /// Runs a pipeline as a host would, which lets a device run the solved form, and requires the same outputs.
+    /// </summary>
+    public static void SameSolved(Type pipeline, object input, object expected, Device device, string where)
+    {
+        object result;
+        object? status;
+        do
+        {
+            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, null])!;
+            status = result.GetType().GetProperty("Status")!.GetValue(result);
+        }
+        while (RunStatus.NeedsMoreRounds.Equals(status));
+
+        Assert.True(RunStatus.Done.Equals(status), $"{where}, solved: {status} {result.GetType().GetProperty("Problem")!.GetValue(result)}");
+        var (left, right) = (expected.GetType().GetProperty("Output")!.GetValue(expected)!, result.GetType().GetProperty("Output")!.GetValue(result)!);
+        foreach (var property in left.GetType().GetProperties())
+        {
+            var (a, b) = (property.GetValue(left)!, property.GetValue(right)!);
+            if (a is ReadOnlyMemory<byte> bytes)
+            {
+                Assert.True(bytes.Span.SequenceEqual(((ReadOnlyMemory<byte>)b).Span), $"{where}, solved: the bytes of {property.Name} differ.");
+                continue;
+            }
+
+            foreach (var part in (string[])["", "Unknown"])
+            {
+                var (first, second) = (Rows(a, part), Rows(b, part));
+                Assert.True(first.SequenceEqual(second), $"{where}, solved: {property.Name} {part} differs.\nexpected: {string.Join(" ", first)}\nactual:   {string.Join(" ", second)}");
+            }
+        }
+
+        static List<Cells> Rows(object table, string part) =>
+            [.. ((System.Collections.IEnumerable)(part == "" ? table : table.GetType().GetProperty(part)!.GetValue(table)!)).Cast<object>().Select(Cell).Cast<Cells>()
+                .Select(c => part == "" ? c : new Cells(c.Items[..^1]))];
+    }
+
     static List<Cells> Captured(object result, Assembly assembly, string table)
     {
         var type = table == "byte" ? typeof(byte) : assembly.GetType(table) ?? throw new InvalidOperationException(table);

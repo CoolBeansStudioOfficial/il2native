@@ -69,6 +69,7 @@ static class Levels
         Collapse c => ([c.Links, c.Rows], []),
         Merge c => ([c.Rows, c.KeyRows], [c.KnownRows, c.NewRows, c.ChangedRows]),
         Cover c => ([c.KeyRows], []),
+        Along c => ([c.Rows, .. c.Counts], [.. c.Results.Select(r => r.Rows)]),
         Produce c => ([c.Rows, .. c.Counts], [c.Made]),
         Chain c => ([c.Rows, .. c.Counts], []),
         Quotient c => ([c.Rows], [c.Result]),

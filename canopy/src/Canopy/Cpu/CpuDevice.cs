@@ -7,6 +7,8 @@ sealed class CpuDevice(Workers workers) : Device
 {
     public override string Name => workers.Count == 1 ? "single core" : $"{workers.Count} cores";
 
+    internal override bool RunsSolutions => true;
+
     internal override DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options) =>
         new CpuRun(program, workers, options).Execute(input);
 }
