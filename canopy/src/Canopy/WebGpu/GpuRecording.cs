@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap, Meet }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -414,6 +414,9 @@ sealed class GpuRecording
 
     readonly List<(int, int)> loopRounds = [];
 
+    /// <summary>The steps of the round being recorded that are a leap, if it has one.</summary>
+    (int Start, int End) leap;
+
     /// <summary>Repeats the steps since one, which are the first round.</summary>
     /// <param name="times">How many rounds each of them stands for, or zero if it is no failure to need more.</param>
     void Repeat(int first, int count, int times)
@@ -427,7 +430,11 @@ sealed class GpuRecording
 
         Flush();
         var round = steps.GetRange(first, steps.Count - first);
-        for (var i = 1; i < count; i++) steps.AddRange(round);
+
+        // Leaps are worth a try after 1, 2, 4 and so on of these. In between even steps without work would take their time.
+        List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
+        for (var i = 1; i < count; i++) steps.AddRange((i & (i + 1)) == 0 ? round : plain);
+        leap = default;
         Add(Step.EndLoop, times > 0 ? 1 : 0);
     }
 
@@ -498,6 +505,62 @@ sealed class GpuRecording
             else RunPlaced(GpuComponents.Compact, all, [all, flags, places, left, next]);
             Flush();
             if (list != 0) Add(Step.Exchange, left, next, ends, -1);
+        }
+    }
+
+    /// <summary>
+    /// Lets every row learn from one that may be far away, if that is due. It takes about as long as the rounds after which it is,
+    /// so both together never take more than about twice as long as the better one.
+    /// </summary>
+    void Leap(Push push)
+    {
+        var met = NewCount();
+        Add(Step.Meet, met, Rows(push.News));
+        while (preparation.Count > 0) Flush();
+        var start = steps.Count;
+        var (picks, rows, power, before) = (NewSlot(), NewCount(), NewCount(), NewCount());
+        Add(Step.Subtract, before, Rows(push.News), Rows(push.News));
+        var first = new int[push.Spreads.Length];
+        for (var i = 0; i < first.Length; i++)
+        {
+            if (push.Spreads[i].New < 0) continue;
+            first[i] = before;
+            Add(Step.Add, before = NewCount(), first[i], Rows(push.Spreads[i].Rows));
+        }
+
+        Add(Step.If, before, before, Rows(push.News));
+        Add(Step.Leap, rows, power, before, met, Rows(push.Rounds));
+        Place(picks, rows);
+        for (var i = 0; i < first.Length; i++)
+            if (push.Spreads[i].New >= 0)
+                Run(GpuLeaping.Begin, OfLeap(Rows(push.Spreads[i].Rows)), [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks]);
+        Flush();
+        foreach (var link in push.Links)
+        {
+            var (from, to, links) = (Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows), NewCount());
+            if (link.Start < 0) Add(Step.Scale, links, from, 1);
+            else Add(Step.Read, links, Slot(link.Start), from);
+            Run(GpuLeaping.Offer, OfLeap(links), [links, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, from, picks, Rows(push.Rounds)]);
+        }
+
+        Run(GpuLeaping.Follow, power, [power, picks, Rows(push.Rounds), rows]);
+        for (var i = 0; i < first.Length; i++)
+        {
+            if (push.Spreads[i].New < 0) continue;
+            var words = NewCount();
+            Add(Step.Divide, words, Rows(push.Spreads[i].Rows), 32);
+            Run(GpuLeaping.End, OfLeap(words), [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks]);
+        }
+
+        finished.Add(picks);
+        while (preparation.Count > 0) Flush();
+        leap = (start, steps.Count);
+
+        int OfLeap(int count)
+        {
+            var result = NewCount();
+            Add(Step.If, result, count, rows);
+            return result;
         }
     }
 
@@ -639,6 +702,7 @@ sealed class GpuRecording
                 yield return default;
                 Add(Step.Hear, Rows(push.News), Slot(push.Changed));
                 Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
+                if (push.Links.Length > 0) Leap(push);
                 break;
             }
 

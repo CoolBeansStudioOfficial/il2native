@@ -181,7 +181,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                     .Append($"    if (had && before {(fact.IsSmallest ? "<=" : ">=")} value) {{ return; }}\n");
                 if (fact.Uses.Count > 0)
                     text.Append($"    atomicOr(&heap[select({Place(fact.Next[0])}, {Place(fact.Next[1])}, phase == 0u) + word], bit);\n")
-                        .Append($"    atomicStore(&heap[{Place(changed)}], 1u);\n");
+                        .Append($"    atomicOr(&heap[{Place(changed)}], 1u);\n");
                 text.Append("}\n");
                 continue;
             }
@@ -192,7 +192,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 .Append($"    if ((atomicOr(&heap[{Place(fact.Known)} + word], bit) & bit) != 0u) {{ return; }}\n");
             if (fact.Uses.Count > 0)
                 text.Append($"    atomicOr(&heap[select({Place(fact.Next[0])}, {Place(fact.Next[1])}, phase == 0u) + word], bit);\n")
-                    .Append($"    atomicStore(&heap[{Place(changed)}], 1u);\n");
+                    .Append($"    atomicOr(&heap[{Place(changed)}], 1u);\n");
             text.Append("}\n");
         }
     }
@@ -278,7 +278,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         bodies.Append("        default: { return false; }\n    }\n}\nfn enlist(part: u32, row: u32) {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
         for (var i = 0; i < facts.Count; i++)
             bodies.Append($"        case {i}u: {{ atomicOr(&heap[select({Place(facts[i].Next[0])}, {Place(facts[i].Next[1])}, phase == 0u) + word], bit); }}\n");
-        bodies.Append($"        default: {{ }}\n    }}\n    atomicStore(&heap[{Place(changed)}], 1u);\n}}\n").Append("""
+        bodies.Append($"        default: {{ }}\n    }}\n    atomicOr(&heap[{Place(changed)}], 1u);\n}}\n").Append("""
             fn chase(first_part: u32, first_row: u32) {
                 var part = first_part;
                 var row = first_row;
@@ -286,7 +286,11 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                     if (!fresh(part, row)) { return; }
                     let count = waiting(part, row);
                     if (count == 0u) { return; }
-                    if (count > 1u || step == 4095u) { break; }
+                    if (step == LIMITu) {
+                        atomicOr(&heap[CHANGED], 2u);
+                        break;
+                    }
+                    if (count > 1u) { break; }
                     let next = only(part, row);
                     if (next.x == none) { break; }
                     part = next.x;
@@ -295,7 +299,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 enlist(part, row);
             }
 
-            """.Replace("\r", ""));
+            """.Replace("\r", "").Replace("LIMIT", $"{(Spreading.LinksOf(given).Count > 0 ? 255 : 4095)}").Replace("CHANGED", Place(changed)));
         var text = new StringBuilder("@group(0) @binding(2) var<storage, read> script: array<u32>;\nvar<private> phase: u32;\n");
         Marks(text, all, changed);
         text.Append(called).Append(degrees).Append(bodies);

@@ -58,6 +58,28 @@ public class RoundTests
             [Rule] static Facts<Copied> Copy(Table<L> ls) => from l in ls from v in l.From.Copied select new Copied(l.To, v);
         }
 
+        [Table] public readonly partial record struct M(int X);
+        [Table] public readonly partial record struct NM(Ref<N> From, Ref<M> To);
+        [Table] public readonly partial record struct MN(Ref<M> From, Ref<N> To);
+        [Table] public readonly partial record struct Both(Ref<N> One, Ref<M> Other, Ref<N> To);
+        [Fact(Combine.Any)] public readonly partial record struct A(Ref<N> N);
+        [Fact(Combine.Any)] public readonly partial record struct B(Ref<M> M);
+        [Fact(Combine.Any)] public readonly partial record struct C(Ref<N> N);
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Turns
+        {
+            [Rule] static Facts<A> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new A(n);
+            [Rule] static Facts<B> There(Table<NM> ls) => from l in ls where l.From.A select new B(l.To);
+            [Rule] static Facts<C> Back(Table<MN> ls) => from l in ls where l.From.B select new C(l.To);
+            [Rule] static Facts<A> Same(Table<N> ns) => from n in ns.Rows where n.C && n.X != 4 select new A(n);
+            [Rule] static Facts<A> Up(Table<N> ns) => from n in ns.Rows where n.A from up in n.Up select new A(up);
+            [Rule] static Facts<C> Two(Table<Both> bs) => from b in bs where b.One.A && b.Other.B select new C(b.To);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(M), typeof(NM), typeof(MN), typeof(Both)], Rules = [typeof(Turns)])] static class TurnStage;
+        [Pipeline(Inputs = [typeof(N), typeof(M), typeof(NM), typeof(MN), typeof(Both)], Stages = [typeof(TurnStage)], Outputs = [typeof(A), typeof(B), typeof(C)])] public static partial class TurnRun;
+
         [Stage(Reads = [typeof(N)], Rules = [typeof(Trees)])] static class TreeStage;
         [Stage(Reads = [typeof(N)], Rules = [typeof(Visits)])] static class VisitStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Paths)])] static class PathStage;
@@ -70,6 +92,32 @@ public class RoundTests
 
         public static class Fill
         {
+            /// <summary>One way through both tables in an order of its own, which may end where it begins, and some other links.</summary>
+            public static object Turns(int size, int seed, bool isCircle, int others)
+            {
+                var random = new System.Random(seed);
+                var input = new TurnRun.Input();
+                var (ns, ms) = (input.N.Reserve(size), input.M.Reserve(size + 5));
+                var (a, b) = (Enumerable.Range(0, size).ToArray(), Enumerable.Range(0, size + 5).ToArray());
+                random.Shuffle(a);
+                random.Shuffle(b);
+                for (var i = 0; i < size; i++) input.N[ns[i]] = new(random.Next(size) < 3 ? ns[random.Next(size)] : null, i == a[size - 9] ? 4 : 0, i == a[size / 3]);
+                for (var i = 0; i < size + 5; i++) input.M[ms[i]] = new(i);
+                for (var i = 0; i < size; i++)
+                {
+                    input.NM.Add(new(ns[a[i]], ms[b[i]]));
+                    if (i + 1 < size || isCircle) input.MN.Add(new(ms[b[i]], ns[a[(i + 1) % size]]));
+                }
+
+                for (var i = 0; i < others; i++)
+                {
+                    input.NM.Add(new(ns[random.Next(size)], ms[random.Next(size)]));
+                    input.Both.Add(new(ns[random.Next(size)], ms[random.Next(size)], ns[random.Next(size)]));
+                }
+
+                return input;
+            }
+
             public static object Nodes(System.Type type, int[] up, int seed, int starts, (int From, int To)[] links)
             {
                 var random = new System.Random(seed);
@@ -158,6 +206,21 @@ public class RoundTests
         Assert.Equal(RunStatus.Done, Compare("PathRun", none, "ring", 40, [.. Enumerable.Range(0, 200).Select(i => (i, (i + 1) % 200))]));
         Assert.Equal(RunStatus.Done, Compare("PathRun", none, "dense", 40, [.. Enumerable.Range(0, 3000).Select(_ => (random.Next(200), random.Next(200)))]));
         Assert.Equal(RunStatus.Done, Compare("PathRun", none, "nothing", 40));
+    }
+
+    /// <summary>So long that following one link after another is given up on every graphics card.</summary>
+    [Fact]
+    public void Long_ways_through_several_facts_agree()
+    {
+        var type = Program.Value.GetType("TurnRun")!;
+        foreach (var size in (int[])[20, 1500])
+            foreach (var isCircle in (bool[])[false, true])
+                foreach (var others in (int[])[0, 5, size / 4])
+                {
+                    var input = Program.Value.GetType("Fill")!.GetMethod("Turns")!.Invoke(null, [size, size + others, isCircle, others])!;
+                    var expected = Agreement.Run(type, input, Device.Scalar);
+                    foreach (var device in Devices.For(size)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{size} rows, circle {isCircle}, {others} others, {device.Name}");
+                }
     }
 
     [Fact]

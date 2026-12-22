@@ -85,6 +85,10 @@ static class Limits
                 : BestKnown(
                     "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several take the best parts of it together, and do some again",
                     "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+            Push { Links.Length: > 0 } => BestKnown(
+                "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
+                "exactly that, one step after another. If only long chains are left, each row picks one it waits for and follows it over doubling distances. That begins once waiting has cost about as much, so both together take at most about twice as long as the better one",
+                "Karlin, Manasse, Rudolph and Sleator 1988 for when to begin, and Hirschberg 1976 for doubling. " + FewerRounds),
             Push => Proven("look at each row once for each fact it waits for", "exactly that, over all rounds together"),
             Loop { Rounds: not Rounds.Waits } => Proven(EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),
             Loop => BestKnown("as many rounds as facts must wait for each other", "one round for each step of the longest wait, in which a thread follows chains to their end", FewerRounds + LocalSearch),

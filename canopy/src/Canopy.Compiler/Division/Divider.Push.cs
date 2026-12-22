@@ -129,7 +129,8 @@ sealed partial class Divider
         void Go()
         {
             var (reads, looked) = isGpu ? card.AddPush(spreading, changed) : cpu.AddPush(spreading).AsReads();
-            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows})"))}]", preferred);
+            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows}, {f.Known}, {f.Next.Append(-1).First()})"))}]",
+                $"[{string.Join(", ", (isGpu ? Spreading.LinksOf(spreading) : []).Select(l => $"new({l.From}, {l.Start}, {l.Members}, {l.To})"))}]", preferred);
         }
 
         if (spreading.Any(f => f.Uses.Count > 0))

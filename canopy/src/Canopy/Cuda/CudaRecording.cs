@@ -15,7 +15,8 @@ abstract record CudaNode;
 sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Counter, bool IsAlone) : CudaNode;
 
 /// <summary>Steps that the card goes over until the last of them finds that nothing is left to do.</summary>
-sealed record CudaLoop(IReadOnlyList<CudaNode> Body) : CudaNode;
+/// <param name="IsDecidedBefore">Whether the step before the loop decides about the first round too.</param>
+sealed record CudaLoop(IReadOnlyList<CudaNode> Body, bool IsDecidedBefore = false) : CudaNode;
 
 /// <summary>An output: where in the state its address and its row count are.</summary>
 sealed record CudaOutput(int Column, int Slot, int Rows);
@@ -337,9 +338,70 @@ sealed class CudaRecording
 
         // Rows with values may be in the queue again. A place is used again only long after a row was taken from it.
         if (push.Spreads.Any(s => s.Words >= 0)) Add(Step.Scale, room, room, 1, 1 << 17);
-        RunQueue(null, push.Kernel, room, []);
-        Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), Rows(Schedule.One));
+        var one = Rows(Schedule.One);
+        if (push.Links.Length == 0)
+        {
+            RunQueue(null, push.Kernel, room, []);
+            Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), one);
+            rule = -1;
+            return;
+        }
+
+        var (stopped, others) = (NewCount(), NewCount());
+        Go();
+        var outer = nodes;
+        nodes = [];
+        Leap(push, room);
+        Go();
+        outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
+        nodes = outer;
         rule = -1;
+
+        // Goes on until nothing is left, or until long chains are.
+        void Go()
+        {
+            Add(Step.Subtract, stopped, one, one);
+            RunQueue(null, push.Kernel, room, [stopped, Rows(push.Rounds)]);
+            Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), one);
+            Add(Step.Break, stopped);
+            Add(Step.EndRound, 0, others);
+            FlushAlone();
+        }
+    }
+
+    /// <summary>Lets every row learn from one that may be far away.</summary>
+    void Leap(Push push, int room)
+    {
+        var picks = NewSlot();
+        Place(picks, room);
+        var (first, before) = (new int[push.Spreads.Length], NewCount());
+        Add(Step.Subtract, before, room, room);
+        for (var i = 0; i < first.Length; i++)
+        {
+            if (push.Spreads[i].New < 0) continue;
+            first[i] = before;
+            Add(Step.Add, before = NewCount(), first[i], Rows(push.Spreads[i].Rows));
+            Run(CudaLeaping.Begin, [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks]);
+        }
+
+        Flush();
+        foreach (var link in push.Links)
+        {
+            var (from, to) = (Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows));
+            Run(CudaLeaping.Offer, [from, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, picks, Rows(push.Rounds)]);
+        }
+
+        Run(CudaLeaping.Follow, [room, picks, Rows(push.Rounds)]);
+        for (var i = 0; i < first.Length; i++)
+        {
+            if (push.Spreads[i].New < 0) continue;
+            var words = NewCount();
+            Add(Step.Divide, words, Rows(push.Spreads[i].Rows), 32);
+            Run(CudaLeaping.End, [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks]);
+        }
+
+        finished.Add(picks);
+        Flush();
     }
 
     /// <summary>Runs a kernel in which work makes more work. What is being prepared and what has been added are done before.</summary>

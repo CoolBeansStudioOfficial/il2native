@@ -204,6 +204,15 @@ static class GpuCommands
                     // One number if another one is not zero, and otherwise a third or zero.
                     case 21u: { state[a] = select(select(0u, state[d], d != 0u), state[b], state[c] != 0u); }
                     case 22u: { state[a] = select(0u, state[b], state[c] == 0u); }
+                    // Whether a thread has met a long chain. Until something is done about it, that is known.
+                    case 24u: { state[a] |= state[b] & 2u; }
+                    // Rows and the next power of two, if that is so or if there have been many rounds.
+                    case 23u: {
+                        let is_due = state[d] != 0u || state[e] >= 64u;
+                        state[d] = 0u;
+                        state[a] = select(0u, state[c], is_due);
+                        state[b] = select(0u, 1u << (32u - countLeadingZeros(max(state[c], 1u) - 1u)), is_due);
+                    }
                     case 13u: {
                         state[a] = heap[state[b] + c];
                         heap[state[b] + c] = 0u;
@@ -753,6 +762,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All, .. GpuLeaping.All,
     ];
 }

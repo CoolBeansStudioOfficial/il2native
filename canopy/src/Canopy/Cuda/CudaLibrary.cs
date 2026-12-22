@@ -14,7 +14,7 @@ static class CudaLibrary
     public const int MostSpread = 15;
 
     /// <summary>A kernel that handles each row by itself. The first number of its script is where the row count is.</summary>
-    public static string ForEach(string body, string helpers = "", string rows = "at(0u)", string after = "") => helpers + "void each(uint row) {\n" + body + "\n}\n" + RowsOf(rows, after);
+    public static string ForEach(string body, string helpers = "", string rows = "at(0u)", string after = "", string row = "row") => helpers + $"void each(uint {row}) {{\n" + body + "\n}\n" + RowsOf(rows, after);
 
     /// <summary>The kernel that calls <c>each</c> for every row.</summary>
     /// <param name="before">What each thread does first, and what it does after its last row.</param>
@@ -127,7 +127,12 @@ static class CudaLibrary
     /// was to do before (delta-stepping without rounds, as in Wang, Fussell and Lin, "A Fast Work-Efficient SSSP Algorithm for
     /// GPUs", PPoPP 2021). Until many rows are found again, which they count in <c>agains</c>, there is no limit. <c>key_of(row)</c> gives the key of a row in the queue.
     /// </param>
-    public static string Queue(string shares, string seeds, bool hasFences, string before = "", bool isRing = false)
+    /// <param name="canStop">
+    /// Whether all warps stop if some have had nothing to do for long, which they then say in the state where the next number of the
+    /// script says. Along long chains there is work for few, and another method is faster. It takes about as long as they wait,
+    /// so both together never take more than about twice as long as the better one.
+    /// </param>
+    public static string Queue(string shares, string seeds, bool hasFences, string before = "", bool isRing = false, bool canStop = false)
     {
         var fence = hasFences ? "fence();" : "";
         return $$"""
@@ -217,7 +222,9 @@ static class CudaLibrary
                 uint credits = 0u;
                 uint job = 0u;
                 uint phase = 0u;
+                {{(canStop ? "uint turns = 0u; uint idle_ = 0u;" : "")}}
                 while (true) {
+                    {{(canStop ? "turns += 1u; if (count == 0u || (turns & 15u) == 0u) { if (any(lane == 0u && read(counted(5u)) != 0u)) { return; } }" : "")}}
                     uint chunk = none;
                     uint total = 0u;
                     ulong what = 0ul;
@@ -230,7 +237,7 @@ static class CudaLibrary
                             // has not begun, because it may not begin until others end, and they wait for all shares.
                             uint share = 0u;
                             if (lane == 0u) {
-                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32); if (next == 0ul) { note(); }" : "share = atomicAdd(counter, 1u); if (share == 0u) { note(); }")}}
+                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32); if (next == 0ul) { note(); }" : $"share = atomicAdd(counter, 1u); if (share == 0u) {{ note(); {(canStop ? "write((ulong*)counted(4u), clock() + ((200000ul + at(4u)) << min((uint)at(6u), 20u)));" : "")} }}")}}
                             }
                             share = shuffle(share, 0u);
                             {{(isRing ? "phase = shuffle(phase, 0u);" : "")}}
@@ -301,6 +308,16 @@ static class CudaLibrary
                                     }
                                     """ : "")}}
                                     if (any(is_done)) { return; }
+                                    {{(canStop ? """
+                                    idle_ += 1u;
+                                    if (idle_ > 64u && lane == 0u) {
+                                        var end_ = read((ulong*)counted(4u));
+                                        if (end_ != 0ul && end_ < clock()) {
+                                            state[arg(5u)] = 1ul;
+                                            write(counted(5u), 1u);
+                                        }
+                                    }
+                                    """ : "")}}
                                     pause(200u);
                                     continue;
                                 }
@@ -309,6 +326,7 @@ static class CudaLibrary
                                     place_of = none;
                                     row_of_lane = none;
                                 }
+                                {{(canStop ? "idle_ = 0u;" : "")}}
                                 count = popc(mask);
                                 credits = count;
                                 any(true);

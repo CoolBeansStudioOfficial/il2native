@@ -270,16 +270,29 @@ public sealed record Quotient(int Rows, int By, int Result) : Command;
 /// <param name="Facts">The rows of each fact that something waits for.</param>
 /// <param name="Marks">The columns of bits it changes in place.</param>
 /// <param name="Times">How often it runs before looking whether anything was new. An even number.</param>
+/// <param name="Links">
+/// On a graphics card, what waits for one thing alone, between facts that others wait for. Along these a row can learn from one
+/// far away.
+/// </param>
 /// <param name="Improving">
 /// On a processor, the row count that is zero if no value leads to a better one, so that the best are gone on with first. Or -1
 /// if that is not known.
 /// </param>
-public sealed record Push(int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, int Improving) : Command;
+public sealed record Push(int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, SpreadLink[] Links, int Improving) : Command;
 
 /// <summary>A fact while it spreads.</summary>
 /// <param name="Words">The best value of each row so far, or -1 if it has none.</param>
 /// <param name="Rows">How many rows could have it.</param>
-public sealed record SpreadFact(int Words, bool IsSmallest, int Rows);
+/// <param name="Known">A bit for each row that has it.</param>
+/// <param name="New">On a graphics card, a bit for each row that has it since the last round, or -1 if nothing waits for it.</param>
+public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known, int New);
+
+/// <summary>Rows that have a fact as soon as others have one.</summary>
+/// <param name="From">Which of the facts they wait for.</param>
+/// <param name="Start">Where the links of each of its rows begin, or -1 if each has the one with its own number.</param>
+/// <param name="Members">The rows they lead to.</param>
+/// <param name="To">Which of the facts those rows get.</param>
+public sealed record SpreadLink(int From, int Start, int Members, int To);
 
 /// <summary>Finds the rows whose bit is set, in order.</summary>
 public sealed record Unpack(int Bits, int Words, int Kept, int Index) : Command;

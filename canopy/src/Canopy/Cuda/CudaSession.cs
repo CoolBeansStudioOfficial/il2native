@@ -183,13 +183,14 @@ sealed unsafe class CudaSession : IDisposable
         {
             nint before = 0, node;
             int? rule = null;
-            foreach (var one in nodes)
+            ulong condition = 0;
+            for (var n = 0; n < nodes.Count; n++)
             {
+                var one = nodes[n];
                 if (one is CudaLoop loop)
                 {
                     // The condition begins as true, and the last step of each round decides it.
-                    ulong condition;
-                    Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
+                    if (!loop.IsDecidedBefore) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
                     var what = new Driver.LoopNode { Kind = Driver.Conditional, Handle = condition, Condition = Driver.While, Bodies = 1, Context = context };
                     Check(Driver.GraphAddLoop(&node, into, &before, before == 0 ? 0u : 1, &what));
                     Add(what.Made[0], loop.Body, condition);
@@ -198,9 +199,11 @@ sealed unsafe class CudaSession : IDisposable
                 }
 
                 var step = (CudaStep)one;
+                var decides = n + 1 < nodes.Count && nodes[n + 1] is CudaLoop { IsDecidedBefore: true };
+                if (decides) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
                 var (function, threads) = step.Command is { } command ? commands[command] : own[step.Kernel];
                 (values[0], values[1], values[2]) = (state.Address, prepared.Script + (ulong)step.Script * 4, status.Address);
-                (values[3], values[4], values[5]) = (counters.Address + (ulong)step.Counter * 4, handle, (uint)(step.Rule < 0 ? nobody : step.Rule) | (rule == step.Rule && !ReferenceEquals(one, nodes[^1]) ? 0 : Notes));
+                (values[3], values[4], values[5]) = (counters.Address + (ulong)step.Counter * 4, decides ? condition : handle, (uint)(step.Rule < 0 ? nobody : step.Rule) | (rule == step.Rule && !ReferenceEquals(one, nodes[^1]) ? 0 : Notes));
                 rule = step.Rule;
                 for (var i = 0; i < PtxWriter.NumbersGiven; i++) given[i] = step.Script + i < script.Length ? script[step.Script + i] : 0;
                 var kernel = new Driver.KernelNode
