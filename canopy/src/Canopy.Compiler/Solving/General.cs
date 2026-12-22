@@ -1,0 +1,190 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Solving;
+
+/// <summary>One rule in the general form, while its pipeline is being solved.</summary>
+/// <param name="Rows">See <see cref="Solved.Rows"/>.</param>
+sealed class General(Relation rows)
+{
+    static readonly PrimitiveType Bool = new(Primitive.Bool);
+    static readonly PrimitiveType I32 = new(Primitive.I32);
+    static readonly PrimitiveType I64 = new(Primitive.I64);
+    public static readonly Const True = new(Bool, "true");
+    static readonly Const Zero = new(I64, "0");
+
+    public Relation Rows { get; set; } = rows;
+
+    public List<Part> Parts { get; set; } = [];
+
+    public Expr Condition { get; set; } = True;
+
+    /// <summary>What the rule makes, once all of it has been read.</summary>
+    public Output Output { get; set; } = null!;
+
+    public string Rule { get; set; } = "";
+
+    public bool Carries => Parts.Any(p => p is not Named);
+
+    /// <summary>The variables of the rows, the outer one first.</summary>
+    public IReadOnlyList<Local> RowVariables => VariablesOf(Rows);
+
+    static IReadOnlyList<Local> VariablesOf(Relation rows) => rows switch
+    {
+        Scan scan => [scan.Row],
+        Expand expand => [.. VariablesOf(expand.Input), expand.Row],
+        _ => throw new NotSupportedException(rows.GetType().Name),
+    };
+
+    /// <summary>A rule in the general form, or null if it needs more than one pass over rows in their order.</summary>
+    public static General? From(Rule rule)
+    {
+        var numbers = new Numbers(rule);
+        if (From(rule.Rows, numbers) is not { } general) return null;
+        if (rule.Output is WriteBytes write && !general.IsNatural(write.Order)) return null;
+        (general.Output, general.Rule) = (rule.Output, rule.Name);
+        return general;
+    }
+
+    static General? From(Relation relation, Numbers numbers)
+    {
+        switch (relation)
+        {
+            case Scan scan: return new(scan);
+
+            case Filter filter when From(filter.Input, numbers) is { } general:
+                general.Condition = And(general.Condition, filter.Condition);
+                return general;
+
+            case Let let when From(let.Input, numbers) is { } general:
+                general.Parts.Add(new Named(let.Variable, let.Value));
+                return general;
+
+            case Present present when From(present.Input, numbers) is { } general:
+                var optional = numbers.New(present.Optional.Type);
+                general.Parts.Add(new Named(optional, present.Optional));
+                general.Parts.Add(new Named(present.Value, new ValueOf(present.Value.Type, optional)));
+                general.Condition = And(general.Condition, new HasValue(Bool, optional));
+                return general;
+
+            case Expand expand when From(expand.Input, numbers) is { Rows: Scan scan, Carries: false } general:
+                // Where a condition fails the range may be anything, so only one that always means something can be gone over.
+                if (general.Inline(expand.Range) is not { } range || (!general.Condition.Equals(True) && Nodes.All(range).Any(n => n is ValueOf))) return null;
+                general.Rows = new Expand(scan, range, expand.Row);
+                return general;
+
+            case SolveSequence { Input: Unit, Range: null } sequence:
+                return new(new Scan(((RefType)sequence.Row.Type).Table, sequence.Row)) { Parts = { StateOf(sequence, sequence.Start, false) } };
+
+            case SolveSequence { Range: { } along } sequence when From(sequence.Input, numbers) is { Rows: Scan scan, Carries: false } general && general.Condition.Equals(True):
+                if (general.Inline(along) is not { } rows || general.Inline(sequence.Start) is not { } start) return null;
+                general.Rows = new Expand(scan, rows, sequence.Row);
+                general.Parts.Add(StateOf(sequence, start, true));
+                return general;
+
+            case Number number when From(number.Input, numbers) is { } general && general.IsNatural(number.Order):
+                var count = numbers.New(I64);
+                general.Parts.Add(new CarriedTotal(count, new Choose(I64, general.Condition, new Const(I64, "1"), Zero)));
+                general.Parts.Add(new Named(number.Position, new Plan.Convert(I32, count)));
+                return general;
+
+            case RunningTotal running when From(running.Input, numbers) is { } general && general.IsNatural(running.Order):
+                general.Parts.Add(new CarriedTotal(running.Before, general.Condition.Equals(True) ? running.Amount : new Choose(I64, general.Condition, running.Amount, Zero)));
+                return general;
+
+            default: return null;
+        }
+    }
+
+    static CarriedState StateOf(SolveSequence sequence, Expr start, bool restarts) => new(
+        sequence.Before, sequence.After, start,
+        Nodes.Replace(sequence.Step.Result, new Dictionary<int, Expr> { [sequence.Step.Row.Id] = sequence.Row, [sequence.Step.State.Id] = sequence.Before }),
+        sequence.Step.States, restarts);
+
+    public static Expr And(Expr left, Expr right) => left.Equals(True) ? right : right.Equals(True) ? left : new Binary(Bool, BinaryKind.And, left, right);
+
+    /// <summary>An expression over the variables of the rows alone, or null if that would make it too large.</summary>
+    public Expr? Inline(Expr expr)
+    {
+        const int Most = 64;
+        var named = Parts.OfType<Named>().ToDictionary(n => n.Variable.Id, n => n.Value);
+        for (var i = 0; i < named.Count + 1; i++)
+        {
+            if (Nodes.All(expr).OfType<Local>().All(l => !named.ContainsKey(l.Id))) return expr;
+            expr = Nodes.Replace(expr, named);
+            if (Nodes.All(expr).Skip(Most).Any()) return null;
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether an order is the one that the rows have already.</summary>
+    bool IsNatural(Seq<SortKey> order)
+    {
+        var rows = RowVariables;
+        if (order.Count < rows.Count) return false;
+        for (var i = 0; i < rows.Count; i++)
+            if (order[i].Descending || !(Inline(order[i].Value)?.Equals(rows[i]) ?? false))
+                return false;
+        return true;
+    }
+
+    /// <summary>
+    /// The same rule with every variable numbered anew, and with other expressions in place of the rows' variables.
+    /// </summary>
+    public General Renamed(Numbers numbers, IReadOnlyList<Expr>? rows = null)
+    {
+        var map = new Dictionary<int, Expr>();
+        for (var i = 0; i < RowVariables.Count; i++) map[RowVariables[i].Id] = rows is null ? numbers.New(RowVariables[i].Type) : rows[i];
+        var copy = new General(rows is null ? Rename(Rows) : Rows) { Rule = Rule };
+        foreach (var part in Parts)
+        {
+            foreach (var variable in Defined(part)) map[variable.Id] = numbers.New(variable.Type);
+            copy.Parts.Add(RenamePart(part, map));
+        }
+
+        copy.Condition = Nodes.Replace(Condition, map);
+        copy.Output = Nodes.Replace(Output, map);
+        return copy;
+
+        Relation Rename(Relation relation) => relation switch
+        {
+            Scan scan => scan with { Row = (Local)map[scan.Row.Id] },
+            Expand expand => new Expand(Rename(expand.Input), Nodes.Replace(expand.Range, map), (Local)map[expand.Row.Id]),
+            _ => throw new NotSupportedException(relation.GetType().Name),
+        };
+    }
+
+    public static IEnumerable<Local> Defined(Part part) => part switch
+    {
+        Named named => [named.Variable],
+        CarriedState state => [state.Before, state.After],
+        CarriedTotal total => [total.Before],
+        _ => throw new NotSupportedException(part.GetType().Name),
+    };
+
+    /// <summary>A part with other expressions in place of variables. Those it defines must have variables in their place.</summary>
+    public static Part RenamePart(Part part, IReadOnlyDictionary<int, Expr> map)
+    {
+        Local Of(Local variable) => map.TryGetValue(variable.Id, out var known) ? (Local)known : variable;
+        return part switch
+        {
+            Named named => new Named(Of(named.Variable), Nodes.Replace(named.Value, map)),
+            CarriedState state => state with { Before = Of(state.Before), After = Of(state.After), Start = Nodes.Replace(state.Start, map), Next = Nodes.Replace(state.Next, map) },
+            CarriedTotal total => new CarriedTotal(Of(total.Before), Nodes.Replace(total.Amount, map)),
+            _ => throw new NotSupportedException(part.GetType().Name),
+        };
+    }
+}
+
+/// <summary>Gives out numbers for variables that nothing uses yet.</summary>
+sealed class Numbers
+{
+    int next;
+
+    public Numbers(params object[] used) =>
+        next = used.SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id + 1).Append(0).Max();
+
+    public Local New(PlanType type) => new(type, next++);
+
+    public void Skip(params object[] used) => next = Math.Max(next, new Numbers(used).next);
+}

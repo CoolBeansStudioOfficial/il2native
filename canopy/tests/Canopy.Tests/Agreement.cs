@@ -11,8 +11,7 @@ static class Agreement
     public static void Check(Type pipeline, object result, int seed)
     {
         var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
-        var inputs = plan.Contents.Tables.OfType<InputTable>().ToDictionary(t => t.Name, t => Captured(result, pipeline.Assembly, t.Name));
-        var runner = new PlanRunner(plan, inputs, seed);
+        var runner = new PlanRunner(plan, Inputs(pipeline, plan, result), seed);
         runner.Run();
         foreach (var fact in plan.Contents.Tables.OfType<FactTable>())
         {
@@ -34,6 +33,10 @@ static class Agreement
         foreach (var (rule, bytes) in runner.Written)
             Assert.Equal(bytes, ((ReadOnlyMemory<byte>)output.GetType().GetProperty(rule[(rule.LastIndexOf('.') + 1)..])!.GetValue(output)!).ToArray());
     }
+
+    /// <summary>What a finished run that kept every table was given.</summary>
+    public static Dictionary<string, List<Cells>> Inputs(Type pipeline, Pipeline plan, object result) =>
+        plan.Contents.Tables.OfType<InputTable>().ToDictionary(t => t.Name, t => Captured(result, pipeline.Assembly, t.Name));
 
     /// <summary>Runs a pipeline that must finish, keeping every table.</summary>
     public static object Run(Type pipeline, object input, Device device)

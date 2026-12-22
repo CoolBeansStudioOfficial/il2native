@@ -1,0 +1,336 @@
+using Canopy.Compiler.Checks;
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Solving;
+
+/// <summary>
+/// Solves the rules of a pipeline, as one system of equations over its facts, into the general form. The result is a
+/// pipeline with the same outputs. Facts that only passed between rules are gone, and rules over the same rows are one.
+/// </summary>
+sealed class Solver
+{
+    static readonly PrimitiveType Bool = new(Primitive.Bool);
+    static readonly PrimitiveType I64 = new(Primitive.I64);
+
+    /// <summary>The most nodes that a definition may have to be computed again wherever it is read.</summary>
+    const int Small = 48;
+
+    /// <summary>The most columns that a definition may read, if it is read at other rows than its reader's own.</summary>
+    const int FewColumns = 2;
+
+    /// <summary>A step of the pipeline: a rule in the general form, or one that cannot have it.</summary>
+    sealed class Step(PlanStep plan, General? general)
+    {
+        public PlanStep Plan { get; set; } = plan;
+
+        public General? General { get; set; } = general;
+
+        public int Level { get; set; }
+    }
+
+    readonly Pipeline plan;
+    readonly Dictionary<string, TableDeclaration> tables;
+    readonly Dictionary<string, Function> functions;
+    List<Step> steps;
+
+    Solver(Pipeline plan)
+    {
+        this.plan = plan;
+        tables = plan.Contents.Tables.ToDictionary(t => t.Name);
+        functions = plan.Contents.Functions.ToDictionary(f => f.Name);
+        steps = [.. plan.Contents.Stages.SelectMany(s => s.Steps).Select(s => new Step(s, s is RunRule run ? General.From(run.Rule) : null))];
+    }
+
+    public static Pipeline Solve(Pipeline plan)
+    {
+        var solver = new Solver(plan);
+        solver.Eliminate();
+        return solver.Combined();
+    }
+
+    // What steps read and produce.
+
+    static IEnumerable<Rule> RulesOf(PlanStep step) => step switch
+    {
+        Repeat repeat => repeat.Rules,
+        RunRule run => [run.Rule],
+        _ => [],
+    };
+
+    static IEnumerable<object> PartsOf(Step step) =>
+        step.General is { } general ? [general.Rows, .. general.Parts, general.Condition, general.Output] : RulesOf(step.Plan).SelectMany(r => new object[] { r.Rows, r.Output });
+
+    IEnumerable<string> Produces(Step step) =>
+        (step.General is { } general ? [general.Output] : RulesOf(step.Plan).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct();
+
+    IEnumerable<string> Reads(Step step) => PartsOf(step).SelectMany(p => Dependencies.TablesReadBy(p, f => functions[f], t => tables[t])).Distinct();
+
+    // Elimination.
+
+    void Eliminate()
+    {
+        // Producers come before their readers, so a definition that is put into a reader needs nothing more itself.
+        foreach (var fact in steps.SelectMany(Produces).Distinct().Select(f => (FactTable)tables[f]).ToList())
+        {
+            var producers = steps.Where(s => Produces(s).Contains(fact.Name)).ToList();
+            if (producers.Any(p => p.General is null)) continue;
+            var definitions = producers.ConvertAll(p => p.General!);
+            foreach (var step in steps)
+                if (step.General is { } general && !producers.Contains(step)) step.General = WithoutScan(general, fact, definitions) ?? general;
+
+            var isStored = plan.Outputs.Contains(fact.Name) || steps.Any(s => !producers.Contains(s) && !CanReplaceAll(s, fact, definitions));
+            foreach (var step in steps)
+                if (step.General is { } general && !producers.Contains(step)) Replace(general, fact, definitions, isStored);
+            if (!isStored) steps = [.. steps.Except(producers)];
+        }
+    }
+
+    /// <summary>Whether each definition gives at most one fact for each row of the table the fact is about, in that order.</summary>
+    static bool IsAboutOwnRow(General definition) =>
+        definition.Rows is Scan scan && definition.Output is Emit { Columns: [var key, ..] } && (key.Equals(scan.Row) || (definition.Inline(key)?.Equals(scan.Row) ?? false));
+
+    bool CanReplaceAll(Step step, FactTable fact, List<General> definitions)
+    {
+        var parts = PartsOf(step).ToList();
+        if (!parts.SelectMany(p => Dependencies.TablesReadBy(p, f => functions[f], t => tables[t])).Contains(fact.Name) && !RefersTo(parts, fact.Name)) return true;
+        if (step.General is not { } general || RefersTo(parts, fact.Name)) return false;
+        if (parts.SelectMany(p => Dependencies.FunctionsCalledBy(p, f => functions[f])).Any(f => Nodes.All(functions[f]).Any(n => IsRead(n, fact.Name)))) return false;
+        if (Nodes.All(general.Rows).Any(n => IsRead(n, fact.Name))) return false;
+        return ReadsOf(general, fact.Name).All(r => CanReplace(general, r.Read, r.Carrier, fact, definitions, true));
+    }
+
+    static bool IsRead(object node, string fact) => node is FactOf of ? of.Fact == fact : node is Scan scan && scan.Table == fact;
+
+    /// <summary>Whether something refers to a fact's rows themselves, which must then exist.</summary>
+    static bool RefersTo(IEnumerable<object> parts, string fact) =>
+        parts.SelectMany(Nodes.All).OfType<Expr>().Any(e => (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact);
+
+    /// <summary>Where a rule reads a fact through a row, and the state whose next value it is read for.</summary>
+    static IEnumerable<(FactOf Read, CarriedState? Carrier)> ReadsOf(General general, string fact) =>
+        general.Parts.SelectMany(p => Nodes.All(p).OfType<FactOf>().Select(f => (Read: f, Carrier: p as CarriedState)))
+            .Concat(new object[] { general.Condition, general.Output }.SelectMany(Nodes.All).OfType<FactOf>().Select(f => (Read: f, Carrier: (CarriedState?)null)))
+            .Where(r => r.Read.Fact == fact);
+
+    bool CanReplace(General reader, FactOf read, CarriedState? carrier, FactTable fact, List<General> definitions, bool endsStorage)
+    {
+        if (fact.Combine == Combining.Union || !definitions.All(IsAboutOwnRow)) return false;
+        if (definitions.Count > 1 && fact.Combine switch
+        {
+            Combining.Only => true,
+            Combining.Min or Combining.Max => fact.Columns[fact.Keys].Type is not PrimitiveType,
+            _ => false,
+        }) return false;
+
+        // A state cannot use what is computed from itself before it is there.
+        if (carrier is not null && Nodes.All(read.Row).Contains(carrier.Before)) return false;
+        var size = definitions.Sum(d => d.Parts.Concat<object>([d.Condition, d.Output]).Sum(p => Nodes.All(p).Count(n => n is Expr) + Nodes.All(p).Count(n => n is Call) * Small));
+        var isOwn = reader.Rows is Scan own && read.Row is Local row && row.Equals(own.Row) && definitions.All(d => ((Scan)d.Rows).Table == own.Table);
+        if (isOwn) return true;
+        return endsStorage && definitions.All(d => !d.Carries) && size <= Small
+            && definitions.SelectMany(d => d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All)).Where(n => n is ColumnOf or FactOf).Distinct().Count() <= FewColumns;
+    }
+
+    /// <summary>Puts a fact's definition wherever a rule reads it through a row.</summary>
+    void Replace(General reader, FactTable fact, List<General> definitions, bool isStored)
+    {
+        if (!ReadsOf(reader, fact.Name).Any()) return;
+        var numbers = new Numbers([reader.Rows, .. reader.Parts, reader.Condition, reader.Output]);
+        var known = new Dictionary<Expr, Expr>();
+        var (before, parts) = (reader.Parts, new List<Part>());
+        foreach (var part in before) parts.Add(In(part, part as CarriedState));
+        reader.Parts = parts;
+        reader.Condition = In(reader.Condition, null);
+        reader.Output = In(reader.Output, null);
+
+        T In<T>(T node, CarriedState? carrier) where T : notnull => Nodes.Rewrite(node, inner =>
+            inner is FactOf read && read.Fact == fact.Name && CanReplace(reader, read, carrier, fact, definitions, !isStored)
+                ? known.TryGetValue(read.Row, out var value) ? value : known[read.Row] = Define(read)
+                : inner);
+
+        Expr Define(FactOf read)
+        {
+            var row = read.Row as Local ?? Name(read.Row);
+            var all = definitions.ConvertAll(d => d.Renamed(numbers, [row]));
+            foreach (var definition in all) parts.AddRange(definition.Parts);
+            var values = all.ConvertAll(d => (Exists: d.Condition, Value: fact.HasValue ? ((Emit)d.Output).Columns[fact.Keys] : General.True));
+            var type = fact.HasValue ? fact.Columns[fact.Keys].Type : Bool;
+            Expr Not(Expr value) => new Unary(Bool, UnaryKind.Not, value);
+            Expr Both(BinaryKind kind, Expr a, Expr b) => new Binary(a.Type, kind, a, b);
+            return Name(Simplify.All(fact.Combine switch
+            {
+                Combining.Any => values.Select(v => General.And(v.Exists, v.Value)).Aggregate((a, b) => Both(BinaryKind.Or, a, b)),
+                Combining.All => values.Select(v => Both(BinaryKind.Or, Not(v.Exists), v.Value)).Aggregate((a, b) => Both(BinaryKind.And, a, b)),
+                Combining.Sum => new Plan.Convert(type, values.Select(v => (Expr)new Choose(I64, v.Exists, Wide(v.Value), new Const(I64, "0"))).Aggregate((a, b) => Both(BinaryKind.Add, a, b))),
+                _ => values.Select(v => (Expr)new Choose(read.Type, v.Exists, new Some(read.Type, v.Value), new None(read.Type))).Aggregate((a, b) => Either(a, b, type)),
+            }));
+
+            Expr Either(Expr a, Expr b, PlanType of)
+            {
+                var (first, second) = (Name(a), Name(b));
+                Expr Value(Local optional) => new ValueOf(of, optional);
+                return new Choose(
+                    read.Type, new HasValue(Bool, first),
+                    new Choose(read.Type, new HasValue(Bool, second), new Some(read.Type, Both(fact.Combine == Combining.Min ? BinaryKind.Min : BinaryKind.Max, Value(first), Value(second))), first),
+                    second);
+            }
+        }
+
+        static Expr Wide(Expr value) => value.Type.Equals(I64) ? value : new Plan.Convert(I64, value);
+
+        Local Name(Expr value)
+        {
+            var variable = numbers.New(value.Type);
+            parts.Add(new Named(variable, value));
+            return variable;
+        }
+    }
+
+    /// <summary>A rule over a fact's rows as one over the rows that the fact is made from, or null if that is another thing.</summary>
+    General? WithoutScan(General reader, FactTable fact, List<General> definitions)
+    {
+        if (reader.Rows is not Scan scan || scan.Table != fact.Name || definitions is not [var single]) return null;
+        var isUnique = IsAboutOwnRow(single) && fact.Combine != Combining.Union;
+        var isSet = fact.Limit == 0 && (fact.Combine == Combining.Union || !fact.HasValue);
+        var doesNotCount = !reader.Carries && reader.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine != Combining.Sum;
+        if (!isUnique && !(isSet && doesNotCount)) return null;
+
+        // The row itself must not be used, because there will be none.
+        var uses = reader.Parts.Concat<object>([reader.Condition, reader.Output]).ToList();
+        if (uses.SelectMany(Nodes.All).Any(n => n is not ColumnOf && Nodes.Children(n).Any(c => c.Equals(scan.Row))) || uses.Any(u => u.Equals(scan.Row))) return null;
+
+        var numbers = new Numbers([reader.Rows, .. uses]);
+        var from = single.Renamed(numbers);
+        var columns = new Dictionary<string, Local>();
+        var result = new General(from.Rows) { Rule = reader.Rule, Parts = from.Parts };
+        for (var i = 0; i < fact.Columns.Count; i++)
+        {
+            var column = numbers.New(fact.Columns[i].Type);
+            columns.Add(fact.Columns[i].Name, column);
+            result.Parts.Add(new Named(column, ((Emit)from.Output).Columns[i]));
+        }
+
+        // A row that gives no fact leaves everything that is carried as it was.
+        foreach (var part in reader.Parts)
+            result.Parts.Add(In(part) switch
+            {
+                CarriedState state => state with { Next = Simplify.All(new Choose(state.Next.Type, from.Condition, state.Next, state.Before)) },
+                CarriedTotal total => total with { Amount = Simplify.All(new Choose(I64, from.Condition, total.Amount, new Const(I64, "0"))) },
+                var other => other,
+            });
+        result.Condition = General.And(from.Condition, In(reader.Condition));
+        result.Output = In(reader.Output);
+        return result;
+
+        T In<T>(T node) where T : notnull => Nodes.Rewrite(node, inner => inner is ColumnOf column && column.Row.Equals(scan.Row) ? columns[column.Name] : inner);
+    }
+
+    // Combination.
+
+    /// <summary>
+    /// Puts rules over the same rows into one step wherever neither needs anything that waits for the other.
+    /// </summary>
+    Pipeline Combined()
+    {
+        // The first level a step can be in is after all that produces what it reads.
+        var producers = steps.SelectMany(s => Produces(s).Select(f => (Fact: f, Step: s))).ToLookup(p => p.Fact, p => p.Step);
+        var needs = steps.ToDictionary(s => s, s => Reads(s).SelectMany(f => producers[f]).Where(p => p != s).Distinct().ToList());
+        foreach (var step in steps) step.Level = needs[step].Select(n => n.Level + 1).Append(0).Max();
+
+        // A step that nothing waits for yet can move to where others go over the same rows.
+        foreach (var step in Enumerable.Reverse(steps).Where(s => s.General is not null))
+        {
+            var latest = steps.Where(s => needs[s].Contains(step)).Select(s => s.Level - 1).Append(steps.Max(s => s.Level)).Min();
+            var others = steps.Where(s => s != step && s.General is { } g && s.Level > step.Level && s.Level <= latest && HaveSameRows(g, step.General!)).ToList();
+            if (others.Count > 0 && !steps.Any(s => s != step && s.Level == step.Level && s.General is { } g && HaveSameRows(g, step.General!))) step.Level = others.Min(s => s.Level);
+        }
+
+        var solved = new List<PlanStep>();
+        foreach (var level in steps.GroupBy(s => s.Level).OrderBy(g => g.Key))
+        {
+            var groups = new List<List<General>>();
+            foreach (var step in level)
+            {
+                if (step.General is not { } general) solved.Add(step.Plan);
+                else if (groups.FirstOrDefault(g => HaveSameRows(g[0], general)) is { } group) group.Add(general);
+                else groups.Add([general]);
+            }
+
+            solved.AddRange(groups.Select(Together));
+        }
+
+        var made = solved.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
+        var stage = new Stage("solved", plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), solved.ToSeq());
+        return plan with
+        {
+            Contents = plan.Contents with
+            {
+                Tables = plan.Contents.Tables.Where(t => t is InputTable || made.Contains(t.Name) || plan.Outputs.Contains(t.Name)).ToSeq(),
+                Stages = Seq.Of(stage),
+            },
+        };
+    }
+
+    static bool HaveSameRows(General a, General b)
+    {
+        var (first, second) = (a.RowVariables, b.RowVariables);
+        return first.Count == second.Count && Compared(a).Equals(Compared(b));
+
+        // Variables numbered by where they are.
+        static Relation Compared(General general)
+        {
+            var map = new Dictionary<int, Expr>();
+            var variables = general.RowVariables;
+            for (var i = 0; i < variables.Count; i++) map[variables[i].Id] = new Local(variables[i].Type, i);
+            return Nodes.Replace(general.Rows, map);
+        }
+    }
+
+    /// <summary>Several rules over the same rows as one operation. What they have in common is there once.</summary>
+    static Solved Together(List<General> rules)
+    {
+        var numbers = new Numbers([rules[0].Rows]);
+        var (rows, parts, results) = (rules[0].Rows, new List<Part>(), new List<Result>());
+        foreach (var rule in rules)
+        {
+            // Lets the rule use the shared rows, and gives everything else numbers of its own.
+            var own = rule.Renamed(numbers, [.. rules[0].RowVariables]);
+            var same = new Dictionary<int, Expr>();
+            foreach (var part in own.Parts.Select(p => Simplify.All(p)))
+            {
+                var next = General.RenamePart(part, same);
+                if (parts.FirstOrDefault(p => IsSame(p, next)) is { } known)
+                    foreach (var (a, b) in General.Defined(next).Zip(General.Defined(known), (a, b) => (a, b))) same[a.Id] = b;
+                else if (next is Named { Value: Local alias } renamed) same[renamed.Variable.Id] = alias;
+                else parts.Add(next);
+            }
+
+            results.Add(new(rule.Rule, Simplify.All(Nodes.Replace(own.Condition, same)), Simplify.All(Nodes.Replace(own.Output, same))));
+        }
+
+        return new("rows of " + (rows is Scan scan ? scan.Table : ((Scan)((Expand)rows).Input).Table), rows, Needed(parts, results).ToSeq(), results.ToSeq());
+
+        static bool IsSame(Part a, Part b) => (a, b) switch
+        {
+            (Named x, Named y) => x.Value.Equals(y.Value),
+            (CarriedTotal x, CarriedTotal y) => x.Amount.Equals(y.Amount),
+            (CarriedState x, CarriedState y) => x.Start.Equals(y.Start) && x.Restarts == y.Restarts && x.Before.Type.Equals(y.Before.Type)
+                && x.Next.Equals(Nodes.Replace(y.Next, new Dictionary<int, Expr> { [y.Before.Id] = x.Before })),
+            _ => false,
+        };
+    }
+
+    /// <summary>Leaves out the parts that no result needs.</summary>
+    static IEnumerable<Part> Needed(List<Part> parts, List<Result> results)
+    {
+        var needed = new HashSet<int>(results.SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id));
+        var kept = new List<Part>();
+        foreach (var part in Enumerable.Reverse(parts))
+        {
+            if (!General.Defined(part).Any(v => needed.Contains(v.Id))) continue;
+            kept.Insert(0, part);
+            needed.UnionWith(Nodes.All(part).OfType<Local>().Select(l => l.Id));
+        }
+
+        return kept;
+    }
+}

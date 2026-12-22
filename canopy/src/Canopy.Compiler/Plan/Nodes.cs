@@ -36,23 +36,39 @@ public static class Nodes
     }
 
     /// <summary>The same node with other expressions in place of some variables.</summary>
-    public static T Replace<T>(T node, IReadOnlyDictionary<int, Expr> variables) where T : notnull
+    public static T Replace<T>(T node, IReadOnlyDictionary<int, Expr> variables) where T : notnull =>
+        variables.Count == 0 ? node : Rewrite(node, inner => inner is Local local && variables.TryGetValue(local.Id, out var known) ? known : inner);
+
+    /// <summary>The same node with every part replaced by what a function gives for it, the innermost first.</summary>
+    public static T Rewrite<T>(T node, Func<object, object> change) where T : notnull
     {
-        if (node is Local local) return variables.TryGetValue(local.Id, out var known) ? (T)(object)known : node;
         var type = node.GetType();
         if (type.IsGenericType)
         {
             var items = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(type.GetGenericArguments()[0]))!;
-            foreach (var item in (System.Collections.IEnumerable)node) items.Add(IsPart(item.GetType()) ? Replace(item, variables) : item);
-            return (T)Activator.CreateInstance(type, items)!;
+            var isSame = true;
+            foreach (var item in (System.Collections.IEnumerable)node)
+            {
+                var next = IsPart(item.GetType()) ? Rewrite(item, change) : item;
+                isSame &= ReferenceEquals(next, item);
+                items.Add(next);
+            }
+
+            return isSame ? node : (T)Activator.CreateInstance(type, items)!;
         }
 
         var constructor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
-        return (T)constructor.Invoke([.. constructor.GetParameters().Select(parameter =>
+        var parameters = constructor.GetParameters();
+        var values = new object?[parameters.Length];
+        var isKept = true;
+        for (var i = 0; i < values.Length; i++)
         {
-            var value = type.GetProperty(parameter.Name)!.GetValue(node);
-            return value is not null && IsPart(value.GetType()) ? Replace(value, variables) : value;
-        })]);
+            var value = type.GetProperty(parameters[i].Name)!.GetValue(node);
+            values[i] = value is not null && IsPart(value.GetType()) ? Rewrite(value, change) : value;
+            isKept &= ReferenceEquals(values[i], value) || !IsPart(parameters[i].ParameterType);
+        }
+
+        return (T)change(isKept ? node : constructor.Invoke(values));
     }
 
     static bool IsPart(Type type) =>

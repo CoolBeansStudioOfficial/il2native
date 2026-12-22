@@ -295,7 +295,15 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         stage.Steps.SelectMany(RulesOf);
 
     public static IEnumerable<Rule> RulesOf(PlanStep step) =>
-        step is Repeat repeat ? repeat.Rules : [((RunRule)step).Rule];
+        step switch
+        {
+            Repeat repeat => repeat.Rules,
+            RunRule run => [run.Rule],
+
+            // Its rules no longer have rows of their own.
+            Solved solved => solved.Results.Select(r => new Rule(r.Rule, solved.Rows, r.Output, Seq<string>.Empty)),
+            _ => throw new NotSupportedException(step.GetType().Name),
+        };
 
     public static IEnumerable<INamedTypeSymbol> TypesIn(INamespaceOrTypeSymbol container)
     {

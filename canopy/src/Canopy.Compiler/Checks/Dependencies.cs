@@ -7,7 +7,9 @@ namespace Canopy.Compiler.Checks;
 static class Dependencies
 {
     /// <summary>Everything inside a node, and inside the row functions it calls.</summary>
-    public static IEnumerable<object> WithFunctions(object root, Model model)
+    public static IEnumerable<object> WithFunctions(object root, Model model) => WithFunctions(root, model.Function);
+
+    public static IEnumerable<object> WithFunctions(object root, Func<string, Function> functions)
     {
         var entered = new HashSet<string>();
         var waiting = new Queue<object>([root]);
@@ -15,16 +17,22 @@ static class Dependencies
             foreach (var node in Nodes.All(waiting.Dequeue()))
             {
                 yield return node;
-                if (node is Call call && entered.Add(call.Function)) waiting.Enqueue(model.Function(call.Function));
+                if (node is Call call && entered.Add(call.Function)) waiting.Enqueue(functions(call.Function));
             }
     }
 
     /// <summary>The tables whose rows a rule looks at, in order of name. Naming a row is not looking at it.</summary>
-    public static IEnumerable<string> TablesReadBy(object part, Model model) =>
-        WithFunctions(part, model).SelectMany(node => node is Collapse collapse ? [collapse.Links, collapse.Table] : new[] { TableReadBy(node, model) })
+    public static IEnumerable<string> TablesReadBy(object part, Model model) => TablesReadBy(part, model.Function, model.Table);
+
+    public static IEnumerable<string> TablesReadBy(object part, Func<string, Function> functions, Func<string, TableDeclaration> tables) =>
+        WithFunctions(part, functions).SelectMany(node => node is Collapse collapse ? [collapse.Links, collapse.Table] : new[] { TableReadBy(node, tables) })
             .OfType<string>().Distinct().OrderBy(name => name, StringComparer.Ordinal);
 
-    static string? TableReadBy(object part, Model model) => part switch
+    /// <summary>Every row function that a node calls, or that one of those calls.</summary>
+    public static IEnumerable<string> FunctionsCalledBy(object part, Func<string, Function> functions) =>
+        WithFunctions(part, functions).OfType<Call>().Select(c => c.Function).Distinct();
+
+    static string? TableReadBy(object part, Func<string, TableDeclaration> tables) => part switch
     {
         Scan scan => scan.Table,
         ColumnOf column => column.Table,
@@ -35,7 +43,7 @@ static class Dependencies
         Follow chain => chain.Table,
         Visit chain => chain.Table,
         SolveSequence { Range: null, Row.Type: RefType row } => row.Table,
-        Members { Set: FactOf { Fact: var fact }, Member.Type: RefType row } when ((FactTable)model.Table(fact)).Limit > 0 => row.Table,
+        Members { Set: FactOf { Fact: var fact }, Member.Type: RefType row } when ((FactTable)tables(fact)).Limit > 0 => row.Table,
         RangePiece => Model.Bytes.Name,
         _ => null,
     };

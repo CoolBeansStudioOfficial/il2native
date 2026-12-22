@@ -69,6 +69,8 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
 
                 Settle(repeat);
             }
+            else if (steps[i] is Solved solved)
+                Apply(solved);
             else
                 Apply(((RunRule)steps[i]).Rule);
             foreach (var (name, store) in facts)
@@ -113,7 +115,75 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
             ? 1 + NestingOf(table, inner as Cells ?? RowsOf(table)[(int)(long)inner])
             : 0).Append(0).Max();
 
-    static IEnumerable<Rule> RulesOf(PlanStep step) => step is Repeat r ? r.Rules : [((RunRule)step).Rule];
+    static IEnumerable<Rule> RulesOf(PlanStep step) => step switch
+    {
+        Repeat repeat => repeat.Rules,
+        Solved solved => solved.Results.Select(r => new Rule(r.Rule, solved.Rows, r.Output, Seq<string>.Empty)),
+        _ => [((RunRule)step).Rule],
+    };
+
+    /// <summary>The general form by its definition: one row after another, with everything that is carried.</summary>
+    void Apply(Solved solved)
+    {
+        var carried = new Dictionary<int, object?>();
+        var made = solved.Results.ToDictionary(r => r, _ => new List<Dictionary<int, object?>>());
+        foreach (var (row, isFirst) in InOrder(solved.Rows))
+        {
+            foreach (var part in solved.Parts)
+                switch (part)
+                {
+                    case Named named: row[named.Variable.Id] = Eval(named.Value, row); break;
+                    case CarriedTotal total:
+                        var before = (long)(carried.GetValueOrDefault(total.Before.Id) ?? 0L);
+                        row[total.Before.Id] = before;
+                        carried[total.Before.Id] = before + (long)Eval(total.Amount, row)!;
+                        break;
+                    case CarriedState state:
+                        row[state.Before.Id] = carried.TryGetValue(state.Before.Id, out var held) && !(state.Restarts && isFirst) ? held : Eval(state.Start, row);
+                        carried[state.Before.Id] = row[state.After.Id] = Eval(state.Next, row);
+                        break;
+                }
+
+            foreach (var result in solved.Results)
+                if ((bool)Eval(result.Condition, row)!)
+                    made[result].Add(row);
+        }
+
+        foreach (var (result, rows) in made)
+        {
+            if (result.Output is WriteBytes write)
+            {
+                var bytes = new List<byte>();
+                foreach (var row in rows)
+                    foreach (var piece in write.Pieces) Write(piece, row, bytes);
+                Written.Add(result.Rule, [.. bytes]);
+                continue;
+            }
+
+            Add((Emit)result.Output, rows);
+        }
+    }
+
+    /// <summary>The rows in their order, each with whether it begins a range.</summary>
+    IEnumerable<(Dictionary<int, object?> Row, bool IsFirst)> InOrder(Relation rows)
+    {
+        if (rows is Scan scan)
+        {
+            for (var i = 0L; i < RowsOf(scan.Table).Count; i++) yield return (new() { [scan.Row.Id] = i }, i == 0);
+            yield break;
+        }
+
+        var expand = (Expand)rows;
+        foreach (var (outer, _) in InOrder(expand.Input))
+        {
+            var isFirst = true;
+            foreach (var i in Positions(Eval(expand.Range, outer)))
+            {
+                yield return (With(outer, (expand.Row, i)), isFirst);
+                isFirst = false;
+            }
+        }
+    }
 
     IEnumerable<T> Shuffled<T>(IEnumerable<T> items)
     {
@@ -134,7 +204,11 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
             return false;
         }
 
-        var emit = (Emit)rule.Output;
+        return Add((Emit)rule.Output, rows);
+    }
+
+    bool Add(Emit emit, List<Dictionary<int, object?>> rows)
+    {
         var table = (FactTable)tables[emit.Fact];
         var store = facts[emit.Fact];
         var changed = false;

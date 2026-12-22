@@ -70,6 +70,13 @@ public abstract class RandomPrograms
     public class G { [Fact] public void Agree() => Run(600); }
     public class H { [Fact] public void Agree() => Run(700); }
 
+    /// <summary>A program, for tests that run it in their own way.</summary>
+    public static (Type Pipeline, Func<int, object> Input) Load(int seed, bool flat)
+    {
+        var pipeline = Build.Load(new Writer(new Random(seed), flat).Program()).GetType("P")!;
+        return (pipeline, run => Input(pipeline, new Random(run), run * 4));
+    }
+
     /// <summary>Fills the tables of <see cref="Writer.Tables"/>. The next node always comes later, so chains end.</summary>
     static object Input(Type pipeline, Random random, int size)
     {
