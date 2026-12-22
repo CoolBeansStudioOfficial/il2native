@@ -16,6 +16,9 @@ public ref struct Rising(int[] words, ReadOnlySpan<byte> combined, bool isShared
     /// <summary>How many bits of a word are for the state.</summary>
     public const int Bits = 3;
 
+    /// <summary>What the rest of a word can count, without the bit for solved rows.</summary>
+    public const int MostRows = int.MaxValue >> Bits;
+
     const int States = 1 << Bits, Places = 64;
 
     /// <summary>A row that has been solved has this bit, so nobody takes it for one without children.</summary>

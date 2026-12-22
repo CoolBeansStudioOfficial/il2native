@@ -490,6 +490,7 @@ sealed class CpuRun
     void Execute(Rise rise)
     {
         var rows = counts[rise.Rows];
+        if (rows > Rising.MostRows) throw new RunStopped(RunStatus.NeedsMoreRoom, $"A tree has {rows} rows, and one of more than {Rising.MostRows} cannot be solved from its leaves.");
         var (link, words) = (columns.Narrow(rise.Link), NewNarrow(rise.Words, rows));
         foreach (var column in rise.Writes) New(column, rows);
         var kernel = program.Cpu[rise.Kernel];
