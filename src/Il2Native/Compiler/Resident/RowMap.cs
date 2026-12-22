@@ -76,7 +76,10 @@ internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice
     }
 }
 
-internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena, int Parts = 1, int Team = 1);
+// CountInput names the input binding whose word CountIndex holds each lane's
+// active part count; -1 dispatches every part.
+internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena, int Parts = 1, int Team = 1,
+    int CountInput = -1, int CountIndex = 0);
 
 // Specialize a map using symbolic inputs only. No inspection of program data.
 // Each primitive emits one SSA value, so reusing a result never duplicates its computation.
@@ -119,6 +122,22 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
     }
 
     internal int Parts { get; set; } = 1;
+    private int countInput = -1, countIndex;
+
+    // Skip parts at or above the lane's device-written count. The executor
+    // sizes the dispatch from the same word; no compiler rule depends on it.
+    internal void Count(WgslWords counts, int index)
+    {
+        if (source >= 0 || countInput >= 0 || team != 1 || Capacity != 0 || counts.source < 0 ||
+            counts.body != body || (uint)index >= (uint)counts.Capacity)
+            throw new InvalidOperationException("Invalid counted partition");
+        countInput = counts.source;
+        countIndex = index;
+        // Every operation is total, so an inactive part may still evaluate.
+        // Only its writes are withheld.
+        countLimit = counts.Load(Literal((uint)index));
+    }
+    private string? countLimit;
     // Indexed inputs share the kernel's instruction stream and symbol
     // namespace. Each view addresses only its own immutable binding.
     internal WgslWords BindSource(int width)
@@ -306,8 +325,16 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
         if (team > 1)
             code.Append("var<workgroup> batchCount: u32;\nfn apply_row(item: u32, worker: u32) {\n");
         else code.Append("fn apply_row(item: u32) {\n");
-        code.Append($"    let lane = item / {Parts}u;\n    let part = item % {Parts}u;\n").Append(body);
+        bool counted = countInput >= 0;
+        if (counted && team != 1) throw new InvalidOperationException("Counted map has no partition");
+        // Counted items are ordered part-first so the active ones form a prefix.
+        // The executor supplies the lane count.
+        if (counted)
+            code.Append($"    let lane = item % lanes;\n    let part = item / lanes;\n    let row = lane * {Parts}u + part;\n");
+        else code.Append($"    let lane = item / {Parts}u;\n    let part = item % {Parts}u;\n    let row = item;\n");
+        code.Append(body);
         var sizes = new int[outputs.Length];
+        if (counted) code.Append($"    if (part < {countLimit}) {{\n");
         for (int slot = 0; slot < outputs.Length; slot++)
         {
             var output = outputs[slot];
@@ -321,10 +348,11 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
             for (int i = 0; i < output.Length; i++)
             {
                 if (output[i] is null) throw new InvalidOperationException("Unassigned map result");
-                code.Append($"    dst{slot}[item * {output.Length}u + {i}u] = {output[i]};\n");
+                code.Append($"    dst{slot}[row * {output.Length}u + {i}u] = {output[i]};\n");
             }
         }
+        if (counted) code.Append("    }\n");
         code.Append("}\n");
-        return new(widths.ToArray(), sizes, code.ToString(), usesArena, Parts, team);
+        return new(widths.ToArray(), sizes, code.ToString(), usesArena, Parts, team, countInput, countIndex);
     }
 }

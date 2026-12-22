@@ -40,7 +40,7 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         owned.push(buffer);
         return buffer;
     }
-    let scopes = 0, lossInfo;
+    let scopes = 0, lossInfo, compiler;
     let finishWait;
     const lost = new Promise(resolve => { finishWait = resolve; });
     const detach = watchLoss(device, info => {
@@ -69,7 +69,7 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
             throw new RangeError('Invalid input arena size');
         if (images.byteLength > Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize))
             throw new WebGpuCapacityError('Input arena exceeds WebGPU storage limits');
-        const compiler = prepareRowProgram(device, plan);
+        compiler = prepareRowProgram(device, plan);
         const slots = new Map(plan.program.slots.map(s => [s.name, s.id]));
         const published = slots.get('publication'), modules = slots.get('modules');
         const header = compiler.sizes[published], size = compiler.sizes[modules];
@@ -138,5 +138,6 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         detach();
         finishWait({lost:false});
         for (const b of owned) b.destroy();
+        compiler?.destroy();
     }
 }

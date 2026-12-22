@@ -1,7 +1,15 @@
 import { WebGpuCapacityError } from './webgpu.mjs';
 
 // A cooperative map assigns one entire workgroup to each row.
-export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena, parts = 1, team = 1}) {
+// A counted map dispatches only the parts below the largest device-written
+// count of any lane. The host never reads that count.
+export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena, parts = 1, team = 1,
+    countInput = -1, countIndex = 0}) {
+    const counted = countInput !== -1;
+    if (counted && (team !== 1 || !Number.isSafeInteger(parts) || parts < 1 ||
+        !Number.isSafeInteger(countInput) || countInput < 0 || countInput >= inputWidths.length ||
+        !Number.isSafeInteger(countIndex) || countIndex < 0 || countIndex >= inputWidths[countInput]))
+        throw new RangeError('Invalid counted row map');
     const groupSize = team > 1 ? team : 128;
     const items = count * parts;
     const groups = team > 1 ? items : Math.ceil(items / groupSize);
@@ -22,7 +30,26 @@ export function prepareRowMap(device, count, {inputWidths, outputWidths, code, u
             throw new WebGpuCapacityError('Row map exceeds WebGPU storage limits');
         return size;
     });
-    const module = device.createShaderModule({code: code + `
+    let sizer = null;
+    if (counted) {
+        const sizing = device.createShaderModule({code: `
+@group(0) @binding(0) var<storage, read> counts: array<u32>;
+@group(0) @binding(1) var<storage, read_write> groups: array<u32>;
+@compute @workgroup_size(1)
+fn main() {
+    var most = 0u;
+    for (var lane = 0u; lane < ${count}u; lane++) {
+        most = max(most, min(counts[lane * ${inputWidths[countInput]}u + ${countIndex}u], ${parts}u));
+    }
+    groups[0] = (most * ${count}u + ${groupSize - 1}u) / ${groupSize}u;
+    groups[1] = 1u;
+    groups[2] = 1u;
+}`});
+        const pipeline = device.createComputePipeline({layout:'auto', compute:{module:sizing, entryPoint:'main'}});
+        sizer = {pipeline, layout:pipeline.getBindGroupLayout(0),
+            groups:device.createBuffer({size:16, usage:GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT})};
+    }
+    const module = device.createShaderModule({code: code + (counted ? `const lanes = ${count}u;\n` : '') + `
 @compute @workgroup_size(${groupSize})
 ${team > 1 ? `fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) worker: u32) {
     apply_row(group.x, worker);
@@ -52,11 +79,22 @@ ${team > 1 ? `fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
                 entries.push({binding:entries.length, resource:{buffer:arena}});
             }
             const group = device.createBindGroup({layout, entries});
+            if (sizer) {
+                const sizing = encoder.beginComputePass();
+                sizing.setPipeline(sizer.pipeline);
+                sizing.setBindGroup(0, device.createBindGroup({layout:sizer.layout, entries:[
+                    {binding:0, resource:{buffer:buffers[countInput], size:sizes[countInput]}},
+                    {binding:1, resource:{buffer:sizer.groups}}]}));
+                sizing.dispatchWorkgroups(1);
+                sizing.end();
+            }
             const pass = encoder.beginComputePass();
             pass.setPipeline(pipeline);
             pass.setBindGroup(0, group);
-            pass.dispatchWorkgroups(groups);
+            if (sizer) pass.dispatchWorkgroupsIndirect(sizer.groups, 0);
+            else pass.dispatchWorkgroups(groups);
             pass.end();
-        }
+        },
+        destroy() { sizer?.groups.destroy(); }
     };
 }

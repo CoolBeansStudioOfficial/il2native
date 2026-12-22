@@ -15,6 +15,9 @@ internal interface IRowFrame<T, TOps, TSource> where TSource : allows ref struct
     TOps Source(RowSlot slot);
     // Each part reads the parent row and owns a disjoint slice of its output.
     int Iterations(int parts);
+    // A counted partition runs only the parts below a count the device wrote
+    // into one word of a published row. Rows at or above it stay untouched.
+    int Iterations(int parts, TOps counts, int index);
     Span<T> WritePart(RowSlot slot, int parts, int iteration, out T part);
     TSource Image { get; }
     ReadOnlySpan<T> Read(RowSlot slot);
@@ -30,6 +33,8 @@ internal readonly ref struct ScalarFrame(uint[][] buffers, int lane, ReadOnlySpa
     public ScalarWords Update(RowSlot slot) => Workspace(slot);
     public ScalarWords Source(RowSlot slot) => ScalarWords.Source(buffers[slot.Id], lane * slot.Width, slot.Width);
     public int Iterations(int parts) => parts;
+    public int Iterations(int parts, ScalarWords counts, int index) =>
+        (int)Math.Min((uint)parts, counts.Load((uint)index));
     public Span<uint> WritePart(RowSlot slot, int parts, int iteration, out uint part)
     {
         part = (uint)iteration;
@@ -86,6 +91,12 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
     }
 
     public int Iterations(int parts) => 1;
+    public int Iterations(int parts, WgslWords counts, int index)
+    {
+        if (parts < 1 || outputs.Count != 0) throw new InvalidOperationException("Invalid counted partition");
+        Words.Count(counts, index);
+        return 1;
+    }
     public Span<string> WritePart(RowSlot slot, int parts, int iteration, out string part)
     {
         if (parts < 1 || slot.Width % parts != 0 || iteration != 0 || outputs.Count != 0)

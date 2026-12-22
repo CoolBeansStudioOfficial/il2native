@@ -244,13 +244,17 @@ internal sealed class PeBatch
             target is null ? default! : frame.Source(exports), frame.Image, linked, library);
         frame.EndMap();
         int parts = methodDependencies.Width / DependencyMap.Width;
-        for (int i = 0; i < frame.Iterations(parts); i++)
+        // Only reached methods are dispatched. The scan published their count
+        // in the last word of the graph.
+        var reached = frame.Source(graph);
+        int reachedParts = frame.Iterations(parts, reached, graph.Width - 1);
+        for (int i = 0; i < reachedParts; i++)
         {
             var output = frame.WritePart(methodDependencies, parts, i, out T part);
             if (linked)
-                DependencyMap.ResolveLinked(frame.Source(graph), frame.Source(catalog), frame.Image, graph.Width, part, output);
+                DependencyMap.ResolveLinked(reached, frame.Source(catalog), frame.Image, graph.Width, part, output);
             else
-                DependencyMap.Resolve(frame.Source(graph), Root(frame.Words, frame.Image, frame.Words.Literal(0)), frame.Read(Methods),
+                DependencyMap.Resolve(reached, Root(frame.Words, frame.Image, frame.Words.Literal(0)), frame.Read(Methods),
                     frame.Read(Signatures)[8..16], graph.Width, part, output);
         }
         frame.EndMap();

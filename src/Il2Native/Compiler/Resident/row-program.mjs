@@ -44,5 +44,5 @@ export function prepareRowProgram(device, plan) {
         }
         compact.record(encoder, storage[marks], parameters);
     }
-    return {record, sizes, parameters:compact.encoded};
+    return {record, sizes, parameters:compact.encoded, destroy() { for (const map of maps) map.destroy(); }};
 }
