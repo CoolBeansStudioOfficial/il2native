@@ -132,4 +132,22 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
 
         static Canopy.Range<Op> Part(Canopy.Range<Op> all, int start, int count) => new(all.Store, all.Start + start, count);
     }
+
+    /// <summary>One step and one kernel at a time, which is there for debugging and to compare with.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Programs_with_a_kernel_for_each_step_agree(bool flat)
+    {
+        for (var seed = 6000; seed < 6005; seed++)
+        {
+            var (pipeline, input) = RandomPrograms.Load(seed, flat, isMerged: false);
+            for (var run = 0; run < 5; run++)
+            {
+                var given = input(run);
+                var expected = Agreement.Run(pipeline, given, Device.Scalar);
+                foreach (var device in Devices.On(null)) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
+            }
+        }
+    }
 }

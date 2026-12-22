@@ -77,9 +77,9 @@ public abstract class RandomPrograms
     public class H { [Fact] public void Agree() => Run(700); }
 
     /// <summary>A program, for tests that run it in their own way.</summary>
-    public static (Type Pipeline, Func<int, object> Input) Load(int seed, bool flat)
+    public static (Type Pipeline, Func<int, object> Input) Load(int seed, bool flat, bool isMerged = true)
     {
-        var pipeline = Build.Load(new Writer(new Random(seed), flat).Program()).GetType("P")!;
+        var pipeline = Build.Load(new Writer(new Random(seed), flat).Program(), isMerged).GetType("P")!;
         return (pipeline, run => Input(pipeline, new Random(run), run * 4));
     }
 
