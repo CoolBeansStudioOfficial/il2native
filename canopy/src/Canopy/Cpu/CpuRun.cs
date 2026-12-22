@@ -404,7 +404,7 @@ class CpuRun
         var facts = push.Spreads;
         int[][] words = [.. facts.Select(f => f.Words < 0 ? [] : columns.Narrow(f.Words))];
         var isLargest = facts.Any(f => f.Words >= 0 && !f.IsSmallest);
-        var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, push.Improving >= 0 && counts[push.Improving] == 0, workers);
+        var isOrdered = push.Improving >= 0 && counts[push.Improving] == 0;
         IReadOnlyList<CpuSpread> found = [.. columns.Frontier.Select(part =>
         {
             // What was so from the start does not have its value with it.
@@ -414,6 +414,17 @@ class CpuRun
                     first.Found[part.Waiting[i]].Add(BestFirst.Entry(row, words[part.Waiting[i]].Length == 0 ? 0 : (uint)words[part.Waiting[i]][row]));
             return first;
         })];
+        if (isOrdered)
+        {
+            found = [new() { Found = ImproveInOrder(push, words, isLargest, found) }];
+            if (found[0].Found.All(f => f.Count == 0))
+            {
+                columns.Frontier = [];
+                return;
+            }
+        }
+
+        var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, isOrdered, workers);
         while (true)
         {
             var next = choice.Choose([.. facts.Select((_, f) => found is [var only] ? only.Found[f].ToArray() : [.. found.SelectMany(part => part.Found[f])])]);
@@ -434,6 +445,48 @@ class CpuRun
         columns.Frontier = [];
 
         List<long>[] NewLists() => [.. facts.Select(_ => new List<long>())];
+    }
+
+    /// <summary>
+    /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
+    /// much waits that several cores are faster, although they do some of it more than once.
+    /// </summary>
+    /// <returns>What is left for them.</returns>
+    List<long>[] ImproveInOrder(Push push, int[][] words, bool isLargest, IReadOnlyList<CpuSpread> first)
+    {
+        const int Many = 1 << 15;
+        var most = workers.Count == 1 ? int.MaxValue : Many;
+        var kernel = program.Cpu[push.Kernel];
+        var waiting = new RadixHeap(isLargest);
+        List<long>[] found = [.. words.Select(_ => new List<long>())];
+        foreach (var part in first)
+            for (var f = 0; f < words.Length; f++)
+                foreach (var entry in part.Found[f]) waiting.Add(f, entry);
+        var (best, next) = (new List<(int Fact, long Entry)>(), new int[256]);
+        while (waiting.Count <= most && waiting.Take(best).Count > 0)
+        {
+            var count = 0;
+            if (2 * best.Count > next.Length) next = new int[4 * best.Count];
+            foreach (var (fact, entry) in best)
+            {
+                // A row may have got a better value since, which waits for itself.
+                var row = BestFirst.PlaceOf(entry);
+                if (words[fact].Length > 0 && (uint)words[fact][row] != (uint)entry) continue;
+                (next[count++], next[count++]) = (fact, row);
+            }
+
+            if (count == 0) continue;
+            counts[push.Rounds]++;
+            kernel(columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Given = new(next, 0, count), Found = found } });
+            for (var f = 0; f < found.Length; f++)
+            {
+                foreach (var entry in found[f]) waiting.Add(f, entry);
+                found[f].Clear();
+            }
+        }
+
+        foreach (var (fact, entry) in waiting.Rest) found[fact].Add(entry);
+        return found;
     }
 
     void Execute(Unpack unpack)

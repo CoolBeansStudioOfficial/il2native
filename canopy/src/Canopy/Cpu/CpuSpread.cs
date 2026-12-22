@@ -10,7 +10,7 @@ namespace Canopy.Cpu;
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class CpuSpread
 {
-    int[] waiting = new int[256];
+    int[] waiting = [];
 
     /// <summary>How many facts are waiting, each as two numbers: which fact it is, and the row.</summary>
     internal int Count { get; private set; }
@@ -124,7 +124,7 @@ public sealed class CpuSpread
 
     void Wait(int fact, int row)
     {
-        if (2 * Count == waiting.Length) Array.Resize(ref waiting, 2 * waiting.Length);
+        if (2 * Count == waiting.Length) Array.Resize(ref waiting, Math.Max(256, 2 * waiting.Length));
         (waiting[2 * Count], waiting[2 * Count + 1]) = (fact, row);
         Count++;
     }
