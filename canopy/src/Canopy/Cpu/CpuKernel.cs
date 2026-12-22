@@ -172,8 +172,8 @@ public sealed class CpuColumns
 
     public byte[] Bytes(int column) => (byte[])columns[column]!;
 
-    /// <summary>What to go on with once everything that is so from the start is marked.</summary>
-    internal CpuSpread Frontier { get; } = new();
+    /// <summary>What to go on with once everything that is so from the start is marked, as each core found it.</summary>
+    internal IReadOnlyList<CpuSpread> Frontier { get; set; } = [];
 
     /// <summary>Whether a row has its bit. One that does not exist has none.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -31,8 +31,6 @@ public sealed class CpuSpread
         Count += facts.Length / 2;
     }
 
-    internal void Clear() => Count = 0;
-
     /// <summary>Takes the fact that was found last.</summary>
     public bool Take(out int fact, out int row)
     {

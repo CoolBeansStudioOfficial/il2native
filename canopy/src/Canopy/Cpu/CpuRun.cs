@@ -308,8 +308,7 @@ sealed class CpuRun
         var kernel = program.Cpu[mark.Kernel];
         var parts = new CpuSpread[workers.PartsOf(rows)];
         workers.For(rows, (part, from, to) => kernel(columns, from, to, new("") { Spread = parts[part] = new() { IsShared = parts.Length > 1 } }));
-        columns.Frontier.Clear();
-        foreach (var part in parts) columns.Frontier.Add(part.Waiting);
+        columns.Frontier = parts;
     }
 
     /// <summary>
@@ -321,28 +320,43 @@ sealed class CpuRun
         const int Share = 256, Turn = 1 << 14;
         var kernel = program.Cpu[push.Kernel];
         var frontier = columns.Frontier;
-        while (frontier.Count > 0)
+        for (var all = frontier.Sum(f => (long)f.Count); all > 0; all = frontier.Sum(f => (long)f.Count))
         {
             counts[push.Rounds]++;
-            var parts = workers.Count == 1 ? 1 : Math.Min(frontier.Count / Share, 2 * workers.Count);
-            if (parts <= 1)
+            var parts = workers.Count == 1 ? 1 : (int)Math.Clamp(all / Share, 1, 2 * workers.Count);
+            if (parts == 1)
             {
-                (frontier.IsShared, frontier.Left) = (false, workers.Count == 1 ? int.MaxValue : Turn);
-                kernel(columns, 0, 0, new("") { Spread = frontier });
+                var only = frontier.Count == 1 ? frontier[0] : ShareOf(0, all);
+                (only.IsShared, only.Left) = (false, workers.Count == 1 ? int.MaxValue : Turn);
+                kernel(columns, 0, 0, new("") { Spread = only });
+                frontier = [only];
                 continue;
             }
 
             var shares = new CpuSpread[parts];
-            for (var i = 0; i < parts; i++)
+            workers.Each(parts, i =>
             {
-                shares[i] = new() { IsShared = true, Left = Turn };
-                var (from, to) = ((int)((long)frontier.Count * i / parts), (int)((long)frontier.Count * (i + 1) / parts));
-                shares[i].Add(frontier.Waiting[(2 * from)..(2 * to)]);
+                var share = shares[i] = ShareOf(all * i / parts, all * (i + 1) / parts);
+                (share.IsShared, share.Left) = (true, Turn);
+                kernel(columns, 0, 0, new("") { Spread = share });
+            });
+            frontier = shares;
+        }
+
+        columns.Frontier = [];
+
+        // Some of what the cores found, counted through all of them.
+        CpuSpread ShareOf(long from, long to)
+        {
+            var (share, before) = (new CpuSpread(), 0L);
+            foreach (var part in frontier)
+            {
+                var (first, end) = (Math.Max(from - before, 0), Math.Min(to - before, part.Count));
+                if (first < end) share.Add(part.Waiting[(2 * (int)first)..(2 * (int)end)]);
+                before += part.Count;
             }
 
-            workers.Each(parts, i => kernel(columns, 0, 0, new("") { Spread = shares[i] }));
-            frontier.Clear();
-            foreach (var share in shares) frontier.Add(share.Waiting);
+            return share;
         }
     }
 
