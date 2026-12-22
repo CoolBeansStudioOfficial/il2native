@@ -171,6 +171,35 @@ static class GpuCommands
                     case 15u: { state[a] = select(0u, state[b], ((state[c] >> d) & 15u) != 0u); }
                     // Rows, if there are at most so many, or else if there are more.
                     case 16u: { state[a] = select(0u, state[b], (state[b] <= c) == (d == 0u)); }
+                    // Gives a column that is too short for so many rows a larger place, and says how many words that has and
+                    // how many it had. What was there is still in the old one. A new column has room for some rows.
+                    case 17u: {
+                        let had = state[b + 1u];
+                        state[e] = 0u;
+                        state[e + 1u] = had;
+                        if (had == 0u || state[c] > had / d) {
+                            let rows = max(max(state[c], had / d * 2u), 64u);
+                            place(a, multiply(rows, d));
+                            state[e] = multiply(rows, d);
+                        }
+                    }
+                    // Goes on with the new place, if there is one.
+                    case 18u: { if (state[b + 1u] != 0u) { hand(a, b); } }
+                    // The same for one whose content is made again, which starts a count over.
+                    case 19u: {
+                        let had = state[a + 1u];
+                        state[d] = 0u;
+                        if (had == 0u || multiply(state[b], c) > had) {
+                            let words = max(max(multiply(state[b], c), multiply(had, 2u)), 64u * c);
+                            release(a);
+                            place(a, words);
+                            state[d] = words;
+                            if (e != 0u) { state[e] = 0u; }
+                        }
+                    }
+                    case 20u: { state[a] = state[b] - state[c]; }
+                    // One number if another one is not zero.
+                    case 21u: { state[a] = select(0u, state[b], state[c] != 0u); }
                     case 13u: {
                         state[a] = heap[state[b] + c];
                         heap[state[b] + c] = 0u;
@@ -707,6 +736,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, ReduceNarrow, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Match, Begins, Starts, Pick, GroupTotal,
-        Take, Append, Fill, Scatter, ScatterWide, Claim, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish,
+        Take, Append, Fill, Scatter, ScatterWide, Claim, CountKeys, PlaceKeys, CountBits, Unpack, WriteBytes, Publish, .. GpuGrowing.All,
     ];
 }

@@ -24,7 +24,7 @@ public class NestingTests
         {
             var result = Agreement.Run(typeof(Nested), Shapes(seed), Device.Scalar);
             Agreement.Check(typeof(Nested), result, seed);
-            foreach (var device in Devices.On(null)) Agreement.Same(typeof(Nested), result, Agreement.Run(typeof(Nested), Shapes(seed), device), $"seed {seed}, {device.Name}");
+            foreach (var device in Devices.Parallel) Agreement.Same(typeof(Nested), result, Agreement.Run(typeof(Nested), Shapes(seed), device), $"seed {seed}, {device.Name}");
             var output = ((RunResult<Nested.Output>)result).Output!;
             deepest = Math.Max(deepest, output.Depth.Select(d => d.Nesting).DefaultIfEmpty().Max());
             most = Math.Max(most, output.Instance.Count);
@@ -68,7 +68,7 @@ public class NestingTests
                 }
             }
             """);
-        foreach (var device in Devices.On(null).Prepend(Device.Scalar))
+        foreach (var device in Devices.Parallel.Prepend(Device.Scalar))
         {
             string Run(int deepest) => (string)program.GetType("Host")!.GetMethod("Run")!.Invoke(null, [deepest, device])!;
             Assert.Equal("Done 4 ", Run(3));

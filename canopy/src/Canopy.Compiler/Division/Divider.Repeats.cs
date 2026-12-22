@@ -4,9 +4,9 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// Repeats. Each round first combines what the last one produced with what was known, which leaves the facts that are
-/// new. Then each rule runs once for each place where it reads a growing fact, with only the new facts there. When
-/// nothing was new, the repeat is finished.
+/// What repeats need however they are divided. Each round first combines what the last one produced with what was known,
+/// which leaves the facts that are new. Then each rule runs once for each place where it reads a growing fact, with only the
+/// new facts there. When nothing was new, the repeat is finished.
 /// </summary>
 sealed partial class Divider
 {
@@ -15,26 +15,14 @@ sealed partial class Divider
     {
         public FactTable Fact => fact;
 
-        /// <summary>
-        /// Whether there is a place for every row that could have the fact. Then a round changes only what is new.
-        /// Otherwise the rows are kept sorted, and every round makes them again.
-        /// </summary>
-        public bool IsDense => fact.AtMostOnePerRow;
-
-        /// <summary>Whether it only says that something is so. Then no values have to be compared.</summary>
-        public bool IsFlag => IsDense && fact.Combine == Combining.Any && fact.Columns.Count == fact.Keys;
-
-        /// <summary>For a flag the number of a candidate for each row that has any.</summary>
-        public int Claims { get; init; }
+        /// <summary>Whether it only says that something is so of a row.</summary>
+        public bool IsFlag => fact.AtMostOnePerRow && fact.Combine == Combining.Any && fact.Columns.Count == fact.Keys;
 
         /// <summary>What rules produced since the last time it was combined.</summary>
         public (int Rows, IReadOnlyList<int> Columns) Candidates { get; set; }
 
         /// <summary>What is known.</summary>
         public (int Rows, IReadOnlyList<int> Columns) Known { get; set; }
-
-        /// <summary>What is known from this round on, if the rows are made again.</summary>
-        public (int Rows, IReadOnlyList<int> Columns) Next { get; set; }
 
         /// <summary>The new facts, as places in the table.</summary>
         public (int Rows, int Place) New { get; set; }
@@ -60,109 +48,24 @@ sealed partial class Divider
     /// <summary>Relations whose rows are known already, or that are to give only some of their rows.</summary>
     readonly Dictionary<Relation, Frame> ready = new(new SameObject());
 
-    /// <summary>The tables that have a place for every row that could have the fact.</summary>
-    readonly HashSet<TableLayout> scattered = [];
-
     void Run(Repeat repeat)
     {
-        if (!isGpu)
+        // On a graphics card facts that only say that something is so spread as bits, if it is known beforehand what waits
+        // for each. Everything else grows.
+        if (isGpu)
         {
-            Grow(repeat);
-            return;
-        }
-
-        var growing = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)) { Claims = Column() });
-
-        if (CanSweep(repeat, growing))
-        {
-            if (WaitsOf(repeat, growing) is { } waits) Push(repeat, growing, waits);
-            else Sweep(repeat, growing);
-            return;
-        }
-
-        // What does not depend on the repeat is computed once.
-        var leaves = new Dictionary<Rule, List<Relation>>();
-        foreach (var step in repeat.Rules) leaves.Add(step, [.. Finished(step.Rows, growing)]);
-        foreach (var step in repeat.Rules)
-            foreach (var leaf in leaves[step])
-                ready.Add(leaf, Rows(leaf, VariablesOf([step])));
-
-        foreach (var fact in growing.Values) Begin(fact);
-
-        var numbers = new Dictionary<Rule, int>();
-        foreach (var step in repeat.Rules)
-        {
-            numbers.Add(step, rule = rules.Count);
-            rules.Add((step.Name, Count(), RowNumber, Count()));
-            if (!NeedsFacts(step, growing)) Produce(step, growing);
-            rule = -1;
-        }
-
-        var cached = new Dictionary<(Relation, Expr, string), Referrers>();
-        var uses = repeat.Rules.ToDictionary(r => r, r => Uses(r, growing, leaves[r], cached));
-
-        foreach (var fact in growing.Values)
-        {
-            // Rules outside the repeat may have produced some too.
-            fact.Parts.AddRange(produced[fact.Fact.Name]);
-            fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
-            fact.Parts.Clear();
-        }
-
-        List<int> from = [], to = [], countsFrom = [], countsTo = [];
-        Loop(0, false, () =>
-        {
-            foreach (var fact in growing.Values) Combine(fact);
-            Command("Break", growing.Values.Select(f => f.New.Rows));
-            foreach (var step in repeat.Rules)
+            var growing = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
+            if (CanSpread(repeat, growing) && WaitsOf(repeat, growing) is { } waits)
             {
-                rule = numbers[step];
-                if (uses[step].Count > 0) Command("Tally", rules[rule].Rounds, One);
-                foreach (var use in uses[step])
-                {
-                    var before = use.Leaf is { } leaf && ready.TryGetValue(leaf, out var all) ? all : null;
-                    if (use.Leaf is not null) ready[use.Leaf] = Seed(use, growing);
-                    Produce(step, growing);
-                    if (before is not null) ready[use.Leaf!] = before;
-                    else if (use.Leaf is not null) ready.Remove(use.Leaf);
-                }
-
-                rule = -1;
+                Push(repeat, growing, waits);
+                return;
             }
-
-            foreach (var fact in growing.Values)
-            {
-                var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
-                Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), rows, columns);
-                Hand((rows, columns), fact.Candidates);
-                if (!fact.IsDense) Hand(fact.Next, fact.Known);
-            }
-
-            Command("Carry", from, to, countsFrom, countsTo);
-        });
-
-        foreach (var fact in growing.Values)
-        {
-            produced[fact.Fact.Name] = [fact.IsDense ? Compact(fact) : fact.Known];
-            layouts.Tables.Remove(fact.Fact.Name);
         }
 
-        foreach (var leaf in leaves.Values.SelectMany(l => l)) ready.Remove(leaf);
-
-        void Hand((int Rows, IReadOnlyList<int> Columns) given, (int Rows, IReadOnlyList<int> Columns) taken)
-        {
-            from.AddRange(given.Columns);
-            to.AddRange(taken.Columns);
-            countsFrom.Add(given.Rows);
-            countsTo.Add(taken.Rows);
-        }
+        Grow(repeat);
     }
 
-    // Repeats that only say of rows that something is so need no lists of what is new. Every rule looks at all of its rows
-    // in every round, which is one kernel over tables that never move.
-
-    static bool CanSweep(Repeat repeat, Dictionary<string, Growing> growing) =>
+    static bool CanSpread(Repeat repeat, Dictionary<string, Growing> growing) =>
         growing.Values.All(f => f.IsFlag) && repeat.Rules.All(r => StepsOf(r.Rows, growing) is not null);
 
     /// <summary>What a rule does to each row by itself, after something finished or a growing fact. Null if it does more than that.</summary>
@@ -182,108 +85,6 @@ sealed partial class Divider
         }
 
         return (rows, steps);
-    }
-
-    void Sweep(Repeat repeat, Dictionary<string, Growing> growing)
-    {
-        var frames = repeat.Rules.ToDictionary(r => r, r =>
-        {
-            var from = StepsOf(r.Rows, growing)!.Value.From;
-            return Reads(from, growing) ? null : Rows(from, VariablesOf([r]));
-        });
-        HashSet<string> scanned = [.. Nodes.All(repeat).OfType<Scan>().Select(s => s.Table)];
-        foreach (var fact in growing.Values) Begin(fact, scanned.Contains(fact.Fact.Name), isSwept: true);
-        var (all, news, rounds, changed) = (Count(), Count(), Count(), Column());
-        Fill(changed, One, 0);
-
-        // What each rule marks, if its rows are the first ones in the kernel that computes it.
-        void Follow(KernelWriter w, Rule step, Action<Leaf, FactTable, Leaf> found)
-        {
-            var (from, steps) = StepsOf(step.Rows, growing)!.Value;
-            var holds = w.Bool(true);
-            if (frames[step] is { } frame)
-            {
-                w.Bind(frame.Variables);
-            }
-            else
-            {
-                var scan = (Scan)from;
-                w.Bind(new Dictionary<int, Source> { [scan.Row.Id] = new(scan.Row.Type, []) });
-                holds = w.Op(BinaryKind.GreaterOrEqual, w.Column(layouts.Tables[scan.Table].Index), w.Int(0));
-            }
-
-            foreach (var part in steps)
-            {
-                switch (part)
-                {
-                    case Filter filter: holds = w.Op(BinaryKind.And, holds, w.Evaluate(filter.Condition).Only); break;
-                    case Let let: w.Define(let.Variable.Id, w.Evaluate(let.Value)); break;
-                    case Present present:
-                        var optional = w.Evaluate(present.Optional);
-                        holds = w.Op(BinaryKind.And, holds, optional.Leaves[0]);
-                        w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
-                        break;
-                }
-            }
-
-            var emit = (Emit)step.Output;
-            found(holds, growing[emit.Fact].Fact, w.Evaluate(emit.Columns[0]).Only);
-        }
-
-        int RowsOf(Rule step) => frames[step]?.Rows ?? layouts.Tables[((Scan)StepsOf(step.Rows, growing)!.Value.From).Table].Rows;
-
-        // What is so from the start is marked once.
-        foreach (var fact in growing.Values)
-            foreach (var part in produced[fact.Fact.Name])
-                Command("Claim", part.Columns[0], part.Rows, layouts.Tables[fact.Fact.Name].Index);
-        Mark([.. repeat.Rules.Where(r => !Reads(r, growing))], 1);
-        var spreading = repeat.Rules.Where(r => Reads(r, growing)).ToList();
-        if (spreading.Count > 0)
-        {
-            foreach (var step in spreading) Command("Tally", all, RowsOf(step));
-            Loop(0, false, () =>
-            {
-                Mark(spreading, 4);
-                Command("Break", new List<int> { news });
-            });
-        }
-
-        // At the end every row that ever marked something still would.
-        var looking = repeat.Rules.Where(r => frames[r] is null || spreading.Contains(r)).ToList();
-        var counted = looking.Count == 0 ? [] : CountOf([.. looking.Select(step => (RowsOf(step), (Func<KernelWriter, Leaf>)(w =>
-        {
-            Leaf? result = null;
-            Follow(w, step, (holds, _, _) => result = holds);
-            return result!.Value;
-        })))]);
-        foreach (var step in repeat.Rules)
-            rules.Add((step.Name, looking.IndexOf(step) is >= 0 and var i ? counted[i] : RowsOf(step), RowNumber, spreading.Contains(step) ? rounds : One));
-
-        foreach (var fact in growing.Values)
-        {
-            produced[fact.Fact.Name] = [Existing(fact) is var (rows, row) ? (rows, [row]) : default];
-            finished.Add(fact.Fact.Name);
-            layouts.Tables.Remove(fact.Fact.Name);
-        }
-
-        void Mark(IReadOnlyList<Rule> steps, int times)
-        {
-            if (steps.Count == 0) return;
-            var total = all;
-            if (times == 1)
-            {
-                total = Count();
-                foreach (var step in steps) Command("Tally", total, RowsOf(step));
-            }
-
-            var parts = steps.Select(step => (RowsOf(step), (Action<KernelWriter>)(w =>
-                Follow(w, step, (holds, fact, row) => w.Mark(holds, layouts.Tables[fact.Name].Index, row, changed))))).ToList();
-            List<int> marks = [.. growing.Values.Select(f => layouts.Tables[f.Fact.Name].Index)];
-            var (reads, looked) = isGpu
-                ? webGpu.AddSweep(parts, [.. marks, changed], total, isCount: false)
-                : cpu.AddSweep(parts, [.. marks, changed], isCount: false);
-            Command("Sweep", kernels++, total, reads, looked, marks, changed, news, times == 1 ? Count() : rounds, times);
-        }
     }
 
     /// <summary>Facts whose rows are already in order and different.</summary>
@@ -319,209 +120,12 @@ sealed partial class Divider
         _ => false,
     });
 
-    /// <summary>Makes the table of a fact that nothing is known of yet.</summary>
-    /// <param name="isScanned">Whether its columns are read, and not only whether it is so.</param>
-    void Begin(Growing growing, bool isScanned = true, bool isSwept = false)
-    {
-        var fact = growing.Fact;
-        var columns = ColumnsFor(fact);
-        var flat = columns.SelectMany(c => c).ToList();
-        if (growing.IsDense)
-        {
-            var rows = KeyRows(fact);
-            growing.Known = (rows, flat);
-            var layout = new TableLayout(fact, rows, columns) { Index = Column() };
-            if (growing.IsFlag)
-            {
-                // A row's own number is the only thing the fact can say of it.
-                if (isScanned) Command("Scatter", RowNumber, RowNumber, rows, rows, flat[0], 0);
-                if (!isSwept) Fill(growing.Claims, rows, -1);
-            }
-            else
-            {
-                foreach (var column in flat) Fill(column, rows, 0);
-            }
-
-            Fill(layout.Index, rows, -1);
-            layouts.Tables.Add(fact.Name, layout);
-            scattered.Add(layout);
-            return;
-        }
-
-        growing.Known = (Count(), flat);
-        Command("Concat", new List<int>(), new List<IReadOnlyList<int>>(), growing.Known.Rows, flat);
-        var empty = new TableLayout(fact, growing.Known.Rows, columns);
-        layouts.Tables.Add(fact.Name, empty);
-        if (!readThroughRow.Contains(fact.Name)) return;
-        (empty.First, empty.Count) = (Column(), Column());
-        Fill(empty.First, KeyRows(fact), 0);
-        Fill(empty.Count, KeyRows(fact), 0);
-    }
-
     void Fill(int column, int rows, int value) => Command("Scatter", RowNumber, RowNumber, never, rows, column, value);
-
-    /// <summary>Combines candidates with what is known, and finds what is new.</summary>
-    void Combine(Growing growing)
-    {
-        if (growing.IsFlag) CombineFlags(growing);
-        else if (growing.IsDense) CombineInPlace(growing);
-        else CombineSorted(growing);
-    }
 
     List<Source> SourcesOf(FactTable fact, IReadOnlyList<int> flat)
     {
         var next = 0;
         return [.. fact.Columns.Select((c, i) => new Source(c.Type, [.. layouts.Storage(fact, i).Select(_ => flat[next++])]))];
-    }
-
-    /// <summary>Of the candidates that say the same, one is new if nothing said so before.</summary>
-    void CombineFlags(Growing growing)
-    {
-        var (rows, flat) = growing.Candidates;
-        var index = layouts.Tables[growing.Fact.Name].Index;
-        Command("Claim", flat[0], rows, growing.Claims);
-        var isNew = Column();
-        Apply(new(rows, NoVariables), [isNew], w =>
-        {
-            var row = w.Column(flat[0]);
-            w.Store(isNew, w.Op(
-                BinaryKind.And, w.Op(BinaryKind.Less, w.ColumnAt(index, row), w.Int(0)),
-                w.Op(BinaryKind.Equal, w.ColumnAt(growing.Claims, row), w.Here)));
-        });
-        var (kept, place) = Keep(isNew, rows);
-        var added = Take(place, kept, [flat[0]])[0];
-        Command("Scatter", added, added, kept, growing.Known.Rows, index, "null");
-        growing.New = growing.Changed = (kept, added);
-    }
-
-    void CombineInPlace(Growing growing)
-    {
-        var fact = growing.Fact;
-        var (rows, flat) = growing.Candidates;
-        var sources = SourcesOf(fact, flat);
-        var words = Words(new(rows, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type)));
-        var order = Sort(words, rows);
-        var (groups, start) = Groups([words[0]], order, rows);
-        if (fact.Combine == Combining.Only) RequireOne(fact, groups, Groups(words, order, rows).Groups);
-        var best = Take(Pick(order, start, groups, last: fact.Combine is Combining.Max or Combining.Any), groups, flat);
-
-        var layout = layouts.Tables[fact.Name];
-        var (given, held) = (SourcesOf(fact, best).Skip(fact.Keys).ToList(), layout.Columns.Skip(fact.Keys).ToList());
-        var (isNew, conflicts) = (Column(), fact.Combine == Combining.Only ? Column() : RowNumber);
-        Apply(new(groups, NoVariables), conflicts < 0 ? [isNew] : [isNew, conflicts], w =>
-        {
-            var row = w.Column(best[0]);
-            var isMissing = w.Op(BinaryKind.Less, w.ColumnAt(layout.Index, row), w.Int(0));
-
-            // The words of a value order it.
-            var (isLess, isEqual) = (w.Bool(false), w.Bool(true));
-            for (var i = 0; i < given.Count; i++)
-            {
-                var (now, before) = (w.Words(w.Read(given[i])), w.Words(w.ReadAt(new(given[i].Type, held[i]), row)));
-                for (var j = 0; j < now.Count; j++)
-                {
-                    isLess = w.Op(BinaryKind.Or, isLess, w.Op(BinaryKind.And, isEqual, w.Op(BinaryKind.Less, now[j], before[j])));
-                    isEqual = w.Op(BinaryKind.And, isEqual, w.Op(BinaryKind.Equal, now[j], before[j]));
-                }
-            }
-
-            var isBetter = fact.Combine switch
-            {
-                Combining.Only => w.Bool(false),
-                Combining.Any or Combining.Max => w.Not(w.Op(BinaryKind.Or, isLess, isEqual)),
-                _ => isLess,
-            };
-            w.Store(isNew, w.Op(BinaryKind.Or, isMissing, isBetter));
-            if (conflicts >= 0) w.Store(conflicts, w.Not(w.Op(BinaryKind.Or, isMissing, isEqual)));
-        });
-        if (conflicts >= 0) RequireOne(fact, never, Keep(conflicts, groups).Rows);
-
-        var (kept, index) = Keep(isNew, groups);
-        var final = Take(index, kept, best);
-        for (var i = 0; i < final.Count; i++) Command("Scatter", final[0], final[i], kept, layout.Rows, growing.Known.Columns[i], "null");
-        Command("Scatter", final[0], final[0], kept, layout.Rows, layout.Index, "null");
-        growing.New = growing.Changed = (kept, final[0]);
-    }
-
-    void CombineSorted(Growing growing)
-    {
-        var fact = growing.Fact;
-        var (rows, columns) = (Count(), ColumnsFor(fact));
-        var flat = columns.SelectMany(c => c).ToList();
-        (int Rows, IReadOnlyList<int> Columns)[] parts = [growing.Known, growing.Candidates];
-        Command("Concat", parts.Select(p => p.Rows), parts.Select(p => p.Columns), rows, flat);
-
-        // Among equal rows the first is the one that was known, because sorting keeps their order.
-        var sources = SourcesOf(fact, flat);
-        var words = Words(new(rows, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type)));
-        var order = Sort(words, rows);
-        var (members, memberStart) = Groups(words, order, rows);
-        var member = Pick(order, memberStart, members, last: false);
-        if (fact.Combine != Combining.Union || fact.Limit > 0)
-        {
-            var keyWords = words.Take(sources.Take(fact.Keys).Sum(s => WordCount(s.Type)));
-            var (keys, start) = Groups(Take(member, members, [.. keyWords]), RowNumber, members);
-            if (fact.Combine == Combining.Only) RequireOne(fact, keys, members);
-            if (fact.Combine == Combining.Union)
-            {
-                // One member more than the limit is enough to know that the set is unknown.
-                var size = Column();
-                Apply(new(keys, NoVariables), [size], w => w.Store(size, w.Op(
-                    BinaryKind.Min, w.Op(BinaryKind.Subtract, w.Column(start, after: 1), w.Column(start)), w.Int(fact.Limit + 1))));
-                (members, _, var place) = Expand(start, size, keys);
-                member = Take(place, members, [member])[0];
-            }
-            else
-            {
-                member = Take(Pick(RowNumber, start, keys, last: fact.Combine is Combining.Max or Combining.Any), keys, [member])[0];
-                members = keys;
-            }
-        }
-
-        growing.Next = (members, Take(member, members, flat));
-        var isNew = Column();
-        Apply(new(members, NoVariables), [isNew], w => w.Store(isNew, w.Op(BinaryKind.GreaterOrEqual, w.Column(member), w.RowCount(growing.Known.Rows))));
-        growing.New = Keep(isNew, members);
-
-        var layout = new TableLayout(fact, members, [.. SourcesOf(fact, growing.Next.Columns).Select(s => s.Columns)]);
-        layouts.Tables[fact.Name] = layout;
-        if (!readThroughRow.Contains(fact.Name)) return;
-
-        var key = growing.Next.Columns[0];
-        var (sets, setStart) = Groups([key], RowNumber, members);
-        var (row, count) = (Column(), Column());
-        Apply(new(sets, NoVariables), [row, count], w =>
-        {
-            var begin = w.Column(setStart);
-            var size = w.Op(BinaryKind.Subtract, w.Column(setStart, after: 1), begin);
-            w.Store(row, w.ColumnAt(key, begin));
-            w.Store(count, fact.Limit == 0 ? size : w.If(w.Op(BinaryKind.Greater, size, w.Int(fact.Limit)), w.Int(-1), size));
-        });
-        (layout.First, layout.Count) = (Column(), Column());
-        Command("Scatter", row, setStart, sets, KeyRows(fact), layout.First, 0);
-        Command("Scatter", row, count, sets, KeyRows(fact), layout.Count, 0);
-
-        var changed = Take(growing.New.Place, growing.New.Rows, [key])[0];
-        var (rowsChanged, changedStart) = Groups([changed], RowNumber, growing.New.Rows);
-        growing.Changed = (rowsChanged, Take(Pick(RowNumber, changedStart, rowsChanged, last: false), rowsChanged, [changed])[0]);
-    }
-
-    void RequireOne(FactTable fact, int expected, int actual) =>
-        Command("MustEqual", expected, actual, $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"");
-
-    /// <summary>The rows of a table that has a place for every row that could have the fact.</summary>
-    (int Rows, IReadOnlyList<int> Columns) Compact(Growing growing)
-    {
-        var (rows, index) = Existing(growing);
-        return (rows, Take(index, rows, growing.Known.Columns));
-    }
-
-    (int Rows, int Index) Existing(Growing growing)
-    {
-        var layoutIndex = layouts.Tables[growing.Fact.Name].Index;
-        var flags = Column();
-        Apply(new(growing.Known.Rows, NoVariables), [flags], w => w.Store(flags, w.Op(BinaryKind.GreaterOrEqual, w.Column(layoutIndex), w.Int(0))));
-        return Keep(flags, growing.Known.Rows);
     }
 
     /// <summary>One way to run a rule in a round.</summary>
@@ -542,7 +146,7 @@ sealed partial class Divider
         foreach (var fact in nodes.OfType<FactOf>().Where(f => growing.ContainsKey(f.Fact)).Distinct())
         {
             // The row of a growing fact is found by itself.
-            if (!isGpu && fact.Row is Local own && nodes.OfType<Scan>().FirstOrDefault(s => s.Row.Equals(own)) is { } scan && growing.ContainsKey(scan.Table))
+            if (fact.Row is Local own && nodes.OfType<Scan>().FirstOrDefault(s => s.Row.Equals(own)) is { } scan && growing.ContainsKey(scan.Table))
             {
                 uses.Add(new(scan, fact.Fact, null) { IsAbout = true });
                 continue;

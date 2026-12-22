@@ -81,6 +81,81 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
     }
 
+    /// <summary>
+    /// Adds a kernel that may stop early at a row, or go over others for it. Without doing so, the row leaves nothing.
+    /// </summary>
+    /// <param name="writes">The columns with one entry for each row, which are zero unless the body stores something.</param>
+    /// <param name="made">If the body counts what it makes: the column for that.</param>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows)
+    {
+        var writer = Stage(body, writes);
+        called.Append(Main(rows));
+        foreach (var column in writes) called.Append($"    heap[{Place(column)} + row] = 0u;\n");
+        called.Append("    each(bitcast<i32>(row));\n");
+        if (made >= 0) called.Append($"    heap[{Place(made)} + row] = made;\n");
+        kernels.Add((called.Append("}\n").ToString(), rows));
+        return (writer.Reads, writer.Counts);
+    }
+
+    /// <summary>Adds a kernel that makes any number of rows from each, from the place that the script says on.</summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddEmplace(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
+    {
+        var writer = Stage(body, writes);
+        called.Insert(0, "@group(0) @binding(2) var<storage, read> script: array<u32>;\n");
+        kernels.Add((called.Append(Main(rows)).Append("    made = heap[state[script[0]] + row];\n    each(bitcast<i32>(row));\n}\n").ToString(), rows));
+        return (writer.Reads, writer.Counts);
+    }
+
+    static string Main(int rows) => "@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n"
+        + $"    let row = (group.y * 32768u + group.x) * 64u + member;\n    if (row >= state[{FirstCount + rows}]) {{ return; }}\n";
+
+    WgslWriter Stage(Action<KernelWriter> body, IReadOnlyList<int> writes)
+    {
+        functions = [];
+        called = new("var<private> made: u32;\n");
+        var writer = new WgslWriter(layouts, this);
+        body(writer);
+        writer.CloseLoops();
+        called.Append("fn each(i: i32) {\n");
+        foreach (var column in writer.OwnReads.Concat(writes).Distinct()) called.Append($"    let c{column} = {Place(column)};\n");
+        foreach (var column in writer.Checked) called.Append($"    let n{column} = {Size(column)};\n");
+        foreach (var line in writer.Body) called.Append("    ").Append(line).Append('\n');
+        called.Append("}\n");
+        return writer;
+    }
+
+    /// <summary>Whether a body may leave out rows or go over others.</summary>
+    public bool IsPartial(Action<KernelWriter> body)
+    {
+        var (before, text) = (functions, called);
+        (functions, called) = ([], new());
+        var writer = new WgslWriter(layouts, this);
+        body(writer);
+        (functions, called) = (before, text);
+        return writer.HasRequired || writer.IsInLoop;
+    }
+
+    /// <summary>
+    /// Adds a kernel that makes rows findable by the words of a key. The script says how many rows and which is the first.
+    /// </summary>
+    public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next)
+    {
+        functions = [];
+        called = new("@group(0) @binding(2) var<storage, read> script: array<u32>;\n");
+        var writer = new WgslWriter(layouts, this);
+        var values = words(writer);
+        var hash = writer.Store(columns, values);
+        var text = called.Append("@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n")
+            .Append("    let place = (group.y * 32768u + group.x) * 64u + member;\n    if (place >= state[script[0]]) { return; }\n")
+            .Append("    let row = place + state[script[1]];\n    let i = bitcast<i32>(row);\n");
+        foreach (var column in writer.OwnReads.Concat(columns).Distinct()) text.Append($"    let c{column} = {Place(column)};\n");
+        foreach (var column in writer.Checked) text.Append($"    let n{column} = {Size(column)};\n");
+        foreach (var line in writer.Body) text.Append("    ").Append(line).Append('\n');
+        text.Append($"    let before = atomicExchange(&heap[{Place(heads)} + {hash} % {Size(heads)}], row);\n    atomicStore(&heap[{Place(next)} + row], before);\n}}\n");
+        kernels.Add((Shared + text, 0));
+        return (writer.Reads, writer.Counts);
+    }
+
     const string Shared = "// shared\n";
 
     /// <summary>A fact that is one bit for each row while it spreads.</summary>
@@ -259,6 +334,14 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
             var (end, depth) = (next + Read.Length, 1);
             for (; depth > 0; end++) depth += text[end] switch { '[' => 1, ']' => -1, _ => 0 };
             var place = text.Substring(next, end - next);
+            if (string.CompareOrdinal(text, end, " = ", 0, 3) == 0)
+            {
+                var stop = text.IndexOf(';', end);
+                result.Append($"atomicStore(&{place}, {Atomic(text.Substring(end + 3, stop - end - 3))})");
+                at = stop;
+                continue;
+            }
+
             result.Append(next > 0 && text[next - 1] == '&' ? place : $"atomicLoad(&{place})");
             at = end;
         }
@@ -308,6 +391,20 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
         foreach (var line in writer.Body) called.Append("    ").Append(line).Append('\n');
         called.Append("}\n");
         return known;
+    }
+
+    /// <summary>The function that says whether a growing set has a member.</summary>
+    void AddHas(TableLayout layout)
+    {
+        var name = $"fn has{layout.Grown}(";
+        if (called.ToString().Contains(name)) return;
+        var held = layout.Held;
+        called.Append(name).Append(string.Join(", ", held.Select((_, i) => $"w{i}: u32"))).Append(") -> bool {\n")
+            .Append($"    let size = {Size(layout.Slots)};\n    if (size == 0u) {{ return false; }}\n")
+            .Append($"    var place = {held.Select((_, i) => i).Aggregate("0u", (hash, i) => $"hash_word({hash}, w{i})")} % size;\n    loop {{\n")
+            .Append($"        let row = heap[{Place(layout.Slots)} + place];\n        if (row == 0xffffffffu) {{ return false; }}\n")
+            .Append($"        if ({string.Join(" && ", held.Select((column, i) => $"heap[{Place(column)} + row] == w{i}"))}) {{ return true; }}\n")
+            .Append("        place += 1u;\n        if (place == size) { place = 0u; }\n    }\n    return false;\n}\n");
     }
 
     sealed record WgslFunction(string Name, IReadOnlyCollection<int> Reads);
@@ -420,7 +517,55 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage)
             Line($"heap[c{column} + 2u * bitcast<u32>({place}) + 1u] = {wide}.y;");
         }
 
-        protected override Leaf Has(int grown, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
+        /// <summary>Stores the words of a key, and gives their hash.</summary>
+        public string Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
+        {
+            for (var i = 0; i < words.Count; i++) Store(columns[i], words[i]);
+            return Let(HashOf(words), Primitive.U32);
+        }
+
+        static string HashOf(IReadOnlyList<Leaf> words) => words.Aggregate("0u", (hash, word) => $"hash_word({hash}, {WordOf(word)})");
+
+        protected override string HeadOf(int heads, IReadOnlyList<Leaf> words)
+        {
+            OwnReads.Add(heads);
+            Checked.Add(heads);
+            return $"bitcast<i32>(heap[c{heads} + {HashOf(words)} % n{heads}])";
+        }
+
+        protected override string NextOf(int next, string row)
+        {
+            OwnReads.Add(next);
+            return $"bitcast<i32>(heap[c{next} + bitcast<u32>({row})])";
+        }
+
+        protected override string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything) =>
+            $"next_of_set({(resultType is null ? NextPlace(next) : Place(next))}, {row}, {isUnknown.Text}, {everything.Text})";
+
+        string NextPlace(int next)
+        {
+            OwnReads.Add(next);
+            return $"c{next}";
+        }
+
+        public override void CountMade() => Line("made += 1u;");
+
+        public override void StoreMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values) => StoreAt(columns, values, new("made", Primitive.U32));
+
+        protected override string SkipText(bool isInLoop) => isInLoop ? "continue;" : "return;";
+
+        /// <summary>The bucket of a key among as many as there are rows.</summary>
+        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) =>
+            new(Let($"bitcast<i32>({HashOf(words)} % max(bitcast<u32>({buckets.Text}), 1u))", Primitive.I32), Primitive.I32);
+
+        protected override Leaf Has(int grown, IReadOnlyList<Leaf> words)
+        {
+            var layout = Layouts.Tables.Values.First(t => t.Grown == grown);
+            Reads.Add(layout.Slots);
+            Reads.UnionWith(layout.Held);
+            kernels.AddHas(layout);
+            return new($"has{grown}({string.Join(", ", words.Select(WordOf))})", Primitive.Bool);
+        }
 
         protected override Leaf LoadBit(int column, Leaf row)
         {

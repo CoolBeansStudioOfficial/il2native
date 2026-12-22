@@ -74,6 +74,7 @@ static class Levels
         Climb c => ([c.Rows, .. c.Counts], [c.Loops]),
         Descend c => ([c.Rows, .. c.Counts], [c.Loops]),
         Walk c => ([c.Rows], [c.Loops]),
+        Emplace c => ([c.Rows, .. c.Counts], [c.Made]),
         Produce c => ([c.Rows, .. c.Counts], [c.Made]),
         Chain c => ([c.Rows, .. c.Counts], []),
         Quotient c => ([c.Rows], [c.Result]),

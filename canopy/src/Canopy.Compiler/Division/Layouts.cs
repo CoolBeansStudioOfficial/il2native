@@ -35,13 +35,24 @@ sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOn
     /// <summary>For facts that state a nesting: how deep each row is nested.</summary>
     public int Nesting { get; set; } = -1;
 
-    /// <summary>For facts that the CPU's current repeat produces: the number of the growing table, or -1.</summary>
+    /// <summary>For facts that the current repeat produces: the number of the growing table, or -1.</summary>
     public int Grown { get; init; } = -1;
 
     /// <summary>For growing sets read through a row: the members, those of each set together, and whose they are.</summary>
     public IReadOnlyList<int>? Members { get; init; }
 
     public int Owners { get; init; } = -1;
+
+    /// <summary>For growing sets on a graphics card: the member after each one. <see cref="First"/> is then the first of a list.</summary>
+    public int Next { get; init; } = -1;
+
+    /// <summary>For growing facts on a graphics card: what finds them by the hash of their words, and those words.</summary>
+    public int Slots { get; init; } = -1;
+
+    public IReadOnlyList<int> Held { get; init; } = [];
+
+    /// <summary>For growing sets on a graphics card: a mark for each row that they are about.</summary>
+    public int Stamps { get; init; } = -1;
 
     /// <summary>For facts that are still spreading on a graphics card: a bit for each row, or -1.</summary>
     public int Bits { get; init; } = -1;

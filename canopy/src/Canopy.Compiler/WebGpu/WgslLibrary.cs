@@ -47,6 +47,16 @@ static class WgslLibrary
             return 0u;
         }
 
+        fn hash_word(hash: u32, word: u32) -> u32 {
+            let mixed = (hash ^ word) * 0x9E3779B1u;
+            return mixed ^ (mixed >> 15u);
+        }
+
+        fn next_of_set(next: u32, row: i32, is_unknown: bool, everything: i32) -> i32 {
+            if (is_unknown) { return select(-1i, row + 1i, row + 1i < everything); }
+            return bitcast<i32>(heap[next + bitcast<u32>(row)]);
+        }
+
         fn bit_at(column: u32, size: u32, row: i32) -> bool {
             let i = bitcast<u32>(row);
             if (i / 32u < size) { return ((heap[column + i / 32u] >> (i & 31u)) & 1u) != 0u; }

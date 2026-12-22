@@ -186,6 +186,11 @@ public sealed record Descend(int Kernel, int Rows, int[] Reads, int[] Counts, in
 /// <param name="From">Whether each row is one of those.</param>
 public sealed record Walk(int From, int Link, int Rows, int Marks, int Loops) : Command;
 
+/// <summary>Runs a merged kernel that makes any number of rows from each, once it is known how many each makes.</summary>
+/// <param name="Sizes">How many rows each row makes.</param>
+/// <param name="Made">The row count of what it makes.</param>
+public sealed record Emplace(int Kernel, int Rows, int[] Reads, int[] Counts, int Sizes, int Made, int[] Writes) : Command;
+
 /// <summary>
 /// Makes rows findable by the words of a key. Each row leads to another one with the same hash. In a loop, only rows that
 /// were added since the last round are looked at.
@@ -215,9 +220,18 @@ public enum GrownCombine { None, Smallest, Largest, Only, Union }
 /// <param name="Changed">The rows they are about, once each, if keys are rows.</param>
 /// <param name="Problem">What to say if there are two values where there must be one.</param>
 /// <param name="TooDeep">What to say if a row is nested deeper than its fact states.</param>
+/// <param name="Slots">On a graphics card: finds facts by the hash of their words, or -1.</param>
+/// <param name="Held">On a graphics card: the words of each row, or -1 for words that are never compared.</param>
+/// <param name="Next">On a graphics card: the member after each member of a set, or -1. Then <paramref name="First"/> is the first.</param>
+/// <param name="Stamps">On a graphics card: a mark for each row that sets are about.</param>
 public sealed record Merge(
     int Fact, int KeyWords, int ValueWords, GrownCombine Combine, int Limit, int Nesting, int KeyRows, int Rows, int[] Words, int[] From, int KnownRows, int[] Known,
-    int Index, int First, int Count, int MemberAt, int[] Members, int Owners, int NewRows, int New, int ChangedRows, int Changed, string Problem, string TooDeep) : Command;
+    int Index, int First, int Count, int MemberAt, int[] Members, int Owners, int NewRows, int New, int ChangedRows, int Changed, string Problem, string TooDeep,
+    int Slots = -1, int[]? Held = null, int Next = -1, int Stamps = -1) : Command
+{
+    /// <summary>The columns that only one back end needs.</summary>
+    internal IEnumerable<int> Own => [.. Held ?? [], Slots, Next, Stamps];
+}
 
 /// <summary>Lets a growing fact have places for rows that were added to the table its keys refer to.</summary>
 public sealed record Cover(int Fact, int KeyRows, int[] Columns) : Command;

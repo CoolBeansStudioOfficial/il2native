@@ -3,19 +3,33 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// The CPU back end's merged kernels. Steps that look at one row after another become one loop, with a loop inside it
-/// wherever a row meets several others. Nothing that passes between them is stored. A kernel ends only at a sort, a
-/// total or a tree, which need all of their input.
+/// Merged kernels. Steps that look at one row after another become one loop, with a loop inside it wherever a row meets
+/// several others. Nothing that passes between them is stored. A kernel ends only at a sort, a total or a tree, which need
+/// all of their input. On a graphics card it also ends where rows meet different numbers of others, because threads that
+/// run together must have the same amount of work.
 /// </summary>
 sealed partial class Divider
 {
     /// <summary>Whether steps are merged. Without that, each step is a kernel of its own, for debugging and comparison.</summary>
-    readonly bool isMerged;
+    bool isMerged;
 
     /// <summary>One step inside a merged kernel.</summary>
-    /// <param name="Run">Writes the step, which may begin a loop or go on to the next row.</param>
-    /// <param name="Define">Only gives its variables their meaning, without dropping rows. Null if it goes over other rows.</param>
-    sealed record Step(Action<KernelWriter> Run, Action<KernelWriter>? Define);
+    /// <param name="Run">Writes the step, which may go on to the next row.</param>
+    /// <param name="Define">Only gives its variables their meaning, without dropping rows.</param>
+    /// <param name="Goes">In place of both: how it goes over other rows.</param>
+    sealed record Step(Action<KernelWriter>? Run, Action<KernelWriter>? Define, Goes? Goes = null)
+    {
+        public Step(Goes goes) : this(null, null, goes)
+        {
+        }
+    }
+
+    /// <summary>How a step goes over other rows for each row.</summary>
+    /// <param name="Range">The first of them and how many there are, if they are next to each other.</param>
+    /// <param name="Walk">Otherwise begins a loop that finds one after another.</param>
+    /// <param name="Enter">What happens to each of them. It may go on to the next row.</param>
+    /// <param name="Define">Only gives variables their meaning.</param>
+    sealed record Goes(Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define);
 
     /// <summary>The rows a merged kernel goes over, and what it does with each.</summary>
     /// <param name="Variables">Those that the steps define.</param>
@@ -23,7 +37,8 @@ sealed partial class Divider
 
     /// <summary>Rows that others look up by a key.</summary>
     /// <param name="Steps">What happens to a row that was found. None of it goes over other rows.</param>
-    sealed record Side(Route Route, IReadOnlyList<int> Words, int Heads, int Next);
+    /// <param name="Start">If the rows of each bucket are next to each other: where they begin in <paramref name="Members"/>.</param>
+    sealed record Side(Route Route, IReadOnlyList<int> Words, int Heads, int Next, int Start = -1, int Members = -1);
 
     /// <summary>One way to begin a rule in a round: with something new, and the rows it concerns.</summary>
     /// <param name="Leaf">The part of the rule's rows that gives only those, or null to go over everything.</param>
@@ -102,11 +117,8 @@ sealed partial class Divider
             case Expand expand:
             {
                 var route = RouteOf(expand.Input, With(needed, expand.Range));
-                route.Steps.Add(new(w =>
-                {
-                    var range = w.Evaluate(expand.Range);
-                    w.Define(expand.Row.Id, new(expand.Row.Type, [w.Over(range.Leaves[0], range.Leaves[1])]));
-                }, null));
+                void Define(KernelWriter w, Leaf row) => w.Define(expand.Row.Id, new(expand.Row.Type, [row]));
+                route.Steps.Add(new(new Goes(w => w.Evaluate(expand.Range).Leaves is var range ? (range[0], range[1]) : default, null, Define, Define)));
                 route.Variables.Add(expand.Row);
                 return route;
             }
@@ -114,13 +126,8 @@ sealed partial class Divider
             case Members members:
             {
                 var route = RouteOf(members.Input, With(needed, members.Set));
-                var isDriven = drive is { DefineMember: not null } && ReferenceEquals(drive.Member, members);
-                var define = drive?.DefineMember;
-                route.Steps.Add(new(w =>
-                {
-                    if (isDriven) define!(w, members.Member);
-                    else GoOver(w, members);
-                }, null));
+                if (drive is { DefineMember: { } define } && ReferenceEquals(drive.Member, members)) route.Steps.Add(new(w => define(w, members.Member), w => define(w, members.Member)));
+                else route.Steps.Add(new(GoOver(members)));
                 route.Variables.Add(members.Member);
                 return route;
             }
@@ -133,14 +140,24 @@ sealed partial class Divider
                 var (driverKeys, otherKeys) = isSwapped ? (join.RightKeys, join.LeftKeys) : (join.LeftKeys, join.RightKeys);
                 var route = RouteOf(driver, With(needed, [.. driverKeys]));
                 var side = SideOf(other, otherKeys, With(needed, [.. otherKeys]));
-                route.Steps.Add(new(w =>
+                IReadOnlyList<Leaf> WordsOf(KernelWriter w) => [.. driverKeys.SelectMany(k => w.Words(w.Evaluate(k)))];
+                void Attach(KernelWriter w, Leaf row, bool isRun)
                 {
-                    var words = driverKeys.SelectMany(k => w.Words(w.Evaluate(k))).ToList();
-                    var row = w.Along(side.Heads, side.Next, words);
-                    for (var i = 0; i < words.Count; i++) w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, words[i])));
+                    if (side.Start >= 0) row = w.ColumnAt(side.Members, row);
+                    if (isRun)
+                    {
+                        var words = WordsOf(w);
+                        for (var i = 0; i < words.Count; i++) w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, words[i])));
+                    }
+
                     w.Attach(side.Route.From.Variables, row);
-                    foreach (var step in side.Route.Steps) step.Run(w);
-                }, null));
+                    foreach (var step in side.Route.Steps) (isRun ? step.Run! : step.Define!)(w);
+                }
+
+                route.Steps.Add(new(new Goes(
+                    side.Start < 0 ? null : w => BucketOf(w, side.Start, w.Bucket(WordsOf(w), w.RowCount(side.Route.From.Rows))),
+                    side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w)),
+                    (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false))));
                 route.Variables.AddRange(side.Route.Variables);
                 route.Variables.AddRange(side.Route.From.Variables.Select(v => new Local(v.Value.Type, v.Key)));
                 return route;
@@ -150,25 +167,64 @@ sealed partial class Divider
         }
     }
 
-    void GoOver(KernelWriter w, Members members)
+    static (Leaf Start, Leaf Count) BucketOf(KernelWriter w, int start, Leaf bucket)
     {
-        var set = w.Evaluate(members.Set);
-        var layout = layouts.Tables[set.Set!];
+        var begin = w.ColumnAt(start, bucket);
+        return (begin, w.Op(BinaryKind.Subtract, w.ColumnAt(start, w.Op(BinaryKind.Add, bucket, w.Int(1))), begin));
+    }
+
+    Goes GoOver(Members members)
+    {
+        var layout = layouts.Tables[SetOf(members.Set, members.Input)];
         var fact = (FactTable)layout.Table;
+        var isList = layout.Next >= 0;
         var stored = layout.Members ?? layout.Columns[fact.Keys];
-        if (fact.Limit == 0)
-        {
-            var place = w.Over(set.Leaves[0], set.Leaves[1]);
-            w.Define(members.Member.Id, w.ReadAt(new(members.Member.Type, stored), place));
-            return;
-        }
 
         // An unknown set has every row as a member.
-        var isUnknown = w.Op(BinaryKind.Less, set.Leaves[1], w.Int(0));
-        var everything = members.Member.Type is RefType row ? w.RowCount(layouts.Tables[row.Table].Rows) : w.Int(0);
-        var at = w.Over(w.If(isUnknown, w.Int(0), set.Leaves[0]), w.If(isUnknown, everything, set.Leaves[1]));
-        w.Define(members.Member.Id, new(members.Member.Type, [w.If(isUnknown, at, w.ColumnAtOrNothing(stored[0], at))]));
+        Leaf IsUnknown(KernelWriter w) => fact.Limit == 0 ? w.Bool(false) : w.Op(BinaryKind.Less, w.Evaluate(members.Set).Leaves[1], w.Int(0));
+        var most = enough.TryGetValue(members.Member.Id, out var limit) ? limit : 0;
+        Leaf Everything(KernelWriter w)
+        {
+            if (fact.Limit == 0 || members.Member.Type is not RefType row) return w.Int(0);
+            var all = w.RowCount(layouts.Tables[row.Table].Rows);
+            return most == 0 ? all : w.Op(BinaryKind.Min, all, w.Int(most));
+        }
+
+        void Define(KernelWriter w, Leaf row) => w.Define(members.Member.Id, fact.Limit == 0
+            ? w.ReadAt(new(members.Member.Type, stored), row)
+            : new(members.Member.Type, [w.If(IsUnknown(w), row, w.ColumnAtOrNothing(stored[0], row))]));
+        return new(
+            isList ? null : w =>
+            {
+                var (set, isUnknown) = (w.Evaluate(members.Set), IsUnknown(w));
+                return (w.If(isUnknown, w.Int(0), set.Leaves[0]), w.If(isUnknown, Everything(w), set.Leaves[1]));
+            },
+            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define);
     }
+
+    /// <summary>
+    /// For members that are only put into a set with a limit: one more than the limit. So many of an unknown set are enough
+    /// to make that set unknown too.
+    /// </summary>
+    readonly Dictionary<int, int> enough = [];
+
+    void FindEnough(Rule step, FactTable fact)
+    {
+        enough.Clear();
+        if (fact.Limit == 0 || ((Emit)step.Output).Columns[fact.Keys] is not Local member) return;
+        if (Nodes.All(step.Rows).Concat(((Emit)step.Output).Columns.Take(fact.Keys).SelectMany(Nodes.All)).Count(n => member.Equals(n)) == 1
+            && Nodes.All(step.Rows).OfType<Members>().Any(m => m.Member.Equals(member))) enough[member.Id] = fact.Limit + 1;
+    }
+
+    /// <summary>The fact that an expression's set belongs to.</summary>
+    static string SetOf(Expr set, Relation rows) => set switch
+    {
+        FactOf fact => fact.Fact,
+        Choose choose => SetOf(choose.IfTrue, rows),
+        Local local when DefinitionOf(local.Id, rows) is { } definition => SetOf(definition, rows),
+        ValueOf { Optional: Some some } => SetOf(some.Value, rows),
+        _ => throw new NotSupportedException($"A set that {set.GetType().Name} gives."),
+    };
 
     /// <summary>Makes rows findable by a key. In a repeat that is done once, and then only for rows that were added.</summary>
     Side SideOf(Relation relation, Seq<Expr> keys, HashSet<int> needed)
@@ -187,8 +243,24 @@ sealed partial class Divider
             var begun = drive;
             drive = null;
             var route = RouteOf(relation, needed);
-            if (route.Steps.Any(s => s.Define is null)) route = new(Rows(relation, needed), [], []);
+            if (route.Steps.Any(s => s.Goes is not null)) route = new(Rows(relation, needed), [], []);
             drive = begun;
+            if (isGpu && isFixed)
+            {
+                // The rows of a bucket are next to each other, so threads can share them out evenly.
+                var stored = Enumerable.Range(0, keys.Sum(k => WordCount(k.Type))).Select(_ => Column()).ToList();
+                var (bucket, start, members) = (Column(), Column(), Column());
+                Apply(route.From, [.. stored, bucket], w =>
+                {
+                    foreach (var step in route.Steps) step.Define!(w);
+                    var values = keys.SelectMany(k => w.Words(w.Evaluate(k))).ToList();
+                    for (var i = 0; i < values.Count; i++) w.Store(stored[i], values[i]);
+                    w.Store(bucket, w.Bucket(values, w.RowCount(route.From.Rows)));
+                });
+                Command("Gather", bucket, RowNumber, route.From.Rows, route.From.Rows, start, members);
+                return new(route, stored, -1, -1, start, members);
+            }
+
             var (words, heads, next) = Chain(route.From, w =>
             {
                 foreach (var step in route.Steps) step.Define!(w);
@@ -202,10 +274,15 @@ sealed partial class Divider
     {
         var columns = Enumerable.Range(0, count).Select(_ => Column()).ToList();
         var (heads, next) = (Column(), Column());
-        var (reads, looked) = cpu.Add(w =>
+        IReadOnlyList<Leaf> Bound(KernelWriter w)
         {
             w.Bind(rows.Variables);
-            var values = words(w);
+            return words(w);
+        }
+
+        var (reads, looked) = isGpu ? webGpu.AddChain(Bound, columns, heads, next) : cpu.Add(w =>
+        {
+            var values = Bound(w);
             for (var i = 0; i < values.Count; i++) w.Store(columns[i], values[i]);
         }, columns);
         Command("Chain", kernels++, rows.Rows, reads, looked, columns, heads, next);
@@ -215,15 +292,117 @@ sealed partial class Divider
     /// <summary>Runs a route as one kernel that makes some columns.</summary>
     int Make(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values)
     {
+        if (isGpu) return MakeInStages(route, writes, values);
         var made = Count();
         var (reads, looked) = cpu.AddStream(w =>
         {
             w.Bind(route.From.Variables);
-            foreach (var step in route.Steps) step.Run(w);
+            foreach (var step in route.Steps)
+            {
+                if (step.Goes is { } goes) goes.Enter(w, goes.Range is { } range ? w.Over(range(w).Start, range(w).Count) : goes.Walk!(w));
+                else step.Run!(w);
+            }
+
             return [.. values(w)];
         }, writes);
         Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes);
         return made;
+    }
+
+    /// <summary>
+    /// The same for a graphics card. Wherever a row meets a range of others, a stage ends: totals of how many there are give
+    /// each thread of the next stage one of them. A row is known by the one it came from, and what was computed of that is
+    /// computed again. Only rows that must be found one after another are gone over by one thread.
+    /// </summary>
+    int MakeInStages(Route route, IReadOnlyList<int> writes, Func<KernelWriter, IEnumerable<Leaf>> values)
+    {
+        var (rows, first) = (route.From.Rows, 0);
+        var stages = new List<(int Step, int Owner, int Member)>();
+        var isEntered = true;
+        for (var i = 0; i < route.Steps.Count; i++)
+        {
+            if (route.Steps[i].Goes is not { } goes) continue;
+            var isLast = !route.Steps.Skip(i + 1).Any(s => s.Goes is not null);
+            if (goes.Range is null && isLast) continue;
+            var at = i;
+            int member, owner;
+            if (goes.Range is { } range)
+            {
+                var (start, count) = (Column(), Column());
+                Stage(w => { Begin(w, at); w.StoreAt([start, count], range(w) is var (s, c) ? [s, c] : [], w.Current); }, [start, count], -1);
+                (rows, owner, member) = Expand(start, count, rows);
+            }
+            else
+            {
+                (owner, member) = (Column(), Column());
+                rows = Emplace(w =>
+                {
+                    Begin(w, at);
+                    var row = goes.Walk!(w);
+                    goes.Enter(w, row);
+                    return [w.Current, row];
+                }, [owner, member]);
+            }
+
+            stages.Add((i, owner, member));
+            (first, isEntered) = (i + 1, goes.Range is null);
+        }
+
+        IReadOnlyList<Leaf> Finish(KernelWriter w)
+        {
+            Begin(w, route.Steps.Count);
+            return [.. values(w)];
+        }
+
+        if (webGpu.IsPartial(w => Begin(w, route.Steps.Count))) return Emplace(Finish, writes);
+        var (reads, looked) = webGpu.Add(w => w.StoreAt(writes, Finish(w), w.Current), writes, rows);
+        Command("Apply", kernels++, rows, 1, reads, looked, writes);
+        return rows;
+
+        void Stage(Action<KernelWriter> body, IReadOnlyList<int> stored, int made)
+        {
+            var (columns, counts) = webGpu.AddStage(body, stored, made, rows);
+            Command("Apply", kernels++, rows, 1, columns, counts, made < 0 ? stored : stored.Append(made));
+        }
+
+        int Emplace(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> stored)
+        {
+            var (sizes, made) = (Column(), Count());
+            Stage(w => { body(w); w.CountMade(); }, [], sizes);
+            var (columns, counts) = webGpu.AddEmplace(w => { w.StoreMade(stored, body(w)); w.CountMade(); }, stored, rows);
+            Command("Emplace", kernels++, rows, columns, counts, sizes, made, stored);
+            return made;
+        }
+
+        // Finds the row that this one came from, and does the steps up to one.
+        void Begin(KernelWriter w, int end)
+        {
+            w.Bind(route.From.Variables);
+            var members = new Leaf[stages.Count];
+            var row = w.Current;
+            for (var s = stages.Count - 1; s >= 0; s--)
+            {
+                members[s] = w.ColumnAt(stages[s].Member, row);
+                row = w.ColumnAt(stages[s].Owner, row);
+            }
+
+            if (stages.Count > 0) w.Origin = row;
+            var stage = 0;
+            for (var i = 0; i < end; i++)
+            {
+                var step = route.Steps[i];
+                if (step.Goes is not { } goes)
+                {
+                    (i < first ? step.Define! : step.Run!)(w);
+                    continue;
+                }
+
+                if (stage == stages.Count) goes.Enter(w, goes.Walk!(w));
+                else if (stage == stages.Count - 1 && !isEntered) goes.Enter(w, members[stage]);
+                else goes.Define(w, members[stage]);
+                stage++;
+            }
+        }
     }
 
     Frame Merged(Relation relation, HashSet<int> needed)
@@ -281,7 +460,7 @@ sealed partial class Divider
         {
             var row = new Dictionary<int, Source> { [scan.Row.Id] = new(scan.Row.Type, []) };
             if (reference is Local own && own.Equals(scan.Row))
-                return new(from, [new(w => w.Attach(row, target(w)), null)], [scan.Row]);
+                return new(from, [new(w => w.Attach(row, target(w)), w => w.Attach(row, target(w)))], [scan.Row]);
 
             if (!concernedGrowing.TryGetValue((leaf, reference), out var chain))
             {
@@ -293,13 +472,11 @@ sealed partial class Divider
                 concernedGrowing.Add((leaf, reference), chain = (words[0], heads, next));
             }
 
-            return new(from, [new(w =>
+            return new(from, [new(new Goes(null, w => w.Along(chain.Heads, chain.Next, [target(w)]), (w, at) =>
             {
-                var wanted = target(w);
-                var at = w.Along(chain.Heads, chain.Next, [wanted]);
-                w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(chain.Word, at), wanted));
+                w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(chain.Word, at), target(w)));
                 w.Attach(row, at);
-            }, null)], [scan.Row]);
+            }, (w, at) => w.Attach(row, at)))], [scan.Row]);
         }
 
         var all = ready[leaf];
@@ -317,13 +494,8 @@ sealed partial class Divider
                 Command("Gather", key, RowNumber, all.Rows, layouts.Tables[((RefType)reference.Type).Table].Rows, start, members);
                 return (start, members);
             }));
-        return new(from, [new(w =>
-        {
-            var wanted = target(w);
-            var begin = w.ColumnAt(lists.Start, wanted);
-            var end = w.ColumnAt(lists.Start, w.Op(BinaryKind.Add, wanted, w.Int(1)));
-            w.Attach(all.Variables, w.ColumnAt(lists.Members, w.Over(begin, w.Op(BinaryKind.Subtract, end, begin))));
-        }, null)], [.. all.Variables.Select(v => new Local(v.Value.Type, v.Key))]);
+        void Attach(KernelWriter w, Leaf row) => w.Attach(all.Variables, w.ColumnAt(lists.Members, row));
+        return new(from, [new(new Goes(w => BucketOf(w, lists.Start, target(w)), null, Attach, Attach))], [.. all.Variables.Select(v => new Local(v.Value.Type, v.Key))]);
     }
 
     /// <summary>Defines what an expression needs besides the variables that are there.</summary>

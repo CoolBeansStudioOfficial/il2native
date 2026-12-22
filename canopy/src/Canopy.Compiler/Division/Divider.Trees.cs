@@ -313,7 +313,7 @@ sealed partial class Divider
 
     Frame Divide(SolveDown down, HashSet<int> needed)
     {
-        if (isMerged) return DivideOnce(down, needed);
+        if (isMerged && !isGpu) return DivideOnce(down, needed);
         var rows = Table(down.Table, down.ParentRow, down.Step.Row, down.Row);
         var link = Links(rows, down.Parent);
         var states = new States(layouts, down.Start.Type);
@@ -325,7 +325,7 @@ sealed partial class Divider
 
     Frame Divide(Follow follow, HashSet<int> needed)
     {
-        if (isMerged) return DivideOnce(follow, needed);
+        if (isMerged && !isGpu) return DivideOnce(follow, needed);
         var rows = Table(follow.Table, follow.From, follow.Row);
         var link = Links(rows, follow.Next);
         var (end, steps) = (Column(), Column());
@@ -348,7 +348,7 @@ sealed partial class Divider
 
     Frame Divide(Visit visit, HashSet<int> needed)
     {
-        if (isMerged) return DivideOnce(visit, needed);
+        if (isMerged && !isGpu) return DivideOnce(visit, needed);
         var rows = Table(visit.Table, visit.From, visit.Row);
         var link = Links(rows, visit.Next);
         var starts = Column();
@@ -372,7 +372,7 @@ sealed partial class Divider
 
     Frame Divide(SolveUp up, HashSet<int> needed)
     {
-        if (isMerged) return DivideOnce(up, needed);
+        if (isMerged && !isGpu) return DivideOnce(up, needed);
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
         var left = Follow(up.Table, rows.Rows, link, [], 1, (_, _, _, _) => { });

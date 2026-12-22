@@ -3,7 +3,7 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// The CPU back end's form of repeats. Each fact is a table that only gets longer, so a row keeps its number. Each round
+/// Repeats. Each fact is a table that only gets longer, so a row keeps its number. Each round
 /// first adds what is new among the last one's candidates. Then each rule runs once for each place where it reads a
 /// growing fact, with only what is new there. When nothing was new, the repeat is finished.
 /// </summary>
@@ -16,6 +16,9 @@ sealed partial class Divider
 
     void Grow(Repeat repeat)
     {
+        // A graphics card has no other form of repeats, so without merging only everything else is a kernel for each step.
+        var wasMerged = isMerged;
+        isMerged |= isGpu;
         var growing = repeating = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
 
         // What does not depend on the repeat is computed once.
@@ -31,16 +34,7 @@ sealed partial class Divider
             fact.Known = (Count(), [.. columns.SelectMany(c => c), .. fact.Fact.Nesting > 0 ? [Column()] : new int[0]]);
             fact.New = (Count(), Column());
             if (IsAboutRow(fact.Fact)) fact.Changed = (Count(), Column());
-            layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, fact.Known.Rows, columns)
-            {
-                Grown = grownFacts++,
-                Index = IsAboutRow(fact.Fact) && !isSet ? Column() : -1,
-                First = IsAboutRow(fact.Fact) && isSet ? Column() : -1,
-                Count = IsAboutRow(fact.Fact) && isSet ? Column() : -1,
-                Members = IsAboutRow(fact.Fact) && isSet ? [.. columns[fact.Fact.Keys].Select(c => Column(storage[c]))] : null,
-                Owners = IsAboutRow(fact.Fact) && isSet ? Column() : -1,
-                Nesting = fact.Fact.Nesting > 0 ? fact.Known.Columns[fact.Known.Columns.Count - 1] : -1,
-            });
+            layouts.Tables.Add(fact.Fact.Name, Layout(fact, columns));
         }
 
         // Nothing is known yet, so only rules that do not wait for a fact give anything.
@@ -144,6 +138,7 @@ sealed partial class Divider
         }
 
         foreach (var fact in growing.Values) layouts.Tables.Remove(fact.Fact.Name);
+        isMerged = wasMerged;
         repeating = [];
         sides.Clear();
         concerned.Clear();
@@ -165,7 +160,7 @@ sealed partial class Divider
     {
         var inOrder = columns.Select(c => Column(storage[c])).ToList();
         var made = Make(
-            new(new(KeyRows(fact), NoVariables), [new(w => w.Require(IsRow(w, w.Column(index))), null)], []), inOrder,
+            new(new(KeyRows(fact), NoVariables), [new(w => w.Require(IsRow(w, w.Column(index))), _ => { })], []), inOrder,
             w => columns.Select(c => w.ColumnAt(c, w.Column(index), storage[c] == 'w' ? Primitive.I64 : Primitive.I32)));
         return (made, inOrder);
     }
@@ -177,7 +172,7 @@ sealed partial class Divider
     void FinishByRow(FactTable fact, int rows, IReadOnlyList<int> flat)
     {
         var growing = new Growing(fact) { Known = (Count(), [.. flat.Select(c => Column(storage[c]))]), New = (Count(), Column()), Changed = (Count(), Column()), Candidates = (rows, flat) };
-        var layout = new TableLayout(fact, growing.Known.Rows, [.. SourcesOf(fact, growing.Known.Columns).Select(s => s.Columns)]) { Grown = grownFacts++, Index = Column() };
+        var layout = Layout(growing, [.. SourcesOf(fact, growing.Known.Columns).Select(s => s.Columns)]);
         layouts.Tables.Add(fact.Name, layout);
         Merge(growing);
         layouts.Tables.Remove(fact.Name);
@@ -185,11 +180,39 @@ sealed partial class Divider
         Find(Place(fact, made, columns), columns[0]);
     }
 
+    /// <summary>A growing table, with whatever finds its facts.</summary>
+    TableLayout Layout(Growing growing, IReadOnlyList<IReadOnlyList<int>> columns)
+    {
+        var fact = growing.Fact;
+        var (isAboutRow, isSet) = (IsAboutRow(fact), fact.Combine == Combining.Union);
+        int If(bool isNeeded) => isNeeded ? Column() : -1;
+
+        // The words of a key are compared only if a hash finds it, and those of a value only if one can be better.
+        var keyWords = fact.Columns.Take(fact.Keys).Sum(c => WordCount(c.Type));
+        var words = fact.Columns.Sum(c => WordCount(c.Type));
+        return new(fact, growing.Known.Rows, columns)
+        {
+            Grown = grownFacts++,
+            Index = If(isAboutRow && !isSet),
+            First = If(isAboutRow && isSet),
+            Count = If(isAboutRow && isSet),
+            Members = isAboutRow && isSet && !isGpu ? [.. columns[fact.Keys].Select(c => Column(storage[c]))] : null,
+
+            // On a graphics card a set's first member is its place in the table, where the key says whose it is.
+            Owners = isGpu ? columns.FirstOrDefault()?[0] ?? -1 : If(isAboutRow && isSet),
+            Next = If(isGpu && isAboutRow && isSet),
+            Stamps = If(isGpu && isAboutRow && isSet),
+            Slots = If(isGpu && (isSet || !isAboutRow)),
+            Held = isGpu ? [.. Enumerable.Range(0, words).Select(i => If(isSet || !isAboutRow || i >= keyWords))] : [],
+            Nesting = fact.Nesting > 0 ? growing.Known.Columns[growing.Known.Columns.Count - 1] : -1,
+        };
+    }
+
     static bool IsAboutRow(FactTable fact) => fact.Keys == 1 && fact.Columns[0].Type is RefType;
 
     /// <summary>The columns that find a fact by the row it is about.</summary>
     IReadOnlyList<int> PlacesOf(FactTable fact) =>
-        layouts.Tables[fact.Name] is var layout && fact.Combine == Combining.Union ? [layout.First, layout.Count] : [layout.Index];
+        layouts.Tables[fact.Name] is var layout && fact.Combine == Combining.Union ? [.. new[] { layout.First, layout.Count, layout.Stamps }.Where(c => c >= 0)] : [layout.Index];
 
     void Merge(Growing growing)
     {
@@ -202,6 +225,7 @@ sealed partial class Divider
         {
             var depth = Column();
             Apply(new(rows, NoVariables), [depth], w => w.Store(depth, Nesting(w, fact, [.. sources.Select(w.Read)])));
+            if (isGpu) RequireNone(rows, w => w.Op(BinaryKind.Greater, w.Column(depth), w.Int(fact.Nesting)), TooDeep(fact));
             from.Add(depth);
         }
 
@@ -219,11 +243,14 @@ sealed partial class Divider
         Command(
             "Merge", layout.Grown, keyWords, words.Count - keyWords, $"global::Canopy.Parallel.GrownCombine.{combine}", fact.Limit, fact.Nesting,
             isAboutRow ? KeyRows(fact) : RowNumber, rows, words, from, growing.Known.Rows, growing.Known.Columns,
-            layout.Index, layout.First, layout.Count, fact.Columns.Take(fact.Keys).Sum(c => layouts.Storage(c.Type).Length), layout.Members ?? [], layout.Owners,
+            layout.Index, layout.First, layout.Count, fact.Columns.Take(fact.Keys).Sum(c => layouts.Storage(c.Type).Length), layout.Members ?? [], isGpu ? -1 : layout.Owners,
             growing.New.Rows, growing.New.Place, isAboutRow ? growing.Changed.Rows : 0, isAboutRow ? growing.Changed.Row : RowNumber,
             $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"",
-            $"\"A row of {Reading.ProgramReader.LastName(fact.Name)} is nested deeper than {fact.Nesting}, which is the nesting that the fact states.\"");
+            $"\"{TooDeep(fact)}\"",
+            layout.Slots, layout.Held, layout.Next, layout.Stamps);
     }
+
+    static string TooDeep(FactTable fact) => $"A row of {Reading.ProgramReader.LastName(fact.Name)} is nested deeper than {fact.Nesting}, which is the nesting that the fact states.";
 
     /// <summary>How deep a row is nested, from the values of its columns.</summary>
     Leaf Nesting(KernelWriter w, FactTable fact, IReadOnlyList<Value> values)

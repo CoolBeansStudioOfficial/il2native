@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -101,7 +101,7 @@ sealed class GpuRecording
     }
 
     // The temporary places come before the temporary counts, and there is room for every one a pipeline can need.
-    const int MostTemporarySlots = 64;
+    const int MostTemporarySlots = 512;
 
     /// <summary>How many rows of a fact one workgroup of <see cref="Push"/> looks at. The generator's <c>WgslKernels</c> has the same number.</summary>
     const int RowsInPush = 512;
@@ -588,6 +588,45 @@ sealed class GpuRecording
                 break;
             }
 
+            case Emplace emplace:
+            {
+                var places = TotalsOf(Slot(emplace.Sizes), Rows(emplace.Rows));
+                yield return default;
+                finished.Add(places);
+                Add(Step.Read, Rows(emplace.Made), places, Rows(emplace.Rows));
+                foreach (var column in emplace.Writes) PlaceColumn(column, Rows(emplace.Made));
+                Run(null, Rows(emplace.Rows), [places], emplace.Kernel);
+                break;
+            }
+
+            case Chain chain:
+            {
+                // Rows that are findable already stay so, unless there is no room for more.
+                var (rows, done, left, renewed) = (Rows(chain.Rows), NewCount(), NewCount(), NewCount());
+                foreach (var column in chain.Words.Append(chain.Next)) Add(Step.Renew, Slot(column), rows, 1, NewCount(), done);
+                Add(Step.Renew, Slot(chain.Heads), rows, 2, renewed, done);
+                Add(Step.Subtract, left, rows, done);
+                Run(GpuCommands.Fill, renewed, [renewed, Slot(chain.Heads), -1]);
+                yield return default;
+                Run(null, left, [left, done], chain.Kernel);
+                yield return default;
+                Add(Step.Scale, done, rows, 1);
+                break;
+            }
+
+            case Merge merge:
+                foreach (var pause in Record(merge)) yield return pause;
+                break;
+
+            case Cover cover:
+            {
+                var merge = covered[cover.Fact];
+                var adopt = CoverRows(merge);
+                yield return default;
+                adopt();
+                break;
+            }
+
             case Count count:
             {
                 PlaceColumn(count.Numbers, Rows(Schedule.One), more: count.Results.Length - 1);
@@ -646,6 +685,192 @@ sealed class GpuRecording
             }
 
             default: throw new NotSupportedException(command.GetType().Name);
+        }
+    }
+
+    /// <summary>The growing facts by number.</summary>
+    readonly Dictionary<int, Merge> covered = [];
+
+    /// <summary>Lets every row that facts are about have a place in what finds them. Returns what to do once that is written.</summary>
+    Action CoverRows(Merge merge)
+    {
+        var made = new List<(int Column, int Spare)>();
+        foreach (var (column, value) in new[] { (merge.Index, -1), (merge.First, -1), (merge.Count, 0), (merge.Stamps, 0) })
+        {
+            if (column < 0) continue;
+            var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
+            Add(Step.Grow, spare, Slot(column), Rows(merge.KeyRows), 1, size);
+            Run(GpuGrowing.Widen, size, [size, Slot(column), spare, size + 1, value]);
+            made.Add((column, spare));
+        }
+
+        return () =>
+        {
+            foreach (var (column, spare) in made)
+            {
+                Add(Step.Adopt, Slot(column), spare);
+                freeSlots.Push(spare);
+            }
+        };
+    }
+
+    IEnumerable<Pause> Record(Merge merge)
+    {
+        covered[merge.Fact] = merge;
+        var (candidates, known) = (Rows(merge.Rows), Rows(merge.KnownRows));
+        var (isSet, isDirect) = (merge.Combine == GrownCombine.Union, merge.KeyRows >= 0);
+        var held = merge.Held!;
+        var identity = isSet ? merge.KeyWords + merge.ValueWords : merge.KeyWords;
+        Action? adopt = null;
+        var (total, isNewTable) = (NewCount(), NewCount());
+        if (isDirect) adopt = CoverRows(merge);
+        if (merge.Slots >= 0)
+        {
+            // Every candidate could need a place of its own, and at most half of the places are used.
+            Add(Step.Add, total, known, candidates);
+            Add(Step.Renew, Slot(merge.Slots), total, 2, isNewTable);
+            Run(GpuCommands.Fill, isNewTable, [isNewTable, Slot(merge.Slots), -1]);
+        }
+
+        yield return default;
+        adopt?.Invoke();
+        var again = NewCount();
+        if (merge.Slots >= 0)
+        {
+            Add(Step.If, again, known, isNewTable);
+            Run(GpuGrowing.Rehash, again, [again, Slot(merge.Slots), identity, .. held.Take(identity).Select(Slot)]);
+            yield return default;
+        }
+
+        var (flags, found) = (NewSlot(), NewSlot());
+        Place(flags, candidates);
+        Place(found, candidates);
+        if (isDirect && !isSet)
+            Run(GpuGrowing.FindRow, candidates, [candidates, Slot(merge.Index), flags, found, Slot(merge.From[0])]);
+        else
+            Run(
+                GpuGrowing.Find, candidates,
+                [
+                    candidates, Slot(merge.Slots), flags, found, isDirect && merge.Limit > 0 ? Slot(merge.Count) : 0, isDirect ? Slot(merge.From[0]) : 0, identity,
+                    .. merge.Words.Take(identity).Select(Slot), .. held.Take(identity).Select(Slot),
+                ]);
+        yield return default;
+        var places = TotalsOf(flags, candidates);
+        yield return default;
+
+        // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
+        var (added, before, after, copied) = (NewCount(), NewCount(), NewCount(), NewCount());
+        Add(Step.Read, added, places, candidates);
+        Add(Step.Scale, before, known, 1);
+        Add(Step.Add, after, known, added);
+        List<(int Column, int Words)> grown = [.. merge.Known.Select(c => (c, WordsPerRow(c))), .. held.Append(merge.Next).Where(c => c >= 0).Select(c => (c, 1))];
+        var (spares, larger) = (grown.ConvertAll(_ => NewSlot()), 0);
+        for (var i = 0; i < grown.Count; i++)
+        {
+            (larger, _) = (NewCount(), NewCount());
+            Add(Step.Grow, spares[i], Slot(grown[i].Column), after, grown[i].Words, larger);
+        }
+
+        Add(Step.If, copied, before, larger);
+        Run(GpuCommands.Append, copied, [copied, NewCount(), grown.Count, .. grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Words }).SelectMany(c => c)]);
+        yield return default;
+        for (var i = 0; i < grown.Count; i++)
+        {
+            Add(Step.Adopt, Slot(grown[i].Column), spares[i]);
+            freeSlots.Push(spares[i]);
+        }
+
+        List<int[]> columns = [.. merge.From.Zip(merge.Known, (a, b) => new[] { Slot(a), Slot(b), WordsPerRow(a) })];
+        List<int[]> words = [.. merge.Words.Zip(held, (a, b) => (a, b)).Where(p => p.b >= 0).Select(p => new[] { Slot(p.a), Slot(p.b), 1 })];
+        Run(GpuGrowing.Add, candidates, [candidates, flags, places, found, before, columns.Count + words.Count, .. columns.Concat(words).SelectMany(c => c)]);
+        yield return default;
+        Add(Step.Scale, known, after, 1);
+        var keys = Slot(merge.Known[0]);
+        var changed = isDirect ? Slot(merge.Changed) : 0;
+        finished.Add(places);
+        if (isSet)
+        {
+            if (merge.Next >= 0)
+            {
+                Run(GpuGrowing.Link, added, [added, before, keys, Slot(merge.First), Slot(merge.Next), Slot(merge.Count)]);
+                yield return default;
+                if (merge.Limit > 0) Run(GpuGrowing.Limit, added, [added, before, keys, Slot(merge.Count), merge.Limit]);
+            }
+
+            Add(Step.Scale, Rows(merge.NewRows), added, 1);
+            PlaceColumn(merge.New, added);
+            Run(GpuGrowing.ListNew, added, [added, before, Slot(merge.New), 0, 0]);
+            finished.AddRange([flags, found]);
+            if (!isDirect) yield break;
+            var isFirst = NewSlot();
+            Place(isFirst, added);
+            Run(GpuGrowing.Stamp, added, [added, before, keys, Slot(merge.Stamps), isFirst]);
+            yield return default;
+            var firsts = TotalsOf(isFirst, added);
+            yield return default;
+            Add(Step.Read, Rows(merge.ChangedRows), firsts, added);
+            PlaceColumn(merge.Changed, Rows(merge.ChangedRows));
+            Run(GpuGrowing.ListSets, added, [added, before, keys, Slot(merge.Stamps), isFirst, firsts, changed]);
+            finished.AddRange([isFirst, firsts]);
+            yield break;
+        }
+
+        if (merge.ValueWords == 0)
+        {
+            ListAll(added);
+            finished.AddRange([flags, found]);
+            yield break;
+        }
+
+        var (best, better, broken) = (NewSlot(), NewSlot(), NewSlot());
+        Place(best, after);
+        Place(broken, Rows(Schedule.One));
+        Run(GpuCommands.Fill, after, [after, best, -1]);
+        Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), broken, 0]);
+        yield return default;
+        var isOnly = merge.Combine == GrownCombine.Only;
+        Run(
+            GpuGrowing.Best, candidates,
+            [
+                candidates, flags, found, best, merge.Combine == GrownCombine.Largest ? 1 : 0, isOnly ? broken : 0, merge.ValueWords,
+                .. merge.Words.Skip(merge.KeyWords).Select(Slot), .. held.Skip(merge.KeyWords).Select(Slot),
+            ]);
+        yield return default;
+        if (isOnly)
+        {
+            var isBroken = NewCount();
+            Add(Step.Hear, isBroken, broken);
+            Add(Step.MustEqual, NewCount(), isBroken, promises.Count);
+            promises.Add(merge.Problem);
+            ListAll(added);
+            finished.AddRange([flags, found, best, better, broken]);
+            yield break;
+        }
+
+        Place(better, candidates);
+        List<int[]> values = [.. columns.Concat(words)];
+        Run(GpuGrowing.Improve, candidates, [candidates, flags, found, best, before, better, values.Count, .. values.SelectMany(c => c)]);
+        yield return default;
+        var improved = TotalsOf(better, candidates);
+        yield return default;
+        var (count, all) = (NewCount(), NewCount());
+        Add(Step.Read, count, improved, candidates);
+        Add(Step.Add, all, added, count);
+        ListAll(all);
+        Run(GpuGrowing.ListBetter, candidates, [candidates, better, improved, added, found, Slot(merge.New), changed, isDirect ? Slot(merge.From[0]) : 0]);
+        finished.AddRange([flags, found, best, better, broken, improved]);
+
+        void ListAll(int rows)
+        {
+            Add(Step.Scale, Rows(merge.NewRows), rows, 1);
+            PlaceColumn(merge.New, rows);
+            if (isDirect)
+            {
+                Add(Step.Scale, Rows(merge.ChangedRows), rows, 1);
+                PlaceColumn(merge.Changed, rows);
+            }
+
+            Run(GpuGrowing.ListNew, added, [added, before, Slot(merge.New), changed, keys]);
         }
     }
 

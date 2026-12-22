@@ -43,7 +43,7 @@ sealed partial class Divider
 
     Divider(Pipeline plan, bool isGpu, bool isMerged)
     {
-        (this.plan, this.isGpu, this.isMerged) = (plan, isGpu, isMerged && !isGpu);
+        (this.plan, this.isGpu, this.isMerged) = (plan, isGpu, isMerged);
         layouts = new(plan.Contents);
         cpu = new(layouts, storage);
         webGpu = new(layouts, storage);
@@ -120,7 +120,6 @@ sealed partial class Divider
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
         isGpu && !CanFold(plan, layouts) ? "maps with so many states"
-        : isGpu && facts.Any(f => f.Nesting > 0) ? "rows that refer to rows of the same repeat"
         : isGpu && Nodes.All(plan.Contents).Any(n => n is Collapse) ? "collapsing groups"
         : null;
 
@@ -300,16 +299,19 @@ sealed partial class Divider
         var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
         if (isMerged && IsRoute(step.Rows))
         {
+            FindEnough(step, fact);
             var writes = ColumnsFor(fact).SelectMany(c => c).ToList();
             var route = RouteOf(step.Rows, VariablesOf(emit.Columns));
             if (repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
             {
                 // A fact that is there already need not be made again. A reference that is missing is dropped before.
                 var index = layouts.Tables[fact.Name].Index;
-                route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Less, w.ColumnAt(index, w.Evaluate(emit.Columns[0]).Only), w.Int(0))), null));
+                route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Less, w.ColumnAt(index, w.Evaluate(emit.Columns[0]).Only), w.Int(0))), _ => { }));
             }
 
-            return (Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))), writes);
+            var made = Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c))));
+            enough.Clear();
+            return (made, writes);
         }
 
         var rows = Rows(step.Rows, VariablesOf(emit.Columns));
@@ -360,15 +362,6 @@ sealed partial class Divider
         switch (relation)
         {
             case Unit: return new(One, []);
-            case Scan scan when layouts.Tables[scan.Table] is { Table: FactTable, Index: >= 0 } growing && scattered.Contains(growing):
-            {
-                // The rows are where the rows they are about are, with gaps.
-                var flags = Column();
-                Apply(new(growing.Rows, NoVariables), [flags], w => w.Store(flags, w.Op(BinaryKind.GreaterOrEqual, w.Column(growing.Index), w.Int(0))));
-                var (kept, index) = Keep(flags, growing.Rows);
-                return new(kept, new() { [scan.Row.Id] = new(scan.Row.Type, [index]) });
-            }
-
             case Scan scan: return new(layouts.Tables[scan.Table].Rows, new() { [scan.Row.Id] = new(scan.Row.Type, []) });
 
             case Filter filter:
@@ -612,7 +605,7 @@ sealed partial class Divider
             var depth = Column();
             Apply(new(rows, NoVariables), [depth], w => w.Store(depth, Nesting(w, fact, [.. sources.Select(w.Read)])));
             (words, keyWords) = ([depth, .. words], [depth, .. keyWords]);
-            RequireNone(rows, w => w.Op(BinaryKind.Greater, w.Column(depth), w.Int(fact.Nesting)), $"A row of {Reading.ProgramReader.LastName(fact.Name)} is nested deeper than {fact.Nesting}, which is the nesting that the fact states.");
+            RequireNone(rows, w => w.Op(BinaryKind.Greater, w.Column(depth), w.Int(fact.Nesting)), TooDeep(fact));
             flat.Add(depth);
         }
 

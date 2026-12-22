@@ -121,6 +121,10 @@ sealed unsafe class GpuSession : IDisposable
 
     readonly int firstRounds;
     readonly Dictionary<ParallelProgram, int> rounds = [];
+
+    /// <summary>The most rounds that a program may have without the host being asked. Fewer are recorded once it is known how many it takes.</summary>
+    readonly Dictionary<ParallelProgram, int> granted = [];
+
     readonly Dictionary<ParallelProgram, IReadOnlyList<nint>> kernels = [];
     /// <summary>How many words of memory a program took for each word of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
@@ -374,11 +378,19 @@ sealed unsafe class GpuSession : IDisposable
             if (final[GpuState.Failure] == GpuState.NoRounds)
             {
                 var had = rounds.GetValueOrDefault(program, firstRounds);
-                rounds[program] = had * 2;
+                var allowedRounds = granted.GetValueOrDefault(program, firstRounds);
+                if (had < allowedRounds)
+                {
+                    rounds[program] = allowedRounds;
+                    return null;
+                }
+
+                rounds[program] = granted[program] = had * 2;
                 return new(RunStatus.NeedsMoreRounds, $"A repeat was not finished after {had} rounds. The next run has {had * 2}.", most * 4, costs);
             }
 
             learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
+            rounds[program] = Math.Min(RoundsFor(costs.Select(c => c.Rounds).DefaultIfEmpty().Max()), granted.GetValueOrDefault(program, firstRounds));
             var size = 0L;
             foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
             results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, MostResults);
@@ -395,8 +407,19 @@ sealed unsafe class GpuSession : IDisposable
             };
         });
 
-        // Only the first guess was too small, and not what the host allows. The attempt left nothing behind.
+        // Only a guess of the memory or the rounds was too small, and not what the host allows. The attempt left nothing behind.
         return finished ?? Run(program, input, options, digitsFrom, afterSubmit);
+    }
+
+    /// <summary>
+    /// How many rounds to record when the last run took so many. Rounds without work still take a little time each. There are
+    /// some to spare, and only a few different numbers, because each needs a recording of its own.
+    /// </summary>
+    static int RoundsFor(int taken)
+    {
+        var needed = taken + taken / 8 + 2;
+        var power = (int)BitOperations.RoundUpToPowerOf2((uint)needed);
+        return needed <= power / 2 + power / 4 ? power / 2 + power / 4 : power;
     }
 
     /// <summary>Says in the state where the inputs will be: one after another from the start of the heap.</summary>

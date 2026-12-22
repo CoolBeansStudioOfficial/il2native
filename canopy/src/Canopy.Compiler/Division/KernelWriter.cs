@@ -92,8 +92,16 @@ abstract class KernelWriter(Layouts layouts)
 
     public Leaf Int(int value) => Literal(Primitive.I32, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    /// <summary>The number of the row being computed.</summary>
-    public Leaf Here => Row;
+    /// <summary>
+    /// The row whose variables are bound. It is the one being computed, unless the kernel goes over what rows expanded to.
+    /// </summary>
+    public Leaf Here => Origin ?? Row;
+
+    /// <summary>The row that the one being computed came from, if it is another one.</summary>
+    public Leaf? Origin { get; set; }
+
+    /// <summary>The number of the row being computed, wherever it came from.</summary>
+    public Leaf Current => Row;
 
     public Leaf Constant(Primitive kind, string value) => Literal(kind, value);
 
@@ -127,7 +135,7 @@ abstract class KernelWriter(Layouts layouts)
 
     /// <summary>A column at a distance from the row being computed.</summary>
     public Leaf Column(int column, Primitive kind = Primitive.I32, int after = 0) =>
-        Load(column, after == 0 ? Row : Op(BinaryKind.Add, Row, Int(after)), kind, mayBeMissing: false);
+        Load(column, after == 0 ? Here : Op(BinaryKind.Add, Here, Int(after)), kind, mayBeMissing: false);
 
     /// <summary>A column at another row.</summary>
     public Leaf ColumnAt(int column, Leaf row, Primitive kind = Primitive.I32) => Load(column, row, kind, mayBeMissing: false);
@@ -195,6 +203,12 @@ abstract class KernelWriter(Layouts layouts)
         for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place.Text, values[i]);
     }
 
+    /// <summary>Counts one more row that the kernel makes.</summary>
+    public virtual void CountMade() => throw new NotSupportedException();
+
+    /// <summary>Stores a row that the kernel makes, after those it made before.</summary>
+    public virtual void StoreMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values) => throw new NotSupportedException();
+
     /// <summary>A variable that later rows see changed.</summary>
     public Leaf Declare(Leaf value) => new(Variable(value.Text, value.Kind), value.Kind);
 
@@ -233,11 +247,39 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>The variables of another row than the one being computed.</summary>
     public void Attach(IReadOnlyDictionary<int, Source> row, Leaf at)
     {
-        foreach (var variable in row) attached[variable.Key] = (variable.Value, at);
+        foreach (var variable in row)
+        {
+            attached[variable.Key] = (variable.Value, at);
+            variables.Remove(variable.Key);
+        }
     }
 
     /// <summary>Goes on to the next row, of the innermost loop, unless a condition holds.</summary>
-    public void Require(Leaf condition) => Line($"if (!({condition.Text})) continue;");
+    public void Require(Leaf condition)
+    {
+        HasRequired = true;
+        Line($"if (!({condition.Text})) {{ {SkipText(loops > 0)} }}");
+    }
+
+    /// <summary>Whether the kernel may leave out some rows.</summary>
+    public bool HasRequired { get; private set; }
+
+    /// <summary>Whether the kernel is inside a loop that it began.</summary>
+    public bool IsInLoop => loops > 0;
+
+    /// <summary>The statement that goes on to the next row.</summary>
+    protected virtual string SkipText(bool isInLoop) => "continue;";
+
+    /// <summary>Begins a loop over the members of a growing set, or over every row if it is unknown.</summary>
+    public Leaf AlongSet(int next, Leaf first, Leaf isUnknown, Leaf everything)
+    {
+        Reads.Add(next);
+        var row = NewName();
+        var start = If(isUnknown, If(Op(BinaryKind.Greater, everything, Int(0)), Int(0), Int(-1)), first);
+        return Open(row, $"for (var {row} = {start.Text}; {row} >= 0; {row} = {NextOfSet(next, row, isUnknown, everything)})");
+    }
+
+    protected virtual string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything) => throw new NotSupportedException();
 
     /// <summary>Begins a loop over consecutive rows, which <see cref="CloseLoops"/> ends.</summary>
     public Leaf Over(Leaf start, Leaf count)
@@ -254,6 +296,9 @@ abstract class KernelWriter(Layouts layouts)
         var row = NewName();
         return Open(row, $"for (var {row} = {HeadOf(heads, words)}; {row} >= 0; {row} = {NextOf(next, row)})");
     }
+
+    /// <summary>The bucket of a key by the hash of its words.</summary>
+    public virtual Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => throw new NotSupportedException();
 
     protected virtual string HeadOf(int heads, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
 
@@ -568,7 +613,7 @@ abstract class KernelWriter(Layouts layouts)
 
     Value Nothing(PlanType type) => new(type, [.. layouts.Leaves(type).Select(k => Literal(k, k == Primitive.Bool ? "false" : "0"))]);
 
-    Value Load(Source source) => source.Columns.Count == 0 ? new(source.Type, [Row]) : Load(source, Row, mayBeMissing: false);
+    Value Load(Source source) => source.Columns.Count == 0 ? new(source.Type, [Here]) : Load(source, Here, mayBeMissing: false);
 
     Value Load(Source source, Leaf row, bool mayBeMissing)
     {
