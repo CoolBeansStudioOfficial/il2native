@@ -119,6 +119,7 @@ class CpuRun
             if (!Execute(loop.Body, round.Ends, round))
                 break;
         foreach (var column in loop.Own) Release(column);
+        foreach (var table in columns.Grown.Values) (table as Grown)?.Release();
         columns.Grown.Clear();
         columns.Choice = null;
         columns.Chained.Clear();
@@ -296,6 +297,7 @@ class CpuRun
                 break;
             }
 
+            case PickBest best: Execute(best); break;
             case GroupTotal total: Execute(total); break;
             case Parallel.RunningTotal running: Execute(running); break;
             case Take take: Execute(take); break;
@@ -1272,6 +1274,75 @@ class CpuRun
                 if (word[row] != word[before])
                     return true;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// One pass over the groups that were found already. Only a group that goes on from one part to the next has a best row in each,
+    /// and those are compared in the end.
+    /// </summary>
+    void Execute(PickBest best)
+    {
+        var (rows, groups) = (counts[best.Rows], counts[best.Groups]);
+        var order = best.Order < 0 ? null : columns.Narrow(best.Order);
+        var starts = columns.Narrow(best.Start);
+        int[][] words = [.. best.Words.Select(columns.Narrow)];
+        var result = NewNarrow(best.Row, groups);
+
+        // The largest word is the smallest once its bits are turned around.
+        var (turn, turnRow) = best.Last ? (uint.MaxValue, int.MaxValue) : (0u, 0);
+        var ends = new (int Group, int Row)[2 * workers.PartsOf(rows)];
+        Array.Fill(ends, (-1, -1));
+        workers.For(rows, (part, from, to) =>
+        {
+            if (from == to) return;
+            var group = Array.BinarySearch(starts, 0, groups + 1, from);
+            if (group < 0) group = ~group - 1;
+            while (from < to)
+            {
+                var (begin, end) = (from, Math.Min(to, starts[group + 1]));
+                var chosen = words is [var only] ? BestOfOne(only, from, end) : BestOf(from, end);
+                if (begin == starts[group] && end == starts[group + 1]) result[group] = chosen;
+                else ends[2 * part + (ends[2 * part].Group < 0 ? 0 : 1)] = (group, chosen);
+                (from, group) = (end, group + 1);
+            }
+        });
+        var before = -1;
+        foreach (var (group, row) in ends)
+        {
+            if (group < 0) continue;
+            if (group != before || IsBetter(row, result[group])) result[group] = row;
+            before = group;
+        }
+
+        int BestOfOne(int[] only, int from, int end)
+        {
+            var (least, chosen) = (ulong.MaxValue, 0);
+            for (; from < end; from++)
+            {
+                var row = order is null ? from : order[from];
+                var key = (ulong)((uint)only[row] ^ turn) << 32 | (uint)(row ^ turnRow);
+                if (key < least) (least, chosen) = (key, row);
+            }
+
+            return chosen;
+        }
+
+        int BestOf(int from, int end)
+        {
+            var chosen = order is null ? from : order[from];
+            for (from++; from < end; from++)
+                if ((order is null ? from : order[from]) is var row && IsBetter(row, chosen))
+                    chosen = row;
+            return chosen;
+        }
+
+        bool IsBetter(int row, int than)
+        {
+            foreach (var word in words)
+                if (word[row] != word[than])
+                    return ((uint)word[row] ^ turn) < ((uint)word[than] ^ turn);
+            return (row ^ turnRow) < (than ^ turnRow);
         }
     }
 

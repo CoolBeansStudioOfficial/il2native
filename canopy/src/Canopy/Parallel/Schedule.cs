@@ -109,6 +109,12 @@ public sealed record Divide(int[] Words, int Order, int Rows, int Groups, int St
 /// <summary>The row at the beginning, or the end, of each group.</summary>
 public sealed record Pick(int Order, int Start, int Groups, bool Last, int Row) : Command;
 
+/// <summary>
+/// The row of each group whose words come first, or last, in the order that <see cref="Sort"/> would give them. Of rows that are
+/// equal it is the one with the lowest number, or the highest.
+/// </summary>
+public sealed record PickBest(int[] Words, int Order, int Rows, int Start, int Groups, bool Last, int Row) : Command;
+
 /// <summary>The 64-bit total of each group. It wraps.</summary>
 public sealed record GroupTotal(int Value, int Order, int Rows, int Start, int Groups, int Total) : Command;
 

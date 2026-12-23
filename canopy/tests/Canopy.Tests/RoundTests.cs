@@ -425,6 +425,70 @@ public class RoundTests
     }
 
     /// <summary>
+    /// Rules of a repeat go over rows of finished facts that are chosen beforehand. These are not where they are in their table, and two rules can
+    /// go over the same.
+    /// </summary>
+    [Fact]
+    public void Rules_that_choose_from_finished_facts_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct N(bool Start, int Kind);
+            [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To, int Number);
+            [Fact(Combine.Any)] public readonly partial record struct Link(Ref<N> From, Ref<N> To, int Number);
+            [Fact(Combine.Any)] public readonly partial record struct Way(Ref<N> From, Ref<N> To);
+            [Fact(Combine.Any)] public readonly partial record struct Turn(Ref<N> N, int Kind);
+            [Fact(Combine.Any)] public readonly partial record struct Got(Ref<N> N);
+            [Repeat(BoundedBy = "paths")] static class Turning
+            {
+                [Rule] static Facts<Turn> First(Table<N> ns) => from n in ns.Rows where n.Start select new Turn(n, n.Kind);
+                [Rule] static Facts<Turn> Next(Table<Link> links, Table<Turn> turns) =>
+                    from l in links where l.Number % 3 != 1 join t in turns on l.From equals t.N where t.Kind != l.Number select new Turn(l.To, t.Kind);
+                [Rule] static Facts<Turn> Back(Table<Turn> turns, Table<Link> links) =>
+                    from t in turns join l in (from l in links where l.Number == 1 select l) on t.N equals l.From select new Turn(l.To, l.Number);
+            }
+            [Repeat(BoundedBy = "paths")] static class Getting
+            {
+                [Rule] static Facts<Got> First(Table<Turn> turns) => from t in turns where t.Kind == 2 select new Got(t.N);
+                [Rule] static Facts<Got> Next(Table<L> ls, Table<Way> ways) => from l in ls where l.From.Got join w in ways on l.To equals w.From select new Got(w.To);
+            }
+            [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Turning), typeof(Getting)])]
+            public static class S
+            {
+                [Rule] static Facts<Link> Links(Table<L> ls) => from l in ls select new Link(l.From, l.To, l.Number);
+                [Rule] static Facts<Way> Ways(Table<L> ls) => from l in ls where l.Number == 0 select new Way(l.From, l.To);
+                [Rule] static Facts<Way> WaysBack(Table<L> ls) => from l in ls where l.Number == 1 select new Way(l.To, l.From);
+            }
+            [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(Turn), typeof(Got)])] public static partial class Chooses;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Chooses.Input();
+                    var size = 2 + 3 * seed;
+                    var all = input.N.Reserve(size);
+                    for (var i = 0; i < size; i++) input.N[all[i]] = new(random.Next(5) == 0, random.Next(4));
+                    for (var i = 0; i < 2 * size; i++) input.L.Add(new(all[random.Next(size)], all[random.Next(size)], random.Next(5)));
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Chooses")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 30; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(100))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
+        }
+    }
+
+    /// <summary>
     /// What finds the rows of a growing fact gets longer with it, sometimes with room to spare and sometimes with none. However many rows come in
     /// each round, every one must be found, and once.
     /// </summary>

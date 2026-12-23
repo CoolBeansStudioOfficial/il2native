@@ -768,6 +768,137 @@ static class GpuCommands
         heap[at(4u) + row] = place;
         """);
 
+    /// <summary>
+    /// A kernel that combines what the rows of each group have, in one pass. A workgroup has 1,024 sorted rows near by, and finds for
+    /// each what its group has up to there. Then its threads look at the groups that these rows are of. Nobody else has to do with a
+    /// group that begins and ends in there, and to the others several workgroups give something. The first numbers of its script are
+    /// rows, starts, groups, order or 0, and the result.
+    /// </summary>
+    /// <param name="helpers">
+    /// The type <c>T</c>, <c>nothing()</c>, <c>load(row)</c>, <c>plus(a, b)</c>, and <c>give(group, value, isWhole)</c>, which is
+    /// told whether that is all there is.
+    /// </param>
+    static string OverGroups(string helpers) => (Common + helpers + """
+        var<workgroup> firstGroup: u32;
+        var<workgroup> begins: array<atomic<u32>, 32>;
+        var<workgroup> each: array<T, 1024>;
+        var<workgroup> sums: array<T, 256>;
+        var<workgroup> isDivided: array<u32, 256>;
+
+        @compute @workgroup_size(256)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let first = (id.y * 32768u + id.x) * 1024u;
+            let end = max(first, min(first + 1024u, at(0u)));
+            let starts = at(1u);
+            let groups = at(2u);
+            if (member == 0u && first < end) {
+                var low = 0u;
+                var high = groups;
+                while (high - low > 1u) {
+                    let middle = (low + high) / 2u;
+                    if (atomicLoad(&heap[starts + middle]) <= first) { low = middle; } else { high = middle; }
+                }
+                firstGroup = low;
+            }
+            workgroupBarrier();
+
+            // Each thread looks at four of the groups and at four of the rows.
+            var bounds: array<u32, 5>;
+            for (var i = 0u; i < 5u; i++) {
+                let group = firstGroup + member * 4u + i;
+                bounds[i] = 0xffffffffu;
+                if (first < end && group <= groups) { bounds[i] = atomicLoad(&heap[starts + group]); }
+                if (i < 4u && bounds[i] >= first && bounds[i] < end) {
+                    let bit = bounds[i] - first;
+                    atomicOr(&begins[bit / 32u], 1u << (bit & 31u));
+                }
+            }
+            workgroupBarrier();
+            var sum = nothing();
+            var before = 4u;
+            var own: array<T, 4>;
+            for (var i = 0u; i < 4u; i++) {
+                let place = member * 4u + i;
+                if (first + place >= end) { break; }
+                if (((atomicLoad(&begins[place / 32u]) >> (place & 31u)) & 1u) != 0u) {
+                    sum = nothing();
+                    before = min(before, i);
+                }
+                var row = first + place;
+                if (script[3] != 0u) { row = atomicLoad(&heap[at(3u) + row]); }
+                sum = plus(sum, load(row));
+                own[i] = sum;
+            }
+            sums[member] = sum;
+            isDivided[member] = select(0u, 1u, before < 4u);
+            workgroupBarrier();
+            for (var bit = 0u; bit < 8u; bit++) {
+                if (((member >> bit) & 1u) != 0u) {
+                    let left = ((member >> bit) << bit) - 1u;
+                    if (isDivided[member] == 0u) {
+                        sums[member] = plus(sums[left], sums[member]);
+                        isDivided[member] = isDivided[left];
+                    }
+                }
+                workgroupBarrier();
+            }
+            for (var i = 0u; i < 4u; i++) {
+                if (i < before && member > 0u) { own[i] = plus(sums[member - 1u], own[i]); }
+                each[member * 4u + i] = own[i];
+            }
+            workgroupBarrier();
+            for (var i = 0u; i < 4u; i++) {
+                if (bounds[i] >= end) { break; }
+                give(firstGroup + member * 4u + i, each[min(bounds[i + 1u], end) - first - 1u], bounds[i] >= first && bounds[i + 1u] <= end);
+            }
+        }
+        """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+
+    // Rows, starts, groups, order or 0, result, how many words, whether to take the last, words. The first word stays with a row, turned
+    // around if the last is wanted, and others are looked up where that is equal.
+    public static readonly string PickBest = OverGroups("""
+        alias T = vec2<u32>;
+        const none = 0xffffffffu;
+        fn nothing() -> T { return T(none, none); }
+        fn turnRow() -> u32 { return select(0u, 0x7fffffffu, script[6] != 0u); }
+        fn load(row: u32) -> T {
+            var word = 0u;
+            if (script[5] > 0u) { word = atomicLoad(&heap[at(7u) + row]); }
+            return T(select(word, ~word, script[6] != 0u), row ^ turnRow());
+        }
+        fn isBetter(a: T, b: T) -> bool {
+            if (a.x != b.x) { return a.x < b.x; }
+            if (a.y != none && b.y != none) {
+                for (var i = 1u; i < script[5]; i++) {
+                    let x = atomicLoad(&heap[at(7u + i) + (a.y ^ turnRow())]);
+                    let y = atomicLoad(&heap[at(7u + i) + (b.y ^ turnRow())]);
+                    if (x != y) { return (x < y) == (script[6] == 0u); }
+                }
+            }
+            return a.y < b.y;
+        }
+        fn plus(a: T, b: T) -> T {
+            if (isBetter(a, b)) { return a; }
+            return b;
+        }
+        fn give(group: u32, value: T, isWhole: bool) {
+            let place = at(4u) + group;
+            let row = value.y ^ turnRow();
+            if (isWhole) {
+                atomicStore(&heap[place], row);
+                return;
+            }
+            var held = none;
+            loop {
+                if (held != none) { if (!isBetter(value, load(held))) { return; } }
+                let swap = atomicCompareExchangeWeak(&heap[place], held, row);
+                if (swap.exchanged) { return; }
+                held = swap.old_value;
+            }
+        }
+
+        """);
+
     // Groups, running totals, starts, result.
     public static readonly string GroupTotal = ForEach("""
         let a = load(at(1u), heap[at(2u) + row]);
@@ -873,7 +1004,7 @@ static class GpuCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
+        Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, PickBest, GroupTotal,
         Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All,
     ];
 }

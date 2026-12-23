@@ -232,8 +232,14 @@ sealed partial class Divider
     (Route Route, Goes Goes)? InOrder(Relation relation, Seq<Expr> keys, Seq<Expr> values, HashSet<int> needed)
     {
         var scan = relation;
+        var isKnown = false;
         while (scan is Filter or Let or Present or Exists or Fewer)
+        {
+            // Where some of the rows are known already, their places are not those in the table.
+            if ((isKnown |= ready.ContainsKey(scan)) && scan is not Let) return null;
             scan = scan switch { Filter filter => filter.Input, Let let => let.Input, Present present => present.Input, Exists exists => exists.Input, _ => ((Fewer)scan).Input };
+        }
+
         if (scan is not Scan { Table: var name, Row: var row } || !layouts.Tables.TryGetValue(name, out var layout) || repeating.ContainsKey(name)) return null;
         if (layout.Table is not FactTable { Nesting: 0, Limit: 0 } fact || fact.Columns[0].Type is not RefType about || keys.Distinct().Count() != keys.Count) return null;
         var isSet = fact.Combine == Combining.Union;

@@ -871,6 +871,15 @@ sealed class GpuRecording
                 Run(GpuCommands.Pick, Rows(pick.Groups), [Rows(pick.Groups), SlotOrNone(pick.Order), Slot(pick.Start), pick.Last ? 1 : 0, Slot(pick.Row)]);
                 break;
 
+            case PickBest best:
+                PlaceColumn(best.Row, Rows(best.Groups));
+                Run(GpuCommands.Fill, Rows(best.Groups), [Rows(best.Groups), Slot(best.Row), -1]);
+                Run(
+                    GpuCommands.PickBest, Rows(best.Rows),
+                    [Rows(best.Rows), Slot(best.Start), Rows(best.Groups), SlotOrNone(best.Order), Slot(best.Row), best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)],
+                    group: GpuCommands.RowsInTotal);
+                break;
+
             case GroupTotal total:
             {
                 var rows = Rows(total.Rows);

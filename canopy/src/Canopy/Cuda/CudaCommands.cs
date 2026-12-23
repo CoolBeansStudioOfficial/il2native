@@ -509,6 +509,135 @@ static class CudaCommands
         words(4u)[row] = place;
         """);
 
+    /// <summary>
+    /// A kernel that combines what the rows of each group have, in one pass. A warp goes over a share of the sorted rows, 32 at a
+    /// time, and each lane looks at one of the groups that these are of. Nobody else has to do with a group that begins and ends in
+    /// a share. Only at the ends of shares several warps give something to the same one. The first numbers of its script are rows,
+    /// starts, groups, order or 0, and the result.
+    /// </summary>
+    /// <param name="helpers">
+    /// The type <c>T</c>, <c>nothing()</c>, <c>load(row)</c>, <c>plus(a, b)</c>, and <c>give(group, value, isWhole)</c>, which is
+    /// told whether that is all there is.
+    /// </param>
+    static string OverGroups(string helpers) => helpers + """
+        kernel(256) {
+            var rows = (uint)at(0u);
+            if (is_idle()) { rows = 0u; }
+            var size = share_size(rows);
+            var starts = words(1u);
+            var groups = (uint)at(2u);
+            while (true) {
+                var first_ = next_share((ulong)rows / size + 1ul) * size;
+                if (first_ >= (ulong)rows) { break; }
+                var first = (uint)first_;
+                var end = (uint)min(first_ + size, (ulong)rows);
+                uint group = 0u;
+                var above = groups;
+                while (above - group > 1u) {
+                    var middle = (group + above) / 2u;
+                    if (starts[middle] <= first) { group = middle; } else { above = middle; }
+                }
+                T held = nothing();
+                var goes_on_ = false;
+                for (uint base = first; base < end; base += 32u) {
+                    var stop = min(base + 32u, end);
+                    var mine = group + lane;
+                    uint from = none;
+                    uint to = none;
+                    if (mine < groups) {
+                        from = starts[mine];
+                        to = starts[mine + 1u];
+                    }
+                    var is_here = from < stop;
+
+                    // In which lanes groups begin, and so how far back each lane's own goes.
+                    uint begins = 0u;
+                    if (is_here && from >= base) { begins = 1u << (from - base); }
+                    for (uint far = 1u; far < 32u; far = far * 2u) { begins = begins | shuffle(begins, lane ^ far); }
+                    var before = begins & ((2u << lane) - 1u);
+                    uint head = 0u;
+                    if (before != 0u) { head = 31u - clz(before); }
+                    T sum = nothing();
+                    if (base + lane < stop) {
+                        var row = base + lane;
+                        if (arg(3u) != 0u) { row = words(3u)[row]; }
+                        sum = load(row);
+                    }
+                    if (lane == 0u) { sum = plus(held, sum); }
+                    for (uint far = 1u; far < 32u; far = far * 2u) {
+                        T left = shuffle(sum, lane - far);
+                        if (lane >= head + far) { sum = plus(left, sum); }
+                    }
+
+                    // The last group may go on in the next rows.
+                    T total = shuffle(sum, min(to, stop) - base - 1u);
+                    var is_done = is_here && to <= stop;
+                    if (is_done) { give(mine, total, from >= first); }
+                    var done = popc(ballot(is_done));
+                    goes_on_ = any(is_here && to > stop);
+                    held = shuffle(total, done);
+                    if (!goes_on_) { held = nothing(); }
+                    group += done;
+                }
+                if (goes_on_ && lane == 0u) { give(group, held, false); }
+            }
+        }
+        """;
+
+    /// <summary>
+    /// Rows, starts, groups, order or 0, result, how many words, whether to take the last, words. The first two words stay with a row,
+    /// turned around if the last is wanted, and others are looked up where those are equal.
+    /// </summary>
+    public static readonly string PickBest = OverGroups("""
+        struct T { ulong key; uint row; };
+        T nothing() {
+            T value;
+            value.key = 0xfffffffffffffffful;
+            value.row = none;
+            return value;
+        }
+        uint turn_row() { return arg(6u) != 0u ? 0x7fffffffu : 0u; }
+        T load(uint row) {
+            T value;
+            uint first = 0u;
+            uint second = 0u;
+            if (arg(5u) > 0u) { first = words(7u)[row]; }
+            if (arg(5u) > 1u) { second = words(8u)[row]; }
+            value.key = ((ulong)first << 32) | second;
+            if (arg(6u) != 0u) { value.key = ~value.key; }
+            value.row = row ^ turn_row();
+            return value;
+        }
+        bool is_better(T a, T b) {
+            if (a.key != b.key) { return a.key < b.key; }
+            if (a.row != none && b.row != none) {
+                for (uint i = 2u; i < arg(5u); i++) {
+                    var x = words(7u + i)[a.row ^ turn_row()];
+                    var y = words(7u + i)[b.row ^ turn_row()];
+                    if (x != y) { return (x < y) == (arg(6u) == 0u); }
+                }
+            }
+            return a.row < b.row;
+        }
+        T plus(T a, T b) { return is_better(a, b) ? a : b; }
+        void give(uint group, T value, bool is_whole) {
+            var place = words(4u) + group;
+            var row = value.row ^ turn_row();
+            if (is_whole) {
+                *place = row;
+                return;
+            }
+            var held = none;
+            while (true) {
+                if (held != none) { if (!is_better(value, load(held))) { return; } }
+                var other = atomicCas(place, held, row);
+                if (other == held) { return; }
+                held = other;
+            }
+        }
+
+        """);
+
     /// <summary>Groups, running totals, starts, result.</summary>
     public static readonly string GroupTotal = CudaLibrary.ForEach("wides(3u)[row] = wides(1u)[words(2u)[row + 1u]] - wides(1u)[words(2u)[row]];");
 
@@ -587,7 +716,7 @@ static class CudaCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Prepare, Total, TotalWide, Keep, Groups, Unpack, SortLoad, SortPlan, SortPass, Expand, Pick, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
+        Prepare, Total, TotalWide, Keep, Groups, Unpack, SortLoad, SortPlan, SortPass, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
         .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All,
     ];
 }

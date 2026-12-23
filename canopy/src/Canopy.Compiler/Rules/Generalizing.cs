@@ -147,6 +147,10 @@ public static class Generalizing
 
     [Rule] static Facts<IsNotGeneral> NotGeneral(Table<IsMisfit> all) => from one in all select new IsNotGeneral(one.Node.Owner);
 
+    [Rule]
+    static Facts<FindsValues> WithValues(Table<Owner> owners) =>
+        from rule in owners.Rows where rule.Kind == OwnerKind.Rule && rule.In.IsRepeat from output in rule.Root.Second from fact in output.Declared where Bypassing.HasValue(fact) || fact.Nesting > 0 select new FindsValues(rule.In);
+
     // Tilings.
 
     static bool IsGeneral(Ref<Owner> owner) => IsOwn(owner) && !owner.IsNotGeneral;
@@ -350,9 +354,9 @@ static class Matching
         select new OrderMatches(one.By, one.Variable + 1, one.First + one.Columns);
 }
 
-/// <summary>Finds the rules that have the general form, and how they go through tables.</summary>
+/// <summary>Finds the rules that have the general form, how they go through tables, and the repeats that find values.</summary>
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte)],
     Stages = [typeof(Numbering), typeof(Generalizing)],
-    Outputs = [typeof(IsNotGeneral), typeof(TiledBy)])]
+    Outputs = [typeof(IsNotGeneral), typeof(TiledBy), typeof(FindsValues)])]
 public static partial class GeneralFinding;

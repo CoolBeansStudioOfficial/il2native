@@ -781,6 +781,14 @@ sealed class CudaRecording
                 Run(CudaCommands.Pick, [Rows(pick.Groups), SlotOrNone(pick.Order), Slot(pick.Start), pick.Last ? 1 : 0, Slot(pick.Row)]);
                 break;
 
+            case PickBest best:
+                PlaceColumn(best.Row, Rows(best.Groups));
+                Run(CudaCommands.Fill, [Rows(best.Groups), Slot(best.Row), -1, 4]);
+                Run(
+                    CudaCommands.PickBest,
+                    [Rows(best.Rows), Slot(best.Start), Rows(best.Groups), SlotOrNone(best.Order), Slot(best.Row), best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)]);
+                break;
+
             case GroupTotal total:
             {
                 var before = NewSlot();
