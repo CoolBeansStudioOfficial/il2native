@@ -55,11 +55,13 @@ static class Limits
             Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
             Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
-            PickBest => Proven(EachRow, "one pass over the groups that were found already. Only a group that goes on from one core's rows to another's has a best row in each, and those are compared"),
-            Divide or GroupTotal or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
+            GroupTotal when on == Backend.WebGpu => Proven(EachRow, "a total, combined up a tree"),
+            PickBest or GroupTotal => Proven(EachRow, "one pass over the groups that were found already. Only what a group has of several cores' rows is put together in the end"),
+            Divide or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
             Gather { Words: not null } => Proven(
                 EachRow, "a count for each key, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves, and others get one from a hash",
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for such numbers, and still did well where only one of 20 was there"),
+            Gather when on == Backend.Cuda => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once"),
             Gather => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place"),
             Settle => Proven(EachRow, "one look at each fact if they are in order. Otherwise each goes to the place of its row, and those places are gone over once"),
             Prefer => BestKnown(

@@ -209,14 +209,50 @@ public class CommandTests
             }
     }
 
-    [Theory, MemberData(nameof(Sizes))]
+    /// <summary>Rows by keys that are places, also where most rows have one key, and where some keys are no places.</summary>
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    public void Lists(int size)
+    {
+        var random = new Random(size);
+        foreach (var word in Keys(random, size))
+            foreach (var places in (int[])[1, Math.Max(size / 3, 2)])
+                foreach (var isNumbered in (bool[])[false, true])
+                {
+                    var bench = new Bench();
+                    var keys = word.Select(k => random.Next(20) == 0 ? -1 : k).ToArray();
+                    var values = Numbers(random, size, 0, 1 << 20);
+                    var (rows, table) = bench.Input(keys, values);
+                    var (count, _) = bench.Input(new int[places]);
+                    int start = bench.Column(), members = bench.Column(), own = bench.Column(), order = bench.Column(), sorted = bench.Column(), place = bench.Column(), begin = bench.Column(), taken = bench.Column();
+
+                    // Cards put the rows of a key in any order, so each is compared once the lists are sorted.
+                    var (kept, index, flags) = (bench.Count(), bench.Column(), keys.Select(k => (uint)k < (uint)places ? 1 : 0).ToArray());
+                    var (all, given) = bench.Input(flags);
+                    var expected = Enumerable.Range(0, size).Where(i => flags[i] != 0).OrderBy(i => keys[i]).ThenBy(i => isNumbered ? i : values[i]).ToList();
+                    bench.Output(kept, own, sorted);
+                    var starts = new int[places + 1];
+                    foreach (var i in expected) starts[keys[i] + 1]++;
+                    for (var i = 0; i < places; i++) starts[i + 1] += starts[i];
+                    bench.Output(count, begin);
+                    bench.Check(
+                        [
+                            new Gather(table[0], isNumbered ? Schedule.RowNumber : table[1], rows, count, start, members),
+                            new Keep(given[0], all, kept, index),
+                            new Take(index, kept, [table[0]], [taken]), new Sort([taken], kept, order), new Take(order, kept, [taken], [own]),
+                            new Sort([own, members], kept, place), new Take(place, kept, [members], [sorted]),
+                            new Scatter(Schedule.RowNumber, start, count, count, begin, 0),
+                        ],
+                        [[expected.Select(i => keys[i]).ToArray(), expected.Select(i => isNumbered ? i : values[i]).ToArray()], [starts[..places]]]);
+                }
+    }
+
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
     public void Groups(int size)
     {
         var random = new Random(size);
-        foreach (var kinds in (int[])[1, 3, Math.Max(size / 2, 1)])
+        foreach (var word in Keys(random, size))
         {
             var bench = new Bench();
-            var word = Numbers(random, size, 0, kinds);
             var values = Enumerable.Range(0, size).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
             var order = Sorted(size, word);
             var (rows, table) = bench.Input(word, order, values);
