@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -33,7 +34,7 @@ sealed partial class Divider
         return (isLargest, amounts.Count == 0 ? never : Before(() =>
         {
             var all = Count();
-            foreach (var count in CountOf(amounts)) Command("Tally", all, count);
+            foreach (var count in CountOf(amounts)) Command(CommandKind.Tally, all, count);
             return all;
         }));
 

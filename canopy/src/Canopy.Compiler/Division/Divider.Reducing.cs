@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -87,8 +88,8 @@ sealed partial class Divider
         var type = fact.Columns[fact.Keys].Type;
         var columns = ColumnsFor(type);
         var isThere = type is RefType ? -1 : Column();
-        foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command("Scatter", RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
-        return (isThere, [new(Combining.Only, type, -1, columns, OnlyOne(fact))]);
+        foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command(CommandKind.Scatter, RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
+        return (isThere, [new(Combining.Only, type, -1, columns, $"\"{OnlyOne(fact)}\"")]);
     }
 
     /// <summary>
@@ -193,7 +194,7 @@ sealed partial class Divider
         foreach (var (rows, flat) in produced[fact.Name])
         {
             var sources = SourcesOf(fact, flat);
-            Command("Update", AddUpdate(
+            Command(CommandKind.Update, AddUpdate(
                 new(rows, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.Read(sources[0]).Only, type is null ? [] : [w.Read(sources[1])]), isShared: true));
         }
 

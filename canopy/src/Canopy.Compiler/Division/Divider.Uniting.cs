@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -29,7 +30,7 @@ sealed partial class Divider
         if (repeat.Rules.Except(starts).Select(r => HandingOf(r, fact.Name)).ToList() is not [{ } there, { } back] || !back.IsBackOf(there)) return false;
 
         var (links, rows, group) = (Table(there.Links, there.Link), KeyRows(fact), Column());
-        Command("Collapse", Links(links, End(there.From)), Links(links, End(there.To)), links.Rows, rows, group, true);
+        Command(CommandKind.Collapse, Links(links, End(there.From)), Links(links, End(there.To)), links.Rows, rows, group, true);
         var key = fact.Columns[0].Type;
         var grouping = new FactTable($"{fact.Name}, group", Seq.Of(new Column("Row", key), new Column("Group", key)), 1, Combining.Only, 0, 0);
         layouts.Tables.Add(grouping.Name, new(grouping, never, [[], []]) { Direct = new(Direct.Always, [group], IsWord: false) });
@@ -37,7 +38,7 @@ sealed partial class Divider
         foreach (var (made, columns) in produced[fact.Name])
         {
             var sources = SourcesOf(fact, columns);
-            Command("Update", AddUpdate(new(made, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.ColumnAt(group, w.Read(sources[0]).Only), [.. sources.Skip(1).Select(w.Read)]), isShared: true));
+            Command(CommandKind.Update, AddUpdate(new(made, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.ColumnAt(group, w.Read(sources[0]).Only), [.. sources.Skip(1).Select(w.Read)]), isShared: true));
         }
 
         foreach (var start in starts)

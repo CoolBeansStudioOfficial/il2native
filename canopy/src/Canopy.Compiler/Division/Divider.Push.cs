@@ -1,4 +1,8 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using Rounds = Canopy.Parallel.Rounds;
+using SpreadFact = Canopy.Parallel.SpreadFact;
+using SpreadLink = Canopy.Parallel.SpreadLink;
 
 namespace Canopy.Compiler.Division;
 
@@ -74,11 +78,11 @@ sealed partial class Divider
         foreach (var fact in growing.Values)
         {
             var (rows, words) = (KeyRows(fact.Fact), Count());
-            Command("Quotient", rows, 32, words);
+            Command(CommandKind.Quotient, rows, 32, words);
             bits.Add(fact.Fact.Name, (rows, words, Column(), [], [], fact.IsFlag ? -1 : Column()));
             Fill(bits[fact.Fact.Name].Known, words, 0);
             var columns = ColumnsFor(fact.Fact);
-            if (Nodes.All(repeat).OfType<Scan>().Any(s => s.Table == fact.Fact.Name)) Command("Scatter", RowNumber, RowNumber, rows, rows, columns[0][0], 0);
+            if (Nodes.All(repeat).OfType<Scan>().Any(s => s.Table == fact.Fact.Name)) Command(CommandKind.Scatter, RowNumber, RowNumber, rows, rows, columns[0][0], 0);
             if (!fact.IsFlag) Fill(bits[fact.Fact.Name].Values, rows, fact.Fact.Combine == Combining.Min ? -1 : 0);
             layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, rows, columns) { Bits = bits[fact.Fact.Name].Known, Words = bits[fact.Fact.Name].Values });
         }
@@ -118,9 +122,9 @@ sealed partial class Divider
         if (first.Count > 0)
         {
             var all = Count();
-            foreach (var part in first) Command("Tally", all, part.Rows);
+            foreach (var part in first) Command(CommandKind.Tally, all, part.Rows);
             var (reads, looked) = isGpu ? card.AddFirst(first, spreading, changed, all) : cpu.AddFirst(first, spreading);
-            Command("Mark", kernels++, all, reads, looked, marks, changed);
+            Command(CommandKind.Mark, kernels++, all, reads, looked, marks, changed);
         }
 
         // On a processor the best values are gone on with first, if none can lead to a better one.
@@ -129,18 +133,18 @@ sealed partial class Divider
         void Go()
         {
             var (reads, looked) = isGpu ? card.AddPush(spreading, changed) : cpu.AddPush(spreading);
-            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows}, {f.Known}, {f.Next.Append(-1).First()})"))}]",
-                $"[{string.Join(", ", (isGpu ? Spreading.LinksOf(spreading) : []).Select(l => $"new({l.From}, {l.Start}, {l.Members}, {l.To})"))}]", preferred);
+            Command(CommandKind.Push, kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, spreading.Select(f => new SpreadFact(f.Words, f.IsSmallest, f.Rows, f.Known, f.Next.Append(-1).First())),
+                (isGpu ? Spreading.LinksOf(spreading) : []).Select(l => new SpreadLink(l.From, l.Start, l.Members, l.To)), preferred);
         }
 
         if (spreading.Any(f => f.Uses.Count > 0))
         {
             if (!isGpu) Go();
             else
-                Loop(0, "Waits", () =>
+                Loop(0, Rounds.Waits, () =>
                 {
                     Go();
-                    Command("Break", new List<int> { news });
+                    Command(CommandKind.Break, new List<int> { news });
                 });
         }
 
@@ -156,7 +160,7 @@ sealed partial class Divider
         foreach (var fact in growing.Values)
         {
             var (kept, index) = (Count(), Column());
-            Command("Unpack", bits[fact.Fact.Name].Known, bits[fact.Fact.Name].Words, kept, index);
+            Command(CommandKind.Unpack, bits[fact.Fact.Name].Known, bits[fact.Fact.Name].Words, kept, index);
             IReadOnlyList<int> values = fact.IsFlag ? [] : ColumnsFor(fact.Fact)[fact.Fact.Keys];
             if (!fact.IsFlag) Apply(new(kept, NoVariables), values, w => w.Store(values, w.FromWord(fact.Fact.Columns[fact.Fact.Keys].Type, w.ColumnAt(bits[fact.Fact.Name].Values, w.Column(index), Primitive.U32))));
             produced[fact.Fact.Name] = [(kept, [index, .. values])];
@@ -250,7 +254,7 @@ sealed partial class Divider
             });
             if (isOwn) return new(-1, value, target, body);
             var (start, members) = (Column(), Column());
-            Command("Gather", key, value, frame.Rows, layouts.Tables[((RefType)growing[wait.Fact].Fact.Columns[0].Type).Table].Rows, start, members);
+            Command(CommandKind.Gather, key, value, frame.Rows, layouts.Tables[((RefType)growing[wait.Fact].Fact.Columns[0].Type).Table].Rows, start, members);
             return new(start, members, target, isLast ? null : InOrder(step, frame, key, members));
         }
     }

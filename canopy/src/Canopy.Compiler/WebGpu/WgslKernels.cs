@@ -48,7 +48,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     KernelReads Later(Func<CardText> kernel, IEnumerable<KernelWriter> parts, IEnumerable<int>? counts = null, bool isShared = false)
     {
         kernels.Add(() => (kernel(), isShared));
-        return Bodies.ReadsOf(parts, counts ?? []);
+        return recorder.Bodies.ReadsOf(parts, counts ?? []);
     }
 
     /// <summary>What a body does, with the functions that it calls among those of the kernel.</summary>
@@ -399,7 +399,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                 """);
             return text;
         }, writers.Values, given.Select(f => f.Rows), isShared: true);
-        return reads with { Columns = [.. reads.Columns, .. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0).Distinct()] };
+        return reads with { Columns = reads.Columns.With(facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)) };
     }
 
     /// <summary>The same text with every read of the heap atomic.</summary>

@@ -1,4 +1,6 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using Rounds = Canopy.Parallel.Rounds;
 
 namespace Canopy.Compiler.Division;
 
@@ -42,7 +44,7 @@ sealed partial class Divider
         Apply(plain, [flags], w => w.Store(flags, w.Op(BinaryKind.Or, w.Op(BinaryKind.Less, w.Column(link), w.Int(0)), w.IsSampled(w.Here))));
         var (count, ids) = Keep(flags, rows);
         var places = Column();
-        Command("Scatter", ids, RowNumber, count, rows, places, -1);
+        Command(CommandKind.Scatter, ids, RowNumber, count, rows, places, -1);
         var (next, steps, all) = (Column(), Column(), entries > 0 ? Column() : RowNumber);
         Apply(new(count, NoVariables), entries > 0 ? [next, steps, all] : [next, steps], w =>
         {
@@ -98,7 +100,7 @@ sealed partial class Divider
     int RowsIf(int rows, int condition)
     {
         var result = Count();
-        Command("Either", rows, condition, result);
+        Command(CommandKind.Either, rows, condition, result);
         return result;
     }
 
@@ -147,7 +149,7 @@ sealed partial class Divider
         var (some, known) = (Column(), Column());
         Apply(new(picked.Rows, NoVariables), [some], w =>
             w.Store(some, w.If(IsRow(w, w.Column(open)), w.Int(-1), w.ColumnAt(maps, Entry(w, w.Here, states.Count, states.NumberOf(w, w.Evaluate(down.Start)))))));
-        Command("Scatter", picked.Ids, some, picked.Rows, rows.Rows, known, -1);
+        Command(CommandKind.Scatter, picked.Ids, some, picked.Rows, rows.Rows, known, -1);
         Fill(rows, link, picked, known, (w, row, length, above) =>
         {
             var state = w.Declare(w.ColumnAt(known, above));
@@ -163,7 +165,7 @@ sealed partial class Divider
         var rest = RowsIf(rows.Rows, CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))));
         var (all, left) = MapsAlong(down.Table, new(rest, rows.Variables), link, down.Step, states);
         RequireNoLoop(down.Table, rest, w => IsRow(w, w.Column(left)));
-        Command("Update", AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.ColumnAt(all, Entry(w, w.Here, states.Count, states.NumberOf(w, w.Evaluate(down.Start))))], w.Current)));
+        Command(CommandKind.Update, AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.ColumnAt(all, Entry(w, w.Here, states.Count, states.NumberOf(w, w.Evaluate(down.Start))))], w.Current)));
         return known;
     }
 
@@ -178,7 +180,7 @@ sealed partial class Divider
     void Fill(Frame rows, int link, Picked picked, int known, Func<KernelWriter, Leaf, Leaf, Leaf, Action> solve, IReadOnlyList<int> changes)
     {
         FillWays(rows, picked, known, (w, row, length, above) => solve(w, row, length, above), changes);
-        Command("Update", AddUpdate(rows, changes, w =>
+        Command(CommandKind.Update, AddUpdate(rows, changes, w =>
         {
             w.Require(w.Op(BinaryKind.Less, w.Column(known), w.Int(0)));
             var above = w.Declare(w.Column(link));
@@ -195,7 +197,7 @@ sealed partial class Divider
 
     /// <summary>Lets each picked row solve those between it and the next one above.</summary>
     void FillWays(Frame rows, Picked picked, int known, Action<KernelWriter, Leaf, Leaf, Leaf> solve, IReadOnlyList<int> changes) =>
-        Command("Update", AddUpdate(new(picked.Rows, NoVariables), changes, w =>
+        Command(CommandKind.Update, AddUpdate(new(picked.Rows, NoVariables), changes, w =>
         {
             w.Bind(rows.Variables);
             var (row, next) = (w.Column(picked.Ids), w.Column(picked.Link));
@@ -232,8 +234,8 @@ sealed partial class Divider
         var open = Follow(table, picked.Rows, picked.Link, [last, far], 1, JoinEnds(last, far));
         var (found, end, steps) = (Column(), Column(), Column());
         Apply(new(picked.Rows, NoVariables), [found], w => w.Store(found, w.If(IsRow(w, w.Column(open)), w.Int(-1), w.ColumnAt(picked.Ids, w.Column(last)))));
-        Command("Scatter", picked.Ids, found, picked.Rows, rows, end, -1);
-        Command("Scatter", picked.Ids, far, picked.Rows, rows, steps, 0);
+        Command(CommandKind.Scatter, picked.Ids, found, picked.Rows, rows, end, -1);
+        Command(CommandKind.Scatter, picked.Ids, far, picked.Rows, rows, steps, 0);
         FillWays(new(rows, NoVariables), picked, end, (w, row, length, above) =>
         {
             // The distance from above is enough, so the rows can be gone over in any order.
@@ -271,7 +273,7 @@ sealed partial class Divider
             w.Store(slowSteps, w.If(IsRow(w, next), w.Int(1), w.Int(0)));
         });
         var left = Follow(table, rest, link, [slowEnd, slowSteps], 1, JoinEnds(slowEnd, slowSteps));
-        Command("Update", AddUpdate(new(rest, NoVariables), [end, steps], w =>
+        Command(CommandKind.Update, AddUpdate(new(rest, NoVariables), [end, steps], w =>
             w.StoreAt([end, steps], [w.If(IsRow(w, w.Column(left)), w.Int(-1), w.Column(slowEnd)), w.Column(slowSteps)], w.Current)));
         return (end, steps, picked);
     }
@@ -309,7 +311,7 @@ sealed partial class Divider
         Apply(rows, [marks], w => w.Store(marks, w.Column(starts)));
 
         var (plain, few) = (new Frame(rows.Rows, NoVariables), new Frame(picked.Rows, NoVariables));
-        void Climb(Frame from, Func<KernelWriter, Leaf> isMarked, Func<KernelWriter, Leaf> row, bool stopsAtMarks) => Command("Update", AddUpdate(from, [marks], w =>
+        void Climb(Frame from, Func<KernelWriter, Leaf> isMarked, Func<KernelWriter, Leaf> row, bool stopsAtMarks) => Command(CommandKind.Update, AddUpdate(from, [marks], w =>
         {
             w.Require(isMarked(w));
             var (at, number) = (w.Declare(w.ColumnAt(link, row(w))), w.Declare(w.Int(0)));
@@ -330,17 +332,17 @@ sealed partial class Divider
         });
         Loop(Doublings, DoublingsIn(visit.Table), () =>
         {
-            Command("Break", new List<int> { CountOf(picked.Rows, w => w.Op(BinaryKind.And, IsRow(w, w.Column(jump)), w.Column(mark, Primitive.Bool))) });
-            Command("Update", AddUpdate(few, [mark], w =>
+            Command(CommandKind.Break, new List<int> { CountOf(picked.Rows, w => w.Op(BinaryKind.And, IsRow(w, w.Column(jump)), w.Column(mark, Primitive.Bool))) });
+            Command(CommandKind.Update, AddUpdate(few, [mark], w =>
             {
                 w.Require(w.Op(BinaryKind.And, w.Column(mark, Primitive.Bool), IsRow(w, w.Column(jump))));
                 w.StoreAt([mark], [w.Int(1)], w.Column(jump));
             }));
             var next = Column();
             Apply(few, [next], w => w.Store(next, w.If(IsRow(w, w.Column(jump)), w.ColumnAtOrNothing(jump, w.Column(jump)), w.Int(-1))));
-            Command("Carry", new List<int> { next }, new List<int> { jump }, new List<int>(), new List<int>());
+            Command(CommandKind.Carry, new List<int> { next }, new List<int> { jump }, new List<int>(), new List<int>());
         });
-        Command("Update", AddUpdate(few, [marks], w =>
+        Command(CommandKind.Update, AddUpdate(few, [marks], w =>
         {
             w.Require(w.Column(mark, Primitive.Bool));
             w.StoreAt([marks], [w.Int(1)], w.Column(picked.Ids));
@@ -348,10 +350,10 @@ sealed partial class Divider
         Climb(few, w => w.Column(mark, Primitive.Bool), w => w.Column(picked.Ids), stopsAtMarks: false);
 
         // Only a climb that gave up leaves something open.
-        Loop(0, "Doublings", () =>
+        Loop(0, Rounds.Doublings, () =>
         {
             Leaf IsOpen(KernelWriter w) => w.Op(BinaryKind.And, w.Column(marks, Primitive.Bool), w.Op(BinaryKind.And, IsRow(w, w.Column(link)), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(marks, w.Column(link)), w.Int(0))));
-            Command("Break", new List<int> { CountOf(rows.Rows, IsOpen) });
+            Command(CommandKind.Break, new List<int> { CountOf(rows.Rows, IsOpen) });
             Climb(plain, IsOpen, w => w.Here, stopsAtMarks: true);
         });
         return marks;
@@ -423,11 +425,11 @@ sealed partial class Divider
             w.Store(isLast, w.Op(BinaryKind.Less, Other(w, 1, w.Int(-1)), w.Int(0)));
         });
         var (sibling, child, next) = (Column(), Column(), Column());
-        Command("Scatter", sorted[0], before, kept, rows, sibling, -1);
-        Command("Scatter", sorted[0], after, kept, rows, next, -1);
+        Command(CommandKind.Scatter, sorted[0], before, kept, rows, sibling, -1);
+        Command(CommandKind.Scatter, sorted[0], after, kept, rows, next, -1);
         var (families, last) = Keep(isLast, kept);
         var pairs = Take(last, families, [sorted[1], sorted[0]]);
-        Command("Scatter", pairs[0], pairs[1], families, rows, child, -1);
+        Command(CommandKind.Scatter, pairs[0], pairs[1], families, rows, child, -1);
         return new(sibling, child, next);
     }
 
@@ -451,7 +453,7 @@ sealed partial class Divider
             w.Store(waits, count);
             w.Store(ready, w.Op(BinaryKind.Equal, count, w.Int(0)));
         });
-        Command("Update", AddUpdate(rows, [known, waits], w =>
+        Command(CommandKind.Update, AddUpdate(rows, [known, waits], w =>
         {
             w.Require(w.Column(ready, Primitive.Bool));
             var (at, number) = (w.Declare(w.Here), w.Declare(w.Int(0)));
@@ -538,9 +540,9 @@ sealed partial class Divider
 
         // Both together, numbered anew: the picked rows first.
         var (all, ids) = (Count(), Column());
-        Command("Concat", new List<int> { few, ways }, new List<IReadOnlyList<int>> { new[] { picked }, new[] { ends } }, all, new List<int> { ids });
+        Command(CommandKind.Concat, new List<int> { few, ways }, new List<IReadOnlyList<int>> { new[] { picked }, new[] { ends } }, all, new List<int> { ids });
         var places = Column();
-        Command("Scatter", ids, RowNumber, all, open, places, -1);
+        Command(CommandKind.Scatter, ids, RowNumber, all, open, places, -1);
         var frame = new Frame(all, rows.Variables.ToDictionary(v => v.Key, v => v.Value with { Columns = [ids] }));
         var (first, fromSibling, fromChild, sibling, child) = (Column(), Column(), Column(), Column(), Column());
         Apply(frame, [first, fromSibling, fromChild, sibling, child], w =>
@@ -561,8 +563,8 @@ sealed partial class Divider
             Of(family.Child, child, fromChild);
         });
         var solved = InRounds(frame, new(sibling, child, -1), states, first, maps, w => (w.Column(fromSibling), w.Column(fromChild)), (w, before, below) => node(w, w.Column(ids), before, below));
-        Command("Update", AddUpdate(new(all, NoVariables), [known], w => w.StoreAt([known], [w.Column(solved)], w.Column(ids))));
-        Command("Update", AddUpdate(new(few, rows.Variables), [known], w =>
+        Command(CommandKind.Update, AddUpdate(new(all, NoVariables), [known], w => w.StoreAt([known], [w.Column(solved)], w.Column(ids))));
+        Command(CommandKind.Update, AddUpdate(new(few, rows.Variables), [known], w =>
         {
             var state = w.Declare(w.ColumnAt(known, w.Column(picked)));
             Way(w, w.Column(picked), row =>
@@ -576,7 +578,7 @@ sealed partial class Divider
         // Only a way that is too long leaves something open.
         var rest = RowsIf(rows.Rows, CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))));
         var slow = InRounds(new(rest, rows.Variables), family, states, RowNumber, RowNumber, w => (start(w), start(w)), (w, before, below) => node(w, w.Here, before, below));
-        Command("Update", AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.Column(slow)], w.Current)));
+        Command(CommandKind.Update, AddUpdate(new(rest, NoVariables), [known], w => w.StoreAt([known], [w.Column(slow)], w.Current)));
         return known;
     }
 
@@ -603,9 +605,9 @@ sealed partial class Divider
             var row = first < 0 ? w.Int(-1) : w.Column(first);
             for (var s = 0; s < states; s++) w.Store(map, first < 0 ? w.Int(0) : w.If(IsRow(w, row), w.ColumnAtOrNothing(maps, Entry(w, row, states, w.Int(s))), w.Int(0)), states, s);
         }, states);
-        Loop(0, "Doublings", () =>
+        Loop(0, Rounds.Doublings, () =>
         {
-            Command("Break", new List<int> { CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))) });
+            Command(CommandKind.Break, new List<int> { CountOf(rows.Rows, w => w.Op(BinaryKind.Less, w.Column(known), w.Int(0))) });
             var (nextKnown, nextFrom, nextMap) = (Column(), Column(), Column());
             Apply(rows, [nextMap], w =>
             {
@@ -633,7 +635,7 @@ sealed partial class Divider
                 var one = w.If(hasA, w.If(hasB, w.Int(-1), w.Column(family.Child)), w.If(hasB, w.Column(family.Sibling), w.Int(-1)));
                 w.Store(nextFrom, w.If(isMap, w.If(IsRow(w, FromOf(w)), FromOf(w), w.Column(from)), one));
             });
-            Command("Carry", new List<int> { nextKnown, nextFrom, nextMap }, new List<int> { known, from, map }, new List<int>(), new List<int>());
+            Command(CommandKind.Carry, new List<int> { nextKnown, nextFrom, nextMap }, new List<int> { known, from, map }, new List<int>(), new List<int>());
         });
         return known;
 

@@ -1,5 +1,7 @@
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using FoldResult = Canopy.Parallel.FoldResult;
 
 namespace Canopy.Compiler.Division;
 
@@ -51,7 +53,7 @@ sealed partial class Divider
                 Apply(rows, [flags], w => w.Store(flags, w.Op(BinaryKind.Greater, w.Column(count), w.Int(0))));
                 var (kept, index) = Keep(flags, rows.Rows);
                 begins = Column();
-                Command("Scatter", Take(index, kept, [start])[0], RowNumber, kept, table, begins, -1);
+                Command(CommandKind.Scatter, Take(index, kept, [start])[0], RowNumber, kept, table, begins, -1);
                 rows = new(table, new() { [row.Id] = new(row.Type, []) });
             }
             else
@@ -78,7 +80,7 @@ sealed partial class Divider
             var emit = (Emit)result.Output;
             var (isThere, places) = ReducedOf((FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact));
             var changes = ChangedBy(isThere, places);
-            Command("Update", AddUpdate(rows, changes, w =>
+            Command(CommandKind.Update, AddUpdate(rows, changes, w =>
             {
                 foreach (var part in solved.Parts.OfType<Named>()) w.DefineLater(part.Variable.Id, part.Value);
                 w.Require(w.Evaluate(result.Condition).Only);
@@ -154,9 +156,8 @@ sealed partial class Divider
             rows.Rows, all, totals, writes, [.. made.Select(m => m.Counted)],
             w => states.Select((s, i) => kinds[i].NumberOf(w, w.Evaluate(s.Start))).Zip(Bases(), (n, b) => w.Op(BinaryKind.Multiply, n, w.Int(b))).Aggregate(w.Int(0), (a, b) => w.Op(BinaryKind.Add, a, b)),
             (w, state) => Along(w, state, null), (w, state, before) => Along(w, state, before));
-        Command(
-            "Fold", kernels, rows.Rows, reads, looked, shape.GroupRows, shape.MapWords, shape.StartWords,
-            $"[{string.Join(", ", made.Select(m => $"new({m.Rows}, {Text(m.Columns)}, {(m.Every >= 0 || m.Flags >= 0 ? -1 : 1 + totals.Take(m.Counted).Sum(isWide => isWide ? 2 : 1))}, {m.Flags}, {m.Scale})"))}]");
+        Command(CommandKind.Fold, kernels, rows.Rows, reads, looked, shape.GroupRows, shape.MapWords, shape.StartWords,
+            made.Select(m => new FoldResult(m.Rows, [.. m.Columns], m.Every >= 0 || m.Flags >= 0 ? -1 : 1 + totals.Take(m.Counted).Sum(isWide => isWide ? 2 : 1), m.Flags, m.Scale)));
         kernels += card.KernelsInFold;
         foreach (var finish in after) finish();
 

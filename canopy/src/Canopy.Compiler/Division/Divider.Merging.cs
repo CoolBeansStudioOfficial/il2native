@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -49,7 +50,7 @@ sealed partial class Divider
     Dictionary<string, Growing> repeating = [];
 
     /// <summary>The commands before the loop being divided.</summary>
-    List<string>? outside;
+    List<MadeCommand>? outside;
 
     Drive? drive;
     readonly List<(Relation Relation, Seq<Expr> Keys, Side Side)> sides = [];
@@ -274,8 +275,8 @@ sealed partial class Divider
             w.Store(count, w.Op(BinaryKind.Subtract, w.Column(start, after: 1), begin));
         });
         (layout.First, layout.Count) = (Column(), Column());
-        Command("Scatter", row, start, groups, places, layout.First, 0);
-        Command("Scatter", row, count, groups, places, layout.Count, 0);
+        Command(CommandKind.Scatter, row, start, groups, places, layout.First, 0);
+        Command(CommandKind.Scatter, row, count, groups, places, layout.Count, 0);
         return groups;
     }
 
@@ -385,7 +386,7 @@ sealed partial class Divider
                     foreach (var step in route.Steps) step.Define!(w);
                     Store(w);
                 });
-                Command("Gather", bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : "null");
+                Command(CommandKind.Gather, bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : null);
                 return new(route, stored, -1, -1, start, members);
             }
 
@@ -409,7 +410,7 @@ sealed partial class Divider
         }
 
         var (reads, looked) = isGpu ? card.AddStage(Bound, writes, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true);
-        Command("Apply", kernels++, rows.Rows, 1, reads, looked, writes);
+        Command(CommandKind.Apply, kernels++, rows.Rows, 1, reads, looked, writes);
     }
 
     (IReadOnlyList<int> Words, int Heads, int Next) Chain(Frame rows, Func<KernelWriter, IReadOnlyList<Leaf>> words, int count)
@@ -427,7 +428,7 @@ sealed partial class Divider
             var values = Bound(w);
             for (var i = 0; i < values.Count; i++) w.Store(columns[i], values[i]);
         }, columns);
-        Command("Chain", kernels++, rows.Rows, reads, looked, columns, heads, next);
+        Command(CommandKind.Chain, kernels++, rows.Rows, reads, looked, columns, heads, next);
         return (columns, heads, next);
     }
 
@@ -449,7 +450,7 @@ sealed partial class Divider
 
             return [.. values(w)];
         }, writes, changes ?? []);
-        Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes, changes ?? [], isSet);
+        Command(CommandKind.Produce, kernels++, route.From.Rows, reads, looked, made, writes, changes ?? [], isSet);
         return made;
     }
 
@@ -502,7 +503,7 @@ sealed partial class Divider
         if (change is not null)
         {
             var (read, counted) = card.AddStage(w => { Begin(w, route.Steps.Count); change(w); }, [], rows, writes, isShared: true);
-            Command("Update", kernels++, rows, read, counted, writes);
+            Command(CommandKind.Update, kernels++, rows, read, counted, writes);
             return -1;
         }
 
@@ -511,19 +512,19 @@ sealed partial class Divider
         {
             var made = Count();
             var (columns, counts) = cuda.AddCompact(Finish, writes, rows);
-            Command("Compact", kernels++, rows, columns, counts, made, writes);
+            Command(CommandKind.Compact, kernels++, rows, columns, counts, made, writes);
             return made;
         }
 
         if (leavesOut || goesOver) return Emplace(Finish, writes);
         var (reads, looked) = card.Add(w => w.StoreAt(writes, Finish(w), w.Current), writes, rows);
-        Command("Apply", kernels++, rows, 1, reads, looked, writes);
+        Command(CommandKind.Apply, kernels++, rows, 1, reads, looked, writes);
         return rows;
 
         void Stage(Action<KernelWriter> body, IReadOnlyList<int> stored)
         {
             var (columns, counts) = card.AddStage(body, stored, rows);
-            Command("Apply", kernels++, rows, 1, columns, counts, stored);
+            Command(CommandKind.Apply, kernels++, rows, 1, columns, counts, stored);
         }
 
         int Emplace(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> stored)
@@ -533,13 +534,13 @@ sealed partial class Divider
             if (cuda is not null)
             {
                 // Its first kernel finds where the rows of each begin, and not only how many there are.
-                Command("Emplace", kernels, rows, storing.Columns.Union(counting.Columns), storing.Counts.Union(counting.Counts), sizes, made, stored, true);
+                Command(CommandKind.Emplace, kernels, rows, storing.Columns.With(counting.Columns), storing.Counts.With(counting.Counts), sizes, made, stored, true);
                 kernels += 2;
                 return made;
             }
 
-            Command("Apply", kernels++, rows, 1, counting.Columns, counting.Counts, new List<int> { sizes });
-            Command("Emplace", kernels++, rows, storing.Columns, storing.Counts, sizes, made, stored, false);
+            Command(CommandKind.Apply, kernels++, rows, 1, counting.Columns, counting.Counts, new List<int> { sizes });
+            Command(CommandKind.Emplace, kernels++, rows, storing.Columns, storing.Counts, sizes, made, stored, false);
             return made;
         }
 
@@ -660,7 +661,7 @@ sealed partial class Divider
                     w.Store(key, w.Evaluate(reference).Only);
                 });
                 var (start, members) = (Column(), Column());
-                Command("Gather", key, RowNumber, all.Rows, layouts.Tables[((RefType)reference.Type).Table].Rows, start, members);
+                Command(CommandKind.Gather, key, RowNumber, all.Rows, layouts.Tables[((RefType)reference.Type).Table].Rows, start, members);
                 return (start, members);
             }));
         void Attach(KernelWriter w, Leaf row) => w.Attach(all.Variables, w.ColumnAt(lists.Members, row));

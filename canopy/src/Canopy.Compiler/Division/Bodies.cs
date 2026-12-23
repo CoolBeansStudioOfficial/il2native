@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
@@ -68,28 +67,14 @@ sealed class Bodies
 
     public Ref<FactPlace> Place(FactPlace place) => places.TryGetValue(place, out var known) ? known : places[place] = input.FactPlace.Add(place);
 
-    // What kernels read is known only after that, and their commands are made before. Until then a body's number stands for it.
-
-    const int ColumnsFrom = -1_000_000;
-    const int CountsFrom = -2_000_000;
+    // What kernels read is known only after that, and their commands are made before.
 
     /// <summary>What kernels read that have some bodies, and look at some counts themselves.</summary>
-    public static KernelReads ReadsOf(IEnumerable<KernelWriter> parts, IEnumerable<int> counts)
+    public KernelReads ReadsOf(IEnumerable<KernelWriter> parts, IEnumerable<int> counts)
     {
-        List<int> numbers = [.. parts.Select(p => p.Number).Distinct()];
-        return new([.. numbers.Select(n => ColumnsFrom - n)], [.. numbers.Select(n => CountsFrom - n).Concat(counts).Distinct()]);
+        List<KernelWriter> all = [.. parts.Distinct()];
+        return new(new(all, ColumnsOf, []), new(all, CountsOf, counts));
     }
-
-    /// <summary>A command with what its kernel reads in place of the numbers of bodies.</summary>
-    public string Finish(string command) => System.Text.RegularExpressions.Regex.Replace(command, @"\[[^\[\]]*-[12]\d{6}[^\[\]]*\]", list =>
-    {
-        var all = new SortedSet<int>();
-        foreach (var number in list.Value.Trim('[', ']').Split(',').Select(n => int.Parse(n, CultureInfo.InvariantCulture)))
-            if (number > ColumnsFrom) all.Add(number);
-            else if (number > CountsFrom) all.UnionWith(ColumnsOf(writers[ColumnsFrom - number]));
-            else all.UnionWith(CountsOf(writers[CountsFrom - number]));
-        return $"[{string.Join(", ", all)}]";
-    });
 
     IEnumerable<int> ColumnsOf(KernelWriter body) =>
         body.Lines.Reads.Concat(body.Lines.Sets.SelectMany(s => body.Recorder.Sets[s] is { Slots: >= 0 } set ? set.Held.Append(set.Slots) : [])).Concat(body.Lines.Functions.SelectMany(f => ColumnsOf(writers[f])));
