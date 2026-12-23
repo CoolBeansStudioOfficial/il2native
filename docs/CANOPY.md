@@ -40,8 +40,21 @@ A table is a record type. Each property is a column.
 - **`Ref<T>`** refers to a row of another table. Only Canopy creates one, so it always refers to a real row. An
   optional reference is `Ref<T>?`.
 - **`Range<T>`** refers to consecutive rows, such as a method's operations. Text is a `Range<byte>`.
+- **`range.IndexOf(row)`** is the position of a row in a range, or none if it is not in it. **`range.Part(from, count)`** is
+  the rows from a position on, at most so many. Positions that the range does not have are left out.
 - There are no objects, strings, arrays or pointers.
 - Nothing in a table's declaration says how it is stored.
+
+```csharp
+// The next two operations after each one, and how far away they are.
+[Rule]
+static Facts<Soon> NextTwo(Table<Method> methods) =>
+    from method in methods.Rows
+    from op in method.Body.Rows
+    let place = method.Body.IndexOf(op) ?? 0
+    from later in method.Body.Part(place + 1, 2).Rows
+    select new Soon(op, later, (method.Body.IndexOf(later) ?? 0) - place);
+```
 
 ### 2.2 Facts and rules
 
@@ -301,6 +314,7 @@ size, memory and bindings.
 - For every operation, Canopy records the least work and depth that could do it, the method it uses, and whether that
   method is **proven** to reach the limit or is only the **best known**. It never calls the second the first.
 - What cannot be proven, such as the best way to group operations into kernels, is decided by measurement.
+- Good enough is never a reason to stop. Where a better method is known, it is used.
 
 ### 3.5 When kernels are made
 
@@ -308,6 +322,15 @@ Kernels are generated when a pipeline is built, not on a user's machine. A few v
 limits. The device's driver still translates them when first used. That time counts as part of a build, is spread
 over all cores and is cached. Canopy therefore keeps the number and size of kernels within a budget. A host may run
 a build on the CPU while the GPU's kernels are being prepared.
+
+### 3.6 Canopy in Canopy
+
+Canopy is itself a pure function: a list of rules goes in, and kernels or code come out. So **Canopy is written in
+Canopy**.
+
+- The C# compiler reads the rules, because they are C#. What it says about them goes in as tables.
+- Everything after that is rules: checking, solving, dividing into kernels, and writing them.
+- Canopy builds itself. What it built then builds it again, and both give the same bytes.
 
 ---
 
@@ -413,7 +436,8 @@ operations that devices round differently are not available to rules.
 
 - **Both the CPU and the GPU run the general form as well as their hardware allows.** The measure is the proven limit of
   section 3.4 and not the other device. The GPU's higher ceiling is a consequence.
-- **Target:** each hand-written command takes at most twice the time of the best published library for that device.
+- **Target:** no published method for a device is faster than the one Canopy uses there. Canopy is compared with the best
+  published libraries to find out. If one is faster, Canopy's method is replaced.
 - **Target:** the solved form is never slower than the unsolved one on IL2Native's pipeline. Where it is, the solution
   is wrong.
 - The cost of preparing kernels is measured with a cold and a warm cache, and reported with every result.
@@ -433,6 +457,7 @@ quicker to get right.
 | **3. Hard problems** | Trees and repeats | Reachability and ownership over Roslyn's call graph are correct and timed on every device |
 | **4. Solving** | The general form, and both back ends running it | Solved and unsolved agree. Limits and gains are recorded on the same problems |
 | **5. CUDA** | The third back end | The same problems are timed against WebGPU on the same card |
+| **6. Canopy in Canopy** | Canopy as rules | Canopy builds itself, and what it built gives the same bytes |
 
 ## 10. Unproven
 

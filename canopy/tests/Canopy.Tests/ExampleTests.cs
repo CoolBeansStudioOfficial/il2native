@@ -59,7 +59,7 @@ public class ExampleTests
     {
         var input = new Linked.Input();
         var methods = input.Method.Reserve(5);
-        for (var i = 0; i < 5; i++) input.Method[methods[i]] = new(new(0, i), Range<Op>.Empty);
+        for (var i = 0; i < 5; i++) input.Method[methods[i]] = new(new(0, i), i == 1 ? input.Op.AddRange(new(), new(), new(), new()) : Range<Op>.Empty);
         foreach (var (caller, target) in ((int, int)[])[(0, 1), (1, 2), (2, 1), (2, 3), (4, 4)]) input.Call.Add(new(methods[caller], methods[target]));
         var number = input.Definition.Add(new(IsGeneric: false));
         var list = input.Definition.Add(new(IsGeneric: true));
@@ -72,6 +72,7 @@ public class ExampleTests
         Assert.Equal([0, 1, 1, 3, 4], result.Output!.CallGroup.OrderBy(row => row.Method.Identity.Member).Select(row => row.Group.Identity.Member));
         Assert.Equal(9, result.Output.Constructed.Count());
         Assert.Equal([5, 1, .. "main"u8, 1, 0], result.Output.Names.ToArray());
+        Assert.Equal(["0+1", "0+2", "1+1", "1+2", "2+1"], result.Output.Soon.Select(row => $"{row.Op.ToString()[3..]}+{row.Distance}"));
         Agreement.Check(typeof(Linked), result, 6);
     }
 

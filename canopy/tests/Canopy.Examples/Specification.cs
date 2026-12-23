@@ -74,7 +74,7 @@ public static class SpecificationStage;
     Outputs = [typeof(Live), typeof(Protected), typeof(LocalWidth)])]
 public static partial class Specification;
 
-// The examples about loops of references, nested rows and descriptions of bytes.
+// The examples about parts of ranges, loops of references, nested rows and descriptions of bytes.
 
 [Table] public readonly partial record struct Definition(bool IsGeneric);
 
@@ -86,6 +86,8 @@ public static partial class Specification;
 
 [Fact(Combine.Any, Nesting = 8)]
 public readonly partial record struct Constructed(Ref<Definition> Definition, Ref<Constructed>? Argument);
+
+[Fact(Combine.Any)] public readonly partial record struct Soon(Ref<Op> Op, Ref<Op> Later, int Distance);
 
 [Repeat(BoundedBy = "how deep types are nested")]
 static class Constructing
@@ -113,6 +115,15 @@ public static class LinkedStage
         from member in calls.Collapse(call => call.Caller, call => call.Target)
         select new CallGroup(member.Row, member.Group);
 
+    // The next two operations after each one, and how far away they are.
+    [Rule]
+    static Facts<Soon> NextTwo(Table<Method> methods) =>
+        from method in methods.Rows
+        from op in method.Body.Rows
+        let place = method.Body.IndexOf(op) ?? 0
+        from later in method.Body.Part(place + 1, 2).Rows
+        select new Soon(op, later, (method.Body.IndexOf(later) ?? 0) - place);
+
     [Rule]
     static Bytes Names(Table<Symbol> symbols) =>
         (from symbol in symbols.Rows orderby symbol select symbol).WriteBytes(symbol => Entry(symbol));
@@ -127,7 +138,7 @@ public static class LinkedStage
 [Pipeline(
     Inputs = [typeof(Method), typeof(Op), typeof(Call), typeof(Definition), typeof(Makes), typeof(Symbol), typeof(byte)],
     Stages = [typeof(LinkedStage)],
-    Outputs = [typeof(CallGroup), typeof(Constructed)])]
+    Outputs = [typeof(CallGroup), typeof(Constructed), typeof(Soon)])]
 public static partial class Linked;
 
 // The example of section 3.2: whether each operation is inside a try, its size, which depends on that, and where it goes.
