@@ -42,6 +42,20 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     void Finish(CardText text, bool isShared = false) => kernels.Add((text, isShared));
 
+    WgslWriter Written(Action<KernelWriter> body) => Written(w =>
+    {
+        body(w);
+        return [];
+    }).Writer;
+
+    /// <summary>Records what a body does, and writes it. Gives what the body gives.</summary>
+    (WgslWriter Writer, IReadOnlyList<Leaf> Given) Written(Func<KernelWriter, IReadOnlyList<Leaf>> body)
+    {
+        var (record, writer) = (new KernelWriter(layouts), new WgslWriter(layouts, this));
+        var given = body(record);
+        return (writer, record.Play(writer)[given]);
+    }
+
     /// <summary>Names the columns that a writer needs, and adds what it wrote.</summary>
     static void Body(CardText text, WgslWriter writer, IEnumerable<int> also, int depth)
     {
@@ -53,8 +67,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
     public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
     {
         var text = Begin();
-        var writer = new WgslWriter(layouts, this);
-        body(writer);
+        var writer = Written(body);
         text.Add(called).Fill(Main + RowOfMain + "    let i = bitcast<i32>(row);\n", rows);
         Body(text, writer, writes, 1);
         Finish(text.Fill("}\n"));
@@ -69,12 +82,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
     {
         var text = Begin(isShared: true);
         before?.Invoke(called);
-        var writers = parts.Select(p =>
-        {
-            var writer = new WgslWriter(layouts, this);
-            p.Body(writer);
-            return writer;
-        }).ToList();
+        var writers = parts.Select(p => Written(p.Body)).ToList();
 
         // The rows of one workgroup are counted in its own memory first.
         text.Fill(Shared).Add(called).Fill(isCount ? "var<workgroup> numbers: array<atomic<u32>, §n0§>;\nfn look(group: vec3<u32>, member: u32) {\n" : Main, parts.Count)
@@ -143,9 +151,11 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
     /// <summary>Adds a function that does what there is to do for a row.</summary>
     WgslWriter Stage(CardText text, Action<KernelWriter> body, IReadOnlyList<int> writes)
     {
-        var writer = new WgslWriter(layouts, this);
-        body(writer);
-        writer.CloseLoops();
+        var writer = Written(w =>
+        {
+            body(w);
+            w.CloseLoops();
+        });
         text.Fill("var<private> made: u32;\n").Add(called).Fill("fn each(i: i32) {\n");
         Body(text, writer, writes, 1);
         text.Fill("}\n");
@@ -154,20 +164,15 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     public override (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body)
     {
-        var (before, text) = (functions, called);
-        (functions, called) = ([], new());
-        var writer = new WgslWriter(layouts, this);
+        var writer = new KernelWriter(layouts);
         body(writer);
-        (functions, called) = (before, text);
         return (writer.HasRequired, writer.IsInLoop);
     }
 
     public override KernelReads AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next)
     {
         var text = Begin(isShared: true);
-        var writer = new WgslWriter(layouts, this);
-        var values = words(writer);
-        var hash = writer.Store(columns, values);
+        var (writer, hash) = Written(w => [w.StoreKey(columns, words(w))]);
         text.Fill(Shared + Script).Add(called).Fill(Main + """
                 let place = (group.y * 32768u + group.x) * 64u + member;
                 if (place >= state[script[0]]) { return; }
@@ -176,7 +181,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
             """);
         Body(text, writer, columns, 1);
-        Finish(text.Fill("    let before = atomicExchange(&heap[§p0§ + ", heads).Do(Act.Put, operands: hash).Fill(" % §s0§], row);\n    atomicStore(&heap[§p1§ + row], before);\n}\n", heads, next), isShared: true);
+        Finish(text.Fill("    let before = atomicExchange(&heap[§p0§ + ", heads).Do(Act.Put, operands: hash[0]).Fill(" % §s0§], row);\n    atomicStore(&heap[§p1§ + row], before);\n}\n", heads, next), isShared: true);
         return new(writer.Reads, writer.Counts);
     }
 
@@ -252,8 +257,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 }
                 else
                 {
-                    var writer = new WgslWriter(layouts, this);
-                    use.Body!(writer);
+                    var writer = Written(use.Body!);
                     reads.UnionWith(writer.Reads);
                     looked.UnionWith(writer.Counts);
                     bodies.Fill($"                    let i = bitcast<i32>({value});\n", 0, use.Members);
@@ -473,7 +477,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     sealed record WgslFunction(int Number, IReadOnlyCollection<int> Reads);
 
-    sealed class WgslWriter(Layouts layouts, WgslKernels kernels) : KernelWriter(layouts)
+    sealed class WgslWriter(Layouts layouts, WgslKernels kernels) : LineWriter(layouts)
     {
         /// <summary>The number of the function that this is, or -1 in a kernel.</summary>
         int function = -1;
@@ -530,7 +534,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         protected override void StoreColumn(int column, string place, Leaf value) => Do(Act.Store, [place, value], a: column, b: kernels.storage[column] == 'w' ? 1 : 0);
 
         /// <summary>Stores the words of a key, and gives their hash.</summary>
-        public Leaf Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
+        public override Leaf StoreKey(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
         {
             for (var i = 0; i < words.Count; i++) Store(columns[i], words[i]);
             var name = NewName();

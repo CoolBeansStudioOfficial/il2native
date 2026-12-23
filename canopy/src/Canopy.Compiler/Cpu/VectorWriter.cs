@@ -9,7 +9,7 @@ namespace Canopy.Compiler.Cpu;
 /// 32 bits, each held in 32, and reads only the rows being computed. A bool is all ones or zero. Anything else stops it
 /// with <see cref="NoVectorForm"/>, and the kernel then handles one row at a time.
 /// </summary>
-sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : KernelWriter(layouts)
+sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : LineWriter(layouts)
 {
     const string Ints = "global::System.Numerics.Vector<int>";
 

@@ -41,11 +41,10 @@ sealed partial class WgslKernels
         var shape = ShapeOf(states, totals)!;
         var threads = shape.GroupRows / RowsInThread;
         Begin();
-        WgslWriter begin = new(layouts, this), moving = new(layouts, this), making = new(layouts, this);
-        var first = start(begin);
         var state = new Leaf("s", Primitive.I32);
-        var next = advance(moving, state);
-        var made = finish(making, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
+        var (begin, first) = Written(w => [start(w)]);
+        var (moving, next) = Written(w => advance(w, state) is var (after, amounts) ? [after, .. amounts] : []);
+        var (making, made) = Written(w => finish(w, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]) is var (after, amounts) ? [after, .. amounts] : []);
         const int State = -1;
 
         Primitive KindOf(int total) => total >= 0 && totals[total] ? Primitive.U64 : Primitive.U32;
@@ -223,7 +222,7 @@ sealed partial class WgslKernels
 
             """, threads, shape.StartWords).Fill("    ");
         Each(i => starting.Do(Act.StoreTotal, i, OffsetOf(i), KindOf(i), operands: ["place", $"value.a{i}"]));
-        starting.Fill("\n}\nfn first_state() -> u32 {\n    let i = 0i;\n").Add(begin.Code, 1).Fill("    return bitcast<u32>(").Do(Act.Put, operands: first).Fill(");\n}\n" + Entry, threads);
+        starting.Fill("\n}\nfn first_state() -> u32 {\n    let i = 0i;\n").Add(begin.Code, 1).Fill("    return bitcast<u32>(").Do(Act.Put, operands: first[0]).Fill(");\n}\n" + Entry, threads);
         Finish(starting.Fill("""
                 let blocks = (§r0§ + §n1§u) / §n2§u;
                 let share = (blocks + §n3§u) / §n4§u;
@@ -295,10 +294,10 @@ sealed partial class WgslKernels
         WgslWriter[] all = [begin, moving, making];
         return new([.. all.SelectMany(w => w.Reads).Distinct()], [.. all.SelectMany(w => w.Counts).Append(rows).Distinct()]);
 
-        void Returned(CardText text, (Leaf State, IReadOnlyList<Leaf> Amounts) result)
+        void Returned(CardText text, IReadOnlyList<Leaf> result)
         {
-            text.Fill("    return Carried(bitcast<u32>(").Do(Act.Put, operands: result.State).Fill("), ");
-            Each(i => text.Fill(totals[i] ? "" : "bitcast<u32>(").Do(Act.Put, operands: result.Amounts[i]).Fill(totals[i] ? ", " : "), "));
+            text.Fill("    return Carried(bitcast<u32>(").Do(Act.Put, operands: result[0]).Fill("), ");
+            Each(i => text.Fill(totals[i] ? "" : "bitcast<u32>(").Do(Act.Put, operands: result[1 + i]).Fill(totals[i] ? ", " : "), "));
             text.Fill(");\n}\n");
         }
     }

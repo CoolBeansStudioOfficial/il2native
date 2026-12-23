@@ -47,7 +47,7 @@ sealed partial class CudaKernels
             ? string.Concat(Enumerable.Range(0, states).Select(k => $"{{ {text($"{k}u")} }}\n        "))
             : $"for (uint k = 0u; k < {states}u; k++) {{ {text("k")} }}";
         var state = new Leaf("s", Primitive.I32);
-        var writers = new List<KernelWriter>();
+        var writers = new List<LineWriter>();
 
         // A map and what is carried, and how they combine. Doing one after another is associative.
         var common = $$"""
@@ -155,15 +155,13 @@ sealed partial class CudaKernels
 
         string Advancing(bool isMoving)
         {
-            var begin = new CudaWriter(layouts, this);
-            var first = start(begin);
-            var moving = new CudaWriter(layouts, this);
-            var next = advance(moving, state);
+            var (begin, first) = Written(w => [start(w)]);
+            var (moving, next) = Written(w => advance(w, state) is var (after, amounts) ? [after, .. amounts] : []);
             writers.AddRange([begin, moving]);
             return $$"""
                 uint first_state() {
                     int i = 0;
-                {{Lines(begin)}}    return (uint){{first.Text}};
+                {{Lines(begin)}}    return (uint){{first[0].Text}};
                 }
                 Carried advance(uint row, uint state_) {
                     var i = (int)row;
@@ -185,8 +183,7 @@ sealed partial class CudaKernels
 
         string Finishing()
         {
-            var making = new CudaWriter(layouts, this);
-            var made = finish(making, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
+            var (making, made) = Written(w => finish(w, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]) is var (after, amounts) ? [after, .. amounts] : []);
             writers.Add(making);
             pointers.UnionWith(writes);
             return $$"""
@@ -202,8 +199,8 @@ sealed partial class CudaKernels
                 """;
         }
 
-        string Returned((Leaf State, IReadOnlyList<Leaf> Amounts) result) =>
-            $"result_.s = (uint){result.State.Text}; " + Totals(i => $"result_.a{i} = ({TypeOf(i)}){result.Amounts[i].Text}; ");
+        string Returned(IReadOnlyList<Leaf> result) =>
+            $"result_.s = (uint){result[0].Text}; " + Totals(i => $"result_.a{i} = ({TypeOf(i)}){result[1 + i].Text}; ");
 
         // The first pass, if there is one: what is carried to each tile.
         Begin();

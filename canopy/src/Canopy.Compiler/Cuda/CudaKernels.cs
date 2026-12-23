@@ -40,7 +40,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
     readonly List<IReadOnlyList<CodeLine>> pieces = [];
 
     /// <summary>Puts what a writer wrote into a kernel's text.</summary>
-    string Lines(KernelWriter writer) => Piece([.. writer.Code.Select(l => l with { Depth = l.Depth + 1 })]);
+    string Lines(LineWriter writer) => Piece([.. writer.Code.Select(l => l with { Depth = l.Depth + 1 })]);
 
     string Piece(params CodeLine[] lines)
     {
@@ -52,15 +52,22 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
     IReadOnlyList<CodeLine> Whole(string text) =>
         [.. text.Split('§').SelectMany((part, i) => i % 2 == 1 ? pieces[int.Parse(part, System.Globalization.CultureInfo.InvariantCulture)] : part.Length == 0 ? [] : (CodeLine[])[new(Act.Put, 0, "", [part])])];
 
-    CudaWriter Written(Action<KernelWriter> body)
+    CudaWriter Written(Action<KernelWriter> body) => Written(w =>
     {
-        var writer = new CudaWriter(layouts, this);
-        body(writer);
-        writer.CloseLoops();
-        return writer;
+        body(w);
+        return [];
+    }).Writer;
+
+    /// <summary>Records what a body does, and writes it. Gives what the body gives.</summary>
+    (CudaWriter Writer, IReadOnlyList<Leaf> Given) Written(Func<KernelWriter, IReadOnlyList<Leaf>> body)
+    {
+        var (record, writer) = (new KernelWriter(layouts), new CudaWriter(layouts, this));
+        var given = body(record);
+        record.CloseLoops();
+        return (writer, record.Play(writer)[given]);
     }
 
-    static KernelReads ReadsOf(IEnumerable<KernelWriter> writers, params int[] counts) =>
+    static KernelReads ReadsOf(IEnumerable<LineWriter> writers, params int[] counts) =>
         new([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(counts).Distinct()]);
 
     /// <summary>Finishes a kernel: declares where its columns are, and finds that once for each thread.</summary>
@@ -132,9 +139,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
     public KernelReads AddCompact(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int rows)
     {
         Begin();
-        var writer = new CudaWriter(layouts, this);
-        writer.Keep(writes, body(writer));
-        writer.CloseLoops();
+        var writer = Written(w => w.KeepMade(writes, body(w)));
         pointers.UnionWith(writes);
         var kinds = writes.Select(c => storage[c] == 'w' ? "ulong" : "uint").ToList();
         var words = kinds.Sum(k => k == "ulong" ? 2 : 1);
@@ -150,24 +155,16 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     public override (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body)
     {
-        var (before, functionsBefore, pointersBefore, sizesBefore) = (called, functions.ToList(), pointers.ToList(), sizes.ToList());
-        Begin();
-        var writer = new CudaWriter(layouts, this);
+        var writer = new KernelWriter(layouts);
         body(writer);
-        var result = (writer.HasRequired, writer.IsInLoop);
-        Begin();
-        called = before;
-        foreach (var known in functionsBefore) functions.Add(known.Key, known.Value);
-        pointers.UnionWith(pointersBefore);
-        sizes.UnionWith(sizesBefore);
-        return result;
+        return (writer.HasRequired, writer.IsInLoop);
     }
 
     public override KernelReads AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next)
     {
         Begin();
-        var writer = new CudaWriter(layouts, this);
-        var hash = writer.Store(columns, words(writer));
+        var (writer, given) = Written(w => [w.StoreKey(columns, words(w))]);
+        var hash = given[0].Text;
         pointers.UnionWith([.. columns, heads, next]);
         sizes.Add(heads);
         Finish("", $$"""
@@ -263,7 +260,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     sealed record CudaFunction(int Number, IReadOnlyCollection<int> Reads);
 
-    sealed class CudaWriter(Layouts layouts, CudaKernels kernels) : KernelWriter(layouts)
+    sealed class CudaWriter(Layouts layouts, CudaKernels kernels) : LineWriter(layouts)
     {
         /// <summary>The number of the function that this is, or -1 in a kernel.</summary>
         int function = -1;
@@ -316,18 +313,18 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
         protected override void StoreColumn(int column, string place, Leaf value) => Do(Act.Store, [place, value], a: Place(column), b: IsWide(column));
 
         /// <summary>Stores the words of a key, and gives their hash.</summary>
-        public string Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
+        public override Leaf StoreKey(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
         {
             for (var i = 0; i < words.Count; i++) Store(columns[i], words[i]);
             var name = NewName();
             Add(new(Act.HashedKey, 0, name, [], Primitive.U32));
             HashOf(words);
             Do(Act.EndOfLine);
-            return name;
+            return new(name, Primitive.U32);
         }
 
         /// <summary>Keeps what a row makes for later.</summary>
-        public void Keep(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values)
+        public override void KeepMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values)
         {
             for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: i, b: IsWide(columns[i]));
             CountMade();

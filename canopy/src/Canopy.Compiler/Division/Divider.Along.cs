@@ -1,4 +1,3 @@
-using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
 
@@ -152,7 +151,7 @@ sealed partial class Divider
         plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Reading.Model.RulesOf).Count(r => r.Output is Emit e && e.Fact == fact) == 1;
 
     static void Write(
-        CSharpKernels.CSharpWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
+        KernelWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
         IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row)
     {
         var guard = Guard.Of(parts, results);

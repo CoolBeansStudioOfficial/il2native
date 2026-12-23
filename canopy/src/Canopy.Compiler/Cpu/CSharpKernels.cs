@@ -33,13 +33,14 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// <param name="isUpdate">Whether it changes columns that exist already, in any place.</param>
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) Add(Action<KernelWriter> body, IReadOnlyList<int> writes, bool isUpdate = false)
     {
-        var writer = new CSharpWriter(layouts, this);
-        body(writer);
+        var (record, writer) = (new KernelWriter(layouts), new CSharpWriter(layouts, this));
+        body(record);
+        record.Play(writer);
         Do(0, Act.Kernel, count++);
         Name(writer.OwnReads.Concat(writes));
         Add(2, writer.Arrays);
         Do(2, Act.FromFirst);
-        if (!isUpdate && Vectors(body) is { } lines)
+        if (!isUpdate && Vectors(record) is { } lines)
         {
             Do(2, Act.OverVectors);
             Add(3, lines);
@@ -59,12 +60,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddSweep(
         IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<int> marks, bool isCount)
     {
-        var writers = parts.Select(p =>
-        {
-            var writer = new CSharpWriter(layouts, this);
-            p.Body(writer);
-            return writer;
-        }).ToList();
+        var writers = parts.Select(p => Played(p.Body)).ToList();
         Do(0, Act.Kernel, count++);
         Name(writers.SelectMany(w => w.OwnReads).Concat(marks));
         Do(2, Act.NameBefore);
@@ -97,12 +93,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts)
     {
         var spreads = Numbered(facts);
-        var writers = parts.Select(p =>
-        {
-            var writer = new CSharpWriter(layouts, this) { Spreads = spreads };
-            p.Body(writer);
-            return writer;
-        }).ToList();
+        var writers = parts.Select(p => Played(p.Body, spreads)).ToList();
         Declare(writers.SelectMany(w => w.OwnReads), facts);
         Do(2, Act.NameBefore);
         for (var i = 0; i < parts.Count; i++)
@@ -122,12 +113,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddPush(IReadOnlyList<Spreading> facts)
     {
         var spreads = Numbered(facts);
-        var writers = facts.SelectMany(f => f.Uses).Where(u => u.Body is not null).ToDictionary(u => u, use =>
-        {
-            var writer = new CSharpWriter(layouts, this) { Spreads = spreads };
-            use.Body!(writer);
-            return writer;
-        });
+        var writers = facts.SelectMany(f => f.Uses).Where(u => u.Body is not null).ToDictionary(u => u, use => Played(use.Body!, spreads));
         List<int> lists = [.. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)];
         Declare(writers.Values.SelectMany(w => w.OwnReads).Concat(lists), facts);
         Do(2, Act.TakeFact);
@@ -166,9 +152,11 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// </summary>
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
     {
-        var writer = new CSharpWriter(layouts, this);
-        writer.Make(-1, body(writer), writes);
-        writer.CloseLoops();
+        var writer = Played(w =>
+        {
+            w.Make(-1, body(w), writes);
+            w.CloseLoops();
+        });
         Do(0, Act.Kernel, count++);
         Name(writer.OwnReads.Concat(changes));
         Add(2, writer.Arrays);
@@ -191,14 +179,15 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// <param name="writes">The columns of each result, null for one that writes bytes, or none for one that stores its rows itself.</param>
     /// <param name="stored">The columns that results store themselves.</param>
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddAlong(
-        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<CSharpWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored)
+        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored)
     {
-        var writer = new CSharpWriter(layouts, this);
-        var starts = new CSharpWriter(layouts, this);
-        var first = begin(starts);
+        var (starts, first) = Played(begin);
         var variables = carried.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
-        body(writer, variables);
-        writer.CloseLoops();
+        var writer = Played(w =>
+        {
+            body(w, variables);
+            w.CloseLoops();
+        });
         Do(0, Act.Kernel, count++);
         Name(writer.OwnReads.Concat(starts.OwnReads).Concat(stored));
         Add(2, writer.Arrays);
@@ -247,10 +236,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         int link, int done, IReadOnlyList<int> known, IReadOnlyList<int> writes, IReadOnlyList<Primitive> kinds,
         Func<KernelWriter, IReadOnlyList<Leaf>> begin, Func<KernelWriter, IReadOnlyList<Leaf>, IReadOnlyList<Leaf>> step)
     {
-        var (starts, writer) = (new CSharpWriter(layouts, this) { Prefix = "b" }, new CSharpWriter(layouts, this));
-        var first = begin(starts);
+        var (starts, first) = Played(begin, prefix: "b");
         var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
-        var next = step(writer, state).Select(writer.Keep).ToList();
+        var (writer, next) = Played(w => [.. step(w, state).Select(w.Keep)]);
         Do(0, Act.Kernel, count++);
         Name(writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done));
         Add(2, starts.Code);
@@ -276,11 +264,10 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         int link, int waits, int start, int members, IReadOnlyList<int> known, IReadOnlyList<int> writes, IReadOnlyList<Primitive> kinds,
         Func<KernelWriter, IReadOnlyList<Leaf>> begin, Func<KernelWriter, IReadOnlyList<Leaf>, IReadOnlyList<Leaf>, IReadOnlyList<Leaf>> fold, Action<KernelWriter, IReadOnlyList<Leaf>> step)
     {
-        CSharpWriter starts = new(layouts, this) { Prefix = "b" }, folding = new(layouts, this) { Prefix = "f" }, writer = new(layouts, this);
-        var first = begin(starts);
+        var (starts, first) = Played(begin, prefix: "b");
         var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
-        var combined = fold(folding, state, [.. kinds.Select((kind, i) => new Leaf($"a{i}", kind))]).Select(folding.Keep).ToList();
-        step(writer, state);
+        var (folding, combined) = Played(w => [.. fold(w, state, [.. kinds.Select((kind, i) => new Leaf($"a{i}", kind))]).Select(w.Keep)], prefix: "f");
+        var writer = Played(w => step(w, state));
         Do(0, Act.Kernel, count++);
         Name(starts.OwnReads.Concat(folding.OwnReads).Concat(writer.OwnReads).Concat(writes).Concat([link, waits, start, members]));
         Add(2, starts.Code);
@@ -309,8 +296,8 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddRise(
         int link, int words, IReadOnlyList<int> writes, int states, IReadOnlyList<int> combined, int start, Func<KernelWriter, Leaf, Leaf> step)
     {
-        var writer = new CSharpWriter(layouts, this);
-        var next = writer.Keep(step(writer, new("state", Primitive.I32)));
+        var (writer, all) = Played(w => [w.Keep(step(w, new("state", Primitive.I32)))]);
+        var next = all[0];
         const int Bits = 3;
         var table = Enumerable.Range(0, 1 << 2 * Bits).Select(i => (A: i >> Bits, B: i & (1 << Bits) - 1)).Select(p => p.A < states && p.B < states ? combined[p.A * states + p.B] : 0);
         Do(0, Act.Kernel, count++);
@@ -324,6 +311,22 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         Do(3, Act.EndOfRise, link, operands: next.Text);
         Do(0, Act.EndOfKernel);
         return (writer.Reads, writer.Counts);
+    }
+
+    /// <summary>Records what a body does, and writes it.</summary>
+    CSharpWriter Played(Action<KernelWriter> body, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null) => Played(w =>
+    {
+        body(w);
+        return [];
+    }, spreads).Writer;
+
+    /// <summary>The same for a body that gives something.</summary>
+    /// <param name="prefix">What its names begin with, if other parts share their scope.</param>
+    (CSharpWriter Writer, IReadOnlyList<Leaf> Given) Played(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null, string prefix = "t")
+    {
+        var (record, writer) = (new KernelWriter(layouts), new CSharpWriter(layouts, this) { Prefix = prefix, Spreads = spreads ?? new Dictionary<int, (int, Spreading)>() });
+        var given = body(record);
+        return (writer, record.Play(writer)[given]);
     }
 
     /// <summary>Gives a kernel's columns their names.</summary>
@@ -345,12 +348,12 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     static string Text(int number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
-    IReadOnlyList<CodeLine>? Vectors(Action<KernelWriter> body)
+    IReadOnlyList<CodeLine>? Vectors(KernelWriter record)
     {
         var writer = new VectorWriter(layouts, storage);
         try
         {
-            body(writer);
+            record.Play(writer);
         }
         catch (VectorWriter.NoVectorForm)
         {
@@ -400,7 +403,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
     sealed record CSharpFunction(int Number, IReadOnlyCollection<int> Reads);
 
-    public sealed class CSharpWriter(Layouts layouts, CSharpKernels kernels) : KernelWriter(layouts)
+    public sealed class CSharpWriter(Layouts layouts, CSharpKernels kernels) : LineWriter(layouts)
     {
         bool inFunction;
 
@@ -557,7 +560,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             Do(Spreads[bits].Spreads.IsSmallest ? Act.SpreadLower : Act.SpreadRaise, [condition.Text, row.Text, Text(Spreads[bits].Spreads.Words), word.Text], a: bits, b: Spreads[bits].Fact);
 
         /// <summary>Adds a row to one result, or to the only one if that is -1.</summary>
-        public void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+        public override void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
         {
             Do(Act.Grow, [], a: result);
             for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, [], from: kernels.StoredAs(writes[i]), a: result, b: i);
@@ -567,7 +570,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
 
         /// <summary>Writes pieces of bytes to one result of the general form.</summary>
-        public void Write(int result, IEnumerable<Piece> pieces)
+        public override void Write(int result, IEnumerable<Piece> pieces)
         {
             foreach (var piece in pieces)
                 switch (piece)
