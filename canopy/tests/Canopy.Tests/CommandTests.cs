@@ -59,6 +59,13 @@ public class CommandTests
 
         public void Writes(int size, int column) => written.Add(new("bytes", size, column));
 
+        public DeviceResult Run(Schedule schedule, Device device)
+        {
+            var result = device.Run(new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule), given, new());
+            Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
+            return result;
+        }
+
         public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null)
         {
             var schedule = Schedule(commands);
@@ -179,6 +186,46 @@ public class CommandTests
                 new Loop(3, Rounds.Waits, [new Sort(one, rows, orders[0]), new Sort(other, more, orders[1]), new Sort(all, last, orders[2]), new Carry(orders, kept, [], [])]),
             ],
             [[Sorted(size, few)], [Sorted(3 * size, many)], [Sorted(size, wide)]]);
+    }
+
+    /// <summary>
+    /// More rows than the caches of the processor hold, for which it sorts in other ways: numbers that are spread evenly, some of which
+    /// nearly all begin with the same bits, few different ones, and so many bits that the row does not fit beside them.
+    /// </summary>
+    [Theory, InlineData("even"), InlineData("two words"), InlineData("uneven"), InlineData("few"), InlineData("long")]
+    public void Sort_beyond_the_caches(string shape)
+    {
+        var size = 1 << 20;
+        while (!Canopy.Cpu.Sorting.IsFar(size)) size += size / 2;
+        var random = new Random(size);
+        int[][] words = shape switch
+        {
+            "even" => [Numbers(random, size, int.MinValue, int.MaxValue)],
+            "two words" => [Numbers(random, size, 0, 200), Numbers(random, size, int.MinValue, int.MaxValue)],
+            "uneven" => [[.. Numbers(random, size, 0, 1 << 20).Select((n, i) => i % 1000 == 0 ? n << 11 : n)]],
+            "few" => [Numbers(random, size, 5, 90_000)],
+            _ => [Numbers(random, size, int.MinValue, int.MaxValue), Numbers(random, size, int.MinValue, int.MaxValue)],
+        };
+        var bench = new Bench();
+        var (rows, table) = bench.Input(words);
+        var order = bench.Column();
+        bench.Output(rows, order);
+        var schedule = bench.Schedule(new Sort(table, rows, order));
+        foreach (var device in (Device[])[Device.SingleCore, Device.Cores])
+        {
+            var sorted = (int[])bench.Run(schedule, device).Facts[0]![0];
+            Assert.Equal(size, sorted.Length);
+
+            // If each row comes after the one before it, all rows are there.
+            for (var i = 1; i < size; i++)
+            {
+                var (a, b, before) = (sorted[i - 1], sorted[i], 0);
+                foreach (var word in words)
+                    if (before == 0)
+                        before = ((uint)word[a]).CompareTo((uint)word[b]);
+                if (before > 0 || (before == 0 && a >= b)) Assert.Fail($"{device.Name}: row {b} comes after row {a}");
+            }
+        }
     }
 
     /// <summary>Groups by the first of the words that rows were sorted by, also where rows were in order before.</summary>
