@@ -136,22 +136,49 @@ public class CommandTests
         foreach (var size in ((IEnumerable<object[]>)Sizes).Select(s => (int)s[0]).Append(300_000)) SortOn(size, Devices.On(library));
     });
 
-    [Theory, MemberData(nameof(Sizes))]
+    [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]
     public void Sort(int size) => SortOn(size, null);
 
     static void SortOn(int size, IEnumerable<Device>? devices)
     {
         var random = new Random(size);
-        int[][] shapes = [[int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue], [0, 3, int.MinValue, int.MaxValue, int.MinValue, int.MaxValue]];
-        foreach (var shape in shapes)
+        // Each pair is what a word is between. Together they need less than 32 bits, exactly so many, or more, and some words none at all.
+        int[][] shapes =
+        [
+            [int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue], [0, 3, int.MinValue, int.MaxValue, int.MinValue, int.MaxValue],
+            [100_000, 101_000, 7, 8, -500, 500, 0, 1000], [0, 1 << 16, -5, (1 << 16) - 5], [0, 1 << 20, 0, 1 << 20, 0, 1 << 20, 3, 4],
+        ];
+        foreach (var (shape, isSorted) in shapes.Select(s => (s, false)).Append((shapes[1], true)).Append((shapes[4], true)))
         {
             var bench = new Bench();
             int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
+            if (isSorted && Sorted(size, words) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
             var (rows, table) = bench.Input(words);
             var order = bench.Column();
             bench.Output(rows, order);
             bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]], devices: devices);
         }
+    }
+
+    /// <summary>Several sorts that need nothing from each other, of few rows and of many, in every round of a loop, and by more words than a key has bits.</summary>
+    [Theory, InlineData(3), InlineData(100), InlineData(4000)]
+    public void Sorts_in_a_loop(int size)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        int[][] few = [Numbers(random, size, -9, 9), Numbers(random, size, 0, 1 << 30)], many = [Numbers(random, 3 * size, 0, 70), Numbers(random, 3 * size, -9, 9)];
+        int[][] wide = [.. Enumerable.Range(0, 70).Select(i => Numbers(random, size, 0, i < 60 ? 2 : 100))];
+        var ((rows, one), (more, other), (last, all)) = (bench.Input(few), bench.Input(many), bench.Input(wide));
+        int[] orders = [bench.Column(), bench.Column(), bench.Column()], kept = [bench.Column(), bench.Column(), bench.Column()];
+        bench.Output(rows, kept[0]);
+        bench.Output(more, kept[1]);
+        bench.Output(last, kept[2]);
+        bench.Check(
+            [
+                .. kept.Zip((int[])[rows, more, last], (k, r) => new Scatter(Schedule.RowNumber, Schedule.RowNumber, r, r, k, 0)),
+                new Loop(3, Rounds.Waits, [new Sort(one, rows, orders[0]), new Sort(other, more, orders[1]), new Sort(all, last, orders[2]), new Carry(orders, kept, [], [])]),
+            ],
+            [[Sorted(size, few)], [Sorted(3 * size, many)], [Sorted(size, wide)]]);
     }
 
     /// <summary>Groups by the first of the words that rows were sorted by, also where rows were in order before.</summary>

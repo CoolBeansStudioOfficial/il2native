@@ -40,9 +40,9 @@ sealed class CudaRecording
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
-    readonly List<(int Kernel, string? Command, int Script, int Rule, bool IsAlone)> waiting = [];
+    readonly List<(int Kernel, string? Command, int Script, int Rule, bool IsAlone, int Phases)> waiting = [];
 
-    /// <summary>How many counters each kernel has: one for the shares or tiles that are taken, and one more for what it likes.</summary>
+    /// <summary>How many counters each phase of a kernel has: one for the shares or tiles that are taken, and one more for what it likes.</summary>
     const int CountersEach = 2;
     readonly List<int> finished = [];
     int counters;
@@ -160,11 +160,12 @@ sealed class CudaRecording
     }
 
     /// <summary>Adds a kernel that starts once all that is being prepared is ready. The first number says how much there is to do.</summary>
-    void Run(string? command, int[] numbers, int kernel = -1, bool isAlone = false) =>
-        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), rule, isAlone));
+    /// <param name="phases">How many times its blocks begin with a first share or tile. Most kernels do so once.</param>
+    void Run(string? command, int[] numbers, int kernel = -1, bool isAlone = false, int phases = 1) =>
+        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), rule, isAlone, phases));
 
-    /// <summary>Adds a kernel whose tiles wait for each other, and which so needs an epoch of its own.</summary>
-    void RunChain(string? command, int[] numbers, int kernel = -1) => Run(command, [waiting.Count, .. numbers], kernel);
+    /// <summary>Adds a kernel whose tiles wait for each other, and which so needs an epoch of its own for each phase.</summary>
+    void RunChain(string? command, int[] numbers, int kernel = -1, int phases = 1) => Run(command, [waiting.Sum(w => w.Phases), .. numbers], kernel, phases: phases);
 
     int Write(IEnumerable<uint> numbers)
     {
@@ -177,13 +178,13 @@ sealed class CudaRecording
     void Flush()
     {
         if (preparation.Count == 0 && waiting.Count == 0) return;
-        if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Count, CountersEach);
+        if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Sum(w => w.Phases), CountersEach);
         Add(Step.End, 0);
         nodes.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
-        foreach (var (kernel, command, start, of, isAlone) in waiting)
+        foreach (var (kernel, command, start, of, isAlone, phases) in waiting)
         {
             nodes.Add(new CudaStep(kernel, command, start, of, counters, isAlone));
-            counters += CountersEach;
+            counters += CountersEach * phases;
         }
 
         preparation.Clear();
@@ -262,7 +263,7 @@ sealed class CudaRecording
     /// <param name="scripts">The parts of the script with which each round runs the kernel, one after another.</param>
     void Repeat(IReadOnlyList<int> scripts, int kernel, Action after)
     {
-        for (var i = 0; i < scripts.Count; i++) waiting.Add((kernel, null, scripts[i], rule, false));
+        for (var i = 0; i < scripts.Count; i++) waiting.Add((kernel, null, scripts[i], rule, false, 1));
         Add(Step.Begin, counters, waiting.Count, CountersEach);
         var first = counters;
         FlushAlone();
@@ -530,28 +531,21 @@ sealed class CudaRecording
 
     int SlotOrNone(int column) => column < 0 ? 0 : Slot(column);
 
-    /// <summary>Sorts by one word after another, from the last to the first. The rows are always in the same slot after each.</summary>
+    /// <summary>Sorts rows. Only if there are so many that several blocks do it they need more room.</summary>
     IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order)
     {
+        var (one, large, many) = (Rows(Schedule.One), NewCount(), NewCount());
+        if (words.Count > CudaSorting.MostWords) Add(Step.Scale, large, one, 1);
+        else Add(Step.IfMore, large, rows, CudaSorting.FewRows, one);
+        Add(Step.If, many, rows, large);
         var (spare, keys, nextKeys, digits) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
-        foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, rows);
-        var all = Scaled(Rows(Schedule.One), 1024);
-        var plan = NewCount();
-        for (var i = 1; i < 5; i++) NewCount();
-        for (var i = words.Count - 1; i >= 0; i--)
-        {
-            Place(digits, all);
-            Run(CudaCommands.Fill, [all, digits, 0, 4]);
-            yield return default;
-            Run(CudaCommands.SortLoad, [rows, Slot(words[i]), order, keys, digits, i == words.Count - 1 ? 1 : 0]);
-            yield return default;
-            Run(CudaCommands.SortPlan, [rows, digits, plan], isAlone: true);
-            for (var digit = 0; digit < 4; digit++) RunChain(CudaCommands.SortPass, [rows, keys, nextKeys, order, spare, digits, plan, digit]);
-            yield return default;
-            Add(Step.Exchange, order, spare, plan + 4);
-            Add(Step.Release, digits);
-        }
-
+        foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, many);
+        Place(digits, large, 2 * 4 * 1024);
+        var numbers = NewCount();
+        for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
+        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. words.Select(Slot)], phases: CudaSorting.PhasesFor(words.Count));
+        yield return default;
+        Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, keys, nextKeys, digits]);
     }
 

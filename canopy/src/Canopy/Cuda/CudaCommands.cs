@@ -347,126 +347,6 @@ static class CudaCommands
         """,
         "state[arg(4u)] = total;", each: 4);
 
-    // Sorting by 8 bits at a time, from the last word to the first (Adinets and Merrill, "Onesweep", 2022). One pass over the
-    // keys finds how often each value of all four digits occurs, and one pass for each digit puts the rows in order.
-
-    /// <summary>Rows, word, order, keys, how often each digit occurs, whether rows are in their first order yet.</summary>
-    public static readonly string SortLoad = "shared uint digits[1024];\n" + """
-        void each(uint row) {
-            var from = row;
-            if (arg(5u) != 0u) { words(2u)[row] = row; } else { from = words(2u)[row]; }
-            var key = words(1u)[from];
-            words(3u)[row] = key;
-            atomicAdd(&digits[key & 255u], 1u);
-            atomicAdd(&digits[256u + ((key >> 8) & 255u)], 1u);
-            atomicAdd(&digits[512u + ((key >> 16) & 255u)], 1u);
-            atomicAdd(&digits[768u + (key >> 24)], 1u);
-        }
-        """ + CudaLibrary.RowsOf("at(0u)", """
-            sync();
-            for (uint i = tid; i < 1024u; i += 256u) { if (digits[i] != 0u) { atomicAdd(&words(4u)[i], digits[i]); } }
-            """).Replace("while (true) {", "for (uint i = tid; i < 1024u; i += 256u) { digits[i] = 0u; }\n    sync();\n    while (true) {");
-
-    /// <summary>
-    /// Rows, how often each digit occurs, plan. Finds where the rows of each digit begin. A digit that all rows have in common
-    /// needs no pass. The plan says for each digit whether it has one and in which columns the rows are before it, and after
-    /// all of them whether rows ended in the others.
-    /// </summary>
-    public static readonly string SortPlan = """
-        kernel(256) {
-            if (is_idle() || block != 0u) { return; }
-            note();
-            uint moved = 0u;
-            for (uint digit = 0u; digit < 4u; digit++) {
-                sync();
-                var number = words(1u)[digit * 256u + tid];
-                var isSame = any(number == (uint)at(0u));
-                var sum = warp_sum(number);
-                sum = sum - number + warps_before(shuffle(sum, 31u));
-                sync();
-                if (lane == 0u) { warp_sums[warp] = isSame ? 1u : 0u; }
-                sync();
-                var isNeeded = true;
-                for (uint i = 0u; i < 8u; i++) { if (warp_sums[i] != 0u) { isNeeded = false; } }
-                words(1u)[digit * 256u + tid] = sum;
-                if (tid == 0u) { state[arg(2u) + digit] = isNeeded ? 2ul + moved : 0ul; }
-                if (isNeeded) { moved = moved ^ 1u; }
-            }
-            if (tid == 0u) { state[arg(2u) + 4u] = moved; }
-        }
-        """;
-
-    /// <summary>How many rows one tile of a sort has.</summary>
-    public const int RowsInSort = 256 * SortEach;
-
-    const int SortEach = 12;
-
-    /// <summary>Its part of an epoch, rows, keys, other keys, order, other order, where digits begin, plan, which digit this is.</summary>
-    public static readonly string SortPass = $$"""
-        shared uint counts[2048];
-        shared uint items[{{RowsInSort}}];
-        shared uint starts[256];
-        kernel(256) {
-            if (is_idle()) { return; }
-            var plan = (uint)state[arg(7u) + arg(8u)];
-            if (plan == 0u) { return; }
-            var rows = (uint)at(1u);
-            var keys = plan == 2u ? words(2u) : words(3u);
-            var nextKeys = plan == 2u ? words(3u) : words(2u);
-            var order = plan == 2u ? words(4u) : words(5u);
-            var nextOrder = plan == 2u ? words(5u) : words(4u);
-            var firsts = words(6u) + arg(8u) * 256u;
-            var shift = arg(8u) * 8u;
-            var epoch = epoch_of(arg(0u));
-            while (true) {
-                var tile = next_tile(rows, {{RowsInSort}}u);
-                if (tile == none) { break; }
-                var first = tile * {{RowsInSort}}u;
-                for (uint i = tid; i < 2048u; i += 256u) { counts[i] = 0u; }
-                sync();
-
-                // What is missing in the last tile gets the highest key. It comes last then, and is not written.
-                var row = first + warp * {{32 * SortEach}}u + lane;
-                var before = (1u << lane) - 1u;
-                {{CudaLibrary.Each(SortEach, j => $$"""
-                    uint k{{j}} = none;
-                    if (row + {{32 * j}}u < rows) { k{{j}} = keys[row + {{32 * j}}u]; }
-                    var d{{j}} = warp * 256u + ((k{{j}} >> shift) & 255u);
-                    var same{{j}} = match(d{{j}});
-                    var last{{j}} = 31u - clz(same{{j}});
-                    uint r{{j}} = 0u;
-                    if (lane == last{{j}}) { r{{j}} = atomicAdd(&counts[d{{j}}], popc(same{{j}})); }
-                    r{{j}} = shuffle(r{{j}}, last{{j}}) + popc(same{{j}} & before);
-
-                    """)}}
-                sync();
-
-                // Each thread has one digit now: how many rows of each warp have it, and where they go in the tile and among all.
-                uint mine = 0u;
-                for (uint i = tid; i < 2048u; i += 256u) {
-                    var number = counts[i];
-                    counts[i] = mine;
-                    mine += number;
-                }
-                sync();
-                var sum = warp_sum(mine);
-                var place = sum - mine + warps_before(shuffle(sum, 31u));
-                for (uint i = tid; i < 2048u; i += 256u) { counts[i] += place; }
-                if (tid == 255u && first + {{RowsInSort}}u > rows) { mine -= first + {{RowsInSort}}u - rows; }
-                starts[tid] = firsts[tid] + (uint)chained(status + tid, epoch, tile, (ulong)mine, 256u) - place;
-                sync();
-                {{CudaLibrary.Each(SortEach, j => $"r{j} += counts[d{j}]; items[r{j}] = k{j};\n")}}
-                sync();
-                var count = min(rows - first, {{RowsInSort}}u);
-                {{CudaLibrary.Each(SortEach, j => $"uint g{j} = 0u; if (tid + {256 * j}u < count) {{ var key = items[tid + {256 * j}u]; g{j} = starts[(key >> shift) & 255u] + tid + {256 * j}u; nextKeys[g{j}] = key; }}\n")}}
-                sync();
-                {{CudaLibrary.Each(SortEach, j => $"if (row + {32 * j}u < rows) {{ items[r{j}] = order[row + {32 * j}u]; }}\n")}}
-                sync();
-                {{CudaLibrary.Each(SortEach, j => $"if (tid + {256 * j}u < count) {{ nextOrder[g{j}] = items[tid + {256 * j}u]; }}\n")}}
-            }
-        }
-        """;
-
     /// <summary>How many steps one thread takes along the merged rows. More than any logarithm of a row count, so that finding where to begin costs less than going on.</summary>
     public const int StepsInShare = 32;
 
@@ -715,7 +595,7 @@ static class CudaCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Prepare, Total, TotalWide, Keep, Groups, Unpack, SortLoad, SortPlan, SortPass, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
-        .. CudaGrowing.All, .. CudaComponents.All, .. CudaLeaping.All,
+        Prepare, Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
+        CudaSorting.Sort, .. CudaGrowing.All, .. CudaComponents.All, .. CudaLeaping.All,
     ];
 }
