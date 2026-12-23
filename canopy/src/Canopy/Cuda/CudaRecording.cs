@@ -815,7 +815,7 @@ sealed class CudaRecording
                 var words = NewCount();
                 Add(Step.Divide, words, Rows(write.Size), 4);
                 Place(Slot(write.Output), words);
-                Run(CudaCommands.WriteBytes, [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
+                Run(CudaCommands.WriteBytes, [pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
                 break;
             }
 

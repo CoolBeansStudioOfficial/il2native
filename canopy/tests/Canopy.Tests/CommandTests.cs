@@ -400,6 +400,41 @@ public class CommandTests
         bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
     }
 
+    /// <summary>
+    /// Pieces of very different lengths: thousands without bytes between two that have some, ranges longer than what one warp or
+    /// workgroup writes, and all of that together, from and to any place in a word.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 70_001)]
+    [InlineData(3000, 2999, 3)]
+    [InlineData(20_000, 1500, 9)]
+    [InlineData(500, 3, 5000)]
+    [InlineData(9000, 40, 700)]
+    [InlineData(70_000, 0, 3)]
+    public void WriteBytes_of_any_length(int size, int empty, int most)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var input = new byte[most + 1000];
+        random.NextBytes(input);
+        int[] lengths = new int[size], first = new int[size], second = new int[size], third = new int[size];
+        var expected = new List<byte>();
+        for (var i = 0; i < size; i++)
+        {
+            var isEmpty = i % (empty + 1) != 0;
+            var isRange = random.Next(2) == 0;
+            (first[i], second[i], third[i]) = (isRange ? random.Next(1000) : random.Next(), random.Next(), isRange ? -1 : random.Next());
+            lengths[i] = isEmpty ? 0 : isRange ? size == 1 ? most : random.Next(most + 1) : random.Next(13);
+            expected.AddRange(isRange ? input.AsSpan(first[i], lengths[i]) : ((int[])[first[i], second[i], third[i]]).SelectMany(BitConverter.GetBytes).Take(lengths[i]).ToArray());
+        }
+
+        var (rows, table) = bench.Input(lengths, first, second, third);
+        var bytes = bench.Bytes(input);
+        var (length, output) = (bench.Count(), bench.Column('b'));
+        bench.Writes(length, output);
+        bench.Check([new WriteBytes(rows, 1, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
+    }
+
     /// <summary>More rows than one dimension of workgroups holds, which is 2,097,152, and than two levels of totals hold.</summary>
     [Theory]
     [InlineData(2_097_151)]

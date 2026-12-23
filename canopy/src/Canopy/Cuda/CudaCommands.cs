@@ -568,29 +568,136 @@ static class CudaCommands
         words(6u)[place] = arg(5u) != 0u ? words(5u)[row] : row;
         """);
 
-    /// <summary>Words, pieces, places, first, second, third, input, output, bytes. Each word gathers its four bytes.</summary>
-    public static readonly string WriteBytes = CudaLibrary.ForEach("""
-        var places = words(2u);
-        uint low = 0u;
-        var high = (uint)at(1u);
-        while (low < high) {
-            var middle = (low + high) / 2u;
-            if (places[middle] <= 4u * row) { low = middle + 1u; } else { high = middle; }
+    /// <summary>The most steps along pieces and bytes that a warp takes at a time, and from how many bytes on all of a warp copy a range together.</summary>
+    const int StepsInWrite = 2048, LargeRange = 32;
+
+    /// <summary>
+    /// Pieces, places, first, second, third, input, output, bytes. Pieces and the bytes they write are merged like the rows of
+    /// <see cref="Expand"/>, so each warp has as much to do as any other, whether pieces are empty or as long as everything together.
+    /// A warp puts its bytes together near by, and then writes whole words.
+    /// </summary>
+    public static readonly string WriteBytes = $$"""
+        shared byte gathered[{{8 * (StepsInWrite + 8)}}];
+
+        // Eight bytes from any place on, of which some are needed. Nothing is read beyond those but the rest of their words.
+        ulong wide_from(ulong from, uint size) {
+            var near = (ulong*)(from & ~7ul);
+            var by = 8u * ((uint)from & 7u);
+            var word = near[0] >> by;
+            if (by + 8u * size > 64u) { word = word | (near[1] << (64u - by)); }
+            return word;
         }
-        var piece = low - 1u;
-        uint word = 0u;
-        for (uint i = 0u; i < 4u; i++) {
-            var number = 4u * row + i;
-            if (number >= (uint)at(8u)) { break; }
-            while (places[piece + 1u] <= number) { piece++; }
-            var place = number - places[piece];
-            uint value = 0u;
-            if (words(5u)[piece] == none) { value = bytes(6u)[words(3u)[piece] + place]; }
-            else { value = (words(3u + place / 4u)[piece] >> (8u * (place & 3u))) & 255u; }
-            word = word | (value << (8u * i));
+
+        // The whole warp copies a long range.
+        void copy_together(ulong from, uint to, uint size) {
+            var before = (0u - to) & 7u;
+            if (lane < before) { gathered[to + lane] = ((byte*)from)[lane]; }
+            var wide = (size - before) / 8u;
+            var target = (shared ulong*)&gathered[to + before];
+            for (uint i = lane; i < wide; i += 32u) { target[i] = wide_from(from + before + 8u * i, 8u); }
+            var rest = before + 8u * wide + lane;
+            if (rest < size) { gathered[to + rest] = ((byte*)from)[rest]; }
         }
-        words(7u)[row] = word;
-        """);
+
+        kernel(256) {
+            if (is_idle()) { return; }
+            var pieces = (uint)at(0u);
+            var places = words(1u);
+            var firsts = words(2u);
+            var seconds = words(3u);
+            var thirds = words(4u);
+            var input = at(5u);
+            var output = at(6u);
+            var steps = at(7u) + pieces;
+            var each_ = min(max(steps / (blocks * 4u), 128ul), {{StepsInWrite}}ul);
+            var shares_ = (steps + each_ - 1ul) / each_;
+            var own_ = warp * {{StepsInWrite + 8}}u;
+            while (true) {
+                var share = next_share(shares_);
+                if (share >= shares_) { break; }
+                var first = share * each_;
+                var end = min(first + each_, steps);
+
+                // The first piece that does not end before the share. The lanes of a warp look at 32 of them at a time.
+                uint low = 0u;
+                var high = (uint)min((ulong)pieces, first);
+                while (low < high) {
+                    var apart = (high - low + 31u) / 32u;
+                    var middle = (ulong)low + lane * apart;
+                    var isBefore = false;
+                    if (middle < high) { isBefore = places[middle + 1ul] + middle < first; }
+                    var number = (uint)popc(ballot(isBefore));
+                    if (number == 0u) { break; }
+                    high = (uint)min((ulong)low + number * apart, (ulong)high);
+                    low += (number - 1u) * apart + 1u;
+                }
+
+                // Bytes are near by as far from a whole word as where they go.
+                var begin = first - low;
+                var shift = (uint)(output + begin) & 7u;
+                uint written = 0u;
+                for (ulong piece = (ulong)low + lane; ; piece += 32ul) {
+                    var isHere = false;
+                    ulong from = 0ul;
+                    uint to = 0u;
+                    uint size = 0u;
+                    if (piece < pieces) {
+                        ulong place = places[piece];
+                        if (place + piece < end) {
+                            isHere = true;
+                            var start = max(place, first > piece ? first - piece : 0ul);
+                            var stop = min((ulong)places[piece + 1ul], end - piece);
+                            if (start < stop) {
+                                size = (uint)(stop - start);
+                                written += size;
+                                to = own_ + shift + (uint)(start - begin);
+                                var skipped = (uint)(start - place);
+                                var third = thirds[piece];
+                                ulong low_ = firsts[piece];
+                                if (third == none) { from = input + low_ + skipped; }
+                                if (third != none || size < {{LargeRange}}u) {
+                                    if (third != none && skipped + size > 4u) { low_ = low_ | ((ulong)seconds[piece] << 32); }
+                                    for (uint i = 0u; i < size; i += 8u) {
+                                        var number = min(size - i, 8u);
+                                        ulong word = 0ul;
+                                        if (third == none) { word = wide_from(from + i, number); }
+                                        else {
+                                            var by = 8u * (skipped + i);
+                                            word = low_ >> by;
+                                            if (by >= 64u) { word = third >> (by - 64u); } else { if (by != 0u) { word = word | ((ulong)third << (64u - by)); } }
+                                        }
+                                        for (uint k = 0u; k < number; k++) { gathered[to + i + k] = (uint)(word >> (8u * k)); }
+                                    }
+                                    size = 0u;
+                                }
+                            }
+                        }
+                    }
+
+                    var large = ballot(size != 0u);
+                    while (large != 0u) {
+                        var whose = (uint)ctz(large);
+                        copy_together(shuffle(from, whose), shuffle(to, whose), shuffle(size, whose));
+                        large = large & (large - 1u);
+                    }
+                    if (!all(isHere)) { break; }
+                }
+
+                // Only what is in no other share's word is written as a word.
+                written = shift + shuffle(warp_sum(written), 31u);
+                any(true);
+                var target = output + begin - shift;
+                var whole = written / 8u;
+                var from_ = (shared ulong*)&gathered[own_];
+                for (uint i = lane; i < whole; i += 32u) { if (i != 0u || shift == 0u) { ((ulong*)target)[i] = from_[i]; } }
+                if (lane < 8u) {
+                    if (shift != 0u && lane >= shift && lane < written) { ((byte*)target)[lane] = gathered[own_ + lane]; }
+                    var last = 8u * whole + lane;
+                    if (last < written && (whole != 0u || shift == 0u)) { ((byte*)target)[last] = gathered[own_ + last]; }
+                }
+            }
+        }
+        """;
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
