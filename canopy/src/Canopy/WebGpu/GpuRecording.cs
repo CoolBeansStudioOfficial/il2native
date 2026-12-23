@@ -896,7 +896,8 @@ sealed class GpuRecording
                 PlaceColumn(write.Output, words);
                 Run(
                     GpuCommands.WriteBytes, words,
-                    [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
+                    [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)],
+                    group: GpuCommands.WordsInWrite);
                 break;
             }
 

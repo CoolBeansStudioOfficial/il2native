@@ -6,8 +6,7 @@ namespace Canopy.Compiler.Cuda;
 /// <summary>
 /// The CUDA back end's kernels for the general form. A row is a map: from each state to the next one, with what it adds to each
 /// total. The lanes of a warp combine theirs in registers, and each tile waits for what is carried to it from the one before.
-/// So where every result has a place already, one pass over the rows is all there is. Where a total decides the places, a first
-/// pass finds it.
+/// So one pass over the rows is all there is. Where a total decides the places of results, there is room for one of every row until their number is known.
 /// </summary>
 sealed partial class CudaKernels
 {
@@ -20,29 +19,37 @@ sealed partial class CudaKernels
     /// <summary>The most states for which each has statements of its own.</summary>
     const int MostWrittenOut = 16;
 
+    /// <summary>The most states whose numbers have four bits each in one number, of 32 bits or of 64.</summary>
+    const int MostInWord = 8, MostInWide = 16;
+
     static int Rounded(int bytes, bool hasWide) => hasWide ? (bytes + 7) / 8 * 2 : bytes / 4;
 
     public override FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals)
     {
         var hasWide = totals.Contains(true);
-        var bytes = 4 + totals.Sum(isWide => isWide ? 8 : 4);
-        var (map, start) = (Rounded(bytes * states, hasWide), Rounded(bytes, hasWide));
+        var bytes = totals.Sum(isWide => isWide ? 8 : 4);
+        var next = states <= MostInWord ? 4 : states <= MostInWide ? 8 : 4 * states;
+        var (map, start) = (Rounded(bytes * states + next, hasWide || next == 8), Rounded(bytes + 4, hasWide || next == 8));
         return map > MostInMap ? null : new(256 * RowsInFold, map, start);
     }
 
-    public override int KernelsInFold => 2;
+    public override int KernelsInFold => 1;
 
     public override KernelReads AddFold(
         int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish)
     {
-        var isTwice = counted.Any(c => c >= 0);
+        // Where each state goes is four bits of one number if there are few, so that lanes hand it over at once.
+        var isPacked = states <= MostInWide;
+        var word = states <= MostInWord ? "uint" : "ulong";
+        string Next(string map, string k) => isPacked ? $"((uint)({map}.s >> (4u * {k})) & 15u)" : $"{map}.s[{k}]";
+        string Keep(string k, string value) => isPacked ? $"next_ = next_ | (({word})({value}) << (4u * {k}));" : $"result.s[{k}] = {value};";
         string TypeOf(int i) => totals[i] ? "ulong" : "uint";
         string Totals(Func<int, string> text) => string.Concat(Enumerable.Range(0, totals.Count).Select(text));
 
         // What needs 64 bits comes first, so that nothing is lost between.
-        string Fields(string length) => string.Concat(Enumerable.Range(0, totals.Count).OrderByDescending(i => totals[i]).Select(i => $"{TypeOf(i)} a{i}{length}; ")) + $"uint s{length}; ";
+        string Fields(string length, string next) => (next == "ulong s; " ? next : "") + string.Concat(Enumerable.Range(0, totals.Count).OrderByDescending(i => totals[i]).Select(i => $"{TypeOf(i)} a{i}{length}; ")) + (next == "ulong s; " ? "" : next);
         string ForStates(Func<string, string> text) => states <= MostWrittenOut
             ? string.Concat(Enumerable.Range(0, states).Select(k => $"{{ {text($"{k}u")} }}\n        "))
             : $"for (uint k = 0u; k < {states}u; k++) {{ {text("k")} }}";
@@ -51,25 +58,27 @@ sealed partial class CudaKernels
 
         // A map and what is carried, and how they combine. Doing one after another is associative.
         var common = $$"""
-            struct Carried { {{Fields("")}}};
-            struct Map { {{Fields($"[{states}]")}}};
+            struct Carried { {{Fields("", "uint s; ")}}};
+            struct Map { {{Fields($"[{states}]", isPacked ? $"{word} s; " : $"uint s[{states}]; ")}}};
             struct Tile { Map map; Carried so_far; };
             shared Map maps[8];
             shared Carried carried_in;
             Carried after(Carried before, Map map) {
                 Carried result;
-                result.s = map.s[before.s];
+                result.s = {{Next("map", "before.s")}};
                 {{Totals(i => $"result.a{i} = before.a{i} + map.a{i}[before.s]; ")}}
                 return result;
             }
             Map both(Map first, Map second) {
                 Map result;
-                {{ForStates(k => $"var s = first.s[{k}]; result.s[{k}] = second.s[s]; {Totals(i => $"result.a{i}[{k}] = first.a{i}[{k}] + second.a{i}[s]; ")}")}}
+                {{(isPacked ? $"{word} next_ = 0{(word == "uint" ? "u" : "ul")};" : "")}}
+                {{ForStates(k => $"var s = {Next("first", k)}; {Keep(k, Next("second", "s"))} {Totals(i => $"result.a{i}[{k}] = first.a{i}[{k}] + second.a{i}[s]; ")}")}}
+                {{(isPacked ? "result.s = next_;" : "")}}
                 return result;
             }
             Map nothing() {
                 Map result;
-                {{ForStates(k => $"result.s[{k}] = {k};")}}
+                {{(isPacked ? $"result.s = {(word == "uint" ? "0x76543210u" : "0xfedcba9876543210ul")};" : ForStates(k => $"result.s[{k}] = {k};"))}}
                 return result;
             }
 
@@ -153,7 +162,7 @@ sealed partial class CudaKernels
                     }
             """;
 
-        string Advancing(bool isMoving)
+        string Advancing()
         {
             var begin = new CudaWriter(layouts, this);
             var first = start(begin);
@@ -173,11 +182,13 @@ sealed partial class CudaKernels
                     return result_;
                 }
                 Map rows_of(uint first, uint rows) {
-                    var map = nothing();
+                    var result = nothing();
                     for (uint row = first; row < min(first + {{RowsInFold}}u, rows); row++) {
-                        {{ForStates(k => $"var step = advance(row, map.s[{k}]); map.s[{k}] = step.s; {Totals(i => $"map.a{i}[{k}] += step.a{i}; ")}")}}
+                        {{(isPacked ? $"{word} next_ = 0{(word == "uint" ? "u" : "ul")};" : "")}}
+                        {{ForStates(k => $"var step = advance(row, {Next("result", k)}); {Keep(k, "step.s")} {Totals(i => $"result.a{i}[{k}] += step.a{i}; ")}")}}
+                        {{(isPacked ? "result.s = next_;" : "")}}
                     }
-                    return map;
+                    return result;
                 }
 
                 """;
@@ -205,38 +216,9 @@ sealed partial class CudaKernels
         string Returned((Leaf State, IReadOnlyList<Leaf> Amounts) result) =>
             $"result_.s = (uint){result.State.Text}; " + Totals(i => $"result_.a{i} = ({TypeOf(i)}){result.Amounts[i].Text}; ");
 
-        // The first pass, if there is one: what is carried to each tile.
         Begin();
-        if (isTwice)
-        {
-            var advancing = Advancing(true);
-            Finish("", common + advancing + arrive + Main(combine, ""));
-        }
-        else
-        {
-            kernels.Add("kernel(1) { }");
-        }
-
-        // The pass that makes the results. After a first one every tile knows where it begins, and none waits.
-        Begin();
-        var maps = Advancing(!isTwice);
-        var results = Finishing();
-        var known = $$"""
-            var map = rows_of(row, rows);
-                    for (uint far = 1u; far < 32u; far = far * 2u) {
-                        var left = shuffle(map, lane - far);
-                        if (lane >= far) { map = both(left, map); }
-                    }
-                    if (lane == 31u) { maps[warp] = map; }
-                    var before = shuffle(map, lane - 1u);
-                    if (lane == 0u) { before = nothing(); }
-                    if (tid == 0u) {
-                        if (tile == 0u) { Carried begin; begin.s = first_state(); carried_in = begin; }
-                        else { carried_in = ((Tile*)at(1u))[tile - 1u].so_far; }
-                    }
-                    sync();
-            """;
-        Finish("", common + maps + results + (isTwice ? "" : arrive) + Main((isTwice ? known : combine) + "\n        " + Mine, store));
+        var maps = Advancing();
+        Finish("", common + maps + Finishing() + arrive + Main(combine + "\n        " + Mine, store));
         return ReadsOf(writers, rows);
     }
 }

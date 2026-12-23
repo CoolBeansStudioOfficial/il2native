@@ -44,7 +44,7 @@ static class Limits
         return command switch
         {
             Along => Proven(EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
-            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries. Where a total decides the places of results, a pass before that finds it", "Merrill and Garland, NVR-2016-002"),
+            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries", "Merrill and Garland, NVR-2016-002"),
             Fold => Proven(EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
             Apply or Count or Mark => Proven(EachRow, "one look at each row"),
             Produce => BestKnown(
@@ -54,7 +54,14 @@ static class Limits
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
             Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
-            Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
+            Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
+            WriteBytes when on == Backend.Cpu => Proven("read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
+            WriteBytes when on == Backend.Cuda => Proven(
+                "read each piece and write each byte once", "a total of the sizes, and then pieces and bytes are merged, so that every warp takes an equal share of both together, whatever the sizes are",
+                "Green, McColl and Bader, GPU Merge Path, 2012"),
+            WriteBytes => Proven(
+                "read each piece and write each byte once",
+                "a total of the sizes, and then one search among all pieces for each 1,024 bytes. Each word is looked for only among the pieces between, which takes no more steps than there are words and pieces, up to a constant"),
             PickBest => Proven(EachRow, "one pass over the groups that were found already. Only a group that goes on from one core's rows to another's has a best row in each, and those are compared"),
             Divide or GroupTotal or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
             Gather { Words: not null } => Proven(

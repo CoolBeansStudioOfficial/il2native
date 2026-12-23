@@ -266,16 +266,12 @@ static class CudaSorting
             var count = arg(8u);
             if (rows <= {{FewRows}}u && count <= {{MostWords}}u) {
                 if (block == 0u) {
-                    if (tid == 0u) {
-                        note();
-                        state[arg(7u)] = 0ul;
-                    }
+                    if (tid == 0u) { state[arg(7u)] = 0ul; }
                     sort_few(rows, count);
                 }
                 return;
             }
             if (block > rows / 2048u) { return; }
-            if (block + tid == 0u) { note(); }
             var share = min(max(rows / (blocks * 4u), 2048u), 65536u) & 0xffffff00u;
             var shares_ = (rows + share - 1u) / share;
             uint done = 0u;

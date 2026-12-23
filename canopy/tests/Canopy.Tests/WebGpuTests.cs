@@ -37,6 +37,44 @@ public class WebGpuTests
         }
     }
 
+    /// <summary>What the library made of kernels is kept if the host says where, and a file that is damaged is made again.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Kernels_are_kept_where_the_host_says()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"canopy-kernels-{Guid.NewGuid():N}");
+        try
+        {
+            var input = CollapseTests.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1);
+            var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
+            Run();
+            var first = Directory.GetFiles(folder).ToDictionary(f => f, File.ReadAllBytes);
+            Assert.NotEmpty(first);
+
+            // Nothing is made that is there already.
+            var times = first.Keys.ToDictionary(f => f, File.GetLastWriteTimeUtc);
+            Run();
+            Assert.Equal(times, Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc));
+
+            var damaged = first.Keys.Order().First();
+            File.WriteAllBytes(damaged, [.. first[damaged].Select((b, i) => i == first[damaged].Length - 1 ? (byte)~b : b)]);
+            File.WriteAllBytes(first.Keys.Order().Last(), []);
+            Run();
+            Assert.Equal(first[damaged].Length, new FileInfo(damaged).Length);
+            Assert.NotEqual(0, new FileInfo(first.Keys.Order().Last()).Length);
+
+            void Run()
+            {
+                using var library = WebGpuLibrary.Open(Devices.LibraryPath, cache: folder);
+                foreach (var device in library.Devices) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), device.Name);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>
     /// How the list of what has a place is gone through depends on how long it can be: near by if it is short, with more room near by, or
     /// where it is.

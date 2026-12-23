@@ -12,7 +12,12 @@ abstract record CudaNode;
 /// <param name="Rule">The rule it belongs to, or -1.</param>
 /// <param name="Counter">Its own counter, by number.</param>
 /// <param name="IsAlone">Whether one block does everything.</param>
-sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Counter, bool IsAlone) : CudaNode;
+/// <param name="Chain">
+/// Which of the chains between two preparations it is in. The kernels of one run in order, and chains need nothing from each other. -1 is for
+/// a kernel that waits for everything before it, as preparations do.
+/// </param>
+/// <param name="Node">Its number among the kernels that preparations may leave out, or -1.</param>
+sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Counter, bool IsAlone, int Chain = -1, int Node = -1) : CudaNode;
 
 /// <summary>Steps that the card goes over until the last of them finds that nothing is left to do.</summary>
 /// <param name="IsDecidedBefore">Whether the step before the loop decides about the first round too.</param>
@@ -27,12 +32,6 @@ sealed record CudaOutput(int Column, int Slot, int Rows);
 /// </summary>
 sealed class CudaRecording
 {
-    enum Step
-    {
-        End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore,
-        IfAtMost, PlaceIfAllowed, Part,
-    }
-
     readonly Schedule schedule;
     readonly List<uint> script = [];
     readonly List<string> promises = [];
@@ -41,13 +40,22 @@ sealed class CudaRecording
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
-    readonly List<(int Kernel, string? Command, int Script, int Rule, bool IsAlone, int Phases)> waiting = [];
+    readonly List<(int Kernel, string? Command, int Script, bool IsAlone, int Phases, int Chain, Launch What)> waiting = [];
+
+    /// <summary>Where the scripts of preparations begin.</summary>
+    readonly List<int> preparations = [];
+
+    /// <summary>The chain that kernels are added to.</summary>
+    int chain;
+
+    /// <summary>How many kernels preparations may leave out.</summary>
+    int nodesLeftOut;
 
     /// <summary>How many counters each phase of a kernel has: one for the shares or tiles that are taken, and one more for what it likes.</summary>
     const int CountersEach = 2;
     readonly List<int> finished = [];
     int counters;
-    int counts;
+    int counts = 1;
     int slots;
     int rule = -1;
 
@@ -88,9 +96,10 @@ sealed class CudaRecording
         ReleaseFinished();
         Add(Step.Scale, NewCount(), Rows(Schedule.One), 1);
         Flush();
-        PlacesStart = TemporaryCounts + counts;
-        TimesStart = PlacesStart + schedule.Columns.Length + slots;
-        StateSize = TimesStart + schedule.Rules.Count + 1;
+        TimesStart = TemporaryCounts + counts + CudaPreparing.Followed;
+        PlacesStart = TimesStart + schedule.Rules.Count + 1;
+        MostPlaces = schedule.Columns.Length + slots;
+        foreach (var at in preparations) CudaPreparing.Complete(script, at, PlacesStart, TimesStart);
         script.AddRange(new uint[PtxWriter.NumbersGiven]);
     }
 
@@ -111,12 +120,18 @@ sealed class CudaRecording
     /// <summary>What to say about each promise that may be broken.</summary>
     public IReadOnlyList<string> Promises => promises;
 
-    /// <summary>Where the state's list of used places begins, and where the time that each rule took.</summary>
-    public int PlacesStart { get; }
-
+    /// <summary>Where the state has the time that each rule took, and after that the list of what has a place.</summary>
     public int TimesStart { get; }
 
-    public int StateSize { get; }
+    public int PlacesStart { get; }
+
+    /// <summary>How many columns could have a place at the same time.</summary>
+    public int MostPlaces { get; }
+
+    /// <summary>Where the state has the address of the list of kernels that preparations may leave out, and how many there are.</summary>
+    public int NodesAt => TemporaryCounts;
+
+    public int NodesLeftOut => nodesLeftOut;
 
     public int Counters => counters;
 
@@ -165,12 +180,32 @@ sealed class CudaRecording
     }
 
     /// <summary>Adds a kernel that starts once all that is being prepared is ready. The first number says how much there is to do.</summary>
-    /// <param name="phases">How many times its blocks begin with a first share or tile. Most kernels do so once.</param>
-    void Run(string? command, int[] numbers, int kernel = -1, bool isAlone = false, int phases = 1) =>
-        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), rule, isAlone, phases));
+    /// <param name="rows">Where the state has how many rows it goes over, if it does nothing for none. For a command's kernel that is often plain to see.</param>
+    /// <param name="total">A number of the state that is 0 after no rows, or 0.</param>
+    void Run(string? command, int[] numbers, int kernel = -1, bool isAlone = false, int rows = -1, int total = 0)
+    {
+        // A command's kernel whose text ends like this only goes over rows.
+        if (command is not null && command.EndsWith(CudaLibrary.EachRow, StringComparison.Ordinal)) rows = numbers[0];
+        Wait(command, numbers, kernel, isAlone, rows < 0 ? new(Rows(Schedule.One), RuleOrNobody) : new(rows, RuleOrNobody, nodesLeftOut++, 256, total));
+    }
+
+    void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1) =>
+        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), isAlone, phases, chain, what with { Command = command, Numbers = NumbersFor(command, numbers) }));
+
+    /// <summary>The numbers with which a preparation carries a command out. One of its kernels stands for two that copy.</summary>
+    static int[] NumbersFor(string? command, int[] numbers) =>
+        command == CudaCommands.Take ? [numbers[0], numbers[1], 0, .. numbers.Skip(2)] : command == CudaCommands.Append ? [numbers[0], 0, .. numbers.Skip(1)] : numbers;
+
+    int RuleOrNobody => rule < 0 ? schedule.Rules.Count : rule;
 
     /// <summary>Adds a kernel whose tiles wait for each other, and which so needs an epoch of its own for each phase.</summary>
-    void RunChain(string? command, int[] numbers, int kernel = -1, int phases = 1) => Run(command, [waiting.Sum(w => w.Phases), .. numbers], kernel, phases: phases);
+    /// <param name="total">Where it says how much it found, if it need not run when there are no rows. Without it, it always runs.</param>
+    /// <param name="last">The slot of a column that gets an entry after the last row, or 0.</param>
+    /// <param name="rows">Where the state has how many rows it goes over, if the first number does not say so.</param>
+    /// <param name="each">How many rows a tile has.</param>
+    /// <param name="phases">How many times its blocks begin with a first share or tile. Most kernels do so once.</param>
+    void RunChain(string? command, int[] numbers, int kernel = -1, int total = -1, int last = 0, bool isWide = false, int rows = -1, int each = 256, int phases = 1) =>
+        Wait(command, [waiting.Sum(w => w.Phases), .. numbers], kernel, false, total < 0 ? new(Rows(Schedule.One), RuleOrNobody) : new(rows < 0 ? numbers[0] : rows, RuleOrNobody, nodesLeftOut++, each, total, last, isWide), phases);
 
     int Write(IEnumerable<uint> numbers)
     {
@@ -184,17 +219,32 @@ sealed class CudaRecording
     {
         if (preparation.Count == 0 && waiting.Count == 0) return;
         if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Sum(w => w.Phases), CountersEach);
-        Add(Step.End, 0);
-        nodes.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
-        foreach (var (kernel, command, start, of, isAlone, phases) in waiting)
+        Prepare([.. waiting.Select(w => w.What)]);
+        foreach (var (kernel, command, start, isAlone, phases, of, what) in waiting)
         {
-            nodes.Add(new CudaStep(kernel, command, start, of, counters, isAlone));
+            nodes.Add(new CudaStep(kernel, command, start, what.Rule, counters, isAlone, of, what.Node));
             counters += CountersEach * phases;
         }
 
-        preparation.Clear();
         waiting.Clear();
         ReleaseFinished();
+    }
+
+    /// <summary>Adds what is being prepared, and says which kernels follow.</summary>
+    /// <param name="isApart">Whether the preparation before must not do this one too.</param>
+    void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
+    {
+        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts))
+        {
+            // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
+            var node = -1;
+            if (!isApart && nodes.FindLastIndex(n => n is not CudaStep { Chain: >= 0 }) is >= 0 and var before && nodes[before] is CudaStep { Kernel: -1, Command: null } other)
+                CudaPreparing.Follow(script, other.Script, script.Count, node = nodesLeftOut++);
+            preparations.Add(Write(part));
+            nodes.Add(new CudaStep(-1, null, preparations[^1], rule, 0, IsAlone: true, Node: node));
+        }
+
+        preparation.Clear();
     }
 
     void ReleaseFinished()
@@ -220,14 +270,16 @@ sealed class CudaRecording
     /// <param name="ended">The columns that no later command needs.</param>
     void Record(IEnumerable<Command> commands, IEnumerable<int> ended)
     {
-        var running = commands.Select(c => (c.Rule, Steps: Record(c).GetEnumerator())).ToList();
+        var (withTiles, others) = (0, CudaSession.ChainsAside);
+        var running = commands.Select(c => (c.Rule, Chain: ChainOf(c), Steps: Record(c).GetEnumerator())).ToList();
         while (true)
         {
             var next = running.Where(r =>
             {
-                rule = r.Rule;
+                (rule, chain) = (r.Rule, r.Chain);
                 return r.Steps.MoveNext();
             }).ToList();
+            chain = 0;
 
             // Commands that only prepare share the preparation of whatever comes next.
             if (waiting.Count > 0) Flush();
@@ -237,6 +289,14 @@ sealed class CudaRecording
 
         finished.AddRange(ended.Select(Slot));
         ReleaseFinished();
+
+        // Tiles say in the status what they found. The first chain has most of it, which sorts need, and a few others have some of their own.
+        int ChainOf(Command command) => command switch
+        {
+            Parallel.Sort or Fold => 0,
+            Apply or Take or Concat or Scatter or Pick or PickBest or Count or Update or Mark or Parallel.Chain or Cover => ++others,
+            _ => withTiles++ % CudaSession.ChainsAside + 1,
+        };
     }
 
     /// <summary>Records a loop. Every round uses the same places in the state, so one recording of it is enough.</summary>
@@ -268,10 +328,9 @@ sealed class CudaRecording
     /// <param name="scripts">The parts of the script with which each round runs the kernel, one after another.</param>
     void Repeat(IReadOnlyList<int> scripts, int kernel, Action after)
     {
-        for (var i = 0; i < scripts.Count; i++) waiting.Add((kernel, null, scripts[i], rule, false, 1));
-        Add(Step.Begin, counters, waiting.Count, CountersEach);
+        Add(Step.Begin, counters, scripts.Count, CountersEach);
         var first = counters;
-        FlushAlone();
+        Prepare([]);
         var round = new List<CudaNode>();
         foreach (var script in scripts)
         {
@@ -279,22 +338,14 @@ sealed class CudaRecording
             counters += CountersEach;
         }
 
-        waiting.Clear();
         after();
         Add(Step.Begin, first, scripts.Count, CountersEach);
         Add(Step.EndRound, 0, NewCount());
-        Add(Step.End, 0);
-        round.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
-        preparation.Clear();
+        var before = nodes;
+        nodes = round;
+        Prepare([]);
+        nodes = before;
         nodes.Add(new CudaLoop(round));
-    }
-
-    /// <summary>Ends a preparation that no kernel follows yet.</summary>
-    void FlushAlone()
-    {
-        Add(Step.End, 0);
-        nodes.Add(new CudaStep(-1, CudaCommands.Prepare, Write(preparation), rule, 0, IsAlone: true));
-        preparation.Clear();
     }
 
     void Repeat(int limit, Action body)
@@ -396,7 +447,7 @@ sealed class CudaRecording
             Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), one);
             Add(Step.Break, stopped);
             Add(Step.EndRound, 0, others);
-            FlushAlone();
+            Prepare([], isApart: true);
         }
     }
 
@@ -465,7 +516,10 @@ sealed class CudaRecording
         var (first, links, counting, previous, had, into, best) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
         var bytes = Scaled(all, Link + 2 * Word);
         Add(Step.Add, bytes, bytes, Scaled(rows, 4 * Word));
-        Add(Step.PlaceIfAllowed, first, bytes, 1, 0, Allowed);
+
+        // The kernel in which facts spread still needs its queue then.
+        var besides = Scaled(rows, Word, Word * ((1 << 17) + 17 * 32 + 4 * CudaLibrary.MostJobs) + 1024);
+        Add(Step.PlaceIfAllowed, first, bytes, 1, besides, Allowed);
         Add(Step.Part, links, first, one, 0);
         Add(Step.Part, previous, links, all, Link);
         Add(Step.Part, had, previous, all, Word);
@@ -478,7 +532,7 @@ sealed class CudaRecording
         {
             var (link, those) = (push.Links[i], NewCount());
             Add(Step.If, those, Rows(link.Rows), first + 1);
-            Run(null, [those, links, before[i], firsts[link.From], firsts[link.To], Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows)], link.Kernel);
+            Run(null, [those, links, before[i], firsts[link.From], firsts[link.To], Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows)], link.Kernel, rows: those);
         }
 
         for (var i = 0; i < firsts.Length; i++)
@@ -504,7 +558,7 @@ sealed class CudaRecording
 
             Add(Step.Scale, ended, ended, 2);
             Add(Step.IfAtMost, posts, ended, counted, posts);
-            Add(Step.PlaceIfAllowed, second, posts, EachPost, 0, Allowed);
+            Add(Step.PlaceIfAllowed, second, posts, EachPost, besides, Allowed);
             Add(Step.If, posts, posts, second + 1);
             Add(Step.Divide, room, second + 1, EachPost);
             Add(Step.Part, list, second, one, 0);
@@ -534,7 +588,7 @@ sealed class CudaRecording
                 Add(Step.Break, left);
             });
             Run(CudaShortcuts.Give, [posts, list, links, ways, best]);
-            RunChain(CudaShortcuts.Shorten, [posts, list, links, ways, found, isEnd, made, count]);
+            RunChain(CudaShortcuts.Shorten, [posts, list, links, ways, found, isEnd, made, count], total: count);
             Flush();
             Add(Step.Part, links, found, made, Link);
             Add(Step.Part, counting, isEnd, made, Word);
@@ -639,7 +693,7 @@ sealed class CudaRecording
         PeelOff();
         Add(Step.Break, isLong);
         Add(Step.EndRound, 0, others);
-        FlushAlone();
+        Prepare([], isApart: true);
         var outer = nodes;
         nodes = [];
         var (counts, picks, remain, gone) = (NewSlot(), NewSlot(), NewCount(), NewCount());
@@ -664,7 +718,7 @@ sealed class CudaRecording
         Add(Step.IfAtMost, isLong, remain, gone, isLong);
         Add(Step.Break, isLong);
         Add(Step.EndRound, 0, others);
-        FlushAlone();
+        Prepare([], isApart: true);
         outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
         nodes = outer;
 
@@ -759,7 +813,7 @@ sealed class CudaRecording
         Place(digits, large, 2 * 4 * 1024);
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. words.Select(Slot)], phases: CudaSorting.PhasesFor(words.Count));
+        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, keys, nextKeys, digits]);
@@ -770,7 +824,7 @@ sealed class CudaRecording
     void Total(int source, int rows, int result, int total)
     {
         Place(result, rows, 4, 4);
-        RunChain(CudaCommands.Total, [rows, source, 0, result, total, 1]);
+        RunChain(CudaCommands.Total, [rows, source, 0, result, total, 1], total: total, last: result, each: 256 * CudaLibrary.RowsInLane);
     }
 
     /// <summary>Adds the kernels of a command, pausing wherever one needs what another wrote.</summary>
@@ -782,13 +836,13 @@ sealed class CudaRecording
             {
                 var entries = Enumerable.Range(0, apply.Writes.Length).Select(apply.ScaleOf).Distinct().ToDictionary(s => s, s => s == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), s));
                 for (var i = 0; i < apply.Writes.Length; i++) PlaceColumn(apply.Writes[i], entries[apply.ScaleOf(i)]);
-                Run(null, [], apply.Kernel);
+                Run(null, [], apply.Kernel, rows: Rows(apply.Rows));
                 break;
             }
 
             case Keep keep:
                 PlaceColumn(keep.Index, Rows(keep.Rows));
-                RunChain(CudaCommands.Keep, [Rows(keep.Rows), Slot(keep.Flags), Slot(keep.Index), Rows(keep.Kept)]);
+                RunChain(CudaCommands.Keep, [Rows(keep.Rows), Slot(keep.Flags), Slot(keep.Index), Rows(keep.Kept)], total: Rows(keep.Kept), each: 256 * CudaLibrary.RowsInLane);
                 yield return default;
                 TrimColumn(keep.Index, Rows(keep.Kept));
                 break;
@@ -817,7 +871,7 @@ sealed class CudaRecording
 
             case Divide divide:
                 PlaceColumn(divide.Start, Rows(divide.Rows), more: 1);
-                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot)]);
+                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot)], total: Rows(divide.Groups), last: Slot(divide.Start), each: 2048);
                 yield return default;
                 TrimColumn(divide.Start, Rows(divide.Groups), more: 1);
                 break;
@@ -832,7 +886,8 @@ sealed class CudaRecording
                 Run(CudaCommands.Fill, [Rows(best.Groups), Slot(best.Row), -1, 4]);
                 Run(
                     CudaCommands.PickBest,
-                    [Rows(best.Rows), Slot(best.Start), Rows(best.Groups), SlotOrNone(best.Order), Slot(best.Row), best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)]);
+                    [Rows(best.Rows), Slot(best.Start), Rows(best.Groups), SlotOrNone(best.Order), Slot(best.Row), best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)],
+                    rows: Rows(best.Rows));
                 break;
 
             case GroupTotal total:
@@ -854,7 +909,7 @@ sealed class CudaRecording
 
             case Take take:
                 foreach (var column in take.To) PlaceColumn(column, Rows(take.Rows));
-                Run(CudaCommands.Take, [Rows(take.Rows), Slot(take.Index), take.From.Length, .. Copies(take.From, take.To)]);
+                RunCopy(CudaCommands.Take, Rows(take.Rows), Slot(take.Index), Copies(take.From, take.To));
                 break;
 
             case Concat concat:
@@ -865,7 +920,7 @@ sealed class CudaRecording
                     Add(Step.Add, before[i + 1] = i + 1 == concat.Rows.Length ? Rows(concat.Total) : NewCount(), before[i], Rows(concat.Rows[i]));
                 foreach (var column in concat.To) PlaceColumn(column, Rows(concat.Total));
                 for (var i = 0; i < concat.Rows.Length; i++)
-                    Run(CudaCommands.Append, [Rows(concat.Rows[i]), before[i], concat.To.Length, .. Copies(concat.From[i], concat.To)]);
+                    RunCopy(CudaCommands.Append, Rows(concat.Rows[i]), before[i], Copies(concat.From[i], concat.To));
                 break;
             }
 
@@ -904,7 +959,7 @@ sealed class CudaRecording
             {
                 var most = Scaled(Rows(unpack.Words), 32);
                 PlaceColumn(unpack.Index, most);
-                RunChain(CudaCommands.Unpack, [Rows(unpack.Words), Slot(unpack.Bits), Slot(unpack.Index), Rows(unpack.Kept)]);
+                RunChain(CudaCommands.Unpack, [Rows(unpack.Words), Slot(unpack.Bits), Slot(unpack.Index), Rows(unpack.Kept)], total: Rows(unpack.Kept), each: 1024);
                 yield return default;
                 TrimColumn(unpack.Index, Rows(unpack.Kept));
                 break;
@@ -915,29 +970,33 @@ sealed class CudaRecording
                 // What is known at once of every tile: its map, and what is carried to the row after it.
                 var (blocks, maps) = (NewCount(), NewSlot());
                 Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
-                var isTwice = fold.Results.Any(r => r.Counted >= 0);
                 Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
-                if (isTwice)
-                {
-                    RunChain(null, [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))], fold.Kernel);
-                    yield return default;
-                }
 
+                // Where a total decides the places of results, every row could have one until it is known how many do.
+                int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 foreach (var result in fold.Results)
                 {
-                    var entries = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                    var entries = Entries(result, Rows(result.Counted < 0 ? result.Rows : fold.Rows));
                     foreach (var column in result.Columns) PlaceColumn(column, entries);
                     if (result.Flags >= 0) PlaceColumn(result.Flags, Rows(fold.Rows));
                 }
 
-                RunChain(null, [maps], fold.Kernel + 1);
+                RunChain(null, [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))], fold.Kernel);
                 finished.Add(maps);
+                if (fold.Results.All(r => r.Counted < 0)) break;
+                yield return default;
+                foreach (var result in fold.Results.Where(r => r.Counted >= 0))
+                {
+                    var entries = Entries(result, Rows(result.Rows));
+                    foreach (var column in result.Columns) TrimColumn(column, entries);
+                }
+
                 break;
             }
 
             case Compact compact:
                 foreach (var column in compact.Writes) PlaceColumn(column, Rows(compact.Rows));
-                RunChain(null, [Rows(compact.Made)], compact.Kernel);
+                RunChain(null, [Rows(compact.Made)], compact.Kernel, total: Rows(compact.Made), rows: Rows(compact.Rows));
                 yield return default;
                 foreach (var column in compact.Writes) TrimColumn(column, Rows(compact.Made));
                 break;
@@ -945,25 +1004,25 @@ sealed class CudaRecording
             case Emplace emplace:
             {
                 PlaceColumn(emplace.Sizes, Rows(emplace.Rows));
-                RunChain(null, [Rows(emplace.Made), Slot(emplace.Sizes)], emplace.Kernel);
+                RunChain(null, [Rows(emplace.Made), Slot(emplace.Sizes)], emplace.Kernel, total: Rows(emplace.Made), rows: Rows(emplace.Rows));
                 yield return default;
                 foreach (var column in emplace.Writes) PlaceColumn(column, Rows(emplace.Made));
-                Run(null, [Slot(emplace.Sizes)], emplace.Kernel + 1);
+                Run(null, [Slot(emplace.Sizes)], emplace.Kernel + 1, rows: Rows(emplace.Rows));
                 break;
             }
 
-            case Chain chain:
+            case Chain linked:
             {
                 // Rows that are findable already stay so, unless there is no room for more.
-                var (rows, done, left, renewed) = (Rows(chain.Rows), NewCount(), NewCount(), NewCount());
-                foreach (var column in chain.Words.Append(chain.Next)) Add(Step.Renew, Slot(column), rows, 4, NewCount(), done);
+                var (rows, done, left, renewed) = (Rows(linked.Rows), NewCount(), NewCount(), NewCount());
+                foreach (var column in linked.Words.Append(linked.Next)) Add(Step.Renew, Slot(column), rows, 4, NewCount(), done);
 
                 // There are two lists for each row that the others have room for. So these get larger whenever the others do, and are empty when all rows are put in again.
-                Add(Step.Renew, Slot(chain.Heads), rows, 8, renewed, done);
+                Add(Step.Renew, Slot(linked.Heads), rows, 8, renewed, done);
                 Add(Step.Subtract, left, rows, done);
-                Run(CudaCommands.Fill, [renewed, Slot(chain.Heads), -1, 8]);
+                Run(CudaCommands.Fill, [renewed, Slot(linked.Heads), -1, 8]);
                 yield return default;
-                Run(null, [left, done], chain.Kernel);
+                Run(null, [left, done], linked.Kernel, rows: left);
                 yield return default;
                 Add(Step.Scale, done, rows, 1);
                 break;
@@ -986,17 +1045,17 @@ sealed class CudaRecording
                 PlaceColumn(count.Numbers, Rows(Schedule.One), more: count.Results.Length - 1);
                 var numbers = Scaled(Rows(Schedule.One), count.Results.Length);
                 Run(CudaCommands.Fill, [numbers, Slot(count.Numbers), 0, 4]);
-                Run(null, [], count.Kernel);
+                Run(null, [], count.Kernel, rows: Rows(count.Rows));
                 yield return default;
                 for (var i = 0; i < count.Results.Length; i++) Add(Step.Hear, Rows(count.Results[i]), Slot(count.Numbers), i);
                 break;
             }
 
-            case Update update: Run(null, [], update.Kernel); break;
+            case Update update: Run(null, [], update.Kernel, rows: Rows(update.Rows)); break;
 
             case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
 
-            case Mark mark: Run(null, [], mark.Kernel); break;
+            case Mark mark: Run(null, [], mark.Kernel, rows: Rows(mark.Rows)); break;
 
             case MustEqual equal:
                 Add(Step.MustEqual, Rows(equal.Expected), Rows(equal.Actual), promises.Count);
@@ -1031,7 +1090,7 @@ sealed class CudaRecording
                 var words = NewCount();
                 Add(Step.Divide, words, Rows(write.Size), 4);
                 Place(Slot(write.Output), words);
-                Run(CudaCommands.WriteBytes, [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
+                Run(CudaCommands.WriteBytes, [pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
                 break;
             }
 
@@ -1044,7 +1103,7 @@ sealed class CudaRecording
         var (tiles, sums) = (NewCount(), NewSlot());
         Add(Step.Divide, tiles, rows, 2048);
         Place(sums, tiles, 16, 16);
-        RunChain(CudaCommands.TotalWide, [rows, source, order, result, sums, hasTotal ? 1 : 0]);
+        RunChain(CudaCommands.TotalWide, [rows, source, order, result, sums, hasTotal ? 1 : 0], total: 0, last: hasTotal ? result : 0, isWide: hasTotal, each: 2048);
         finished.Add(sums);
     }
 
@@ -1109,14 +1168,14 @@ sealed class CudaRecording
         var isWide = !isDirect || isSet;
         var finder = isWide ? Slot(merge.Slots) : Slot(merge.Index);
         if (!isWide)
-            RunChain(CudaGrowing.FindRow, [candidates, finder, places, found, Slot(merge.From[0]), 0, added]);
+            RunChain(CudaGrowing.FindRow, [candidates, finder, places, found, Slot(merge.From[0]), 0, added], total: added);
         else
             RunChain(
                 CudaGrowing.Find,
                 [
                     candidates, finder, places, found, isDirect && merge.Limit > 0 ? Slot(merge.Count) : 0, isDirect ? Slot(merge.From[0]) : 0, added, identity,
                     .. merge.Words.Take(identity).Select(Slot), .. held.Take(identity).Select(Slot),
-                ]);
+                ], total: added);
         yield return default;
 
         // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
@@ -1132,7 +1191,7 @@ sealed class CudaRecording
         }
 
         Add(Step.If, copied, before, larger);
-        Run(CudaCommands.Append, [copied, NewCount(), grown.Count, .. grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Size }).SelectMany(c => c)]);
+        RunCopy(CudaCommands.Append, copied, NewCount(), grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Size }));
         yield return default;
         for (var i = 0; i < grown.Count; i++)
         {
@@ -1163,7 +1222,7 @@ sealed class CudaRecording
             finished.AddRange([places, found]);
             if (!isDirect) yield break;
             PlaceColumn(merge.Changed, added);
-            RunChain(CudaGrowing.ListSets, [added, before, keys, Slot(merge.Stamps), changed, Rows(merge.ChangedRows)]);
+            RunChain(CudaGrowing.ListSets, [added, before, keys, Slot(merge.Stamps), changed, Rows(merge.ChangedRows)], total: Rows(merge.ChangedRows));
             yield return default;
             TrimColumn(merge.Changed, Rows(merge.ChangedRows));
             Run(CudaGrowing.Unstamp, [Rows(merge.ChangedRows), changed, Slot(merge.Stamps)]);
@@ -1211,7 +1270,7 @@ sealed class CudaRecording
             [
                 candidates, places, found, finder, isWide ? 1 : 0, best, before, added, Slot(merge.New), changed, isDirect ? Slot(merge.From[0]) : 0, count, values.Count,
                 .. values.SelectMany(c => c),
-            ]);
+            ], total: count);
         Run(CudaGrowing.ListNew, [added, before, Slot(merge.New), changed, keys]);
         yield return default;
         Add(Step.Add, all, added, count);
@@ -1239,5 +1298,12 @@ sealed class CudaRecording
         }
     }
 
-    IEnumerable<int> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) }).SelectMany(c => c);
+    IEnumerable<int[]> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) });
+
+    /// <summary>Copies rows of columns, each given as where it is, where it goes and the bytes of a row.</summary>
+    /// <param name="second">The number of the script after the rows.</param>
+    void RunCopy(string command, int rows, int second, IEnumerable<int[]> columns)
+    {
+        foreach (var some in columns.Chunk(CudaCommands.ColumnsInCopy)) Run(command, [rows, second, some.Length, .. some.SelectMany(c => c)], rows: rows);
+    }
 }

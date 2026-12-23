@@ -25,6 +25,11 @@ sealed class PtxWriter
     /// </summary>
     public const string Header = ".version 7.0\n.target sm_70\n.address_size 64\n.extern .func cudaGraphSetConditional (.param .b64 handle, .param .b32 value)\n";
 
+    /// <summary>What a module begins with besides if one of its kernels says which others are launched. Drivers before CUDA 12.4 do not have it.</summary>
+    const string LeavingOut = $".extern .func (.param .b32 result) {SetEnabled} (.param .b64 node, .param .b32 value)\n.extern .func (.param .b32 result) {SetBlocks} (.param .b64 node, .param .align 4 .b8 value[12])\n";
+
+    const string SetEnabled = "cudaGraphKernelNodeSetEnabled", SetBlocks = "cudaGraphKernelNodeSetGridDim";
+
     /// <summary>A value: a register or a constant for each number.</summary>
     sealed record Value(CudaType Type, IReadOnlyList<string> Parts)
     {
@@ -77,6 +82,7 @@ sealed class PtxWriter
     public static (string Module, IReadOnlyList<(string Name, int Threads)> Kernels) Join(IReadOnlyList<string> kernels)
     {
         var (module, names) = (new StringBuilder(Header), new List<(string, int)>());
+        if (kernels.Any(k => k.Contains(SetEnabled, StringComparison.Ordinal))) module.Append(LeavingOut);
         for (var i = 0; i < kernels.Count; i++)
         {
             var name = $"kernel{i}";
@@ -769,6 +775,28 @@ sealed class PtxWriter
             case "goes_on":
                 var goes = Reg(Convert(values[0], CudaType.UInt));
                 code.Append($"    {{ .param .b64 a; .param .b32 b; st.param.b64 [a], {((Place.Registers)global.Find("handle")!).Parts[0]}; st.param.b32 [b], {goes}; call.uni cudaGraphSetConditional, (a, b); }}\n");
+                return Nothing;
+
+            // One of the numbers that came with the launch, wherever it is among them.
+            case "given_at":
+            {
+                var (address, number) = (Long(), Word());
+                Line($"mov.b64 {address}, given");
+                Line($"mad.wide.u32 {address}, {Reg(Convert(values[0], CudaType.UInt))}, 4, {address}");
+                Line($"ld.param.u32 {number}, [{address}]");
+                return new(CudaType.UInt, [number]);
+            }
+
+            // Has a kernel of the same graph launched or left out, from now on.
+            case "set_enabled":
+                var (node, isOn) = (Reg(Convert(values[0], CudaType.ULong)), Reg(Convert(values[1], CudaType.UInt)));
+                code.Append($"    {{ .param .b32 result; .param .b64 a; .param .b32 b; st.param.b64 [a], {node}; st.param.b32 [b], {isOn}; call.uni (result), {SetEnabled}, (a, b); }}\n");
+                return Nothing;
+
+            // The same for how many blocks it has.
+            case "set_blocks":
+                var (which, count) = (Reg(Convert(values[0], CudaType.ULong)), Reg(Convert(values[1], CudaType.UInt)));
+                code.Append($"    {{ .param .b32 result; .param .b64 a; .param .align 4 .b8 b[12]; st.param.b64 [a], {which}; st.param.b32 [b], {count}; st.param.b32 [b+4], 1; st.param.b32 [b+8], 1; call.uni (result), {SetBlocks}, (a, b); }}\n");
                 return Nothing;
 
             case "shuffle":

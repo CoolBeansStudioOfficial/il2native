@@ -400,6 +400,83 @@ public class CommandTests
         bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
     }
 
+    /// <summary>
+    /// Pieces of very different lengths: thousands without bytes between two that have some, ranges longer than what one warp or
+    /// workgroup writes, and all of that together, from and to any place in a word.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 70_001)]
+    [InlineData(3000, 2999, 3)]
+    [InlineData(20_000, 1500, 9)]
+    [InlineData(500, 3, 5000)]
+    [InlineData(9000, 40, 700)]
+    [InlineData(70_000, 0, 3)]
+    public void WriteBytes_of_any_length(int size, int empty, int most)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var input = new byte[most + 1000];
+        random.NextBytes(input);
+        int[] lengths = new int[size], first = new int[size], second = new int[size], third = new int[size];
+        var expected = new List<byte>();
+        for (var i = 0; i < size; i++)
+        {
+            var isEmpty = i % (empty + 1) != 0;
+            var isRange = random.Next(2) == 0;
+            (first[i], second[i], third[i]) = (isRange ? random.Next(1000) : random.Next(), random.Next(), isRange ? -1 : random.Next());
+            lengths[i] = isEmpty ? 0 : isRange ? size == 1 ? most : random.Next(most + 1) : random.Next(13);
+            expected.AddRange(isRange ? input.AsSpan(first[i], lengths[i]) : ((int[])[first[i], second[i], third[i]]).SelectMany(BitConverter.GetBytes).Take(lengths[i]).ToArray());
+        }
+
+        var (rows, table) = bench.Input(lengths, first, second, third);
+        var bytes = bench.Bytes(input);
+        var (length, output) = (bench.Count(), bench.Column('b'));
+        bench.Writes(length, output);
+        bench.Check([new WriteBytes(rows, 1, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
+    }
+
+    /// <summary>
+    /// Commands that need nothing from each other run at the same time, each with as many blocks as its rows need, and are left out
+    /// without rows. Here each round has about half of the rows of the one before it, until there are none, and then all of them again.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(700)]
+    [InlineData(100_000)]
+    public void Commands_beside_each_other(int size)
+    {
+        const int Rounds = 25;
+        var bench = new Bench();
+        var random = new Random(size);
+        int[] flags = Numbers(random, size, 0, 2), others = Numbers(random, size, 0, 2), word = Numbers(random, size, 0, 50), counts = Numbers(random, size, 0, 4);
+        flags[0] = 0;
+        var (rows, table) = bench.Input(flags, word, counts, others);
+        int now = bench.Count(), kept = bench.Count(), counted = bench.Count(), expanded = bench.Count(), groups = bench.Count();
+        int index = bench.Column(), second = bench.Column(), owner = bench.Column(), row = bench.Column(), order = bench.Column(), start = bench.Column();
+        int[] all = [bench.Count(), bench.Count(), bench.Count(), bench.Count()], numbers = [.. all.Select(_ => bench.Column())];
+        for (var i = 0; i < all.Length; i++) bench.Output(all[i], numbers[i]);
+        var loop = new Loop(
+            Rounds, Canopy.Parallel.Rounds.Waits,
+            [
+                new Keep(table[0], now, kept, index), new Keep(table[3], now, counted, second), new Expand(table[1], table[2], now, expanded, owner, row), new Sort([table[1]], now, order),
+                new Divide([table[1]], order, now, groups, start),
+                new Tally(all[0], kept), new Tally(all[1], counted), new Tally(all[2], expanded), new Tally(all[3], groups), new Carry([], [], [kept], [now]),
+            ]);
+        var expected = new int[all.Length];
+        for (var time = 0; time < 2; time++)
+            for (var (round, some) = (0, size); round < Rounds; round++, some = flags.Take(some).Sum())
+            {
+                expected[0] += flags.Take(some).Sum();
+                expected[1] += others.Take(some).Sum();
+                expected[2] += counts.Take(some).Sum();
+                expected[3] += word.Take(some).Distinct().Count();
+            }
+
+        bench.Check(
+            [new Tally(now, rows), loop, new Tally(now, rows), loop, .. all.Select((count, i) => new Scatter(Schedule.RowNumber, Schedule.RowNumber, count, count, numbers[i], 0))],
+            [.. expected.Select(e => new Array[] { Enumerable.Range(0, e).ToArray() })]);
+    }
+
     /// <summary>More rows than one dimension of workgroups holds, which is 2,097,152, and than two levels of totals hold.</summary>
     [Theory]
     [InlineData(2_097_151)]
