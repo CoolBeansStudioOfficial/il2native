@@ -112,15 +112,58 @@ public class ShortestTests
         { "begins with some rows only", ByGroup(keeps: "where n.Has && n.Odd"), true },
     };
 
+    static string Along(
+        string made = "from l in ls where l.X > 0 select new Edge(l.From, l.To)", string next = "from e in edges where e.From.Got select new Got(e.To)", string first = "from n in ns.Rows where n.Has select new Got(n)",
+        string more = "", string inRepeat = "") => $$"""
+            [Rule] static Facts<Edge> Edges(Table<L> ls) => {{made}};
+            {{more}}
+        }
+        [Fact(Combine.Any)] public readonly partial record struct Edge(Ref<N> From, Ref<N> To);
+        [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<Edge> Edge);
+        [Fact(Combine.Min)] public readonly partial record struct Far(Ref<N> N, int Links);
+        [Repeat(BoundedBy = "paths")] static class R
+        {
+            [Rule] static Facts<Got> First(Table<N> ns) => {{first}};
+            [Rule] static Facts<Got> Next(Table<Edge> edges, Table<Edge> others) => {{next}};
+            {{inRepeat}}
+        }
+
+        """;
+
+    public static TheoryData<string, string, bool> Betweens => new()
+    {
+        { "links that some rule chooses", Along(), true },
+        { "links that two rules choose", Along(more: "[Rule] static Facts<Edge> Back(Table<L> ls) => from l in ls where l.X == 0 select new Edge(l.To, l.From);"), true },
+        { "links of more than one row", Along(made: "from l in ls from up in l.From.Up select new Edge(up, l.To)", more: "[Rule] static Facts<Up> Ups(Table<L> ls) => from l in ls where l.X > 0 select new Up(l.From, l.To);"), true },
+        { "links that are gone over twice", Along(next: "from e in edges where e.From.Got join o in others on e.To equals o.From select new Got(o.To)"), false },
+        { "links that are remembered", Along(inRepeat: "[Rule] static Facts<Seen> Sees(Table<Edge> edges) => from e in edges.Rows where e.From.Got select new Seen(e);"), false },
+        { "links that are counted", Along(inRepeat: "[Rule] static Facts<Far> Fars(Table<Edge> edges) => from e in edges where e.From.Got select new Far(e.To, 1);"), false },
+        { "links that others need", Along(more: "[Rule] static Facts<Keeps> Keep(Table<Edge> edges) => from e in edges group e by e.To into g where g.Count() > 1 select new Keeps(g.Key);", first: "from n in ns.Rows where n.Has || n.Keeps select new Got(n)"), false },
+        { "links by their place", Along(made: "from o in (from l in ls.Rows orderby l select l).Number() where o.Position % 3 != 1 select new Edge(o.Row.From, o.Row.To)"), false },
+    };
+
+    /// <summary>A repeat goes over what a fact is made from only where that leaves the fact without a use.</summary>
+    [Theory]
+    [MemberData(nameof(Betweens))]
+    public void Only_facts_that_nothing_else_needs_are_gone_around(string name, string rules, bool isGone) =>
+        Agree(name, Start + rules + End, solved => Assert.True(isGone == solved.Contents.Tables.All(t => t.Name != "Edge"), $"{name} became\n{PlanText.Write(solved)}"));
+
     [Theory]
     [MemberData(nameof(Ways))]
     public void Only_detours_are_left_out(string name, string rules, bool isDetour)
     {
-        var program = Build.Load(Start + rules + End);
+        Agree(name, Start + rules + End, solved =>
+        {
+            var steps = solved.Contents.Stages.SelectMany(s => s.Steps).ToList();
+            Assert.True(isDetour == steps is [Repeat], $"{name} became\n{string.Join("\n", steps.Select(PlanText.Write))}");
+        });
+    }
+
+    static void Agree(string name, string source, Action<Pipeline> check)
+    {
+        var program = Build.Load(source);
         var type = program.GetType("P")!;
-        var solved = Solver.Solve(PlanText.Read<Pipeline>((string)type.GetProperty("Plan")!.GetValue(null)!));
-        var steps = solved.Contents.Stages.SelectMany(s => s.Steps).ToList();
-        Assert.True(isDetour == steps is [Repeat], $"{name} became\n{string.Join("\n", steps.Select(PlanText.Write))}");
+        check(Solver.Solve(PlanText.Read<Pipeline>((string)type.GetProperty("Plan")!.GetValue(null)!)));
 
         var fill = program.GetType("Fill")!.GetMethod("Of")!;
         for (var seed = 0; seed < 30; seed++)

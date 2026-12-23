@@ -50,12 +50,26 @@ public enum Deciding
 /// <summary>An order in which two different rows could be equal.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CanTie(Ref<Owner> Order);
 
+/// <summary>Numbers the parts of expressions.</summary>
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field)])]
+public static class Numbering
+{
+    [Rule]
+    static Facts<PartNumber> Numbered(Table<Inside> parts) =>
+        from one in (from part in parts.Rows where Ordering.IsExpression(part.Of.Kind) && Ordering.IsExpression(part.Part.Kind) orderby part select part).Number()
+        select new PartNumber(one.Row, one.Position);
+
+    [Rule] static Facts<FirstPart> First(Table<Inside> parts) => from part in parts.Rows from number in part.PartNumber select new FirstPart(part.Of, number);
+
+    [Rule] static Facts<LastPart> Last(Table<Inside> parts) => from part in parts.Rows from number in part.PartNumber select new LastPart(part.Of, number);
+}
+
 /// <summary>
 /// Finds which tables rules read, and whether two rows could be equal in an order. They cannot when the keys of the order decide every
 /// row that went into them.
 /// </summary>
 [Stage(
-    Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together)],
+    Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(PartNumber), typeof(FirstPart), typeof(LastPart)],
     Rules = [typeof(ReadingOn), typeof(GoingBelow), typeof(Settling)])]
 public static class Ordering
 {
@@ -64,7 +78,7 @@ public static class Ordering
     internal static bool IsRelation(NodeKind kind) => kind is >= NodeKind.Unit and <= NodeKind.Visit;
 
     /// <summary>Which part of a relation tells its rows apart, or -1.</summary>
-    static int RoleOfRow(NodeKind kind) => kind switch
+    internal static int RoleOfRow(NodeKind kind) => kind switch
     {
         NodeKind.Scan => 0,
         NodeKind.Group => 1,
@@ -106,15 +120,6 @@ public static class Ordering
         select new Leads(position, one.Variable);
 
     [Rule]
-    static Facts<PartNumber> Numbered(Table<Inside> parts) =>
-        from one in (from part in parts.Rows where IsExpression(part.Of.Kind) && IsExpression(part.Part.Kind) orderby part select part).Number()
-        select new PartNumber(one.Row, one.Position);
-
-    [Rule] static Facts<FirstPart> First(Table<Inside> parts) => from part in parts.Rows from number in part.PartNumber select new FirstPart(part.Of, number);
-
-    [Rule] static Facts<LastPart> Last(Table<Inside> parts) => from part in parts.Rows from number in part.PartNumber select new LastPart(part.Of, number);
-
-    [Rule]
     static Facts<Asks> OfParts(Table<Inside> parts) =>
         from part in parts.Rows
         from number in part.PartNumber
@@ -145,7 +150,7 @@ public static class Ordering
         select new Decides(node, Deciding.Fields, type.Fields.Count - 1, node);
 
     /// <summary>How many columns decide a row of a fact.</summary>
-    static int KeyOf(Ref<Declared> fact) => fact.Combine == Plan.Combining.Union ? fact.Columns.Count : fact.Keys;
+    internal static int KeyOf(Ref<Declared> fact) => fact.Combine == Plan.Combining.Union ? fact.Columns.Count : fact.Keys;
 
     [Rule]
     static Facts<Asks> OfKeys(Table<Node> nodes) =>
@@ -273,6 +278,6 @@ static class Settling
 /// <summary>Checks the rules of a whole project at once.</summary>
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte)],
-    Stages = [typeof(Growing), typeof(Ordering)],
+    Stages = [typeof(Growing), typeof(Numbering), typeof(Ordering)],
     Outputs = [typeof(GrowthFault), typeof(NeededAll), typeof(ChangingColumn), typeof(Reading), typeof(CanTie)])]
 public static partial class ProgramCheck;

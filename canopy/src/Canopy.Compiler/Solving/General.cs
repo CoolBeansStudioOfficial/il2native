@@ -1,4 +1,6 @@
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
+using Part = Canopy.Compiler.Plan.Part;
 
 namespace Canopy.Compiler.Solving;
 
@@ -25,17 +27,6 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
 
     /// <summary>Whether a row's results need anything that other rows give, so that they cannot be computed for one row alone.</summary>
     public bool Carries => Parts.Any(p => p is not Named);
-
-    /// <summary>
-    /// Whether what a row does to what is carried is the same whatever the totals before it are. Only then do two rows
-    /// together do the same kind of thing as one, so that rows can be combined in any grouping.
-    /// </summary>
-    public bool IsClosed => Parts.All(p => p switch
-    {
-        CarriedState state => !DependsOnTotal(Parts, state.Next) && !DependsOnTotal(Parts, state.Start),
-        CarriedTotal total => !DependsOnTotal(Parts, total.Amount),
-        _ => true,
-    });
 
     public static bool DependsOnTotal(IReadOnlyList<Part> parts, Expr expr)
     {
@@ -64,59 +55,82 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         _ => throw new NotSupportedException(rows.GetType().Name),
     };
 
-    /// <summary>A rule in the general form, or null if it needs more than one pass over rows in their order.</summary>
-    public static General? From(Rule rule, Func<string, TableDeclaration> tables)
+    /// <summary>
+    /// Each rule that is not in a repeat in the general form, or null if it needs more than one pass over rows in their order. And the columns
+    /// of ranges that rules had better go through tables along. See <see cref="Generalizing"/>.
+    /// </summary>
+    public static (IReadOnlyList<General?> Rules, IReadOnlyList<Tiling> Tilings) Of(IReadOnlyList<Rule> rules, IEnumerable<Repeat> repeats, Library contents)
     {
-        var numbers = new Numbers(rule);
-        if (From(rule.Rows, numbers, tables) is not { } general) return null;
-        if ((rule.Output is WriteBytes write && !general.IsNatural(write.Order)) || !general.IsClosed) return null;
+        var (tables, types) = (contents.Tables.ToDictionary(t => t.Name), contents.Types.ToDictionary(t => t.Name));
+        var functions = contents.Functions.Concat<RowFunction>(contents.Descriptions).ToDictionary(f => f.Name);
+        var input = new GeneralFinding.Input();
+        var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
+        _ = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [(rules, false), .. repeats.Select(r => ((IReadOnlyList<Rule>)r.Rules, true))], [], name => functions[name], out _);
+        var result = GeneralFinding.Run(input, Device.SingleCore);
+        var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+
+        // The rules come first among all owners, in the order given.
+        var others = made.IsNotGeneral.Select(n => n.Rule.Index).ToHashSet();
+        return (
+            [.. rules.Select((rule, i) => others.Contains(i) ? null : From(rule, name => tables[name]))],
+            [.. made.TiledBy.Select(t => new Tiling(names.Tables[t.Owner.Index].Name, names.Names[t.Column.Index], names.Tables[t.Table.Index].Name))]);
+    }
+
+    static General From(Rule rule, Func<string, TableDeclaration> tables)
+    {
+        var general = From(rule.Rows, new(rule), tables);
         (general.Output, general.Rule) = (rule.Output, rule.Name);
         return general;
     }
 
-    static General? From(Relation relation, Numbers numbers, Func<string, TableDeclaration> tables)
+    static General From(Relation relation, Numbers numbers, Func<string, TableDeclaration> tables)
     {
+        General general;
         switch (relation)
         {
             case Scan scan: return new(scan, tables);
 
-            case Filter filter when From(filter.Input, numbers, tables) is { } general:
+            case Filter filter:
+                general = From(filter.Input, numbers, tables);
                 general.Condition = And(general.Condition, filter.Condition);
                 return general;
 
-            case Let let when From(let.Input, numbers, tables) is { } general:
+            case Let let:
+                general = From(let.Input, numbers, tables);
                 general.Parts.Add(new Named(let.Variable, let.Value));
                 return general;
 
-            case Present present when From(present.Input, numbers, tables) is { } general:
+            case Present present:
+                general = From(present.Input, numbers, tables);
                 var optional = numbers.New(present.Optional.Type);
                 general.Parts.Add(new Named(optional, present.Optional));
                 general.Parts.Add(new Named(present.Value, new ValueOf(present.Value.Type, optional)));
                 general.Condition = And(general.Condition, new HasValue(Bool, optional));
                 return general;
 
-            case Expand expand when From(expand.Input, numbers, tables) is { Rows: Scan scan, Carries: false } general:
-                // Where a condition fails the range may be anything, so only one that always means something can be gone over.
-                if (general.Inline(expand.Range) is not { } range || (!general.Condition.Equals(True) && Nodes.All(range).Any(n => n is ValueOf))) return null;
-                general.Rows = new Expand(scan, range, expand.Row);
+            case Expand expand:
+                general = From(expand.Input, numbers, tables);
+                general.Rows = new Expand(general.Rows, general.Inline(expand.Range), expand.Row);
                 return general;
 
-            case SolveSequence { Input: Unit, Range: null } sequence:
+            case SolveSequence { Range: null } sequence:
                 return new(new Scan(((RefType)sequence.Row.Type).Table, sequence.Row), tables) { Parts = { StateOf(sequence, sequence.Start, false) } };
 
-            case SolveSequence { Range: { } along } sequence when From(sequence.Input, numbers, tables) is { Rows: Scan scan, Carries: false } general && general.Condition.Equals(True):
-                if (general.Inline(along) is not { } rows || general.Inline(sequence.Start) is not { } start) return null;
-                general.Rows = new Expand(scan, rows, sequence.Row);
-                general.Parts.Add(StateOf(sequence, start, true));
+            case SolveSequence { Range: { } along } sequence:
+                general = From(sequence.Input, numbers, tables);
+                general.Rows = new Expand(general.Rows, general.Inline(along), sequence.Row);
+                general.Parts.Add(StateOf(sequence, general.Inline(sequence.Start), true));
                 return general;
 
-            case Number number when From(number.Input, numbers, tables) is { } general && general.IsNatural(number.Order):
+            case Number number:
+                general = From(number.Input, numbers, tables);
                 var count = numbers.New(I64);
                 general.Parts.Add(new CarriedTotal(count, new Choose(I64, general.Condition, new Const(I64, "1"), Zero)));
                 general.Parts.Add(new Named(number.Position, new Plan.Convert(I32, count)));
                 return general;
 
-            case RunningTotal running when From(running.Input, numbers, tables) is { } general && general.IsNatural(running.Order):
+            case RunningTotal running:
+                general = From(running.Input, numbers, tables);
                 general.Parts.Add(new CarriedTotal(running.Before, general.Condition.Equals(True) ? running.Amount : new Choose(I64, general.Condition, running.Amount, Zero)));
                 return general;
 
@@ -133,7 +147,7 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
                 var own = Nodes.All(relation).OfType<Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(l => l.l.Id, l => (Expr)new Local(l.l.Type, -1 - l.i));
                 return new(new Scan(table, row), tables) { Parts = { new Climbed(Nodes.Replace(relation, own), values.ToSeq()) }, Condition = relation is Visit ? values[0] : True };
 
-            default: return null;
+            default: throw new NotSupportedException(relation.GetType().Name);
         }
     }
 
@@ -154,44 +168,12 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
 
     public static Expr And(Expr left, Expr right) => left.Equals(True) ? right : right.Equals(True) ? left : new Binary(Bool, BinaryKind.And, left, right);
 
-    /// <summary>An expression over the variables of the rows alone, or null if that would make it too large.</summary>
-    public Expr? Inline(Expr expr)
+    /// <summary>An expression over the variables of the rows alone.</summary>
+    Expr Inline(Expr expr)
     {
-        const int Most = 64;
-        var named = Parts.OfType<Named>().ToDictionary(n => n.Variable.Id, n => n.Value);
-        for (var i = 0; i < named.Count + 1; i++)
-        {
-            if (Nodes.All(expr).OfType<Local>().All(l => !named.ContainsKey(l.Id))) return expr;
-            expr = Nodes.Replace(expr, named);
-            if (Nodes.All(expr).Skip(Most).Any()) return null;
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Whether an order is the one that the rows have already. Facts are kept in the order of their keys, so those say it as
-    /// well as the row itself does.
-    /// </summary>
-    bool IsNatural(Seq<SortKey> order)
-    {
-        var keys = order.Select(k => k.Descending ? null : Inline(k.Value)).ToList();
-        var at = 0;
-        foreach (var row in RowVariables)
-        {
-            if (at < keys.Count && row.Equals(keys[at]))
-            {
-                at++;
-                continue;
-            }
-
-            if (tables(((RefType)row.Type).Table) is not FactTable { Nesting: 0 } fact) return false;
-            foreach (var column in fact.Columns.Take(fact.Combine == Combining.Union ? fact.Columns.Count : fact.Keys))
-                if (at == keys.Count || !new ColumnOf(column.Type, row, fact.Name, column.Name).Equals(keys[at++]))
-                    return false;
-        }
-
-        return true;
+        // A name only uses those before it.
+        foreach (var named in Parts.OfType<Named>().Reverse()) expr = Nodes.Replace(expr, new Dictionary<int, Expr> { [named.Variable.Id] = named.Value });
+        return expr;
     }
 
     /// <summary>The same rule with other rows and what is computed for them.</summary>

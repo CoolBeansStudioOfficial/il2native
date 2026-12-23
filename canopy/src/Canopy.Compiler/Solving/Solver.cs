@@ -1,5 +1,6 @@
 using Canopy.Compiler.Checks;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Solving;
 
@@ -25,7 +26,7 @@ sealed class Solver
     readonly Pipeline plan;
     readonly Dictionary<string, TableDeclaration> tables;
     readonly Dictionary<string, RowFunction> functions;
-    readonly List<Tiling> assumed = [];
+    readonly IReadOnlyList<Tiling> assumed;
     List<Step> steps;
 
     /// <summary>Facts that a rule reads although it could compute them itself.</summary>
@@ -40,7 +41,10 @@ sealed class Solver
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
         var shortest = new Shortest(t => tables[t], plan.Outputs).Of(plan.Contents.Stages.SelectMany(s => s.Steps));
-        steps = [.. shortest.Select(s => new Step(s, s is RunRule run ? General.From(run.Rule, t => tables[t]) : null))];
+        var (rules, tilings) = General.Of([.. shortest.OfType<RunRule>().Select(s => s.Rule)], shortest.OfType<Repeat>(), plan.Contents);
+        var general = new Queue<General?>(rules);
+        steps = [.. shortest.Select(s => new Step(s, s is RunRule ? general.Dequeue() : null))];
+        assumed = tilings;
     }
 
     public static Pipeline Solve(Pipeline plan)
@@ -91,26 +95,16 @@ sealed class Solver
 
     // Rows.
 
-    /// <summary>
-    /// Where rules go through each range of a column and others go through the whole table, lets all of them do the first.
-    /// That is the same if the ranges cover the table exactly, which is then assumed.
-    /// </summary>
+    /// <summary>Lets rules that go through a whole table do so along the ranges that cover it.</summary>
     void Tile()
     {
-        foreach (var table in tables.Values.OfType<InputTable>())
-        {
-            if (steps.Select(s => s.General?.Rows).OfType<Expand>().FirstOrDefault(e => TilingOf(e) is { } t && t.Table == table.Name) is not { } along) continue;
-            var whole = steps.Where(s => s.General is { Rows: Scan scan } && scan.Table == table.Name).ToList();
-            if (whole.Count == 0 && !steps.Any(s => Reads(s).Any(f => tables[f] is FactTable fact && fact.AtMostOnePerRow && ((RefType)fact.Columns[0].Type).Table == table.Name))) continue;
-            var tiling = TilingOf(along)!;
-            assumed.Add(tiling);
-            foreach (var step in whole)
+        foreach (var tiling in assumed)
+            foreach (var general in steps.Select(s => s.General).OfType<General>().Where(g => g.Rows is Scan scan && scan.Table == tiling.Table))
             {
-                var general = step.General!;
                 var owner = new Numbers([general.Rows, .. general.Parts, general.Condition, general.Output]).New(new RefType(tiling.Owner));
-                general.Rows = new Expand(new Scan(tiling.Owner, owner), ((ColumnOf)along.Range) with { Row = owner }, ((Scan)general.Rows).Row);
+                var column = tables[tiling.Owner].Columns.First(c => c.Name == tiling.Column);
+                general.Rows = new Expand(new Scan(tiling.Owner, owner), new ColumnOf(column.Type, owner, tiling.Owner, tiling.Column), ((Scan)general.Rows).Row);
             }
-        }
     }
 
     Tiling? TilingOf(Expand along) =>
@@ -148,63 +142,48 @@ sealed class Solver
     static IEnumerable<string> RowsNamedBy(object part) =>
         Nodes.All(part).OfType<Expr>().Select(e => ((e.Type is OptionalType optional ? optional.Of : e.Type) as RefType)?.Table).OfType<string>().Distinct();
 
-    static bool IsRead(object node, string fact) => node is FactOf of ? of.Fact == fact : node is Scan scan && scan.Table == fact;
-
-    /// <summary>Whether something refers to a fact's rows themselves, which must then exist.</summary>
-    static bool RefersTo(IEnumerable<object> parts, string fact) =>
-        parts.SelectMany(Nodes.All).OfType<Expr>().Any(e => (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact);
-
-    /// <summary>
-    /// Lets repeats go over the rows that facts are made from, and not over the facts, where that leaves the facts without a
-    /// use. A repeat whose facts only say that something is so looks at each row once, so rows that say the same twice cost
-    /// less than finding them.
-    /// </summary>
+    /// <summary>Lets repeats go over the rows that facts are made from, and not over the facts. See <see cref="Bypassing"/>.</summary>
     void PassThrough()
     {
-        foreach (var fact in steps.SelectMany(Produces).Distinct().Select(f => (FactTable)tables[f]).ToList())
+        var repeats = steps.Select(s => s.Plan).OfType<Repeat>().ToList();
+        if (repeats.Count == 0) return;
+        var (types, others) = (plan.Contents.Types.ToDictionary(t => t.Name), steps.Where(s => s.Plan is not Repeat).ToList());
+        var made = others.SelectMany(s => Produces(s).Select(f => (Fact: f, IsPlain: s.General is { Carries: false }))).ToList();
+        var needed = plan.Outputs.Concat(others.SelectMany(Reads)).Concat(others.SelectMany(PartsOf).SelectMany(RowsNamedBy)).Distinct().Where(t => tables[t] is FactTable).ToList();
+        var input = new FactBypassing.Input();
+        var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
+        foreach (var fact in made.Select(m => m.Fact).Concat(needed)) names.LearnTable(fact);
+        _ = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [.. repeats.Select(r => ((IReadOnlyList<Rule>)r.Rules, true))], [], name => functions[name], out _);
+        input.MadeOutside.AddRange([.. made.Select(m => new MadeOutside(names.TableOf(m.Fact), m.IsPlain))]);
+        input.NeededOutside.AddRange([.. needed.Select(f => new NeededOutside(names.TableOf(f)))]);
+        var result = FactBypassing.Run(input, Device.SingleCore);
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        foreach (var fact in output.IsBypassed.Select(f => (FactTable)names.Tables[f.Fact.Index]))
         {
-            if (plan.Outputs.Contains(fact.Name) || fact.Limit > 0 || fact.Nesting > 0 || (fact.HasValue && fact.Combine != Combining.Union)) continue;
             var producers = steps.Where(s => Produces(s).Contains(fact.Name)).ToList();
-            var readers = steps.Where(s => Reads(s).Contains(fact.Name) || RefersTo(PartsOf(s), fact.Name)).ToList();
-            if (producers.Any(p => p.General is not { Carries: false }) || readers.Any(r => r.Plan is not Repeat repeat || !repeat.Grows.All(IsFlag) || !repeat.Rules.All(CanPass))) continue;
-            foreach (var reader in readers)
-            {
-                var repeat = (Repeat)reader.Plan;
-                reader.Plan = repeat with { Rules = repeat.Rules.SelectMany(rule => producers.Select(p => Through(rule, p.General!)).Distinct()).ToSeq() };
-            }
-
+            foreach (var step in steps)
+                if (step.Plan is Repeat repeat) step.Plan = repeat with { Rules = repeat.Rules.SelectMany(rule => producers.Select(p => Through(fact, rule, p.General!)).Distinct()).ToSeq() };
             steps = [.. steps.Except(producers)];
+        }
+    }
 
-            // The fact is read once and by its columns alone.
-            bool CanPass(Rule rule)
-            {
-                var nodes = Nodes.All(rule).ToList();
-                if (nodes.OfType<Scan>().Where(s => s.Table == fact.Name).ToList() is not { Count: > 0 } scans) return !nodes.Any(n => IsRead(n, fact.Name));
-                return scans is [var scan] && !nodes.Any(n => n is FactOf of && of.Fact == fact.Name)
-                    && !nodes.Any(n => n is not (ColumnOf or Scan) && Nodes.Children(n).Any(c => c.Equals(scan.Row)))
-                    && !Dependencies.FunctionsCalledBy(rule, f => functions[f]).Any(f => Nodes.All(functions[f]).Any(n => IsRead(n, fact.Name)));
-            }
-
-            Rule Through(Rule rule, General general)
-            {
-                if (Nodes.All(rule).OfType<Scan>().FirstOrDefault(s => s.Table == fact.Name) is not { } scan) return rule;
-                var numbers = new Numbers(rule);
-                var from = general.Renamed(numbers);
-                var rows = from.Parts.Cast<Named>().Aggregate(from.Rows, (r, named) => new Let(r, named.Variable, named.Value));
-                if (!from.Condition.Equals(General.True)) rows = new Filter(rows, from.Condition);
-                var columns = new Dictionary<string, Expr>();
-                for (var i = 0; i < fact.Columns.Count; i++)
-                {
-                    var column = numbers.New(fact.Columns[i].Type);
-                    columns.Add(fact.Columns[i].Name, column);
-                    rows = new Let(rows, column, ((Emit)from.Output).Columns[i]);
-                }
-
-                return Nodes.Rewrite(rule, node => node is ColumnOf column && column.Row.Equals(scan.Row) ? columns[column.Name] : node.Equals(scan) ? rows : node);
-            }
+    /// <summary>A rule that goes over what one rule makes a fact from, and not over the fact.</summary>
+    static Rule Through(FactTable fact, Rule rule, General general)
+    {
+        if (Nodes.All(rule).OfType<Scan>().FirstOrDefault(s => s.Table == fact.Name) is not { } scan) return rule;
+        var numbers = new Numbers(rule);
+        var from = general.Renamed(numbers);
+        var rows = from.Parts.Cast<Named>().Aggregate(from.Rows, (r, named) => new Let(r, named.Variable, named.Value));
+        if (!from.Condition.Equals(General.True)) rows = new Filter(rows, from.Condition);
+        var columns = new Dictionary<string, Expr>();
+        for (var i = 0; i < fact.Columns.Count; i++)
+        {
+            var column = numbers.New(fact.Columns[i].Type);
+            columns.Add(fact.Columns[i].Name, column);
+            rows = new Let(rows, column, ((Emit)from.Output).Columns[i]);
         }
 
-        bool IsFlag(string fact) => tables[fact] is FactTable { HasValue: false, Nesting: 0, AtMostOnePerRow: true };
+        return Nodes.Rewrite(rule, node => node is ColumnOf column && column.Row.Equals(scan.Row) ? columns[column.Name] : node.Equals(scan) ? rows : node);
     }
 
     // Repeats.
