@@ -55,7 +55,7 @@ static class Limits
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles"),
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
-            Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
+            Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
             WriteBytes when on == Backend.Cpu => Proven("read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
             WriteBytes when on == Backend.Cuda => Proven(
@@ -119,7 +119,8 @@ static class Limits
                 "Wang, Fussell and Lin, PPoPP 2021. Queues for threads, warps and the whole card together are faster, 1.9 to 2.7 times on average, by the card: Hu and others, arXiv 2602.10080. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
-                    "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",
+                    "go on with each row once, when its value is final",
+                    "every row whose value got better goes on in the next round, whether it is final or not. If long chains are left after some rounds, values go along whole chains at once, over doubling distances",
                     "Davidson and others, IPDPS 2014, wait with worse values and save work. Over 9 million links that could save 14 to 30 % here at most, and where rounds are many it costs more than it saves. " + FewerRounds)
                 : BestKnown(
                     "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several take the best parts of it together, and do some again",

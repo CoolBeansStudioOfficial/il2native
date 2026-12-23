@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double, PlaceIfAllowed, IfAtMost, Part }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -62,6 +62,7 @@ sealed class GpuRecording
     {
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom, digits);
 
+        Allowed = NewCount();
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
 
         // Sorting rows takes two words for each, and there is at least one word to sort by.
@@ -142,6 +143,9 @@ sealed class GpuRecording
 
     /// <summary>Where the state's list of used places begins.</summary>
     public int PlacesStart { get; }
+
+    /// <summary>Where the state says how many words the host allows.</summary>
+    public int Allowed { get; }
 
     public int StateSize { get; }
 
@@ -226,7 +230,7 @@ sealed class GpuRecording
         {
             var (step, slot) = ((Step)preparation[i], (int)preparation[i + 1]);
             if (step == Step.Release) placed.Remove(slot);
-            if (step is not (Step.Place or Step.Grow or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
+            if (step is not (Step.Place or Step.PlaceIfAllowed or Step.Grow or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
             placed.Add(slot);
             if (isInLoop) placedInLoop.Add(slot);
             mostPlaced = Math.Max(mostPlaced, placed.Count + placedInLoop.Count);
@@ -455,6 +459,9 @@ sealed class GpuRecording
         rule = -1;
         Repeat(first, count, loop.Limit == 0 ? times : 0);
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
+        if (shortcuts.Firsts is not null) finished.AddRange([.. shortcutPlaces, shortcuts.Starts, shortcuts.All]);
+        (shortcuts, shortcutPlaces) = (default, []);
+        ReleaseFinished();
     }
 
     /// <summary>How many rounds each loop without a limit took: where the state counts them, and how many one of them stands for.</summary>
@@ -467,6 +474,21 @@ sealed class GpuRecording
 
     /// <summary>The steps of the round being recorded that are a leap, if it has one.</summary>
     (int Start, int End) leap;
+
+    /// <summary>Whether that finds shortcuts, which is done once.</summary>
+    bool isLeapOnce;
+
+    /// <summary>
+    /// After how many of the recorded rounds shortcuts are looked for. These take about as long as that, so both together never take more than
+    /// about twice as long as the better one.
+    /// </summary>
+    const int RoundsBeforeShortcuts = 8;
+
+    /// <summary>For the shortcuts of the loop being recorded: how many there are, where those of each row begin, all of them, and the numbers of the facts' first rows.</summary>
+    (int Made, int Starts, int All, int[] Firsts) shortcuts;
+
+    /// <summary>What they need until the loop is over.</summary>
+    int[] shortcutPlaces = [];
 
     /// <summary>Repeats the steps since one, which are the first round.</summary>
     /// <param name="times">How many rounds each of them stands for, or zero if it is no failure to need more.</param>
@@ -482,16 +504,17 @@ sealed class GpuRecording
         Flush();
         var round = steps.GetRange(first, steps.Count - first);
 
-        // Leaps are worth a try after 1, 2, 4 and so on of these. In between even steps without work would take their time.
+        // Leaps are worth a try after 1, 2, 4 and so on of these, and shortcuts once. In between even steps without work would take their time.
         List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
-        for (var i = 1; i < count; i++) steps.AddRange((i & (i + 1)) == 0 ? round : plain);
+        if (isLeapOnce) steps.RemoveRange(leap.Start, leap.End - leap.Start);
+        for (var i = 1; i < count; i++) steps.AddRange((isLeapOnce ? i == RoundsBeforeShortcuts : (i & (i + 1)) == 0) ? round : plain);
 
         // The first round after the last one leaves nothing for its kernels to do, and the ones after that need not say so again. That
         // is so for what every round has, if a round ends in one place.
         var preparations = plain.Where(s => s.Work < 0).ToList();
         if (preparations.Sum(BreaksIn) == 1)
             foreach (var step in preparations) script[step.Script] |= 1;
-        leap = default;
+        (leap, isLeapOnce) = (default, false);
         Add(Step.EndLoop, times > 0 ? 1 : 0);
         isInLoop = false;
         placedInLoop.Clear();
@@ -855,6 +878,151 @@ sealed class GpuRecording
         finished.Add(list);
     }
 
+    /// <summary>
+    /// Finds shortcuts along chains, and then along the chains of those, as long as each graph has at most half as many links as the one before. If
+    /// the host does not allow the memory for that, there are none.
+    /// </summary>
+    void FindShortcuts(Push push)
+    {
+        // Trees with branches of branches need more graphs. What is left then is gone along as it is.
+        const int Graphs = 4, Link = 5, Way = 5, EachPost = 12 + 3 * (1 + Link), Samples = 256;
+        while (preparation.Count > 0) Flush();
+        var start = steps.Count;
+        var one = Rows(Schedule.One);
+        var (made, starts, all_, firsts) = shortcuts;
+        var (due, samples, counted) = (NewCount(), NewCount(), NewSlot());
+        Place(counted, one, 3);
+        var three = Scaled(one, 3);
+        Run(GpuCommands.Fill, three, [three, counted, 0]);
+        Flush();
+        Add(Step.Scale, samples, one, Samples);
+        Add(Step.If, samples, samples, Rows(push.News));
+        Run(GpuShortcuts.Look, samples, [samples, counted, push.Links.Length, .. push.Links.SelectMany(l => new[] { Rows(push.Spreads[l.From].Rows), l.Start < 0 ? 0 : Slot(l.Start) })]);
+        Flush();
+        Add(Step.Hear, due, counted);
+        Add(Step.If, due, due, Rows(push.News));
+        var (rows, all, before) = (NewCount(), NewCount(), push.Links.Select(_ => NewCount()).ToArray());
+        foreach (var zero in new[] { rows, all, made }) Add(Step.Subtract, zero, one, one);
+        for (var i = 0; i < firsts.Length; i++)
+        {
+            if (push.Spreads[i].New < 0) continue;
+            Add(Step.Scale, firsts[i], rows, 1);
+            Add(Step.Add, rows, rows, Rows(push.Spreads[i].Rows));
+        }
+
+        for (var i = 0; i < before.Length; i++)
+        {
+            Add(Step.Scale, before[i], all, 1);
+            Add(Step.Add, all, all, Rows(push.Links[i].Rows));
+        }
+
+        // The links, what comes before and after each, what leads to each row and the best words are one place, so that there is all of it or nothing.
+        var (first, links, counting, previous, had, into, best) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var (words, besides, isSome) = (Scaled(all, Link + 2), Scaled(all, 1, 1 << 12), NewCount());
+        Add(Step.Add, words, words, Scaled(rows, 4));
+        Add(Step.If, words, words, due);
+        Add(Step.Divide, besides, besides, 1 << 8);
+        Add(Step.Add, besides, besides, Scaled(one, 1 << 12));
+        Add(Step.PlaceIfAllowed, first, words, 1, besides, Allowed);
+        Add(Step.Part, links, first, one, 0);
+        Add(Step.Part, previous, links, all, Link);
+        Add(Step.Part, had, previous, all, 1);
+        Add(Step.Part, into, had, all, 1);
+        Add(Step.Part, best, into, rows, 3);
+        Add(Step.Scale, counting, one, 0);
+        Add(Step.Subtract, isSome, one, one);
+        var count = NewCount();
+        Add(Step.If, count, all, first + 1);
+        for (var i = 0; i < before.Length; i++)
+        {
+            var (link, those) = (push.Links[i], NewCount());
+            Add(Step.If, those, Rows(link.Rows), first + 1);
+            Run(null, those, [those, links, before[i], firsts[link.From], firsts[link.To], Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows)], link.Kernel);
+        }
+
+        for (var i = 0; i < firsts.Length; i++)
+        {
+            var (fact, those) = (push.Spreads[i], NewCount());
+            if (fact.New < 0) continue;
+            Add(Step.If, those, Rows(fact.Rows), first + 1);
+            Run(GpuShortcuts.Begin, those, [those, Slot(fact.Known), SlotOrNone(fact.Words), Turning(fact), firsts[i], best]);
+        }
+
+        // What each graph needs besides is known once the first has been looked at. No later one has more posts, and all together have at most three times as many.
+        var (second, list, ways, next, flags, isEnd, found) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        for (var graph = 0; graph < Graphs; graph++)
+        {
+            foreach (var command in new[] { GpuShortcuts.Clear, GpuShortcuts.Arrive, GpuShortcuts.Connect, GpuShortcuts.Tally })
+                Run(command, count, [count, links, counting, isSome, previous, had, into, counted]);
+            Flush();
+            var (links_, ended, posts, room, those) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+            Add(Step.Hear, links_, counted, 0);
+            Add(Step.Hear, ended, counted, 1);
+            Add(Step.Hear, posts, counted, 2);
+            Add(Step.Scale, ended, ended, 2);
+            Add(Step.IfAtMost, posts, ended, links_, posts);
+            Add(Step.PlaceIfAllowed, second, posts, EachPost, besides, Allowed);
+            Add(Step.If, posts, posts, second + 1);
+            Add(Step.Divide, room, second + 1, EachPost);
+            Add(Step.Part, list, second, one, 0);
+            Add(Step.Part, ways, list, room, 1);
+            Add(Step.Part, next, ways, room, Way);
+            Add(Step.Part, flags, next, room, Way);
+            Add(Step.Part, isEnd, flags, room, 1);
+            Add(Step.Part, found, isEnd, room, 3);
+            Add(Step.If, those, count, posts);
+            var places = PlacesOf(had, those, out _, GpuShortcuts.ReducePosts);
+            Flush();
+            finished.Add(places);
+            RunPlaced(GpuShortcuts.List, those, [those, had, places, list]);
+            Run(GpuShortcuts.Walk, posts, [posts, list, links, previous, had, best, ways]);
+
+            // The distance doubles until it is as long as there are posts, or as often as that is even.
+            for (var i = 0; i < (doublings + 1) / 2 * 2; i++) Run(GpuShortcuts.Double, posts, [posts, (i & 1) == 0 ? ways : next, (i & 1) == 0 ? next : ways]);
+            Run(GpuShortcuts.Give, posts, [posts, list, links, ways, best, flags]);
+            var ends = PlacesOf(flags, posts, out var groups);
+            Flush();
+            finished.Add(ends);
+            Add(Step.Read, count, ends, groups);
+            Add(Step.If, count, count, posts);
+            RunPlaced(GpuShortcuts.Shorten, posts, [posts, flags, ends, list, links, ways, found, isEnd, made]);
+            Flush();
+            Add(Step.Part, links, found, made, Link);
+            Add(Step.Part, counting, isEnd, made, 1);
+            Add(Step.Scale, isSome, one, 1);
+            Add(Step.Add, made, made, count);
+        }
+
+        // Those of each row are put together where the links and the posts were.
+        var several = NewCount();
+        Add(Step.If, several, rows, made);
+        Add(Step.Part, starts, into, rows, 1);
+
+        // What finds where they begin writes one number even for no rows, so there must be room for that in any case.
+        Add(Step.If, starts, starts, first + 1, counted);
+        Add(Step.Part, all_, second, one, 0);
+        Run(GpuCommands.Fill, several, [several, into, 0]);
+        Run(GpuShortcuts.Count, made, [made, found, into]);
+        Total(into, 0, several, starts, isWide: false);
+        Run(GpuShortcuts.Order, made, [made, found, into, starts, all_]);
+        for (var i = 0; i < firsts.Length; i++)
+        {
+            var (fact, those) = (push.Spreads[i], NewCount());
+            if (fact.New < 0) continue;
+            Add(Step.Divide, those, Rows(fact.Rows), 32);
+            Add(Step.If, those, those, first + 1);
+            Run(GpuShortcuts.End, those, [those, Rows(fact.Rows), Slot(fact.Known), Slot(fact.New), firsts[i], best, SlotOrNone(fact.Words), Turning(fact)]);
+        }
+
+        while (preparation.Count > 0) Flush();
+        shortcutPlaces = [first, second];
+        finished.AddRange([links, counting, previous, had, into, best, list, ways, next, flags, isEnd, found, counted]);
+        (leap, isLeapOnce) = ((start, steps.Count), true);
+    }
+
+    /// <summary>What turns the words of a fact round if the largest is the best.</summary>
+    static int Turning(SpreadFact fact) => fact.Words >= 0 && !fact.IsSmallest ? -1 : 0;
+
     int SlotOrNone(int column) => column < 0 ? 0 : Slot(column);
 
     /// <summary>Adds the kernels of a command, pausing wherever one needs what another wrote.</summary>
@@ -991,11 +1159,20 @@ sealed class GpuRecording
                     Add(Step.Add, groups, groups, more);
                 }
 
-                for (var i = 0; i < push.Times; i++) Run(null, groups, [i & 1], push.Kernel, group: 1);
+                var hasShortcuts = push.Links.Any(l => l.Kernel >= 0);
+                if (hasShortcuts && shortcuts.Firsts is null)
+                {
+                    // There are none before the loop looks for them, which only one that may take long does.
+                    shortcuts = (NewCount(), NewSlot(), NewSlot(), [.. push.Spreads.Select(_ => NewCount())]);
+                }
+
+                int[] numbers = hasShortcuts ? [shortcuts.Starts, shortcuts.All, shortcuts.Made, .. shortcuts.Firsts.Where((_, i) => push.Spreads[i].New >= 0)] : [];
+                for (var i = 0; i < push.Times; i++) Run(null, groups, [i & 1, .. numbers], push.Kernel, group: 1);
                 yield return default;
                 Add(Step.Hear, Rows(push.News), Slot(push.Changed));
                 Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
-                if (push.Links.Length > 0) Leap(push);
+                if (hasShortcuts && (RoundsHere() + push.Times - 1) / push.Times > RoundsBeforeShortcuts) FindShortcuts(push);
+                else if (!hasShortcuts && push.Links.Length > 0) Leap(push);
                 break;
             }
 
