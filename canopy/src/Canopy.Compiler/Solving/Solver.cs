@@ -43,7 +43,7 @@ sealed class Solver
         (this.plan, this.kept) = (plan, kept);
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
-        var shortest = new Shortest(t => tables[t], plan.Outputs).Of(plan.Contents.Stages.SelectMany(s => s.Steps));
+        var shortest = Shortest.Of(plan.Contents, plan.Outputs);
         var found = General.Of([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
         var general = new Queue<General?>(found.Rules);
         steps = [.. shortest.Select(s => new Step(s, s is RunRule ? general.Dequeue() : null) { MayShare = s is Repeat repeat && !found.WithValues.Contains(repeat) })];
