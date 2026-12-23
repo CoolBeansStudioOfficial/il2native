@@ -109,6 +109,64 @@ public class JoinTests
         }
     }
 
+    /// <summary>
+    /// Keys of one word up to four, next to each other or as far apart as numbers can be, so that rows are found by the number itself or
+    /// by a hash. Several rows have the same key, some rows are left out, and some keys have no row.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(200)]
+    [InlineData(9000)]
+    public void Keys_of_any_length_find_their_rows(int size)
+    {
+        const string Source = """
+            [Table] public readonly partial record struct P(int A, int B, long C, long D);
+            [Table] public readonly partial record struct Q(int A, int B, long C, long D, bool IsLeftOut);
+            [Fact(Combine.Sum)] public readonly partial record struct One(Ref<P> P, long Rows);
+            [Fact(Combine.Sum)] public readonly partial record struct Two(Ref<P> P, long Rows);
+            [Fact(Combine.Sum)] public readonly partial record struct Three(Ref<P> P, long Rows);
+            [Fact(Combine.Sum)] public readonly partial record struct Four(Ref<P> P, long Rows);
+            [Fact(Combine.Sum)] public readonly partial record struct Some(Ref<P> P, long Rows);
+            [Fact(Combine.Any)] public readonly partial record struct Found(Ref<P> P);
+            [Fact(Combine.Any)] public readonly partial record struct FoundBoth(Ref<P> P);
+            [Fact(Combine.Any)] public readonly partial record struct FoundLong(Ref<P> P);
+            static class Rules
+            {
+                [Rule] static Facts<One> ByOne(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.A equals q.A select new One(p, q.B + 1);
+                [Rule] static Facts<Two> ByTwo(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on new { p.A, p.B } equals new { q.A, q.B } select new Two(p, q.D + 1);
+                [Rule] static Facts<Three> ByThree(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on new { p.A, p.C } equals new { q.A, q.C } select new Three(p, q.B + 1);
+                [Rule] static Facts<Four> ByFour(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on new { p.C, p.D } equals new { q.C, q.D } select new Four(p, q.B + 1);
+                [Rule] static Facts<Some> BySome(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.A equals q.A where !q.IsLeftOut select new Some(p, q.B + 1);
+                [Rule] static Facts<Found> Finds(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.A equals q.A where !q.IsLeftOut select new Found(p);
+                [Rule] static Facts<FoundBoth> FindsBoth(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on new { p.A, p.B } equals new { q.A, q.B } select new FoundBoth(p);
+                [Rule] static Facts<FoundLong> FindsLong(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on new { p.C, p.D } equals new { q.C, q.D } select new FoundLong(p);
+            }
+            [Stage(Reads = [typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(One), typeof(Two), typeof(Three), typeof(Four), typeof(Some), typeof(Found), typeof(FoundBoth), typeof(FoundLong)])] public static partial class Finds;
+            public static class Host
+            {
+                public static object Fill(int size, int apart)
+                {
+                    var random = new Random(size);
+                    var input = new Finds.Input();
+                    int Number() => unchecked(random.Next(size / 2 + 1) * apart);
+                    for (var i = 0; i < size; i++) input.P.Add(new(Number(), random.Next(3), Number() * 5_000_000_019L, random.Next(2)));
+                    for (var i = 0; i < size; i++) input.Q.Add(new(Number(), random.Next(3), Number() * 5_000_000_019L, random.Next(2), random.Next(3) == 0));
+                    return input;
+                }
+            }
+            """;
+        var assembly = Build.Load(Source);
+        var pipeline = assembly.GetType("Finds")!;
+        foreach (var apart in (int[])[1, 40_503, -1_640_531_527])
+        {
+            var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size, apart])!;
+            var expected = Agreement.Run(pipeline, input, Device.Scalar);
+            foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {apart} apart, {device.Name}");
+        }
+    }
+
     [Fact]
     public void Joins_go_over_no_more_than_they_must()
     {

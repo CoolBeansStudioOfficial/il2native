@@ -394,6 +394,13 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>The bucket of a key among those that some starts belong to.</summary>
     public virtual Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => Bucket(words, buckets);
 
+    /// <summary>Whether a row in the bucket of a key has that key, where the words of keys are kept beside the rows.</summary>
+    /// <param name="at">Its place among the rows of all buckets.</param>
+    public virtual Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
+
+    /// <summary>The row at a place among those of all buckets.</summary>
+    public virtual Leaf RowOf(int start, int members, Leaf at) => ColumnAt(members, at);
+
     int loops;
 
     void BeginLoop() => begun.Add(NewPlace());

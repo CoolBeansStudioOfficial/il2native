@@ -84,6 +84,7 @@ static class Levels
         Chain c => ([c.Rows, .. c.Counts], []),
         Quotient c => ([c.Rows], [c.Result]),
         Gather c => ([c.Rows, c.Places], []),
+        Lookup c => ([c.Rows], []),
         Unpack c => ([c.Words], [c.Kept]),
         Loop or Unsupported => ([], []),
         WriteBytes c => ([c.Rows], [c.Size]),

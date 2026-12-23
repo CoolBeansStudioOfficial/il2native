@@ -69,6 +69,9 @@ public enum Act
     /// <summary>A is the column.</summary>
     HasBit, Await, TakeOne,
 
+    /// <summary>A is the column of starts that rows are found by, and B that of the members.</summary>
+    RowOf,
+
     IsSampled, LoadArray,
 
     /// <summary>The bytes of a number. A is 1 if it has a sign.</summary>
@@ -84,6 +87,9 @@ public enum Act
 
     /// <summary>A is the column of starts.</summary>
     Place,
+
+    /// <summary>Whether the row at the first operand has a key. A is the column of starts, and B that of the members.</summary>
+    HasKey,
 
     /// <summary>A is the function, and B the result that it writes to.</summary>
     WriteCall,

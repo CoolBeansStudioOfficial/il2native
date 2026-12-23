@@ -1,44 +1,251 @@
 namespace Canopy.Cpu;
 
-/// <summary>Puts the rows that have one key together, in order.</summary>
+/// <summary>Rows that are put into lists. Each says which list it belongs in, and what is kept of it there.</summary>
+interface IListed
+{
+    /// <summary>How many numbers are kept of each row.</summary>
+    int Size { get; }
+
+    /// <summary>How many numbers say all about a row that is on its way: what is kept of it, and whatever else its list depends on.</summary>
+    int Carried { get; }
+
+    /// <summary>The list of a row, or a number that no list has if it is left out.</summary>
+    int ListOf(int row);
+
+    /// <summary>The same for a row that is on its way.</summary>
+    int ListOf(int[] carried, int at);
+
+    /// <summary>Writes what is kept of a row.</summary>
+    void Keep(int row, int[] to, int at);
+
+    /// <summary>The same for one that is on its way.</summary>
+    void Keep(int[] carried, int from, int[] to, int at);
+
+    /// <summary>Sends a row on its way.</summary>
+    void Carry(int row, int[] to, int at);
+}
+
+/// <summary>Rows whose lists a column says.</summary>
+/// <param name="values">What is kept of each row, or null for its number.</param>
+readonly struct ByColumn(int[] lists, int[]? values) : IListed
+{
+    public int Size => 1;
+
+    public int Carried => 2;
+
+    public int ListOf(int row) => lists[row];
+
+    public int ListOf(int[] carried, int at) => carried[at + 1];
+
+    public void Keep(int row, int[] to, int at) => to[at] = values is null ? row : values[row];
+
+    public void Keep(int[] carried, int from, int[] to, int at) => to[at] = carried[from];
+
+    public void Carry(int row, int[] to, int at)
+    {
+        to[at + 1] = lists[row];
+        to[at] = values is null ? row : values[row];
+    }
+}
+
+/// <summary>Rows that are found by one number, where each number has a list of its own.</summary>
+/// <param name="left">Below zero for each row that is left out, or null if none is.</param>
+readonly struct ByNumber(KeyIndex index, int[]? left, int[] words) : IListed
+{
+    public int Size => 1;
+
+    public int Carried => 2;
+
+    public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(words[row]) : -1;
+
+    public int ListOf(int[] carried, int at) => carried[at + 1];
+
+    public void Keep(int row, int[] to, int at) => to[at] = row;
+
+    public void Keep(int[] carried, int from, int[] to, int at) => to[at] = carried[from];
+
+    public void Carry(int row, int[] to, int at)
+    {
+        to[at + 1] = index.Place(words[row]);
+        to[at] = row;
+    }
+}
+
+/// <summary>The same for two numbers.</summary>
+readonly struct ByNumbers(KeyIndex index, int[]? left, int[] first, int[] second) : IListed
+{
+    public int Size => 1;
+
+    public int Carried => 2;
+
+    public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(first[row], second[row]) : -1;
+
+    public int ListOf(int[] carried, int at) => carried[at + 1];
+
+    public void Keep(int row, int[] to, int at) => to[at] = row;
+
+    public void Keep(int[] carried, int from, int[] to, int at) => to[at] = carried[from];
+
+    public void Carry(int row, int[] to, int at)
+    {
+        to[at + 1] = index.Place(first[row], second[row]);
+        to[at] = row;
+    }
+}
+
+/// <summary>Rows that are found by the hash of one word, which is kept beside the row.</summary>
+readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
+{
+    public int Size => 2;
+
+    public int Carried => 2;
+
+    public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(words[row]) : -1;
+
+    public int ListOf(int[] carried, int at) => index.Place(carried[at + 1]);
+
+    public void Keep(int row, int[] to, int at)
+    {
+        to[at + 1] = words[row];
+        to[at] = row;
+    }
+
+    public void Keep(int[] carried, int from, int[] to, int at)
+    {
+        to[at + 1] = carried[from + 1];
+        to[at] = carried[from];
+    }
+
+    public void Carry(int row, int[] to, int at) => Keep(row, to, at);
+}
+
+/// <summary>The same for two words.</summary>
+readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] second) : IListed
+{
+    public int Size => 3;
+
+    public int Carried => 3;
+
+    public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(first[row], second[row]) : -1;
+
+    public int ListOf(int[] carried, int at) => index.Place(carried[at + 1], carried[at + 2]);
+
+    public void Keep(int row, int[] to, int at)
+    {
+        to[at + 2] = second[row];
+        to[at + 1] = first[row];
+        to[at] = row;
+    }
+
+    public void Keep(int[] carried, int from, int[] to, int at)
+    {
+        to[at + 2] = carried[from + 2];
+        to[at + 1] = carried[from + 1];
+        to[at] = carried[from];
+    }
+
+    public void Carry(int row, int[] to, int at) => Keep(row, to, at);
+}
+
+/// <summary>The same for any number of words.</summary>
+readonly struct ByWords(KeyIndex index, int[]? left, int[][] words) : IListed
+{
+    public int Size => words.Length + 1;
+
+    public int Carried => words.Length + 1;
+
+    public int ListOf(int row)
+    {
+        if (left is not null && left[row] < 0) return -1;
+        var hash = 0u;
+        foreach (var word in words) hash = CpuColumns.Hash(hash, word[row]);
+        return index.PlaceOf(hash);
+    }
+
+    public int ListOf(int[] carried, int at) => index.Place(carried.AsSpan(at + 1, words.Length));
+
+    public void Keep(int row, int[] to, int at)
+    {
+        to[at++] = row;
+        foreach (var word in words) to[at++] = word[row];
+    }
+
+    public void Keep(int[] carried, int from, int[] to, int at) => carried.AsSpan(from, Size).CopyTo(to.AsSpan(at));
+
+    public void Carry(int row, int[] to, int at) => Keep(row, to, at);
+}
+
+/// <summary>Puts the rows of each list together, in order.</summary>
 static class Lists
 {
-    /// <param name="values">What is kept of each row, or null for its number.</param>
-    /// <param name="starts">Gets where the rows of each key begin, and after the last key where they end.</param>
+    /// <param name="places">How many lists there are.</param>
+    /// <param name="starts">Gets where the rows of each list begin, and after the last list where they end.</param>
     /// <param name="makeMembers">Makes the array for so many rows.</param>
-    public static int[] Make(int[] keys, int[]? values, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers, Arrays arrays)
+    public static int[] Make<T>(T listed, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers, Arrays arrays) where T : struct, IListed
     {
         var parts = Math.Min(workers.PartsOf(rows), workers.Count);
-        if (parts > 1 && (long)places * parts > rows) return MakeInRanges(keys, values, rows, places, starts, makeMembers, workers, arrays);
+        if ((parts > 1 && (long)places * parts > rows) || IsFar(places)) return MakeInRanges(listed, rows, places, starts, makeMembers, workers, arrays);
         if (parts > 1)
         {
-            var own = Count(rows, places, parts, workers, arrays, i => keys[i]);
+            var own = Count(new Rows<T>(listed), rows, places, parts, workers, arrays);
             starts[places] = Accumulate(own, places, 0, starts);
             var found = makeMembers(starts[places]);
-            Place(own, rows, places, workers, arrays, i => keys[i], (i, at) => found[at] = values is null ? i : values[i]);
+            Place(new Rows<T>(listed), own, rows, places, found, workers, arrays);
             return found;
         }
 
         Array.Clear(starts, 0, places + 1);
         for (var i = 0; i < rows; i++)
-            if ((uint)keys[i] < (uint)places)
-                starts[keys[i]]++;
+            if (listed.ListOf(i) is var list && (uint)list < (uint)places)
+                starts[list]++;
         var total = 0;
         for (var i = 0; i <= places; i++) (starts[i], total) = (total, total + starts[i]);
         var members = makeMembers(starts[places]);
         for (var i = 0; i < rows; i++)
-            if ((uint)keys[i] < (uint)places)
-                members[starts[keys[i]]++] = values is null ? i : values[i];
+            if (listed.ListOf(i) is var list && (uint)list < (uint)places)
+                listed.Keep(i, members, listed.Size * starts[list]++);
 
-        // Every start moved on to where the next key begins.
+        // Every start moved on to where the next list begins.
         for (var i = places; i > 0; i--) starts[i] = starts[i - 1];
         starts[0] = 0;
         return members;
     }
 
-    // Each part of the rows counts its own rows of each key, so cores never wait for each other.
+    /// <summary>Whether so many lists are more than the caches hold, so that even one core is faster if it first brings those together that are near each other.</summary>
+    static bool IsFar(int places) => places > 1 << 20;
 
-    static int[][] Count(int rows, int places, int parts, Workers workers, Arrays arrays, Func<int, int> keyOf)
+    /// <summary>Some rows, counted from the first of them.</summary>
+    interface ISome
+    {
+        int ListOf(int i);
+
+        void Keep(int i, int[] to, int at);
+
+        int Size { get; }
+    }
+
+    readonly struct Rows<T>(T listed) : ISome where T : struct, IListed
+    {
+        public int Size => listed.Size;
+
+        public int ListOf(int i) => listed.ListOf(i);
+
+        public void Keep(int i, int[] to, int at) => listed.Keep(i, to, at);
+    }
+
+    /// <summary>Rows on their way, from one of them and one list on.</summary>
+    readonly struct Way<T>(T listed, int[] carried, int from, int firstList) : ISome where T : struct, IListed
+    {
+        public int Size => listed.Size;
+
+        public int ListOf(int i) => listed.ListOf(carried, listed.Carried * (from + i)) - firstList;
+
+        public void Keep(int i, int[] to, int at) => listed.Keep(carried, listed.Carried * (from + i), to, at);
+    }
+
+    // Each part of the rows counts its own rows of each list, so cores never wait for each other.
+
+    static int[][] Count<T>(T some, int rows, int places, int parts, Workers workers, Arrays arrays) where T : struct, ISome
     {
         var own = new int[parts][];
         workers.Each(parts, part =>
@@ -46,8 +253,8 @@ static class Lists
             var count = own[part] = arrays.Rent<int>(places);
             Array.Clear(count, 0, places);
             for (var (i, end) = (From(rows, part, parts), From(rows, part + 1, parts)); i < end; i++)
-                if (keyOf(i) is var key && (uint)key < (uint)places)
-                    count[key]++;
+                if (some.ListOf(i) is var list && (uint)list < (uint)places)
+                    count[list]++;
         });
         return own;
     }
@@ -66,21 +273,20 @@ static class Lists
         return total;
     }
 
-    static void Place(int[][] own, int rows, int places, Workers workers, Arrays arrays, Func<int, int> keyOf, Action<int, int> place) => workers.Each(own.Length, part =>
+    static void Place<T>(T some, int[][] own, int rows, int places, int[] members, Workers workers, Arrays arrays) where T : struct, ISome => workers.Each(own.Length, part =>
     {
         var next = own[part];
         for (var (i, end) = (From(rows, part, own.Length), From(rows, part + 1, own.Length)); i < end; i++)
-            if (keyOf(i) is var key && (uint)key < (uint)places)
-                place(i, next[key]++);
+            if (some.ListOf(i) is var list && (uint)list < (uint)places)
+                some.Keep(i, members, some.Size * next[list]++);
         arrays.Return(next);
     });
 
     /// <summary>
-    /// First puts the rows whose keys are close to each other together, and then each core has some of these ranges to
-    /// itself. So all that a core works with at a time is near. A range that has far more rows than others, because many have
-    /// one key, is divided among cores.
+    /// First puts the rows whose lists are near each other together, and then each core has some of these ranges to itself. So all that a
+    /// core works with at a time is near. A range that has far more rows than others, because many are in one list, is divided among cores.
     /// </summary>
-    static int[] MakeInRanges(int[] keys, int[]? values, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers, Arrays arrays)
+    static int[] MakeInRanges<T>(T listed, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers, Arrays arrays) where T : struct, IListed
     {
         const int Most = 256;
         var shift = 0;
@@ -92,48 +298,50 @@ static class Lists
         {
             var count = next[part] = new int[ranges];
             for (var i = from; i < to; i++)
-                if ((uint)keys[i] < (uint)places)
-                    count[keys[i] >> shift]++;
+                if (listed.ListOf(i) is var list && (uint)list < (uint)places)
+                    count[list >> shift]++;
         });
         var firsts = new int[ranges + 1];
         firsts[ranges] = Accumulate(next, ranges, 0, firsts);
         var total = firsts[ranges];
-        var pairs = arrays.Rent<long>(total);
+        var carried = arrays.Rent<int>(checked(listed.Carried * total));
         workers.For(rows, (part, from, to) =>
         {
             var at = next[part];
             for (var i = from; i < to; i++)
-                if ((uint)keys[i] < (uint)places)
-                    pairs[at[keys[i] >> shift]++] = (long)keys[i] << 32 | (uint)(values is null ? i : values[i]);
+                if (listed.ListOf(i) is var list && (uint)list < (uint)places)
+                    listed.Carry(i, carried, listed.Carried * at[list >> shift]++);
         });
         var members = makeMembers(total);
         starts[places] = total;
-        var many = 2 * (total / workers.Count) + workers.Grain;
+        var many = workers.Count == 1 ? total : 2 * (total / workers.Count) + workers.Grain;
         workers.Each(ranges, range =>
         {
-            var (from, to) = (firsts[range], firsts[range + 1]);
-            if (to - from > many) return;
+            var (from, count) = (firsts[range], firsts[range + 1] - firsts[range]);
+            if (count > many) return;
             var (first, end) = (range << shift, (int)Math.Min((long)(range + 1) << shift, places));
+            var some = new Way<T>(listed, carried, from, first);
             var own = starts.AsSpan(first, end - first);
             own.Clear();
-            for (var i = from; i < to; i++) own[(int)(pairs[i] >> 32) - first]++;
+            for (var i = 0; i < count; i++) own[some.ListOf(i)]++;
             var place = from;
             for (var i = 0; i < own.Length; i++) (own[i], place) = (place, place + own[i]);
-            for (var i = from; i < to; i++) members[own[(int)(pairs[i] >> 32) - first]++] = (int)pairs[i];
+            for (var i = 0; i < count; i++) some.Keep(i, members, some.Size * own[some.ListOf(i)]++);
             for (var i = own.Length - 1; i > 0; i--) own[i] = own[i - 1];
             if (own.Length > 0) own[0] = from;
         });
         for (var range = 0; range < ranges; range++)
         {
-            var (from, to) = (firsts[range], firsts[range + 1]);
-            if (to - from <= many) continue;
+            var (from, count) = (firsts[range], firsts[range + 1] - firsts[range]);
+            if (count <= many) continue;
             var (first, end) = (range << shift, (int)Math.Min((long)(range + 1) << shift, places));
-            var own = Count(to - from, end - first, workers.Count, workers, arrays, i => (int)(pairs[from + i] >> 32) - first);
+            var some = new Way<T>(listed, carried, from, first);
+            var own = Count(some, count, end - first, workers.Count, workers, arrays);
             Accumulate(own, end - first, from, starts.AsSpan(first));
-            Place(own, to - from, end - first, workers, arrays, i => (int)(pairs[from + i] >> 32) - first, (i, at) => members[at] = (int)pairs[from + i]);
+            Place(some, own, count, end - first, members, workers, arrays);
         }
 
-        arrays.Return(pairs);
+        arrays.Return(carried);
         return members;
     }
 }

@@ -149,6 +149,16 @@ public sealed record Collapse(int From, int To, int Links, int Rows, int Group, 
 public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, int[]? Words = null) : Command;
 
 /// <summary>
+/// On the CPU, puts rows with equal keys together, in their order, so that they can be found by the words of a key. The command chooses the
+/// places. One or two numbers are places themselves if there are not many more in their range than rows. Otherwise the hash of a key says
+/// its place, and its words are kept beside each row.
+/// </summary>
+/// <param name="Left">A column that is below zero for each row that is left out, or -1 if none is.</param>
+/// <param name="Start">Where the rows of each place begin, and after the last where they end.</param>
+/// <param name="Members">The rows, with the words of their keys or without.</param>
+public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members) : Command;
+
+/// <summary>
 /// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.
 /// </summary>
 /// <param name="Kernel">The first of the three.</param>

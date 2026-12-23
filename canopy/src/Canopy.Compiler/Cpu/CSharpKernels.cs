@@ -341,7 +341,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
     }
 
-    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
+    /// <summary>The columns of starts whose places the runtime chooses.</summary>
     public HashSet<int> Indexes { get; } = [];
 
     /// <summary>What kind of number a column has.</summary>
@@ -625,6 +625,24 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             for (var i = 0; i < words.Count; i++) Do(i == 0 ? Act.FirstWord : Act.NextWord, words[i].Text);
             Do(Act.EndOfCall);
             return result;
+        }
+
+        public override Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words)
+        {
+            Reads.Add(members);
+            OwnReads.Add(members);
+            var result = Compute(Act.HasKey, Primitive.Bool, [at.Text], a: start, b: members);
+            foreach (var word in words) Do(Act.NextWord, word.Text);
+            Do(Act.EndOfCall);
+            return result;
+        }
+
+        public override Leaf RowOf(int start, int members, Leaf at)
+        {
+            if (!kernels.Indexes.Contains(start)) return base.RowOf(start, members, at);
+            Reads.Add(members);
+            OwnReads.Add(members);
+            return Compute(Act.RowOf, Primitive.I32, [at.Text], a: start, b: members);
         }
 
         protected override void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words)

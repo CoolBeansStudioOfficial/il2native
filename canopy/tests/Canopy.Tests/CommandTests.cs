@@ -1,4 +1,5 @@
 using Canopy;
+using Canopy.Cpu;
 using Canopy.Parallel;
 using Canopy.Scalar;
 
@@ -388,6 +389,31 @@ public class CommandTests
                 new Scatter(table[0], Schedule.RowNumber, rows, rows, inverse, -1),
             ],
             [[small, Enumerable.Range(0, size).ToArray(), moved, numbers]]);
+    }
+
+    /// <summary>Lists of rows, more of them than the caches hold too, by one core and by several, with most rows in one list or in lists of their own.</summary>
+    [Theory, InlineData(10), InlineData(100_000), InlineData(3_000_000)]
+    public void Puts_rows_into_lists(int size)
+    {
+        var random = new Random(size);
+        foreach (var isUneven in (bool[])[false, true])
+        {
+            var words = Numbers(random, size, int.MinValue, int.MaxValue);
+            if (isUneven) words = [.. words.Select(w => w % 4 == 0 ? w : 7)];
+            var left = Numbers(random, size, -1, 9);
+            var index = new KeyIndex(0, 0, 0, size, 2);
+            var expected = Enumerable.Range(0, size).Where(i => left[i] >= 0).OrderBy(i => index.Place(words[i])).ToArray();
+            foreach (var workers in (Workers[])[new(1, int.MaxValue), new(4, 1 << 12)])
+            {
+                var starts = new int[size + 1];
+                var members = Lists.Make(new ByWord(index, left, words), size, size, starts, count => new int[2 * count], workers, new());
+                Assert.True(expected.SequenceEqual(Enumerable.Range(0, expected.Length).Select(at => index.Row(members, at))));
+                Assert.True(Enumerable.Range(0, expected.Length).All(at => index.Has(members, at, words[expected[at]])));
+                Assert.Equal((0, expected.Length), (starts[0], starts[size]));
+                for (var at = 0; at < expected.Length; at++)
+                    if (index.Place(words[expected[at]]) is var place && (at < starts[place] || at >= starts[place + 1])) Assert.Fail($"Row {expected[at]} is not at its place.");
+            }
+        }
     }
 
     /// <summary>Each round doubles how far the links lead. The last loop has nothing to do from the start.</summary>

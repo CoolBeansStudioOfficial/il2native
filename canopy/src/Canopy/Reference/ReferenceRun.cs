@@ -127,6 +127,20 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 break;
             }
 
+            case Lookup lookup:
+            {
+                var (rows, left) = (Counts[lookup.Rows], lookup.Left < 0 ? null : Columns.Narrow(lookup.Left));
+                int[][] words = [.. lookup.Words.Select(Columns.Narrow)];
+                var (index, places, size) = IndexOf(lookup);
+                var keys = new int[rows];
+                all.Apply(rows, i => keys[i] = left is not null && left[i] < 0 ? -1 : words.Length switch { 1 => index.Place(words[0][i]), 2 => index.Place(words[0][i], words[1][i]), _ => index.Place([.. words.Select(w => w[i])]) });
+                var (starts, members) = Lists(keys, rows, places);
+                Store(lookup.Start, -1, starts);
+                var kept = NewNarrow(lookup.Members, size * members.Length);
+                all.Apply(kept.Length, i => kept[i] = i % size == 0 ? members[i / size] : words[i % size - 1][members[i / size]]);
+                break;
+            }
+
             case Chain chain: Execute(chain); break;
             case Merge merge:
                 if (!Columns.Grown.TryGetValue(merge.Fact, out var table)) Columns.Grown.Add(merge.Fact, table = new ReferenceGrown(this, all));

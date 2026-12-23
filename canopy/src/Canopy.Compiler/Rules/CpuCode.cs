@@ -77,6 +77,7 @@ public static class CpuCode
         Act.IsSampled => Write.Text("global::Canopy.Cpu.CpuColumns.IsSampled(") + Of(line, 0) + Write.Text(")"),
         Act.Await => Write.Text("global::Canopy.Cpu.CpuColumns.Await(") + Column(line.A) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.TakeOne => Write.Text("global::System.Threading.Interlocked.Decrement(ref ") + Column(line.A) + Write.Text("[") + Of(line, 0) + Write.Text("]) + 1"),
+        Act.RowOf => Write.Text("x") + Number(line.A) + Write.Text(".Row(") + Column(line.B) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
     };
@@ -208,6 +209,7 @@ public static class CpuCode
         Act.Has => Let(line) + Write.Text("c.Has(") + Number(line.A),
         Act.Call => Texts.Indent(line.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = F") + Number(line.A) + Write.Text("(c"),
         Act.Place => Let(line) + Write.Text("x") + Number(line.A) + Write.Text(".Place("),
+        Act.HasKey => Let(line) + Write.Text("x") + Number(line.A) + Write.Text(".Has(") + Column(line.B) + Write.Text(", ") + Of(line, 0),
         Act.WriteCall => Texts.Indent(line.Depth) + Write.Text("F") + Number(line.A) + Write.Text("(c, w") + Number(line.B),
         Act.ReturnAll => Texts.Indent(line.Depth) + Write.Text("return ("),
         Act.FirstOperand => Of(line, 0),

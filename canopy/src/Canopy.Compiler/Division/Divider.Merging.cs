@@ -37,6 +37,7 @@ sealed partial class Divider
 
     /// <summary>Rows that others look up by a key.</summary>
     /// <param name="Steps">What happens to a row that was found. None of it goes over other rows.</param>
+    /// <param name="Words">What their keys are, or none if a bucket itself has them.</param>
     /// <param name="Start">If the rows of each bucket are next to each other: where they begin in <paramref name="Members"/>.</param>
     sealed record Side(Route Route, IReadOnlyList<int> Words, int Heads, int Next, int Start = -1, int Members = -1);
 
@@ -150,10 +151,11 @@ sealed partial class Divider
                 var side = SideOf(other, otherKeys, With(needed, [.. otherKeys]));
                 void Attach(KernelWriter w, Leaf row, bool isRun)
                 {
-                    if (side.Start >= 0) row = w.ColumnAt(side.Members, row);
+                    if (isRun && side.Words.Count == 0) w.Require(w.HasKey(side.Start, side.Members, row, WordsOf(w, driverKeys)));
+                    if (side.Start >= 0) row = w.RowOf(side.Start, side.Members, row);
 
                     // A bucket has only rows that meet their conditions.
-                    if (isRun)
+                    if (isRun && side.Words.Count > 0)
                     {
                         var words = WordsOf(w, driverKeys);
                         for (var i = 0; i < words.Count; i++) w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, words[i])));
@@ -189,8 +191,13 @@ sealed partial class Divider
                     var (at, end, isThere) = (w.Declare(start), w.Keep(w.Op(BinaryKind.Add, start, count)), w.Declare(w.Bool(false)));
                     w.Repeat(() => w.Op(BinaryKind.And, w.Op(BinaryKind.Less, at, end), w.Not(isThere)), () =>
                     {
-                        var row = w.ColumnAt(side.Members, w.Keep(at));
-                        w.Assign(isThere, words.Select((word, i) => w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, word))).Aggregate((a, b) => w.Op(BinaryKind.And, a, b)));
+                        if (side.Words.Count == 0) w.Assign(isThere, w.HasKey(side.Start, side.Members, at, words));
+                        else
+                        {
+                            var row = w.ColumnAt(side.Members, w.Keep(at));
+                            w.Assign(isThere, words.Select((word, i) => w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, word))).Aggregate((a, b) => w.Op(BinaryKind.And, a, b)));
+                        }
+
                         w.Assign(at, w.Op(BinaryKind.Add, at, w.Int(1)));
                     });
                     w.Require(isThere);
@@ -361,32 +368,36 @@ sealed partial class Divider
             drive = begun;
             if (isFixed)
             {
-                // The rows of a bucket are next to each other, so threads can share them out evenly.
+                // The rows of a bucket are next to each other, so threads can share them out evenly. On the CPU the buckets are chosen when it runs.
                 var stored = Enumerable.Range(0, keys.Sum(k => WordCount(k.Type))).Select(_ => Column()).ToList();
-                var (bucket, start, members) = (Column(), Column(), Column());
-
-                // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
-                var areNumbers = !isGpu && stored.Count <= 2;
-                if (areNumbers) cpu.Indexes.Add(start);
+                var isPartial = route.Steps.Any(s => s.Run != s.Define);
+                var (bucket, start, members) = (isGpu || isPartial ? Column() : -1, Column(), Column());
                 void Store(KernelWriter w)
                 {
                     var values = WordsOf(w, keys);
                     for (var i = 0; i < values.Count; i++) w.Store(stored[i], values[i]);
-                    w.Store(bucket, areNumbers ? w.Int(0) : w.Bucket(values, w.RowCount(route.From.Rows)));
+                    if (bucket >= 0) w.Store(bucket, isGpu ? w.Bucket(values, w.RowCount(route.From.Rows)) : w.Int(0));
                 }
 
-                if (route.Steps.Any(s => s.Run != s.Define)) ApplyToSome(route.From, [bucket, .. stored], w => w.Store(bucket, w.Int(-1)), w =>
+                if (isPartial) ApplyToSome(route.From, [bucket, .. stored], w => w.Store(bucket, w.Int(-1)), w =>
                 {
                     foreach (var step in route.Steps) step.Run!(w);
                     Store(w);
                 });
-                else Apply(route.From, [.. stored, bucket], w =>
+                else Apply(route.From, isGpu ? [.. stored, bucket] : stored, w =>
                 {
                     foreach (var step in route.Steps) step.Define!(w);
                     Store(w);
                 });
-                Command("Gather", bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : "null");
-                return new(route, stored, -1, -1, start, members);
+                if (isGpu)
+                {
+                    Command("Gather", bucket, RowNumber, route.From.Rows, route.From.Rows, start, members);
+                    return new(route, stored, -1, -1, start, members);
+                }
+
+                cpu.Indexes.Add(start);
+                Command("Lookup", bucket, stored, route.From.Rows, start, members);
+                return new(route, [], -1, -1, start, members);
             }
 
             var (words, heads, next) = Chain(route.From, w =>
