@@ -266,25 +266,21 @@ sealed class CudaRecording
     /// <summary>Records a repeat without rounds. It is a loop all the same, because the kernel ends when a table is full, and goes on once that is larger.</summary>
     void Record(Flow flow)
     {
-        const int First = 4096;
         rule = flow.Rule;
         var (one, facts, control) = (Rows(Schedule.One), flow.Facts.Length, Slot(flow.Control));
         var (isFull, numbers, rooms, next) = (NewCount(), NewCount(), flow.Facts.Select(_ => NewCount()).ToList(), flow.Facts.Select(_ => NewCount()).ToList());
-        for (var i = 0; i < facts; i++)
-        {
-            Add(Step.Subtract, Rows(flow.Facts[i].Rows), one, one);
-            Add(Step.Scale, next[i], Rows(flow.Facts[i].Candidates), 2, First);
-        }
-
+        foreach (var fact in flow.Facts) Add(Step.Subtract, Rows(fact.Rows), one, one);
         var sources = facts + flow.Given.Length;
         Add(Step.Scale, numbers, one, 0, CudaFlowing.WordsOf(sources, flow.Made.Length));
         Fill(flow.Control, numbers, 0);
-        var (jobs, picked, put, jobWords, tasks, room, words, nothing) = (NewSlot(), NewSlot(), NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        var (jobs, picked, put, team, jobWords, tasks, room, words, nothing) = (NewSlot(), NewSlot(), NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
         Add(Step.Scale, jobWords, one, 0, CudaFlowing.MostJobs * CudaFlowing.JobWords);
         Place(jobs, jobWords);
         Run(CudaCommands.Fill, [jobWords, jobs, 0, 4]);
         foreach (var zero in new[] { tasks, nothing }) Add(Step.Subtract, zero, one, one);
         Place(picked, tasks);
+        Flush();
+        Run(CudaFlowing.Begin, [facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { Rows(flow.Facts[i].Candidates), next[i], CopiedOf(flow.Facts[i]) + RenewedOf(flow.Facts[i]) })], isAlone: true);
 
         // A fact may be about rows of another one that is made here too. Then there are as many places as that has room for.
         var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();
@@ -351,23 +347,20 @@ sealed class CudaRecording
             Adopt(tables);
 
             // Every block may put down as many tasks as it can have, and those that nobody has picked up are there too.
-            Add(Step.Scale, room, Blocks, flow.Tasks);
+            Run(CudaFlowing.Team, [team, Blocks, flow.Tasks * flow.TaskWords * 4], isAlone: true);
+            Flush();
+            Add(Step.Scale, room, team, flow.Tasks);
             Add(Step.Add, room, room, tasks);
             Add(Step.Scale, words, room, flow.TaskWords);
             Place(put, words);
             Flush();
-            Run(null, [picked, tasks, put, jobs], flow.Kernel);
+            Run(null, [picked, tasks, put, jobs, team], flow.Kernel);
             Flush();
-            Run(CudaFlowing.Mend, [control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(NumbersOf)], isAlone: true);
+            Run(CudaFlowing.Mend, [control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]) })], isAlone: true);
             Flush();
             Add(Step.Exchange, picked, put, one);
             Add(Step.Release, put);
             Add(Step.Break, isFull);
-
-            // A row's bytes in columns that are copied, and in the table that is made again.
-            int[] NumbersOf(int i) => flow.Facts[i] is var fact
-                ? [rooms[i], Rows(fact.Rows), next[i], fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0), fact.Slots < 0 || fact.IsKeyed ? 0 : 16]
-                : [];
 
             void Adopt(List<(int To, int From)> all)
             {
@@ -407,6 +400,11 @@ sealed class CudaRecording
         }
 
         rule = -1;
+
+        // A row's bytes in columns that are copied when they get longer, and in the table that is made again.
+        int CopiedOf(FlowTable fact) => fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0);
+
+        int RenewedOf(FlowTable fact) => fact.Slots < 0 || fact.IsKeyed ? 0 : 16;
 
         void Fill(int column, int rows, int value)
         {

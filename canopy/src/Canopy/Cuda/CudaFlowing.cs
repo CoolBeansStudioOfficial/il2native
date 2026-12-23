@@ -32,6 +32,28 @@ static class CudaFlowing
     public static int NumbersAt(int sources) => LineOf(sources, 0) * Line;
 
     /// <summary>
+    /// How many facts, and for each how many rows others found, for how many it needs room, and how many bytes a row has.
+    /// Small tables become larger so seldom that it matters little how they begin, but if there is not much memory they begin smaller.
+    /// </summary>
+    public static readonly string Begin = """
+        kernel(256) {
+            if (is_idle() || block + tid != 0u) { return; }
+            ulong each = 0ul;
+            for (uint i = 0u; i < arg(0u); i++) { each += (ulong)arg(3u + 3u * i); }
+            var first = max(min((state[4] - state[2]) / 4ul / each, 4096ul), 64ul);
+            for (uint i = 0u; i < arg(0u); i++) { state[arg(2u + 3u * i)] = state[arg(1u + 3u * i)] * 2ul + first; }
+        }
+        """;
+
+    /// <summary>How many blocks take part, how many the card has, bytes. All of them do, unless there is no memory for what so many could have to put down.</summary>
+    public static readonly string Team = """
+        kernel(256) {
+            if (is_idle() || block + tid != 0u) { return; }
+            state[arg(0u)] = max(min((state[4] - state[2]) / 4ul / (ulong)arg(2u), state[arg(1u)]), 1ul);
+        }
+        """;
+
+    /// <summary>
     /// The column of counters, whether to go on, how many tasks were put down, facts, and for each how many rows its table has room for, how many it has,
     /// for how many it needs room next, and how many bytes a row has in columns that are copied and in what is made again.
     /// </summary>
@@ -107,5 +129,5 @@ static class CudaFlowing
         }
         """, Keys);
 
-    public static IReadOnlyList<string> All { get; } = [Mend, Split, MoveKeys];
+    public static IReadOnlyList<string> All { get; } = [Begin, Team, Mend, Split, MoveKeys];
 }

@@ -229,7 +229,8 @@ sealed partial class CudaKernels
             }
 
             kernel(256) {
-                if (is_idle()) { return; }
+                var team = (uint)at(4u);
+                if (is_idle() || block >= team) { return; }
                 find_columns();
                 if (block + tid == 0u) { note(); }
                 {{(rules > 0 ? $"for (uint i = tid; i < {rules}u; i += 256u) {{ made_[i] = 0u; }}" : "")}}
@@ -288,7 +289,7 @@ sealed partial class CudaKernels
                                 var taken = counted_wide({{CudaFlowing.Sources + CudaFlowing.Taken}}u + {{CudaFlowing.Each}}u * tid);
                                 if (rows != 0ul) {
                                     if (read(taken) < rows) {
-                                        var some = min(max(rows / (ulong)(blocks * 4u), 32ul), 65536ul);
+                                        var some = min(max(rows / (ulong)(team * 4u), 32ul), 65536ul);
                                         var old = atomicAdd(taken, some);
                                         if (old < rows) {
                                             got = (uint)min(some, rows - old);
@@ -301,7 +302,7 @@ sealed partial class CudaKernels
                                 var there = (int)read(waiting);
                                 if (there > 0) {
                                     // Who gets fewer rows than it asked for gives the rest back. So everyone who gets some has them alone.
-                                    var some = min(max((uint)there / blocks, 32u), 4096u);
+                                    var some = min(max((uint)there / team, 32u), 4096u);
                                     var old = (int)atomicAdd(waiting, 0u - some);
                                     if (old > 0) { got = min((uint)old, some); }
                                     if (got != some) { atomicAdd(waiting, some - got); }
@@ -315,7 +316,7 @@ sealed partial class CudaKernels
                                 if (acquire(job + 4) == number_ + 1u) {
                                     var left = (long)read((live ulong*)job);
                                     if (left > 0l) {
-                                        var some = min(max((ulong)left / (ulong)blocks, 256ul), 65536ul);
+                                        var some = min(max((ulong)left / (ulong)team, 256ul), 65536ul);
                                         left = (long)atomicAddOrdered((live ulong*)job, 0ul - some);
                                         if (left > 0l) {
                                             got = (uint)min((ulong)left, some);
