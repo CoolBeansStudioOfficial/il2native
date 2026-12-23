@@ -182,7 +182,8 @@ sealed class Shortest(Func<string, TableDeclaration> tables, IReadOnlyList<strin
                 {
                     if (left-- <= 0) return false;
                     Expr In(Expr expr) => Nodes.Replace(rule.When.Plain(expr), chosen);
-                    return given.Plain(In(rule.When.Head[0])).Equals(given.Plain(row)) && rule.When.True.All(c => given.Has(In(c)));
+                    return given.Plain(In(rule.When.Head[0])).Equals(given.Plain(row)) && rule.When.True.All(c => given.Has(In(c)))
+                        && rule.When.Equal.All(e => given.Plain(Nodes.Replace(e.One, chosen)).Equals(given.Plain(Nodes.Replace(e.Other, chosen))));
                 }
 
                 var (own, table) = rule.When.Rows[at];
@@ -308,7 +309,7 @@ sealed class Shortest(Func<string, TableDeclaration> tables, IReadOnlyList<strin
     /// <summary>Whether a repeat can find for itself what a rule takes over. Adds what it must begin with to its other rules.</summary>
     bool Taken(Rule rule, List<Case> cases, string fact, List<Rule> others, Func<IEnumerable<Rule>, List<Way>?> ways)
     {
-        if (cases is not [{ Rows.Count: 0, True: [FactOf known] } only] || known.Fact == fact || !only.Plain(only.Head[0]).Equals(only.Plain(known.Row)) || FoundAs(known.Fact, fact) is not { } found) return false;
+        if (cases is not [{ Rows.Count: 0, True: [FactOf known] } only] || only.Equal.Any() || known.Fact == fact || !only.Plain(only.Head[0]).Equals(only.Plain(known.Row)) || FoundAs(known.Fact, fact) is not { } found) return false;
         var more = new List<Rule>();
         foreach (var (start, _) in found.Where(f => f.IsStart))
         {
@@ -327,7 +328,8 @@ sealed class Shortest(Func<string, TableDeclaration> tables, IReadOnlyList<strin
     {
         if (case_.Rows is not [var (row, table)]) return null;
         var about = case_.Plain(case_.Head[0]);
-        var conditions = case_.True.Select(case_.Plain).Where(c => c is not Const { Value: "true" }).Distinct().ToList();
+        if (case_.Equal.Any(e => e.One.Type is not (PrimitiveType or RefType))) return null;
+        var conditions = case_.True.Select(case_.Plain).Where(c => c is not Const { Value: "true" }).Concat(case_.Equal.Select(e => new Binary(Bool, BinaryKind.Equal, e.One, e.Other))).Distinct().ToList();
         if (conditions.Append(about).SelectMany(Nodes.All).OfType<Local>().Any(l => !l.Equals(row))) return null;
         var rows = conditions.Aggregate((Relation)new Scan(table, row), (rows, condition) => new Filter(rows, condition));
         return new(name, rows, new Emit(fact, Seq.Of(about)), ReadsOf(table, conditions.Append(about)));
@@ -363,7 +365,7 @@ sealed class Shortest(Func<string, TableDeclaration> tables, IReadOnlyList<strin
     List<Rule>? Ungrouped(Repeat repeat, string spread, Rule reader, string own, string group, Collapse collapse)
     {
         // Every row must get what its group has, for no other reason.
-        if (CasesOf(reader, [spread, group]) is not [{ Rows: [var (all, table)], Head: [var about] } only] || table != collapse.Table || !only.Plain(about).Equals(all)) return null;
+        if (CasesOf(reader, [spread, group]) is not [{ Rows: [var (all, table)], Head: [var about] } only] || table != collapse.Table || only.Equal.Any() || !only.Plain(about).Equals(all)) return null;
         if (only.True.Select(c => Ungroup(only, c)).Any(c => c is null || (!IsTrue(c) && !c.Equals(Flag(own, all))))) return null;
 
         var rules = new List<Rule>();
@@ -376,6 +378,13 @@ sealed class Shortest(Func<string, TableDeclaration> tables, IReadOnlyList<strin
                 var from = one.True.Select(c => one.Plain(c)).OfType<FactOf>().Where(f => f.Fact == spread).Select(f => f.Row).ToList();
                 var direct = new Case { Head = [to] };
                 direct.Rows.Add((row, of));
+                foreach (var (left, right) in one.Equal)
+                {
+                    // What is the same as a group says nothing of its members.
+                    if (Nodes.All(left).Concat(Nodes.All(right)).Any(n => n is FactOf read && (read.Fact == group || read.Fact == spread))) return null;
+                    direct.Equate(left, right);
+                }
+
                 foreach (var condition in one.True)
                 {
                     // A group that gives something to itself gives nothing, so whether it does makes no difference.

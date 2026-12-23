@@ -63,7 +63,7 @@ public static class Nodes
         var isKept = true;
         for (var i = 0; i < values.Length; i++)
         {
-            var value = type.GetProperty(parameters[i].Name)!.GetValue(node);
+            var value = type.GetProperty(parameters[i].Name!)!.GetValue(node);
             values[i] = value is not null && IsPart(value.GetType()) ? Rewrite(value, change) : value;
             isKept &= ReferenceEquals(values[i], value) || !IsPart(parameters[i].ParameterType);
         }
@@ -71,7 +71,7 @@ public static class Nodes
         return (T)change(isKept ? node : constructor.Invoke(values));
     }
 
-    static bool IsPart(Type type) =>
+    internal static bool IsPart(Type type) =>
         type.Namespace == typeof(Nodes).Namespace && !type.IsEnum && !typeof(PlanType).IsAssignableFrom(type)
         && (!type.IsGenericType || IsPart(type.GetGenericArguments()[0]));
 }

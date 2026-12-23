@@ -146,6 +146,7 @@ public abstract class RandomPrograms
             for (var i = 0; i < 4; i++) functions.Add(Function());
             for (var i = 0; i < 14; i++) Rule(rules);
             for (var i = 0; i < (flat ? 1 : 3); i++) Repeat();
+            for (var i = 0; i < 2; i++) Spread();
             for (var i = 0; i < 8; i++) Rule(late);
             for (var i = 0; i < 2; i++) late.Add(Writing());
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
@@ -337,6 +338,24 @@ public abstract class RandomPrograms
             repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {name} {{ {string.Concat(written.Select(r => $"[Rule] static {r};\n"))} }}");
             finished.Add($"n.{any}");
             finished.Add($"(n.{least} is null)");
+        }
+
+        // Repeats that may have detours: what one rule finds others may find too, if it were not for one condition.
+        void Spread()
+        {
+            var got = Fact("Any", "Ref<N> N");
+            string Start() => Pick($"({Int(1)} & 1) == {random.Next(2)}", $"({Int(1)} & 3) == ({Int(1)} & 3)", Bool(1));
+            string Link() => Pick($"l.W == {random.Next(-2, 5)}", "l.From == l.To", $"l.W != {random.Next(-2, 5)}", "l.W >= 0", $"(l.W & 1) == {random.Next(2)}");
+            string[] written =
+            [
+                $"Facts<{got}> A(Table<N> ns) => from n in ns.Rows where {Start()} select new {got}(n)",
+                $"Facts<{got}> B(Table<L> ls) => from l in ls where {Link()} select new {got}(l.{Pick("From", "To")})",
+                $"Facts<{got}> C(Table<L> ls) => from l in ls where l.From.{got}{(Chance(2) ? $" && {Link()}" : "")} select new {got}(l.To)",
+                $"Facts<{got}> D(Table<L> ls) => from l in ls where l.{Pick("From", "To")}.{got} && {Link()} select new {got}(l.{Pick("From", "To")})",
+            ];
+            random.Shuffle(written);
+            repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {New("Loop")} {{ {string.Concat(written.Take(random.Next(2, 5)).Select(r => $"[Rule] static {r};\n"))} }}");
+            finished.Add($"n.{got}");
         }
 
         string Writing() => $"""

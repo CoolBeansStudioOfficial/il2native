@@ -93,13 +93,8 @@ sealed class ProgramReader
             return new Repeat(Names.Of(type), bound!, grows.ToSeq(), found.ToSeq());
         });
         if (repeat is null) return steps[type] = null;
-        var unfinished = new HashSet<string>(repeat.Grows);
-        foreach (var rule in found)
-            complete &= model.Try(() =>
-            {
-                Growth.Check(rule, unfinished, model, methods[rule.Name].Place());
-                return rule;
-            }) is not null;
+        foreach (var (rule, fault) in Growth.FaultsOf(found, model.Function, model.Table).OrderBy(f => found.IndexOf(f.Key)))
+            complete &= model.Try<object>(() => throw new Rejected(Canopy.Compiler.Problems.Withdrawal, methods[rule.Name].Place(), fault)) is not null;
         return steps[type] = complete ? [repeat] : null;
     }
 

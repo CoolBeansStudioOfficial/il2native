@@ -1,0 +1,57 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
+
+// A plan as tables. Canopy's own rules read these, and Flat.cs fills them.
+
+/// <summary>What a part of a plan is: the name of its record in <see cref="Plan"/>.</summary>
+public enum NodeKind
+{
+    // Expressions.
+    Const, Local, ColumnOf, FactOf, NestingOf, FieldOf, Make, Unary, Binary, SafeDivide, Convert, Choose, Call, None, Some, HasValue, ValueOf,
+    RangeCount, RangeAt, RangeContains, RangeIndex, RangePart, SetContains, SetIsUnknown,
+
+    // Statements.
+    Assign, If, Loop, Break, Continue, Return,
+
+    // Relations and what they hold.
+    Unit, Scan, Expand, Members, Present, Filter, Let, Join, Exists, Fewer, Group, Total, SortKey, Number, RunningTotal, Transition,
+    SolveSequence, SolveDown, SolveUp, Follow, Collapse, Visit,
+
+    // Outputs, and whole rules and functions.
+    Emit, WriteBytes, FixedPiece, LebPiece, RangePiece, ChoosePiece, Rule, Function,
+}
+
+public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
+
+/// <summary>A name in the program. They are in the order of their text.</summary>
+[Table] public readonly partial record struct Name(Range<byte> Text);
+
+/// <summary>A type, once for each that is different.</summary>
+/// <param name="Declared">For a reference or a range: the table.</param>
+/// <param name="Of">For an optional or a set: what is in it.</param>
+[Table] public readonly partial record struct Typed(TypeForm Form, Primitive Primitive, Ref<Declared>? Declared, Ref<Typed>? Of);
+
+[Table] public readonly partial record struct Field(Ref<Name> Name, Ref<Typed> Type);
+
+/// <summary>A table of the program. They are in the order of their names.</summary>
+[Table] public readonly partial record struct Declared(Ref<Name> Name, Range<Field> Columns, bool IsFact, Combining Combine, int Keys, int Limit, int Nesting);
+
+/// <summary>
+/// An expression, a relation or anything else that a rule or a row function is made of. Equal ones in the same rule are one row, so a
+/// variable is one too.
+/// </summary>
+/// <param name="First">The first of the parts that it has exactly one of, such as the input of a relation.</param>
+/// <param name="Declared">The table it names.</param>
+/// <param name="Name">The column, field or function it names.</param>
+/// <param name="Operator">What it does, for an operation.</param>
+[Table] public readonly partial record struct Node(
+    NodeKind Kind, Ref<Typed>? Type, Ref<Node>? First, Ref<Node>? Second, Ref<Node>? Third, Ref<Declared>? Declared, Ref<Name>? Name, int Operator);
+
+/// <summary>That one node is directly inside another.</summary>
+/// <param name="Role">Which of its parts, or which list of them.</param>
+/// <param name="Place">The place in that list.</param>
+[Table] public readonly partial record struct Inside(Ref<Node> Of, int Role, int Place, Ref<Node> Part);
+
+/// <summary>A rule or a row function, and the node that is all of it.</summary>
+[Table] public readonly partial record struct Owner(Ref<Name> Name, bool IsRule, Range<Node> Nodes, Ref<Node> Root);

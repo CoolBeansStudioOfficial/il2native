@@ -59,7 +59,7 @@ public static class PlanText
                 foreach (var part in Constructor(type).GetParameters())
                 {
                     text.Append(' ');
-                    Write(type.GetProperty(part.Name)!.GetValue(value), text, depth);
+                    Write(type.GetProperty(part.Name!)!.GetValue(value), text, depth);
                 }
 
                 text.Append(')');

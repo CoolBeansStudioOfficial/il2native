@@ -2,8 +2,5 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="../../src/Canopy/Canopy.csproj" />
-    <ProjectReference Include="../../src/Canopy.Compiler/Canopy.Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-  </ItemGroup>
+  <Import Project="../../src/Canopy.Compiler/Use.props" />
 </Project>

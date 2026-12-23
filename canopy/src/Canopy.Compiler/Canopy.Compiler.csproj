@@ -1,17 +1,25 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>netstandard2.0</TargetFramework>
+    <!-- It runs its own rules, so it needs the .NET that Canopy runs on. The SDK's compiler does. -->
+    <TargetFramework>net10.0</TargetFramework>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IsRoslynComponent>true</IsRoslynComponent>
     <!-- The rules are documented in CANOPY.md, not in a release-tracking file. -->
-    <NoWarn>$(NoWarn);RS2008</NoWarn>
+    <NoWarn>$(NoWarn);RS1041;RS2008</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <!-- What CUDA's kernels are written in is the same for commands and for what is made for a pipeline. -->
-    <Compile Include="../Canopy/Cuda/CudaLibrary.cs" Link="Cuda/CudaLibrary.cs" />
-    <Compile Include="../Canopy/Cuda/CudaText.cs" Link="Cuda/CudaText.cs" />
-    <Compile Include="../Canopy/Cuda/PtxWriter.cs" Link="Cuda/PtxWriter.cs" />
+    <ProjectReference Include="../Canopy/Canopy.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" PrivateAssets="all" />
     <InternalsVisibleTo Include="Canopy.Tests" />
+  </ItemGroup>
+
+  <!-- Its own rules are Canopy, so it takes a Canopy to build it. tools/build-itself.ps1 has the one that comes out build it again. -->
+  <PropertyGroup>
+    <CanopyBuiltBy Condition="'$(CanopyBuiltBy)' == ''">$(MSBuildThisFileDirectory)../../seed</CanopyBuiltBy>
+    <EmitCompilerGeneratedFiles Condition="'$(CanopyMade)' != ''">true</EmitCompilerGeneratedFiles>
+    <CompilerGeneratedFilesOutputPath>$(CanopyMade)</CompilerGeneratedFilesOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Analyzer Include="$(CanopyBuiltBy)/Canopy.Compiler.dll;$(CanopyBuiltBy)/Canopy.dll" />
   </ItemGroup>
 </Project>

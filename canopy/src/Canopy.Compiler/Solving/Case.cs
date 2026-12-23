@@ -20,6 +20,11 @@ sealed class Case
 
     readonly List<(Expr From, Expr To)> equal = [];
 
+    /// <summary>
+    /// What must be the same for the rows. What is only the same as something that nothing else is known of asks nothing of them.
+    /// </summary>
+    public IEnumerable<(Expr One, Expr Other)> Equal => equal.Where(e => Nodes.All(e.From).Concat(Nodes.All(e.To)).OfType<Local>().All(l => Rows.Any(r => r.Row.Equals(l))));
+
     /// <summary>Variables that stand for something nothing else is known of.</summary>
     readonly List<Local> names = [];
 

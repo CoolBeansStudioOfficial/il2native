@@ -73,8 +73,26 @@ public class ShortestTests
 
         """;
 
+    static string Spread(string from, string over = "") => $$"""
+        }
+        [Repeat(BoundedBy = "paths")] static class R
+        {
+            [Rule] static Facts<Got> First({{from}};
+            [Rule] static Facts<Got> Given(Table<L> ls) => from l in ls where l.From.Got {{over}} select new Got(l.To);
+        }
+
+        """;
+
     public static TheoryData<string, string, bool> Ways => new()
     {
+        { "begins at links with a certain number", Spread("Table<L> ls) => from l in ls where l.X == 2 select new Got(l.From)"), true },
+        { "begins at rows with equal values", Spread("Table<N> ns) => from n in ns.Rows where n.Has == n.Odd select new Got(n)"), true },
+        { "begins where a link leads to itself", Spread("Table<L> ls) => from l in ls where l.From == l.To select new Got(l.To)"), true },
+        { "goes on along links with a certain number", Spread("Table<N> ns) => from n in ns.Rows where n.Has select new Got(n)", "&& l.X == 0"), true },
+        { "tree along links with a certain number", ByTree(up: "where l.X == 1"), true },
+        { "tree that begins at rows with equal values", ByTree(step: "has || n.Has == n.Odd"), true },
+        { "group that gives along links with a certain number", ByGroup(given: "where l.X == 0"), false },
+        { "group that keeps rows with equal values", ByGroup(keeps: "where n.Has == n.Odd"), true },
         { "tree", ByTree(), true },
         { "tree along other links", ByTree(up: "where l.X > 1"), true },
         { "tree that skips some rows", ByTree(step: "(has && n.Odd) || n.Has"), true },
@@ -110,7 +128,11 @@ public class ShortestTests
             var size = 1 + seed * 2;
             var input = fill.Invoke(null, [size, seed % 3 * size, seed])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in (Device[])[Device.SingleCore, Device.OnCores(4)]) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{name}, seed {seed}, {device.Name}");
+            foreach (var device in (Device[])[Device.SingleCore, Device.OnCores(4)])
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{name}, seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"{name}, seed {seed}, {device.Name}");
+            }
         }
     }
 }
