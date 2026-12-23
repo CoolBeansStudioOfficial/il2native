@@ -137,6 +137,7 @@ sealed partial class CudaKernels
             const uint TASKS = {{tasks}}u;
             const uint busy = 0xfffffffeu;
             const ulong empty = 0xfffffffffffffffful;
+            {{CudaFlowing.Keys}}
 
             // The tasks: which part of a rule, the row that it began with, the rows that were met since then, and which rows it is for now.
             {{string.Concat(arrays.Select(a => $"shared uint {a}_[TASKS];\n"))}}
@@ -490,20 +491,24 @@ sealed partial class CudaKernels
             text.Append($$"""
                     ulong key = {{(fact.Keys.Count == 1 ? $"(ulong)x{values[0]}" : $"((ulong)x{values[0]} << 32) | (ulong)x{values[1]}")}};
 
-                    // The last place is only for the key that looks like nothing.
-                    var places = n{{layout.Slots}} / 2u - 1u;
+                    // The last two places are only for the keys that say that a place is empty, or that what claimed it had no room.
+                    var places = n{{layout.Slots}} / 2u - 2u;
                     var slots_ = (live ulong*)c{{layout.Slots}};
-                    var place = hash_key(key) % places;
-                    if (key == empty) {
+                    var place = place_of_key(key, places);
+                    if (key >= gone) {
+                        place = places + (uint)(key - gone);
                         key = 0ul;
-                        place = places;
                     }
+                    uint mine_ = 0u;
                     while (true) {
                         while (turn == 1u) {
                             var other = read(&slots_[place]);
                             if (other == empty) {
                                 other = atomicCas(&slots_[place], empty, key);
-                                if (other == empty) { turn = 2u; }
+                                if (other == empty) {
+                                    turn = 2u;
+                                    mine_ = place;
+                                }
                             }
                             if (other == key) { turn = 0u; }
                             place += 1u;
@@ -581,7 +586,7 @@ sealed partial class CudaKernels
                             var row = from + popc(claimed & ((1u << lane) - 1u));
                             if (row >= n{{fact.Ready}}) {
                                 atomicOr({{Stop}}, 1u);
-                                {{(isHashed ? "" : "release(place_, none);")}}
+                                {{(isKeyed ? "write(&slots_[mine_], mine_ >= places ? empty : gone);" : isHashed ? "" : "release(place_, none);")}}
                                 turn = 4u;
                             } else {
             {{string.Concat(fact.Known.Select((c, i) => $"            c{c}[row] = x{values[i]};\n"))}}{{string.Concat(fact.Held.Select((c, i) => (c, i)).Where(h => h.c >= 0).Select(h => $"            c{h.c}[row] = x{words[h.i]};\n"))}}

@@ -475,4 +475,107 @@ public class RoundTests
             }
         }
     }
+
+    static readonly Lazy<System.Reflection.Assembly> Closing = new(() => Build.Load("""
+        using Canopy;
+        using System.Linq;
+        [Table] public readonly partial record struct Edge(int From, int To, int Color);
+        [Table] public readonly partial record struct Place(int Number);
+        [Table] public readonly partial record struct Way(Ref<Place> From, Ref<Place> To);
+        [Fact(Combine.Any)] public readonly partial record struct Path(int From, int To);
+        [Fact(Combine.Any)] public readonly partial record struct Colored(int From, int To, int Color);
+        [Fact(Combine.Any)] public readonly partial record struct Wide(long Both);
+        [Fact(Combine.Union)] public readonly partial record struct Reaches(Ref<Place> From, Ref<Place> To);
+        [Fact(Combine.Any)] public readonly partial record struct Reached(Ref<Place> At);
+
+        // New facts meet old ones, and each other, in lists that grow with them.
+        [Repeat(BoundedBy = "the longest path")]
+        static class Doubling
+        {
+            [Rule] static Facts<Path> First(Table<Edge> edges) => from edge in edges select new Path(edge.From, edge.To);
+            [Rule] static Facts<Path> Further(Table<Path> ones, Table<Path> others) => from one in ones join other in others on one.To equals other.From select new Path(one.From, other.To);
+            [Rule] static Facts<Wide> Both(Table<Path> paths) => from path in paths where path.To % 3 == 0 select new Wide(((long)path.From << 33) + path.To);
+        }
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Coloring
+        {
+            [Rule] static Facts<Colored> First(Table<Edge> edges) => from edge in edges select new Colored(edge.From, edge.To, edge.Color);
+            [Rule] static Facts<Colored> Further(Table<Colored> ones, Table<Edge> edges) => from one in ones join edge in edges on one.To equals edge.From select new Colored(one.From, edge.To, (one.Color + edge.Color) % 5);
+        }
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Reaching
+        {
+            [Rule] static Facts<Reaches> First(Table<Way> ways) => from way in ways select new Reaches(way.From, way.To);
+            [Rule] static Facts<Reaches> Further(Table<Way> ways) => from way in ways from to in way.To.Reaches select new Reaches(way.From, to);
+            [Rule] static Facts<Reached> Some(Table<Place> places) => from place in places.Rows from to in place.Reaches where to.Number % 2 == 0 select new Reached(to);
+        }
+
+        [Stage(Reads = [typeof(Edge)], Rules = [typeof(Doubling), typeof(Coloring)])] public static class S;
+        [Pipeline(Inputs = [typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Path), typeof(Colored), typeof(Wide)])] public static partial class Closed;
+        [Stage(Reads = [typeof(Place), typeof(Way)], Rules = [typeof(Reaching)])] public static class T;
+        [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(T)], Outputs = [typeof(Reaches), typeof(Reached)])] public static partial class Gone;
+        public static class Host
+        {
+            public static object Edges((int From, int To)[] edges)
+            {
+                var input = new Closed.Input();
+                foreach (var (from, to) in edges) input.Edge.Add(new(from, to, (from ^ to) & 3));
+                return input;
+            }
+
+            public static object Ways(int size, (int From, int To)[] ways)
+            {
+                var input = new Gone.Input();
+                var places = input.Place.Reserve(size);
+                for (var i = 0; i < size; i++) input.Place[places[i]] = new(i);
+                foreach (var (from, to) in ways) input.Way.Add(new(places[from], places[to]));
+                return input;
+            }
+        }
+        """));
+
+    /// <summary>
+    /// Closures of all shapes, whose tables become many times as large as they begin: long ways, on which few facts are new at a time, places with so
+    /// many ways that a single fact leads to very many, and those where everything meets everything.
+    /// </summary>
+    [Theory]
+    [InlineData("a long way")]
+    [InlineData("many short ways")]
+    [InlineData("very many from one")]
+    [InlineData("very many through one")]
+    [InlineData("a circle")]
+    [InlineData("anywhere")]
+    [InlineData("at the ends of all numbers")]
+    public void Closures_of_every_shape_agree(string shape)
+    {
+        var random = new Random(5);
+        (int From, int To)[] edges = shape switch
+        {
+            "a long way" => [.. Enumerable.Range(0, 260).Select(i => (i, i + 1))],
+            "many short ways" => [.. Enumerable.Range(0, 6000).Where(i => i % 6 != 5).Select(i => (i, i + 1))],
+            "very many from one" => [.. Enumerable.Range(0, 20).Select(i => (i, i + 1)), .. Enumerable.Range(21, 9000).Select(i => (20, i))],
+            "very many through one" => [.. Enumerable.Range(1, 250).SelectMany(i => new[] { (i, 0), (0, i + 1000) })],
+            "a circle" => [.. Enumerable.Range(0, 150).Select(i => (i, (i + 1) % 150))],
+            "anywhere" => [.. Enumerable.Range(0, 400).Select(_ => (random.Next(200), random.Next(200)))],
+
+            // As 64 bits these are what a place says when it has nothing.
+            _ => [(-1, -1), (-1, -2), (-2, -1), (0, 0), (0, -1), (-1, 0), (int.MaxValue, int.MinValue), (int.MinValue, int.MaxValue), (-2, 7)],
+        };
+        Agree("Closed", "Edges", [edges]);
+        if (edges.All(e => e is { From: >= 0, To: >= 0 })) Agree("Gone", "Ways", [edges.Max(e => Math.Max(e.From, e.To)) + 1, edges]);
+
+        void Agree(string pipeline, string fill, object[] with)
+        {
+            var type = Closing.Value.GetType(pipeline)!;
+            var input = Closing.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, with)!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.Parallel)
+            {
+                // More than once, because what a card learned of a program changes the next run, and because its threads never do the same twice.
+                for (var i = 0; i < (device is Canopy.Cuda.CudaDevice ? 5 : 1); i++) Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}");
+            }
+        }
+    }
 }

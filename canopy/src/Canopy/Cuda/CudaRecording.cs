@@ -291,7 +291,7 @@ sealed class CudaRecording
         Repeat(0, () =>
         {
             // Everything gets room for what is there and for more. At first nothing has any.
-            var (larger, lists) = (new List<(int To, int From)>(), new List<Action>());
+            var (larger, tables, lists) = (new List<(int To, int From)>(), new List<(int To, int From)>(), new List<Action>());
             for (var i = 0; i < facts; i++) Add(Step.Scale, rooms[i], next[i], 1);
             for (var i = 0; i < facts; i++)
             {
@@ -323,23 +323,32 @@ sealed class CudaRecording
                 if (fact.Slots < 0) continue;
 
                 // Every row gets another place in a larger table.
+                if (fact.IsKeyed)
+                {
+                    var (spare, size, before, moved) = (NewSlot(), NewCount(), NewCount(), NewCount());
+                    Add(Step.GrowExactly, spare, Slot(fact.Slots), twice, 8, size);
+                    Run(CudaCommands.Fill, [size, spare, -1, 8]);
+                    lists.Add(() =>
+                    {
+                        Add(Step.If, moved, before, size);
+                        Run(CudaFlowing.MoveKeys, [moved, Slot(fact.Slots), spare]);
+                    });
+                    tables.Add((Slot(fact.Slots), spare));
+                    continue;
+                }
+
                 var (renewed, again) = (NewCount(), NewCount());
                 Add(Step.RenewExactly, Slot(fact.Slots), twice, 8, renewed);
                 Run(CudaCommands.Fill, [renewed, Slot(fact.Slots), -1, 8]);
                 Add(Step.If, again, known, renewed);
-                lists.Add(() => Run(
-                    fact.IsKeyed ? CudaFlowing.PlaceKeys : CudaGrowing.Rehash,
-                    [again, Slot(fact.Slots), fact.Held.Length, .. fact.IsKeyed ? fact.Held.SelectMany(c => new[] { Slot(c), SizeOf(c) }) : fact.Held.Select(Slot)]));
+                lists.Add(() => Run(CudaGrowing.Rehash, [again, Slot(fact.Slots), fact.Held.Length, .. fact.Held.Select(Slot)]));
             }
 
             Flush();
-            foreach (var (to, from) in larger)
-            {
-                Add(Step.Adopt, to, from);
-                freeSlots.Push(from);
-            }
-
+            Adopt(larger);
             foreach (var list in lists) list();
+            Flush();
+            Adopt(tables);
 
             // Every block may put down as many tasks as it can have, and those that nobody has picked up are there too.
             Add(Step.Scale, room, Blocks, flow.Tasks);
@@ -357,8 +366,17 @@ sealed class CudaRecording
 
             // A row's bytes in columns that are copied, and in the table that is made again.
             int[] NumbersOf(int i) => flow.Facts[i] is var fact
-                ? [rooms[i], Rows(fact.Rows), next[i], fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length, fact.Slots < 0 ? 0 : 16]
+                ? [rooms[i], Rows(fact.Rows), next[i], fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0), fact.Slots < 0 || fact.IsKeyed ? 0 : 16]
                 : [];
+
+            void Adopt(List<(int To, int From)> all)
+            {
+                foreach (var (to, from) in all)
+                {
+                    Add(Step.Adopt, to, from);
+                    freeSlots.Push(from);
+                }
+            }
 
             void Widen(int column, int rows, int value)
             {

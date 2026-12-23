@@ -82,26 +82,30 @@ static class CudaFlowing
         words(2u)[row] = old == 0u ? none : words(1u)[row % old];
         """);
 
-    /// <summary>Rows, slots, columns and their bytes. Finds a place for every row whose columns are 64 bits together, which are what the place holds. No two are equal.</summary>
-    public static readonly string PlaceKeys = CudaLibrary.ForEach("""
-        ulong key = 0ul;
-        for (uint i = 0u; i < arg(2u); i++) {
-            if (arg(4u + 2u * i) == 8u) { key = wides(3u + 2u * i)[row]; } else { key = (key << 32) | words(3u + 2u * i)[row]; }
-        }
-        var slots = wides(1u);
-        var places = (uint)(state[arg(1u) + 1u] / 8ul) - 1u;
+    /// <summary>What a table of keys has where a fact found its place but no room for its row, and the two keys that look like that or like nothing.</summary>
+    public const string Keys = """
+        const ulong gone = 0xfffffffffffffffeul;
+        """;
 
-        // The last place is only for the key that looks like nothing.
-        if (key == 0xfffffffffffffffful) {
-            slots[places] = 0ul;
+    /// <summary>
+    /// Places, old, new. Gives all keys of a table their places in a larger one. What had no room for its row is left out, because whoever found it comes
+    /// again. The last two places are only for the keys that say something else.
+    /// </summary>
+    public static readonly string MoveKeys = CudaLibrary.ForEach("""
+        var key = wides(1u)[row];
+        var slots = wides(2u);
+        var places = (uint)(state[arg(2u) + 1u] / 8ul) - 2u;
+        if (key >= gone) { return; }
+        if (row + 2u >= (uint)at(0u)) {
+            slots[places + row + 2u - (uint)at(0u)] = key;
             return;
         }
-        var place = hash_key(key) % places;
+        var place = place_of_key(key, places);
         while (atomicCas(&slots[place], 0xfffffffffffffffful, key) != 0xfffffffffffffffful) {
             place += 1u;
             if (place == places) { place = 0u; }
         }
-        """);
+        """, Keys);
 
-    public static IReadOnlyList<string> All { get; } = [Mend, Split, PlaceKeys];
+    public static IReadOnlyList<string> All { get; } = [Mend, Split, MoveKeys];
 }
