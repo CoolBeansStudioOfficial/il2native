@@ -7,11 +7,11 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Namespace">Empty for none.</param>
 /// <param name="Steps">What it does in scalar mode, in order.</param>
 /// <param name="Plan">The whole pipeline in the text form of plans, as a literal of C#.</param>
-/// <param name="Program">The class that has what parallel back ends need.</param>
-/// <param name="Solution">The same for its solution, or nothing.</param>
+/// <param name="Program">What parallel back ends need.</param>
+/// <param name="Solution">The same for its solution, if there is one.</param>
 /// <param name="Lines">All that there are, which are the same for every pipeline.</param>
 [Table] public readonly partial record struct Pipe(
-    Range<byte> Namespace, Range<byte> Name, Range<TableUse> Inputs, Range<TableUse> Outputs, Range<StepOf> Steps, Range<byte> Plan, Range<byte> Program, Range<byte> Solution,
+    Range<byte> Namespace, Range<byte> Name, Range<TableUse> Inputs, Range<TableUse> Outputs, Range<StepOf> Steps, Range<byte> Plan, Ref<ProgramParts> Program, Ref<ProgramParts>? Solution,
     Range<PipeLine> Lines);
 
 [Table] public readonly partial record struct TableUse(Ref<Declared> Table);
@@ -26,7 +26,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What is written for a pipeline, in its order.</summary>
 public enum PipeLineKind
 {
-    Begin, Input, StartInputs, StartInput, Output, OutputTable, OutputBytes, StartOutputs, StartTable, StartBytes, Plan, Declare, Step, Rest,
+    Begin, Input, StartInputs, StartInput, Output, OutputTable, OutputBytes, StartOutputs, StartTable, StartBytes, Plan, Declare, Step, EndOfSteps, Program, NameProgram, Solution, Rest,
 }
 
 /// <summary>What is written for a step, in its order. Other lines have only the first.</summary>
@@ -56,14 +56,16 @@ public enum StepPart { Begin, Rule, End, Settle, SettleTable, EndOfSettle, Finis
 /// <param name="Item">Which of several it is, for a part of a step.</param>
 /// <param name="IsAfter">Whether it comes after the identifier.</param>
 /// <param name="Break">For an identifier: the part of it.</param>
+/// <param name="Schedule">For the classes of parallel back ends: a piece of one.</param>
 [Fact(Combine.Any)] public readonly partial record struct PipePiece(
-    Ref<Pipe> In, PipeLineKind Line, int Place, StepPart Part, long Item, Ref<Declared>? Table, bool IsAfter, Ref<StepOf>? Step, Ref<RuleOf>? Rule, Ref<Break>? Break);
+    Ref<Pipe> In, PipeLineKind Line, int Place, StepPart Part, long Item, Ref<Declared>? Table, bool IsAfter, Ref<StepOf>? Step, Ref<RuleOf>? Rule, Ref<Break>? Break, Ref<SchedulePiece>? Schedule);
 
 [Fact(Combine.Sum)] public readonly partial record struct PipeCodeSize(Ref<Pipe> In, long Bytes);
 
 [Stage(Reads =
 [
-    typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine), typeof(Declared), typeof(Field), typeof(Name), typeof(LastDot), typeof(Break), typeof(NextBreak), typeof(byte),
+    typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine), typeof(Declared), typeof(Field), typeof(Name), typeof(LastDot), typeof(Break), typeof(NextBreak), typeof(SchedulePiece), typeof(ProgramParts),
+    typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(Commanding), typeof(AssumedTiling), typeof(BytesAt), typeof(byte),
 ])]
 public static class PipelineCode
 {
@@ -84,11 +86,11 @@ public static class PipelineCode
 
     // What is written.
 
-    static bool IsOnce(PipeLineKind line) => line is PipeLineKind.Begin or PipeLineKind.StartInputs or PipeLineKind.Output or PipeLineKind.StartOutputs or PipeLineKind.Plan or PipeLineKind.Rest;
+    static bool IsOnce(PipeLineKind line) => line is PipeLineKind.Begin or PipeLineKind.StartInputs or PipeLineKind.Output or PipeLineKind.StartOutputs or PipeLineKind.Plan or PipeLineKind.EndOfSteps or PipeLineKind.NameProgram or PipeLineKind.Rest;
 
     [Rule]
     static Facts<PipePiece> Once(Table<Pipe> pipes) =>
-        from pipe in pipes.Rows from line in pipe.Lines.Rows where IsOnce(line.Line) select new PipePiece(pipe, line.Line, 0, StepPart.Begin, 0, null, false, null, null, null);
+        from pipe in pipes.Rows from line in pipe.Lines.Rows where IsOnce(line.Line) select new PipePiece(pipe, line.Line, 0, StepPart.Begin, 0, null, false, null, null, null, null);
 
     [Rule]
     static Facts<PipePiece> Inputs(Table<Pipe> pipes) =>
@@ -96,7 +98,7 @@ public static class PipelineCode
         from line in pipe.Lines.Rows
         where line.Line is PipeLineKind.Input or PipeLineKind.StartInput
         from table in pipe.Inputs.Rows
-        select new PipePiece(pipe, line.Line, pipe.Inputs.IndexOf(table) ?? 0, StepPart.Begin, 0, table.Table, false, null, null, null);
+        select new PipePiece(pipe, line.Line, pipe.Inputs.IndexOf(table) ?? 0, StepPart.Begin, 0, table.Table, false, null, null, null, null);
 
     [Rule]
     static Facts<PipePiece> Outputs(Table<Pipe> pipes) =>
@@ -104,7 +106,7 @@ public static class PipelineCode
         from line in pipe.Lines.Rows
         where line.Line is PipeLineKind.OutputTable or PipeLineKind.StartTable
         from table in pipe.Outputs.Rows
-        select new PipePiece(pipe, line.Line, pipe.Outputs.IndexOf(table) ?? 0, StepPart.Begin, 0, table.Table, false, null, null, null);
+        select new PipePiece(pipe, line.Line, pipe.Outputs.IndexOf(table) ?? 0, StepPart.Begin, 0, table.Table, false, null, null, null, null);
 
     [Rule]
     static Facts<PipePiece> WrittenBytes(Table<RuleAt> rules) =>
@@ -112,7 +114,7 @@ public static class PipelineCode
         where one.Rule.Produces is null
         from line in one.In.Lines.Rows
         where line.Line is PipeLineKind.OutputBytes or PipeLineKind.StartBytes
-        select new PipePiece(one.In, line.Line, one.Step, StepPart.Begin, one.Number, null, false, null, one.Rule, null);
+        select new PipePiece(one.In, line.Line, one.Step, StepPart.Begin, one.Number, null, false, null, one.Rule, null, null);
 
     [Rule]
     static Facts<PipePiece> Steps(Table<Pipe> pipes) =>
@@ -120,7 +122,18 @@ public static class PipelineCode
         from step in pipe.Steps.Rows
         from line in pipe.Lines.Rows
         where line.Line == PipeLineKind.Step && (line.Part is StepPart.Begin or StepPart.End || (line.Part is StepPart.Settle or StepPart.EndOfSettle && step.IsSettled))
-        select new PipePiece(pipe, PipeLineKind.Step, pipe.Steps.IndexOf(step) ?? 0, line.Part, 0, null, false, step, null, null);
+        select new PipePiece(pipe, PipeLineKind.Step, pipe.Steps.IndexOf(step) ?? 0, line.Part, 0, null, false, step, null, null, null);
+
+    [Rule]
+    static Facts<PipePiece> Programs(Table<Pipe> pipes, Table<SchedulePiece> pieces) =>
+        from pipe in pipes.Rows join piece in pieces.Rows on pipe.Program equals piece.In select new PipePiece(pipe, PipeLineKind.Program, 0, StepPart.Begin, 0, null, false, null, null, null, piece);
+
+    [Rule]
+    static Facts<PipePiece> Solutions(Table<Pipe> pipes, Table<SchedulePiece> pieces) =>
+        from pipe in pipes.Rows
+        from solution in pipe.Solution
+        join piece in pieces.Rows on solution equals piece.In
+        select new PipePiece(pipe, PipeLineKind.Solution, 0, StepPart.Begin, 0, null, false, null, null, null, piece);
 
     // What has an identifier.
 
@@ -149,11 +162,11 @@ public static class PipelineCode
 
     [Rule]
     static Facts<PipePiece> BeforeIdentifiers(Table<Identified> all) =>
-        from one in all select new PipePiece(one.In, one.Line, one.Place, one.Part, one.Item, one.Table, false, one.Step, one.Rule, null);
+        from one in all select new PipePiece(one.In, one.Line, one.Place, one.Part, one.Item, one.Table, false, one.Step, one.Rule, null, null);
 
     [Rule]
     static Facts<PipePiece> AfterIdentifiers(Table<Identified> all) =>
-        from one in all select new PipePiece(one.In, one.Line, one.Place, one.Part, one.Item, one.Table, true, one.Step, one.Rule, null);
+        from one in all select new PipePiece(one.In, one.Line, one.Place, one.Part, one.Item, one.Table, true, one.Step, one.Rule, null, null);
 
     // The name of a rule ends with its method, and only what is before that names the class.
     [Rule]
@@ -161,14 +174,15 @@ public static class PipelineCode
         from one in all
         join part in breaks.Rows on one.Name equals part.Name
         where one.Rule is null || part.At < (one.Name.LastDot ?? 0)
-        select new PipePiece(one.In, one.Line, one.Place, one.Part, one.Item, one.Table, false, one.Step, one.Rule, part);
+        select new PipePiece(one.In, one.Line, one.Place, one.Part, one.Item, one.Table, false, one.Step, one.Rule, part, null);
 
     [Rule] static Facts<PipeCodeSize> Sizes(Table<PipePiece> pieces) => from piece in pieces.Rows select new PipeCodeSize(piece.In, Code(piece).Size);
 
     [Rule] static Bytes Pipelines(Table<PipePiece> pieces) => (from piece in pieces.Rows orderby piece select piece).WriteBytes(piece => Code(piece));
 
     static Write Code(Ref<PipePiece> piece) =>
-        piece.Break is { } part ? Naming.InIdentifier(part)
+        piece.Schedule is { } schedule ? ScheduleCode.Code(schedule)
+        : piece.Break is { } part ? Naming.InIdentifier(part)
         : piece.Line switch
         {
             PipeLineKind.Declare => piece.IsAfter ? Write.Text(".Declare(run);\n") : Texts.Indent(Inside(piece.In) + 1) + Write.Text("global::Canopy.Generated."),
@@ -193,9 +207,9 @@ public static class PipelineCode
             + Texts.Indent(Inside(pipe)) + Write.Text("public sealed class Output") + Texts.Begin(Inside(pipe)),
         PipeLineKind.StartOutputs => Write.Text("\n") + Texts.Indent(Inside(pipe) + 1) + Write.Text("internal Output(global::Canopy.Scalar.Results results)") + Texts.Begin(Inside(pipe) + 1),
         PipeLineKind.Plan => Plan(pipe),
-        _ => Texts.End(Inside(pipe)) + Write.Bytes(pipe.Program) + Write.Text("\n")
-            + Texts.Indent(Inside(pipe)) + Write.Text("static global::Canopy.Parallel.ParallelProgram Program => ParallelParts.Program;\n") + Write.Bytes(pipe.Solution) + Write.Text("\n")
-            + Texts.Indent(Inside(pipe)) + (pipe.Solution.Count > 0
+        PipeLineKind.EndOfSteps => Texts.End(Inside(pipe)),
+        PipeLineKind.NameProgram => Write.Text("\n") + Texts.Indent(Inside(pipe)) + Write.Text("static global::Canopy.Parallel.ParallelProgram Program => ParallelParts.Program;\n"),
+        _ => Write.Text("\n") + Texts.Indent(Inside(pipe)) + (pipe.Solution is not null
                 ? Write.Text("static global::Canopy.Parallel.ParallelProgram? Solution => SolvedParts.Program;\n") : Write.Text("static global::Canopy.Parallel.ParallelProgram? Solution => null;\n"))
             + Texts.End(Inside(pipe) - 1) + (pipe.Namespace.Count > 0 ? Write.Text("}\n") : Write.Nothing),
     };
@@ -253,8 +267,9 @@ public static class PipelineCode
     Inputs =
     [
         typeof(RuleClass), typeof(ClassRule), typeof(RowType), typeof(ClassLine), typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine),
+        typeof(ProgramParts), typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(Commanding), typeof(AssumedTiling), typeof(PartOf),
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte),
     ],
-    Stages = [typeof(Naming), typeof(RuleCode), typeof(PipelineCode)],
+    Stages = [typeof(Naming), typeof(RuleCode), typeof(ScheduleCode), typeof(PipelineCode)],
     Outputs = [typeof(RuleCodeSize), typeof(PipeCodeSize)])]
 public static partial class ProgramWriting;

@@ -27,7 +27,7 @@ static class PipelineWriter
         foreach (var (type, _) in classes) tables.Learn(Names.Of(type));
         foreach (var pipeline in program.Pipelines)
         {
-            foreach (var table in pipeline.Plan.Inputs.Concat(pipeline.Plan.Outputs)) tables.LearnTable(table);
+            foreach (var table in pipeline.Plan.Contents.Tables.Select(t => t.Name).Append(Model.Bytes.Name)) tables.LearnTable(table);
             foreach (var rule in pipeline.Plan.Contents.Stages.SelectMany(Model.RulesOf))
             {
                 tables.Learn(rule.Name);
@@ -51,6 +51,7 @@ static class PipelineWriter
 
         var parts = input.PipeLine.AddRange(
             [.. Enum.GetValues<PipeLineKind>().SelectMany(line => Enum.GetValues<StepPart>().Where(p => p == StepPart.Begin || line == PipeLineKind.Step).Select(part => new PipeLine(line, part)))]);
+        var schedules = new ScheduleWriter(input, tables);
         foreach (var (symbol, plan) in program.Pipelines)
         {
             var steps = plan.Contents.Stages.SelectMany(s => s.Steps).Select(step => new StepOf(
@@ -61,8 +62,8 @@ static class PipelineWriter
             input.Pipe.Add(new(
                 tables.Bytes(symbol.ContainingNamespace.IsGlobalNamespace ? "" : symbol.ContainingNamespace.ToDisplayString()), tables.Bytes(symbol.Name),
                 Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(Literal(PlanText.Write(plan))),
-                tables.Bytes(ScheduleWriter.Write(plan, isMerged, hasCards, "ParallelParts", depth)),
-                tables.Bytes(isMerged ? ScheduleWriter.Write(Solving.Solver.Solve(plan), isMerged, hasCards, "SolvedParts", depth) : ""), parts));
+                schedules.Add(plan, isMerged, hasCards, "ParallelParts", depth),
+                isMerged ? schedules.Add(Solving.Solver.Solve(plan), isMerged, hasCards, "SolvedParts", depth) : null, parts));
         }
 
         var result = ProgramWriting.Run(input, Device.SingleCore);
