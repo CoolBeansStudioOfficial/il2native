@@ -739,10 +739,11 @@ sealed class CudaRecording
                 // Rows that are findable already stay so, unless there is no room for more.
                 var (rows, done, left, renewed) = (Rows(chain.Rows), NewCount(), NewCount(), NewCount());
                 foreach (var column in chain.Words.Append(chain.Next)) Add(Step.Renew, Slot(column), rows, 4, NewCount(), done);
-                var twice = Scaled(rows, 2);
-                Add(Step.Renew, Slot(chain.Heads), twice, 4, renewed, done);
+
+                // There are two lists for each row that the others have room for. So these get larger whenever the others do, and are empty when all rows are put in again.
+                Add(Step.Renew, Slot(chain.Heads), rows, 8, renewed, done);
                 Add(Step.Subtract, left, rows, done);
-                Run(CudaCommands.Fill, [renewed, Slot(chain.Heads), -1, 4]);
+                Run(CudaCommands.Fill, [renewed, Slot(chain.Heads), -1, 8]);
                 yield return default;
                 Run(null, [left, done], chain.Kernel);
                 yield return default;

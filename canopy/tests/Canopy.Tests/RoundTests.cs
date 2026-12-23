@@ -419,4 +419,52 @@ public class RoundTests
             foreach (var device in seed < 12 ? Devices.For(15) : Devices.For(15).Where(d => d.Name.Contains("core"))) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
         }
     }
+
+    /// <summary>
+    /// What finds the rows of a growing fact gets longer with it, sometimes with room to spare and sometimes with none. However many rows come in
+    /// each round, every one must be found, and once.
+    /// </summary>
+    [Fact]
+    public void Rows_are_found_however_many_come_at_a_time()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct Comes(int Round, int Group, int Number);
+            [Table] public readonly partial record struct Follows(int Round, int After);
+            [Fact(Combine.Any)] public readonly partial record struct Turn(int Round);
+            [Fact(Combine.Any)] public readonly partial record struct There(int Group, int Number);
+            [Fact(Combine.Any)] public readonly partial record struct Seen(int Round, int Number);
+            [Repeat(BoundedBy = "how many rounds there are")]
+            static class Coming
+            {
+                [Rule] static Facts<Turn> First(Table<Follows> all) => from one in all where one.Round == 0 select new Turn(0);
+                [Rule] static Facts<Turn> Next(Table<Turn> turns, Table<Follows> all) => from turn in turns join one in all on turn.Round equals one.Round select new Turn(one.After);
+                [Rule] static Facts<There> Rows(Table<Turn> turns, Table<Comes> all) => from turn in turns join one in all on turn.Round equals one.Round select new There(one.Group, one.Number);
+                [Rule] static Facts<Seen> See(Table<Turn> turns, Table<There> all) => from turn in turns join one in all on turn.Round % 7 equals one.Group select new Seen(turn.Round, one.Number);
+            }
+            [Stage(Reads = [typeof(Comes), typeof(Follows)], Rules = [typeof(Coming)])] public static class S;
+            [Pipeline(Inputs = [typeof(Comes), typeof(Follows)], Stages = [typeof(S)], Outputs = [typeof(Seen)])] public static partial class Grows;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Grows.Input();
+                    var (rounds, number) = (random.Next(3, 14), 0);
+                    for (var round = 0; round < rounds; round++)
+                        for (var i = random.Next(random.Next(4) == 0 ? 200 : 40); i > 0; i--) input.Comes.Add(new(round, random.Next(9), number++));
+                    for (var round = 0; round < rounds; round++) input.Follows.Add(new(round, round + 1));
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Grows")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 60; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(15)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+        }
+    }
 }
