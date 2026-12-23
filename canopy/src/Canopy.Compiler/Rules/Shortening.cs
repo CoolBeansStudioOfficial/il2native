@@ -19,7 +19,7 @@ namespace Canopy.Compiler.Rules;
     Reads = [
         typeof(Formula), typeof(Meaning), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Turn), typeof(Saying), typeof(Clause), typeof(Item), typeof(Grouping), typeof(Mention),
         typeof(IsOutput)],
-    Rules = [typeof(Speaking), typeof(Helping), typeof(Sizing), typeof(MayingUse), typeof(CountingWays), typeof(Proving), typeof(Costing)])]
+    Rules = [typeof(Speaking), typeof(Helping), typeof(CountingWays), typeof(Wanting), typeof(Placing), typeof(Resting), typeof(Gathering), typeof(Proving), typeof(Costing)])]
 public static class Shortening
 {
     /// <summary>How many cases a clause may have, how many ways to choose its rows are tried, and how many rows it may have for that.</summary>
@@ -140,7 +140,15 @@ public static class Shortening
 
     // Cases to look at.
 
-    static bool IsSmall(Ref<Clause> clause) => clause.SizeOf is { } size && size.Cases <= MostCases;
+    [Rule]
+    static Facts<StepNumber> Steps(Table<Item> items) =>
+        from one in (from item in items.Rows where item.Table is not null || item.OpensTo is not null orderby item select item).Number() select new StepNumber(one.Row, one.Position);
+
+    [Rule] static Facts<FirstStep> FirstSteps(Table<StepNumber> steps) => from step in steps select new FirstStep(step.Item.Of, step.Number);
+
+    [Rule] static Facts<LastStep> LastSteps(Table<StepNumber> steps) => from step in steps select new LastStep(step.Item.Of, step.Number);
+
+    static bool IsSmall(Ref<Clause> clause) => clause.CasesOf is { } size && size.Ways <= MostCases;
 
     [Rule] static Facts<IsCased> OfGoals(Table<Goal> goals) => from goal in goals.Rows where IsSmall(goal.Of) select new IsCased(goal.Of, AsOf(goal));
 
@@ -149,19 +157,166 @@ public static class Shortening
     [Rule]
     static Facts<IsCased> OfGroups(Table<ReaderOf> all, Table<Clause> clauses) => from one in all join clause in clauses.Rows on one.Of.Repeat equals clause.Of.In where IsSmall(clause) select new IsCased(clause, null);
 
-    // What a clause makes is one more row than it has.
-    [Rule] static Facts<UsedAmong> Among(Table<MayUse> all) => from one in all from size in one.Of.SizeOf select new UsedAmong(size.Rows + 1, one.By);
+    [Rule] static Facts<RowsBefore> NoRowsBefore(Table<StepNumber> steps) => from step in steps where step.Number == step.Item.Of.FirstStep select new RowsBefore(step.Item, 0);
 
     [Rule]
-    static Facts<IsTried> Tried(Table<MayUse> all, Table<WaysOf> ways) =>
-        from one in all from size in one.Of.SizeOf join way in ways on new { Rows = size.Rows + 1, Clause = one.By } equals new { way.Rows, way.Clause } where way.Ways <= MostWays && one.By.Rows <= MostRows select new IsTried(one.Of, one.As, one.By);
+    static Facts<RowsBefore> SomeRowsBefore(Table<ExtentUpTo> all, Table<StepNumber> steps) =>
+        from one in all
+        where one.Among == 1
+        from number in one.Step.StepNumber
+        join next in steps on number + 1 equals next.Number
+        where next.Item.Of == one.Step.Of
+        select new RowsBefore(next.Item, one.Extent.Rows);
+
+    // What a case is about is one more row than those that are gone over.
+    internal static int RowsIn(Extent size) => size.Rows + 1;
+
+    [Rule]
+    static Facts<IsTried> Tried(Table<Proves> all, Table<SizeOf> sizes) =>
+        from one in all
+        where IsSmall(one.Goal.Of) && one.By.Rows <= MostRows
+        from size in one.Goal.Of.CasesOf
+        join ways in sizes on new { Among = RowsIn(size), Clause = one.By } equals new { ways.Among, ways.Clause }
+        where ways.Extent.Ways <= MostWays
+        select new IsTried(one.Goal.Of, one.By);
+
+    [Rule]
+    static Facts<HasAny> AnyRows(Table<IsWanted> all, Table<StepNumber> steps) =>
+        from one in all
+        where one.IsAny
+        join step in steps on one.Clause equals step.Item.Of
+        where step.Item.OpensTo is null
+        from table in step.Item.Table from type in step.Item.Formula.Type from before in step.Item.RowsBefore
+        select new HasAny(one.For, table, type, one.From + before);
+
+    // What is so in them.
+
+    [Rule] static Facts<IsMetBy> MetBy(Table<HasStep> all) => from one in all where one.Step.By is not null from step in one.Step.Step where step.Table is null select new IsMetBy(one.Rows, step, one.Step);
+
+    [Rule] static Facts<LooksInto> LookedInto(Table<IsMetBy> all) => from one in all select new LooksInto(one.Rows, one.Test);
+
+    [Rule]
+    static Facts<SaysTest> TestsSay(Table<SaysOf> says, Table<Item> items) =>
+        from said in says join item in items.Rows on new { said.Rows.Of, said.Formula } equals new { item.Of, item.Formula } where item.Table is null select new SaysTest(said.Rows, item, said.Term);
+
+    [Rule]
+    static Facts<Case> Cases(Table<IsCased> all, Table<IsUsedFor> used) =>
+        from one in all join rows in used on new { For = one.Of, one.Of, IsAny = true, From = 0 } equals new { rows.For, rows.Placed.Of, rows.IsAny, rows.From } where Placing.IsComplete(rows.Placed) select new Case(rows.Placed, one.As);
+
+    [Rule]
+    static Facts<HasRow> RowsOfCase(Table<Case> cases, Table<RestsOn> rests, Table<HasStep> steps) =>
+        from one in cases.Rows
+        join other in rests on one.Root equals other.Rows
+        join step in steps on other.Other equals step.Rows
+        from row in step.Step.Row
+        where row.Kind == NodeKind.Local
+        select new HasRow(one, row);
+
+    // A row that is not gone over is there too if something refers to it.
+    [Rule]
+    static Facts<HasRow> RowOfHead(Table<Case> cases, Table<SaysOf> says) =>
+        from one in cases.Rows
+        join said in says on new { Rows = one.Root, Formula = one.Root.Of.Made } equals new { said.Rows, said.Formula }
+        from row in Placing.FirstColumn(said.Term)
+        select new HasRow(one, row);
+
+    [Rule]
+    static Facts<IsForeign> Foreign(Table<Case> cases, Table<IsTried> tried, Table<IsUsedFor> used, Table<RestsOn> rests, Table<HasStep> steps) =>
+        from one in cases.Rows
+        join clause in tried on one.Root.Of equals clause.Of
+        join rows in used on new { For = clause.Of, Of = clause.By, IsAny = false } equals new { rows.For, rows.Placed.Of, rows.IsAny }
+        where Placing.IsComplete(rows.Placed)
+        join other in rests on rows.Placed equals other.Rows
+        join step in steps on other.Other equals step.Rows
+        where step.Step.By is null
+        from row in step.Step.Row
+        where !one.HasRow.Contains(row)
+        select new IsForeign(one, rows.Placed);
+
+    [Rule]
+    static Facts<TriesOn> Tries(Table<Case> cases, Table<IsTried> tried, Table<IsUsedFor> used) =>
+        from one in cases.Rows
+        join clause in tried on one.Root.Of equals clause.Of
+        join rows in used on new { For = clause.Of, Of = clause.By, IsAny = false } equals new { rows.For, rows.Placed.Of, rows.IsAny }
+        where Placing.IsComplete(rows.Placed) && !one.IsForeign.Contains(rows.Placed)
+        select new TriesOn(one, rows.Placed);
+
+    [Rule] static Facts<IsLookedAt> LooksAtCase(Table<Case> cases, Table<RestsOn> rests) => from one in cases.Rows join other in rests on one.Root equals other.Rows select new IsLookedAt(one, other.Other);
+
+    [Rule] static Facts<IsLookedAt> LooksAtTried(Table<TriesOn> all, Table<RestsOn> rests) => from one in all join other in rests on one.Rows equals other.Rows select new IsLookedAt(one.In, other.Other);
+
+    [Rule] static Facts<AtA> PartA(Table<At> all, Table<At> parts) => from at in all.Rows from a in at.Term.A join part in parts.Rows on new { at.In, Term = a } equals new { part.In, part.Term } select new AtA(at, part);
+
+    [Rule] static Facts<AtB> PartB(Table<At> all, Table<At> parts) => from at in all.Rows from b in at.Term.B join part in parts.Rows on new { at.In, Term = b } equals new { part.In, part.Term } select new AtB(at, part);
+
+    [Rule] static Facts<AtC> PartC(Table<At> all, Table<At> parts) => from at in all.Rows from c in at.Term.C join part in parts.Rows on new { at.In, Term = c } equals new { part.In, part.Term } select new AtC(at, part);
+
+    [Rule]
+    static Facts<IsGiven> Given(Table<Case> cases, Table<RestsOn> rests, Table<SaysTest> tests) =>
+        from one in cases.Rows join other in rests on one.Root equals other.Rows join test in tests on other.Other equals test.Rows select new IsGiven(one, test.Term);
+
+    static Ref<Term>? AskedBy(Ref<Term> test) => test.Kind == NodeKind.HasValue ? test.A : test;
+
+    // What a fact is asked for is what it is made of.
+    [Rule]
+    static Facts<IsAlike> KeyOfMade(Table<Case> cases, Table<RestsOn> rests, Table<IsMetBy> met, Table<SaysTest> tests, Table<At> ones, Table<At> others) =>
+        from one in cases.Rows
+        join other in rests on one.Root equals other.Rows
+        join step in met on other.Other equals step.Rows
+        join test in tests on new { step.Rows, step.Test } equals new { test.Rows, test.Test }
+        from asked in AskedBy(test.Term)
+        from row in asked.A
+        from made in step.Step.Row
+        from key in Placing.FirstColumn(made)
+        join x in ones.Rows on new { In = one, Term = row } equals new { x.In, x.Term }
+        join y in others.Rows on new { In = one, Term = key } equals new { y.In, y.Term }
+        select new IsAlike(one, other.Depth, step.Test, x, y);
+
+    // Where only the largest or smallest value counts, it is what one of the rules makes.
+    [Rule]
+    static Facts<IsAlike> ValueOfMade(Table<Case> cases, Table<RestsOn> rests, Table<IsMetBy> met, Table<SaysTest> tests, Table<At> ones, Table<At> others) =>
+        from one in cases.Rows
+        join other in rests on one.Root equals other.Rows
+        join step in met on other.Other equals step.Rows
+        join test in tests on new { step.Rows, step.Test } equals new { test.Rows, test.Test }
+        from asked in AskedBy(test.Term)
+        from made in step.Step.Row
+        from value in Placing.SecondColumn(made)
+        join x in ones.Rows on new { In = one, Kind = NodeKind.ValueOf, A = (Ref<Term>?)asked } equals new { x.In, x.Term.Kind, x.Term.A }
+        join y in others.Rows on new { In = one, Term = value } equals new { y.In, y.Term }
+        select new IsAlike(one, other.Depth, step.Test, x, y);
+
+    [Rule]
+    static Facts<Misses> MissesTest(Table<TriesOn> all, Table<RestsOn> rests, Table<SaysTest> tests, Table<At> ats) =>
+        from one in all
+        join other in rests on one.Rows equals other.Rows
+        join test in tests on other.Other equals test.Rows
+        where !test.Rows.LooksInto.Contains(test.Test)
+        join at in ats.Rows on new { one.In, test.Term } equals new { at.In, at.Term }
+        where !at.IsKnown
+        select new Misses(one.In, one.Rows);
+
+    [Rule]
+    static Facts<Misses> MissesKey(Table<TriesOn> all, Table<RestsOn> rests, Table<IsMetBy> met, Table<SaysTest> tests, Table<At> ones, Table<At> others) =>
+        from one in all
+        join other in rests on one.Rows equals other.Rows
+        join step in met on other.Other equals step.Rows
+        join test in tests on new { step.Rows, step.Test } equals new { test.Rows, test.Test }
+        from asked in AskedBy(test.Term)
+        from row in asked.A
+        from made in step.Step.Row
+        from key in Placing.FirstColumn(made)
+        join x in ones.Rows on new { one.In, Term = row } equals new { x.In, x.Term }
+        join y in others.Rows on new { one.In, Term = key } equals new { y.In, y.Term }
+        where !x.SameAs.Contains(y)
+        select new Misses(one.In, one.Rows);
 
     // What was shown.
 
-    [Rule] static Facts<HeadOf> Heads(Table<Case> cases, Table<SaysOf> says, Table<At> ats) =>
+    [Rule]
+    static Facts<HeadOf> Heads(Table<Case> cases, Table<SaysOf> says, Table<At> ats) =>
         from one in cases.Rows
-        from rows in one.Root.RowsOf
-        join said in says on new { Rows = rows, Formula = one.Root.Of.Made } equals new { said.Rows, said.Formula }
+        join said in says on new { Rows = one.Root, Formula = one.Root.Of.Made } equals new { said.Rows, said.Formula }
         join at in ats.Rows on new { In = one, said.Term } equals new { at.In, at.Term }
         select new HeadOf(one, at);
 
@@ -174,11 +329,18 @@ public static class Shortening
     [Rule]
     static Facts<IsIdle> Already(Table<IsKnown> all) =>
         from one in all
-        where one.At.Term.Kind == NodeKind.FactOf && one.At.Term.Table == (one.At.In.As ?? one.At.In.Root.Of.Makes) && AreSame(one.At.AtA, AboutOf(one.At.In.HeadOf))
+        where one.At.Term.Kind == NodeKind.FactOf && (one.At.Term.Table == one.At.In.Root.Of.Makes || one.At.Term.Table == one.At.In.As) && AreSame(one.At.AtA, AboutOf(one.At.In.HeadOf))
         select new IsIdle(one.At.In);
 
     [Rule]
-    static Facts<FoundBy> Found(Table<Finds> all) => from one in all from head in one.In.HeadOf where AreSame(one.Made.AtA, head.AtA) select new FoundBy(one.In, one.By);
+    static Facts<FoundBy> Found(Table<TriesOn> all, Table<SaysOf> says, Table<At> ats) =>
+        from one in all
+        where !one.In.Misses.Contains(one.Rows)
+        join said in says on new { one.Rows, Formula = one.Rows.Of.Made } equals new { said.Rows, said.Formula }
+        join at in ats.Rows on new { one.In, said.Term } equals new { at.In, at.Term }
+        from head in one.In.HeadOf
+        where AreSame(at.AtA, head.AtA)
+        select new FoundBy(one.In, one.Rows.Of);
 
     [Rule]
     static Facts<ShownFor> ShownIdle(Table<Goal> goals, Table<Case> cases) =>
@@ -226,11 +388,11 @@ public static class Shortening
     static Facts<IsToBeSaid> OfReader(Table<ReaderOf> all, Table<Case> cases) => from reader in all join one in cases.Rows on reader.Clause equals one.Root.Of where one.As is null select new IsToBeSaid(one, reader.Of);
 
     [Rule]
-    static Facts<Basis> Bases(Table<IsToBeSaid> all, Table<IsInCase> inside, Table<At> ats) =>
+    static Facts<Basis> Bases(Table<IsToBeSaid> all, Table<RestsOn> rests, Table<HasStep> steps, Table<At> ats) =>
         from one in all
-        join there in inside on one.In equals there.In
-        where there.Placed.Item is { } item && item.Table is not null
-        from row in there.Placed.Row
+        join other in rests on one.In.Root equals other.Rows
+        join step in steps on other.Other equals step.Rows
+        from row in step.Step.Row
         where row.Kind == NodeKind.Local
         join at in ats.Rows on new { one.In, Term = row } equals new { at.In, at.Term }
         select new Basis(one.In, one.By, at);
@@ -264,18 +426,14 @@ public static class Shortening
 
     [Rule] static Facts<IsGroupIn> GroupsIn(Table<MemberOf> all) => from one in all select new IsGroupIn(one.By, one.Group);
 
-    // Tests that others were put in the place of are none any more.
     [Rule]
-    static Facts<IsTest> TestsOf(Table<IsInCase> inside, Table<SaysOf> says, Table<At> ats) =>
-        from one in inside
-        where one.Placed.By is null
-        from item in one.Placed.Item
-        where item.Table is null
-        from rows in one.Placed.RowsOf
-        join said in says on new { Rows = rows, item.Formula } equals new { said.Rows, said.Formula }
-        where !(said.Term.Kind == NodeKind.Const && said.Term.Number == 1)
-        join at in ats.Rows on new { one.In, said.Term } equals new { at.In, at.Term }
-        select new IsTest(one.In, one.Depth, one.Placed, at);
+    static Facts<IsTest> TestsOf(Table<IsToBeSaid> all, Table<RestsOn> rests, Table<SaysTest> tests, Table<At> ats) =>
+        from one in all
+        join other in rests on one.In.Root equals other.Rows
+        join test in tests on other.Other equals test.Rows
+        where !test.Rows.LooksInto.Contains(test.Test) && !(test.Term.Kind == NodeKind.Const && test.Term.Number == 1)
+        join at in ats.Rows on new { one.In, test.Term } equals new { at.In, at.Term }
+        select new IsTest(one.In, other.Depth, test.Test, at);
 
     static bool IsEqual(Ref<At> at) => at.Term.Kind == NodeKind.Binary && (BinaryKind)at.Term.Number == BinaryKind.Equal;
 
@@ -296,7 +454,7 @@ public static class Shortening
 
     [Rule]
     static Facts<NewTest> PlainTests(Table<IsTest> tests, Table<Basis> bases) =>
-        from test in tests join basis in bases.Rows on test.In equals basis.In where !IsEqual(test.At) && !IsAboutGroups(basis, test.At) && !IsOfGroup(basis, test.At) select new NewTest(basis, TestKind.Plain, test.Depth, test.Step, test.At);
+        from test in tests join basis in bases.Rows on test.In equals basis.In where !IsEqual(test.At) && !IsAboutGroups(basis, test.At) && !IsOfGroup(basis, test.At) select new NewTest(basis, TestKind.Plain, test.Depth, test.Test, test.At);
 
     [Rule]
     static Facts<NewTest> OfRows(Table<IsTest> tests, Table<Basis> bases, Table<MemberOf> members) =>
@@ -305,42 +463,25 @@ public static class Shortening
         where IsOfGroup(basis, test.At)
         from asked in test.At.AtA
         join member in members on new { By = basis, Group = asked } equals new { member.By, member.Group }
-        select new NewTest(basis, TestKind.OfRow, test.Depth, test.Step, member.Row);
+        select new NewTest(basis, TestKind.OfRow, test.Depth, test.Test, member.Row);
 
     [Rule]
     static Facts<MustEqual> EqualOnes(Table<IsTest> tests, Table<Basis> bases) =>
-        from test in tests join basis in bases.Rows on test.In equals basis.In where IsEqual(test.At) from one in test.At.AtA select new MustEqual(basis, test.Depth, test.Step, one);
+        from test in tests join basis in bases.Rows on test.In equals basis.In where IsEqual(test.At) from one in test.At.AtA select new MustEqual(basis, test.Depth, test.Test, one);
 
     [Rule]
     static Facts<MustEqual> EqualOthers(Table<IsTest> tests, Table<Basis> bases) =>
-        from test in tests join basis in bases.Rows on test.In equals basis.In where IsEqual(test.At) from other in test.At.AtB select new MustEqual(basis, test.Depth, test.Step, other);
+        from test in tests join basis in bases.Rows on test.In equals basis.In where IsEqual(test.At) from other in test.At.AtB select new MustEqual(basis, test.Depth, test.Test, other);
 
-    // Rows that were found for a test must be for what it asks for. Where only the largest or smallest value counts, theirs must be that.
-
-    /// <summary>Whether two things are the same in a case because rows were found for a test.</summary>
-    static bool IsBySteps(Ref<Placed> step, Ref<Term> made) =>
-        step.By is not null && step.Item is { } item && item.Table is null && step.Row is { } row && row.A is { } columns
-        && (columns.A == made || (item.OpensTo is { } fact && fact.Combine != Combining.Only && columns.B is { } rest && rest.A == made));
+    // What was found for a test must be for what it asks for. Where only the largest or smallest value counts, it must be that.
 
     [Rule]
-    static Facts<MustEqual> OpenedFor(Table<IsInCase> inside, Table<Basis> bases, Table<IsAlike> alike, Table<At> ats) =>
-        from one in inside
-        join same in alike on one.In equals same.In
-        where IsBySteps(one.Placed, same.Other)
-        join basis in bases.Rows on one.In equals basis.In
-        join at in ats.Rows on new { one.In, Term = same.One } equals new { at.In, at.Term }
-        select new MustEqual(basis, one.Depth, one.Placed, at);
+    static Facts<MustEqual> AlikeOnes(Table<IsAlike> all, Table<Basis> bases) => from one in all join basis in bases.Rows on one.In equals basis.In select new MustEqual(basis, one.Depth, one.Test, one.One);
 
     [Rule]
-    static Facts<MustEqual> OpenedAs(Table<IsInCase> inside, Table<Basis> bases, Table<IsAlike> alike, Table<At> ats) =>
-        from one in inside
-        join same in alike on one.In equals same.In
-        where IsBySteps(one.Placed, same.Other)
-        join basis in bases.Rows on one.In equals basis.In
-        join at in ats.Rows on new { one.In, Term = same.Other } equals new { at.In, at.Term }
-        select new MustEqual(basis, one.Depth, one.Placed, at);
+    static Facts<MustEqual> AlikeOthers(Table<IsAlike> all, Table<Basis> bases) => from one in all join basis in bases.Rows on one.In equals basis.In select new MustEqual(basis, one.Depth, one.Test, one.Other);
 
-    [Rule] static Facts<NewTest> Equalities(Table<MustEqual> all) => from one in all where one.In.CanSayItself.Contains(one.At) select new NewTest(one.In, TestKind.Same, one.Depth, one.Step, one.At);
+    [Rule] static Facts<NewTest> Equalities(Table<MustEqual> all) => from one in all where one.In.CanSayItself.Contains(one.At) select new NewTest(one.In, TestKind.Same, one.Depth, one.Test, one.At);
 
     // What something is the same as is asked of it, unless it is only a name, or the one group that a name stands for.
 
@@ -387,7 +528,7 @@ public static class Shortening
     [Rule] static Facts<NeedsGroups> TooMany(Table<ReaderOf> all, Table<Clause> clauses) =>
         from one in all join clause in clauses.Rows on one.Of.Repeat equals clause.Of.In where !IsSmall(clause) select new NeedsGroups(one.Of);
 
-    [Rule] static Facts<NeedsGroups> TooManyRead(Table<ReaderOf> all) => from one in all where !(one.Clause.SizeOf is { } size && size.Cases == 1) select new NeedsGroups(one.Of);
+    [Rule] static Facts<NeedsGroups> TooManyRead(Table<ReaderOf> all) => from one in all where !(one.Clause.CasesOf is { } size && size.Ways == 1) select new NeedsGroups(one.Of);
 
     [Rule] static Facts<NeedsGroups> OtherRules(Table<ReaderOf> all, Table<Saying> sayings) => from one in all join saying in sayings.Rows on one.Of.Repeat equals saying.In where saying.Kind != SayingKind.Whole select new NeedsGroups(one.Of);
 
@@ -483,191 +624,176 @@ static class Helping
 }
 
 [Repeat(BoundedBy = "how facts are made from each other")]
-static class Sizing
+static class CountingWays
 {
     const int Most = 1 << 20;
 
-    static Extent Both(Extent one, Extent other) => new((int)Math.Min(Most, (long)one.Cases * other.Cases), Math.Min(Most, one.Rows + other.Rows));
+    // One case for each way, where every variable is one row. And the ways to choose rows from those of a case.
 
-    static Extent Either(Extent one, Extent other) => new(Math.Min(Most, one.Cases + other.Cases), Math.Max(one.Rows, other.Rows));
+    [Rule] static Facts<IsCounted> OfGoals(Table<Goal> goals) => from goal in goals.Rows select new IsCounted(1, goal.Of);
 
-    static Extent WithRow(Extent extent, bool isRow) => new(extent.Cases, Math.Min(Most, extent.Rows + (isRow ? 1 : 0)));
+    [Rule] static Facts<IsCounted> OfReaders(Table<ReaderOf> all) => from one in all select new IsCounted(1, one.Clause);
 
-    [Rule] static Facts<ExtentOf> Plainly(Table<Item> items) => from item in items.Rows where item.OpensTo is null select new ExtentOf(item, new Extent(1, item.Table is null ? 0 : 1));
+    [Rule] static Facts<IsCounted> OfGroups(Table<ReaderOf> all, Table<Clause> clauses) => from one in all join clause in clauses.Rows on one.Of.Repeat equals clause.Of.In select new IsCounted(1, clause);
 
-    [Rule] static Facts<ExtentOf> Opened(Table<Item> items) => from item in items.Rows from fact in item.OpensTo from extent in fact.MakersOf select new ExtentOf(item, WithRow(extent, item.Table is not null));
-
-    [Rule] static Facts<ExtentUpTo> First(Table<ExtentOf> all) => from one in all where one.Item.Place == 0 select new ExtentUpTo(one.Item, one.Extent);
+    [Rule] static Facts<IsCounted> OfProofs(Table<Proves> all) => from one in all from size in one.Goal.Of.CasesOf select new IsCounted(Shortening.RowsIn(size), one.By);
 
     [Rule]
-    static Facts<ExtentUpTo> Next(Table<ExtentUpTo> all, Table<ExtentOf> extents) =>
-        from before in all join one in extents on new { before.Item.Of, Place = before.Item.Place + 1 } equals new { one.Item.Of, one.Item.Place } select new ExtentUpTo(one.Item, Both(before.Extent, one.Extent));
+    static Facts<IsCounted> Makers(Table<IsCounted> all, Table<OpensTo> opened, Table<Clause> clauses) =>
+        from one in all join step in opened on one.Clause equals step.Item.Of join maker in clauses.Rows on step.Fact equals maker.Makes select new IsCounted(one.Among, maker);
 
-    [Rule] static Facts<SizeOf> Nothing(Table<Clause> clauses) => from clause in clauses.Rows where clause.Items == 0 select new SizeOf(clause, new Extent(1, 0));
+    [Rule]
+    static Facts<ExtentOf> ForRow(Table<IsCounted> all, Table<StepNumber> steps) =>
+        from one in all join step in steps on one.Clause equals step.Item.Of where step.Item.OpensTo is null select new ExtentOf(one.Among, step.Item, new Extent(one.Among, 1));
 
-    [Rule] static Facts<SizeOf> All(Table<ExtentUpTo> all) => from one in all where one.Item.Place == one.Item.Of.Items - 1 select new SizeOf(one.Item.Of, one.Extent);
+    // Where rows are chosen, a test can also be met without looking into what it asks for.
+    [Rule]
+    static Facts<ExtentOf> ForMade(Table<IsCounted> all, Table<OpensTo> opened, Table<MakersUpTo> makers) =>
+        from one in all
+        join step in opened on one.Clause equals step.Item.Of
+        join last in makers on new { one.Among, step.Fact } equals new { last.Among, Fact = last.Last.Makes }
+        where last.Last.Place == step.Fact.LastPlace
+        select new ExtentOf(one.Among, step.Item, new Extent(last.Extent.Ways + (one.Among > 1 && step.Item.Table is null ? 1 : 0), last.Extent.Rows));
 
-    [Rule] static Facts<MakersUpTo> FirstMaker(Table<SizeOf> all) => from one in all where one.Clause.Kind == ClauseKind.Rule && one.Clause.Place == 0 select new MakersUpTo(one.Clause, one.Extent);
+    static Extent Both(Extent one, Extent other) => new((int)Math.Min(Most, (long)one.Ways * other.Ways), Math.Min(Most, one.Rows + other.Rows));
+
+    [Rule] static Facts<ExtentUpTo> First(Table<ExtentOf> all) => from one in all where one.Step.StepNumber == one.Step.Of.FirstStep select new ExtentUpTo(one.Among, one.Step, one.Extent);
+
+    [Rule]
+    static Facts<ExtentUpTo> Next(Table<ExtentUpTo> all, Table<StepNumber> steps, Table<ExtentOf> extents) =>
+        from before in all
+        from number in before.Step.StepNumber
+        join step in steps on number + 1 equals step.Number
+        where step.Item.Of == before.Step.Of
+        join one in extents on new { before.Among, Step = step.Item } equals new { one.Among, one.Step }
+        select new ExtentUpTo(one.Among, one.Step, Both(before.Extent, one.Extent));
+
+    [Rule] static Facts<SizeOf> Nothing(Table<IsCounted> all) => from one in all where one.Clause.FirstStep is null select new SizeOf(one.Among, one.Clause, new Extent(1, 0));
+
+    [Rule] static Facts<SizeOf> All(Table<ExtentUpTo> all) => from one in all where one.Step.StepNumber == one.Step.Of.LastStep select new SizeOf(one.Among, one.Step.Of, one.Extent);
+
+    [Rule] static Facts<CasesOf> Cases(Table<SizeOf> all) => from one in all where one.Among == 1 select new CasesOf(one.Clause, one.Extent);
+
+    [Rule] static Facts<MakersUpTo> FirstMaker(Table<SizeOf> all) => from one in all where one.Clause.Place == 0 select new MakersUpTo(one.Among, one.Clause, one.Extent);
 
     [Rule]
     static Facts<MakersUpTo> NextMaker(Table<MakersUpTo> all, Table<SizeOf> sizes) =>
         from before in all
-        join one in sizes on new { Fact = before.Last.Makes, Place = before.Last.Place + 1 } equals new { Fact = one.Clause.Makes, one.Clause.Place }
-        where one.Clause.Kind == ClauseKind.Rule
-        select new MakersUpTo(one.Clause, Either(before.Extent, one.Extent));
-
-    [Rule] static Facts<MakersOf> AllMakers(Table<MakersUpTo> all) => from one in all where one.Last.Place == one.Last.Makes.LastPlace select new MakersOf(one.Last.Makes, one.Extent);
+        join one in sizes on new { before.Among, Fact = before.Last.Makes, Place = before.Last.Place + 1 } equals new { one.Among, Fact = one.Clause.Makes, one.Clause.Place }
+        select new MakersUpTo(one.Among, one.Clause, new Extent(Math.Min(Most, before.Extent.Ways + one.Extent.Ways), Math.Max(before.Extent.Rows, one.Extent.Rows)));
 }
 
 [Repeat(BoundedBy = "how facts are made from each other")]
-static class MayingUse
+static class Wanting
 {
-    static Ref<Declared>? AsOf(Ref<Goal> goal) => goal.Without.Makes == goal.Of.Makes ? null : goal.Without.Makes;
+    [Rule] static Facts<IsWanted> AnyRows(Table<IsCased> all) => from one in all select new IsWanted(one.Of, one.Of, true, 0);
 
-    [Rule] static Facts<MayUse> Itself(Table<Proves> all) => from one in all select new MayUse(one.Goal.Of, AsOf(one.Goal), one.By);
-
-    [Rule]
-    static Facts<MayUse> ForItems(Table<MayUse> all, Table<OpensTo> opened, Table<Clause> clauses) =>
-        from one in all join item in opened on one.By equals item.Item.Of join maker in clauses.Rows on item.Fact equals maker.Makes select new MayUse(one.Of, one.As, maker);
-}
-
-[Repeat(BoundedBy = "how facts are made from each other")]
-static class CountingWays
-{
-    static int Times(int one, int other) => (int)Math.Min(1 << 20, (long)one * other);
-
-    [Rule] static Facts<WaysOf> NoRows(Table<UsedAmong> all) => from one in all where one.Clause.Rows == 0 select new WaysOf(one.Rows, one.Clause, 1);
-
-    [Rule] static Facts<WaysOf> Last(Table<WaysUpTo> all) => from one in all where one.Item.Place == one.Item.Of.Rows - 1 select new WaysOf(one.Rows, one.Item.Of, one.Ways);
+    [Rule] static Facts<IsWanted> RowsToTry(Table<IsTried> all) => from one in all select new IsWanted(one.By, one.Of, false, 0);
 
     [Rule]
-    static Facts<WaysUpTo> First(Table<UsedAmong> all, Table<Item> items) =>
-        from one in all join item in items.Rows on new { Of = one.Clause, Place = 0 } equals new { item.Of, item.Place } where item.Table is not null && item.OpensTo is null select new WaysUpTo(one.Rows, item, one.Rows);
-
-    [Rule]
-    static Facts<WaysUpTo> Next(Table<WaysUpTo> all, Table<Item> items) =>
-        from before in all
-        join item in items.Rows on new { before.Item.Of, Place = before.Item.Place + 1 } equals new { item.Of, item.Place }
-        where item.Table is not null && item.OpensTo is null
-        select new WaysUpTo(before.Rows, item, Times(before.Ways, before.Rows));
-
-    // Rows of a fact are those of the case and those that its rules find there.
-    [Rule]
-    static Facts<WaysUpTo> FirstOpened(Table<UsedAmong> all, Table<Item> items, Table<FoundUpTo> found) =>
-        from one in all
-        join item in items.Rows on new { Of = one.Clause, Place = 0 } equals new { item.Of, item.Place }
-        where item.Table is not null
-        from fact in item.OpensTo
-        join rows in found on new { one.Rows, Fact = fact } equals new { rows.Rows, Fact = rows.Last.Makes }
-        where rows.Last.Place == fact.LastPlace
-        select new WaysUpTo(one.Rows, item, one.Rows + rows.Found);
-
-    [Rule]
-    static Facts<WaysUpTo> NextOpened(Table<WaysUpTo> all, Table<Item> items, Table<FoundUpTo> found) =>
-        from before in all
-        join item in items.Rows on new { before.Item.Of, Place = before.Item.Place + 1 } equals new { item.Of, item.Place }
-        where item.Table is not null
-        from fact in item.OpensTo
-        join rows in found on new { before.Rows, Fact = fact } equals new { rows.Rows, Fact = rows.Last.Makes }
-        where rows.Last.Place == fact.LastPlace
-        select new WaysUpTo(before.Rows, item, Times(before.Ways, before.Rows + rows.Found));
-
-    // A clause with too many ways is not tried, and finds nothing.
-    static int FoundIn(int ways) => ways <= Shortening.MostWays ? ways : 0;
-
-    [Rule] static Facts<FoundUpTo> FirstMaker(Table<WaysOf> all) => from one in all where one.Clause.Place == 0 select new FoundUpTo(one.Rows, one.Clause, FoundIn(one.Ways));
-
-    [Rule]
-    static Facts<FoundUpTo> NextMaker(Table<FoundUpTo> all, Table<WaysOf> ways) =>
-        from before in all
-        join one in ways on new { before.Rows, Fact = before.Last.Makes, Place = before.Last.Place + 1 } equals new { one.Rows, Fact = one.Clause.Makes, one.Clause.Place }
-        select new FoundUpTo(before.Rows, one.Clause, Math.Min(1 << 20, before.Found + FoundIn(one.Ways)));
+    static Facts<IsWanted> ForMakers(Table<IsWanted> all, Table<OpensTo> opened, Table<Clause> clauses) =>
+        from one in all join step in opened on one.Clause equals step.Item.Of join maker in clauses.Rows on step.Fact equals maker.Makes select new IsWanted(maker, one.For, one.IsAny, Placing.FirstFor(step.Item, one.IsAny, one.From));
 }
 
 [Repeat(BoundedBy = "how many rows there are, and how deep expressions are")]
-static class Proving
+static class Placing
 {
-    // Rows, one after another.
+    // Rows, one step after another.
 
-    /// <summary>The place of the item that comes next.</summary>
-    static int NextPlace(Ref<Placed> placed) => placed.Item is { } item ? item.Place + 1 : 0;
+    /// <summary>The number of the step that comes next, or -1 if there is none.</summary>
+    static int NextOf(Ref<Placed> placed) =>
+        placed.Step is not { } step ? placed.Of.FirstStep ?? -1 : step.StepNumber is { } number && placed.Of.LastStep is { } last && number < last ? number + 1 : -1;
 
-    static bool IsComplete(Ref<Placed> placed) => NextPlace(placed) == placed.Of.Items;
+    internal static bool IsComplete(Ref<Placed> placed) => NextOf(placed) < 0;
 
-    [Rule] static Facts<AsksAny> ForCases(Table<IsCased> all) => from one in all select new AsksAny(one.Of, 0);
+    /// <summary>The number of the first row of a step.</summary>
+    internal static int FirstFor(Ref<Item> step, bool isAny, int from) => isAny ? from + (step.RowsBefore ?? 0) : 0;
 
-    [Rule] static Facts<Placed> Nothing(Table<AsksAny> all) => from one in all select new Placed(one.Clause, null, null, null, null);
-
-    [Rule] static Facts<Placed> NothingTried(Table<IsTried> all) => from one in all select new Placed(one.By, null, null, null, null);
-
-    [Rule]
-    static Facts<IsAny> NothingYet(Table<AsksAny> all, Table<Placed> placed) =>
-        from one in all join start in placed.Rows on new { Of = one.Clause, Item = (Ref<Item>?)null } equals new { start.Of, start.Item } select new IsAny(start, one.From, one.From);
-
-    static bool IsNewRow(Ref<Item> item) => item.Table is not null && item.OpensTo is null;
+    [Rule] static Facts<Placed> Nothing(Table<IsWanted> all) => from one in all select new Placed(one.Clause, null, null, null, null);
 
     [Rule]
-    static Facts<Term> NewRow(Table<IsAny> all, Table<Item> items, Table<Term> terms) =>
+    static Facts<IsUsedFor> NothingYet(Table<IsWanted> all, Table<Placed> placed) =>
+        from one in all join start in placed.Rows on new { Of = one.Clause, Step = (Ref<Item>?)null } equals new { start.Of, start.Step } select new IsUsedFor(start, one.For, one.IsAny, one.From);
+
+    [Rule]
+    static Facts<Term> AnyRow(Table<HasAny> all, Table<Term> terms) =>
+        from one in all join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind select new Term(NodeKind.Local, one.Type, null, null, one.Number, nothing, nothing, nothing);
+
+    [Rule]
+    static Facts<GoesOnWith> WithAny(Table<IsUsedFor> all, Table<StepNumber> steps, Table<Term> terms) =>
         from one in all
-        join item in items.Rows on new { one.Placed.Of, Place = NextPlace(one.Placed) } equals new { item.Of, item.Place }
-        where IsNewRow(item)
-        join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind
-        select new Term(NodeKind.Local, item.Formula.Type, null, null, one.Next, nothing, nothing, nothing);
+        where one.IsAny
+        join step in steps on NextOf(one.Placed) equals step.Number
+        where step.Item.OpensTo is null
+        join row in terms.Rows on new { Kind = NodeKind.Local, step.Item.Formula.Type, Number = FirstFor(step.Item, true, one.From) } equals new { row.Kind, row.Type, row.Number }
+        select new GoesOnWith(one.Placed, one.For, true, one.From, step.Item, row, null);
 
     [Rule]
-    static Facts<GoesOnWith> WithNewRow(Table<IsAny> all, Table<Item> items, Table<Term> terms) =>
+    static Facts<GoesOnWith> WithRowOfCase(Table<IsUsedFor> all, Table<StepNumber> steps, Table<MayHave> rows) =>
         from one in all
-        join item in items.Rows on new { one.Placed.Of, Place = NextPlace(one.Placed) } equals new { item.Of, item.Place }
-        where IsNewRow(item)
-        join row in terms.Rows on new { Kind = NodeKind.Local, item.Formula.Type, Number = one.Next } equals new { row.Kind, row.Type, row.Number }
-        select new GoesOnWith(one.Placed, one.From, one.Next + 1, row, null);
+        where !one.IsAny
+        join step in steps on NextOf(one.Placed) equals step.Number
+        where step.Item.OpensTo is null
+        from table in step.Item.Table
+        join row in rows on new { Clause = one.For, Table = table } equals new { row.Clause, row.Table }
+        select new GoesOnWith(one.Placed, one.For, false, 0, step.Item, row.Row, null);
 
     [Rule]
-    static Facts<GoesOnWith> WithTest(Table<IsAny> all, Table<Item> items) =>
+    static Facts<GoesOnWith> WithMade(Table<IsUsedFor> all, Table<StepNumber> steps, Table<IsUsedFor> makers, Table<SaysOf> says) =>
         from one in all
-        join item in items.Rows on new { one.Placed.Of, Place = NextPlace(one.Placed) } equals new { item.Of, item.Place }
-        where item.Table is null && item.OpensTo is null
-        select new GoesOnWith(one.Placed, one.From, one.Next, null, null);
-
-    [Rule]
-    static Facts<AsksAny> ForItem(Table<IsAny> all, Table<OpensTo> opened, Table<Clause> clauses) =>
-        from one in all
-        join item in opened on new { one.Placed.Of, Place = NextPlace(one.Placed) } equals new { item.Item.Of, item.Item.Place }
-        join maker in clauses.Rows on item.Fact equals maker.Makes
-        select new AsksAny(maker, one.Next);
-
-    [Rule]
-    static Facts<GoesOnWith> WithMade(Table<IsAny> all, Table<OpensTo> opened, Table<IsAny> makers, Table<SaysOf> says) =>
-        from one in all
-        join item in opened on new { one.Placed.Of, Place = NextPlace(one.Placed) } equals new { item.Item.Of, item.Item.Place }
-        join maker in makers on new { Fact = item.Fact, From = one.Next } equals new { Fact = maker.Placed.Of.Makes, maker.From }
+        join step in steps on NextOf(one.Placed) equals step.Number
+        from fact in step.Item.OpensTo
+        join maker in makers on new { one.For, one.IsAny, From = FirstFor(step.Item, one.IsAny, one.From), Fact = fact } equals new { maker.For, maker.IsAny, maker.From, Fact = maker.Placed.Of.Makes }
         where IsComplete(maker.Placed)
-        from rows in maker.Placed.RowsOf
-        join said in says on new { Rows = rows, Formula = maker.Placed.Of.Made } equals new { said.Rows, said.Formula }
-        select new GoesOnWith(one.Placed, one.From, maker.Next, said.Term, maker.Placed);
+        join said in says on new { Rows = maker.Placed, Formula = maker.Placed.Of.Made } equals new { said.Rows, said.Formula }
+        select new GoesOnWith(one.Placed, one.For, one.IsAny, one.From, step.Item, said.Term, maker.Placed);
+
+    // The fact may be there in the case as it is asked for.
+    [Rule]
+    static Facts<GoesOnWith> WithoutMade(Table<IsUsedFor> all, Table<StepNumber> steps) =>
+        from one in all where !one.IsAny join step in steps on NextOf(one.Placed) equals step.Number where step.Item.Table is null select new GoesOnWith(one.Placed, one.For, false, 0, step.Item, null, null);
+
+    [Rule] static Facts<Placed> Further(Table<GoesOnWith> all) => from one in all select new Placed(one.Before.Of, one.Before, one.Step, one.Row, one.By);
 
     [Rule]
-    static Facts<Placed> Further(Table<GoesOnWith> all, Table<Item> items) =>
-        from one in all join item in items.Rows on new { one.Before.Of, Place = NextPlace(one.Before) } equals new { item.Of, item.Place } select new Placed(one.Before.Of, one.Before, item, one.Row, one.By);
+    static Facts<IsUsedFor> UsedFurther(Table<GoesOnWith> all, Table<Placed> placed) =>
+        from one in all
+        join next in placed.Rows on new { Before = (Ref<Placed>?)one.Before, Step = (Ref<Item>?)one.Step, one.Row, one.By } equals new { next.Before, next.Step, next.Row, next.By }
+        select new IsUsedFor(next, one.For, one.IsAny, one.From);
+
+    static Ref<Declared>? TableOf(Ref<Term> row) => row.Type is { } type && type.Form == TypeForm.Ref ? type.Declared : null;
 
     [Rule]
-    static Facts<IsAny> FurtherAny(Table<GoesOnWith> all, Table<Placed> placed) =>
-        from one in all join next in placed.Rows on new { Before = (Ref<Placed>?)one.Before, one.Row, one.By } equals new { next.Before, next.Row, next.By } select new IsAny(next, one.From, one.Next);
+    static Facts<MayHave> Rows(Table<HasAny> all, Table<Term> terms) =>
+        from one in all join row in terms.Rows on new { Kind = NodeKind.Local, Type = (Ref<Typed>?)one.Type, one.Number } equals new { row.Kind, row.Type, row.Number } select new MayHave(one.Clause, one.Table, row);
 
-    [Rule] static Facts<RowsOf> Itself(Table<Placed> all) => from one in all.Rows where NextPlace(one) == one.Of.Rows select new RowsOf(one, one);
-
-    [Rule] static Facts<RowsOf> LikeBefore(Table<Placed> all) => from one in all.Rows where NextPlace(one) > one.Of.Rows from before in one.Before from rows in before.RowsOf select new RowsOf(one, rows);
+    [Rule]
+    static Facts<MayHave> WhatItIsAbout(Table<IsUsedFor> all, Table<SaysOf> says) =>
+        from one in all
+        where one.IsAny && one.From == 0 && one.For == one.Placed.Of && IsComplete(one.Placed)
+        join said in says on new { Rows = one.Placed, Formula = one.For.Made } equals new { said.Rows, said.Formula }
+        from row in FirstColumn(said.Term)
+        from table in TableOf(row)
+        select new MayHave(one.For, table, row);
 
     // What formulas say of rows.
 
-    /// <summary>The row that a variable of a clause is.</summary>
-    static Ref<Term>? RowOf(Ref<Placed> rows, Ref<Formula> variable)
+    internal static Ref<Term>? FirstColumn(Ref<Term> made) => made.A is { } columns ? columns.A : null;
+
+    internal static Ref<Term>? SecondColumn(Ref<Term> made) => made.A is { } columns && columns.B is { } rest ? rest.A : null;
+
+    /// <summary>What a variable stands for, or the value of a fact that is looked into: one of the rows, or a column of one.</summary>
+    static Ref<Term>? RowOf(Ref<Placed> rows, Ref<Formula> formula)
     {
+        if (formula.Kind != NodeKind.Local && formula.Kind != NodeKind.ValueOf) return null;
         var at = rows;
-        for (var i = 0; i < Shortening.MostRows; i++)
+        for (var i = 0; i < 64; i++)
         {
-            if (at.Item is not { } item) return null;
-            if (item.Formula == variable) return at.Row;
+            if (at.Step is not { } step) return null;
+            if (step.Formula == formula) return at.Row;
+
+            // Only where there is one value is it the one that was found.
+            if (formula.Kind == NodeKind.ValueOf && step.Table is null && at.Row is { } made && step.OpensTo is { } fact && fact.Combine == Combining.Only && Shortening.AskedIn(step.Formula) == formula.A) return SecondColumn(made);
             if (at.Before is not { } before) return null;
             at = before;
         }
@@ -675,14 +801,12 @@ static class Proving
         return null;
     }
 
-    static bool HasAllRows(Ref<Placed> placed) => NextPlace(placed) == placed.Of.Rows;
-
     [Rule]
-    static Facts<SaysOf> Rows(Table<IsSaidIn> said, Table<Placed> placed) =>
+    static Facts<SaysOf> SaysRow(Table<IsSaidIn> said, Table<Placed> placed) =>
         from one in said
-        where one.Formula.Kind == NodeKind.Local
+        where one.Formula.Kind is NodeKind.Local or NodeKind.ValueOf
         join rows in placed.Rows on one.Clause equals rows.Of
-        where HasAllRows(rows)
+        where IsComplete(rows)
         from row in RowOf(rows, one.Formula)
         select new SaysOf(rows, one.Formula, row);
 
@@ -691,7 +815,7 @@ static class Proving
         from one in said
         where one.Formula.Kind == NodeKind.Local && one.Formula.Number == Weighing.Here
         join rows in placed.Rows on one.Clause equals rows.Of
-        where HasAllRows(rows)
+        where IsComplete(rows)
         join state in terms.Rows on new { Kind = NodeKind.Const, Number = one.Clause.Kind == ClauseKind.Next ? 1 : 2 } equals new { state.Kind, state.Number }
         select new SaysOf(rows, one.Formula, state);
 
@@ -707,44 +831,24 @@ static class Proving
         from one in said
         where one.Formula.Kind == NodeKind.Absent
         join rows in placed.Rows on one.Clause equals rows.Of
-        where HasAllRows(rows)
+        where IsComplete(rows)
         join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind
         select new SaysOf(rows, one.Formula, nothing);
-
-    static bool IsBuilt(NodeKind kind) => kind is not (NodeKind.Local or NodeKind.Absent);
 
     [Rule]
     static Facts<PartsOf> Parts(Table<IsSaidIn> said, Table<Placed> placed, Table<SaysOf> firsts, Table<SaysOf> seconds, Table<SaysOf> thirds) =>
         from one in said
-        where IsBuilt(one.Formula.Kind)
+        where one.Formula.Kind is not (NodeKind.Local or NodeKind.Absent)
         join rows in placed.Rows on one.Clause equals rows.Of
-        where HasAllRows(rows)
+        where IsComplete(rows) && RowOf(rows, one.Formula) is null
         from a in one.Formula.A from b in one.Formula.B from c in one.Formula.C
         join x in firsts on new { Rows = rows, Formula = a } equals new { x.Rows, x.Formula }
         join y in seconds on new { Rows = rows, Formula = b } equals new { y.Rows, y.Formula }
         join z in thirds on new { Rows = rows, Formula = c } equals new { z.Rows, z.Formula }
         select new PartsOf(rows, one.Formula, x.Term, y.Term, z.Term);
 
-    [Rule] static Facts<Term> Built(Table<PartsOf> all) => from one in all let f = one.Formula select new Term(f.Kind, f.Type, f.Table, f.Name, f.Number, one.A, one.B, one.C);
-
-    [Rule]
-    static Facts<SaysOf> SaysBuilt(Table<PartsOf> all, Table<Term> terms) =>
-        from one in all
-        let f = one.Formula
-        join t in terms.Rows on new { f.Kind, f.Type, f.Table, f.Name, f.Number, A = (Ref<Term>?)one.A, B = (Ref<Term>?)one.B, C = (Ref<Term>?)one.C } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
-        from simple in t.Simplest
-        select new SaysOf(one.Rows, one.Formula, simple);
-
-    // Terms in their simplest form. See Simplifying.
-
-    [Rule] static Facts<Term> NoTerm(Table<Formula> formulas) => from f in formulas.Rows where f.Kind == NodeKind.Absent select new Term(NodeKind.Absent, null, null, null, 0, null, null, null);
-
-    [Rule]
-    static Facts<Term> Truths(Table<Formula> formulas, Table<Term> terms) =>
-        from f in formulas.Rows where f.Kind == NodeKind.Const && f.Number is 1 or 2 join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind select new Term(f.Kind, f.Type, f.Table, f.Name, f.Number, nothing, nothing, nothing);
-
     /// <summary>The column that is read of a fact whose columns are known.</summary>
-    static Ref<Term>? ColumnIn(Ref<Term> column, Ref<Term> made)
+    static Ref<Term>? ColumnIn(Ref<Formula> column, Ref<Term> made)
     {
         if (column.Kind != NodeKind.ColumnOf || made.Kind != NodeKind.Emit || made.Table is not { } fact || made.A is not { } first) return null;
         var at = first;
@@ -759,166 +863,79 @@ static class Proving
         return null;
     }
 
-    [Rule] static Facts<Simplest> NothingItself(Table<Term> terms) => from t in terms.Rows where t.Kind == NodeKind.Absent select new Simplest(t, t);
+    static Simpler WayOf(Ref<Formula> formula, Ref<Term> a, Ref<Term> b, Ref<Term> c) => TermMaking.WayOf(formula.Kind, formula.Type, formula.Number, a, b, c);
+
+    /// <summary>The part that says the same as the whole.</summary>
+    static Ref<Term>? PartOf(Ref<Formula> formula, Ref<Term> a, Ref<Term> b, Ref<Term> c) => ColumnIn(formula, a) ?? TermMaking.Part(WayOf(formula, a, b, c), a, b, c);
+
+    [Rule] static Facts<SaysOf> SaysPart(Table<PartsOf> all) => from one in all from part in PartOf(one.Formula, one.A, one.B, one.C) select new SaysOf(one.Rows, one.Formula, part);
 
     [Rule]
-    static Facts<Simplest> TermItself(Table<Term> terms) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C where TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c) == Simpler.None && ColumnIn(t, a) is null select new Simplest(t, t);
-
-    [Rule] static Facts<Simplest> ItsColumn(Table<Term> terms) => from t in terms.Rows from a in t.A from value in ColumnIn(t, a) select new Simplest(t, value);
-
-    [Rule]
-    static Facts<Simplest> ItsPart(Table<Term> terms) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C
-        from part in TermMaking.Part(TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c), a, b, c)
-        select new Simplest(t, part);
-
-    [Rule]
-    static Facts<Simplest> Constant(Table<Term> terms, Table<Term> others) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C
-        let way = TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c)
+    static Facts<SaysOf> SaysConstant(Table<PartsOf> all, Table<Term> terms) =>
+        from one in all
+        let way = WayOf(one.Formula, one.A, one.B, one.C)
         where way is Simpler.True or Simpler.False
-        join known in others.Rows on new { Kind = NodeKind.Const, Number = way == Simpler.True ? 1 : 2 } equals new { known.Kind, known.Number }
-        select new Simplest(t, known);
+        join known in terms.Rows on new { Kind = NodeKind.Const, Number = way == Simpler.True ? 1 : 2 } equals new { known.Kind, known.Number }
+        select new SaysOf(one.Rows, one.Formula, known);
+
+    static bool IsPlain(Ref<Formula> formula, Ref<Term> a, Ref<Term> b, Ref<Term> c) => PartOf(formula, a, b, c) is null && WayOf(formula, a, b, c) is not (Simpler.True or Simpler.False);
+
+    [Rule] static Facts<Term> Built(Table<PartsOf> all) => from one in all where IsPlain(one.Formula, one.A, one.B, one.C) let f = one.Formula select new Term(f.Kind, f.Type, f.Table, f.Name, f.Number, one.A, one.B, one.C);
 
     [Rule]
-    static Facts<Rewritten> Others(Table<Term> terms) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C
-        where TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c) == Simpler.Other
-        from x in TermMaking.OtherA(t.Kind, a) from y in TermMaking.OtherB(t.Kind, a, b, c)
-        join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind
-        select new Rewritten(t, TermMaking.OtherKind(t.Kind), t.Type, TermMaking.OtherName(t.Kind, a), TermMaking.OtherNumber(t.Kind, b), x, y, nothing);
-
-    [Rule]
-    static Facts<Term> AskFirst(Table<Term> terms) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C where TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c) == Simpler.Both from x in a.B select new Term(t.Kind, t.Type, null, null, 0, x, b, c);
-
-    [Rule]
-    static Facts<Term> AskSecond(Table<Term> terms) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C where TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c) == Simpler.Both from x in a.C select new Term(t.Kind, t.Type, null, null, 0, x, b, c);
-
-    [Rule]
-    static Facts<Rewritten> OfBoth(Table<Term> terms, Table<Term> firsts, Table<Term> seconds) =>
-        from t in terms.Rows from a in t.A from b in t.B from c in t.C
-        where TermMaking.WayOf(t.Kind, t.Type, t.Number, a, b, c) == Simpler.Both
-        from condition in a.A from x in a.B from y in a.C
-        join first in firsts.Rows on new { t.Kind, A = (Ref<Term>?)x } equals new { first.Kind, first.A }
-        join second in seconds.Rows on new { t.Kind, A = (Ref<Term>?)y } equals new { second.Kind, second.A }
-        from one in first.Simplest from other in second.Simplest
-        select new Rewritten(t, NodeKind.Choose, t.Type, null, 0, condition, one, other);
-
-    [Rule] static Facts<Term> Made(Table<Rewritten> all) => from one in all select new Term(one.Kind, one.Type, null, one.Name, one.Number, one.A, one.B, one.C);
-
-    [Rule]
-    static Facts<Simplest> ByOther(Table<Rewritten> all, Table<Term> terms) =>
+    static Facts<SaysOf> SaysBuilt(Table<PartsOf> all, Table<Term> terms) =>
         from one in all
-        join t in terms.Rows on new { one.Kind, one.Type, Table = (Ref<Declared>?)null, one.Name, one.Number, A = (Ref<Term>?)one.A, B = (Ref<Term>?)one.B, C = (Ref<Term>?)one.C } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
-        from simple in t.Simplest
-        select new Simplest(one.Term, simple);
+        where IsPlain(one.Formula, one.A, one.B, one.C)
+        let f = one.Formula
+        join t in terms.Rows on new { f.Kind, f.Type, f.Table, f.Name, f.Number, A = (Ref<Term>?)one.A, B = (Ref<Term>?)one.B, C = (Ref<Term>?)one.C } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
+        select new SaysOf(one.Rows, one.Formula, t);
 
-    // Cases, and what is so in them.
-
-    [Rule]
-    static Facts<Case> Cases(Table<IsCased> all, Table<IsAny> rows) =>
-        from one in all join any in rows on new { one.Of, From = 0 } equals new { any.Placed.Of, any.From } where IsComplete(any.Placed) select new Case(any.Placed, one.As);
-
-    [Rule] static Facts<IsInCase> Root(Table<Case> cases) => from one in cases.Rows select new IsInCase(one, one.Root, 0);
-
-    [Rule] static Facts<IsInCase> Earlier(Table<IsInCase> all) => from one in all from before in one.Placed.Before select new IsInCase(one.In, before, one.Depth);
-
-    [Rule] static Facts<IsInCase> Behind(Table<IsInCase> all) => from one in all from maker in one.Placed.By select new IsInCase(one.In, maker, one.Depth + 1);
+    [Rule] static Facts<Term> NoTerm(Table<Formula> formulas) => from f in formulas.Rows where f.Kind == NodeKind.Absent select new Term(NodeKind.Absent, null, null, null, 0, null, null, null);
 
     [Rule]
-    static Facts<IsGiven> Tests(Table<IsInCase> all, Table<SaysOf> says) =>
-        from one in all
-        from item in one.Placed.Item
-        where item.Table is null
-        from rows in one.Placed.RowsOf
-        join said in says on new { Rows = rows, item.Formula } equals new { said.Rows, said.Formula }
-        select new IsGiven(one.In, said.Term);
+    static Facts<Term> Truths(Table<Formula> formulas, Table<Term> terms) =>
+        from f in formulas.Rows where f.Kind == NodeKind.Const && f.Number is 1 or 2 join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind select new Term(f.Kind, f.Type, f.Table, f.Name, f.Number, nothing, nothing, nothing);
+}
 
-    [Rule] static Facts<At> OfGiven(Table<IsGiven> all) => from one in all select new At(one.In, one.Term);
+[Repeat(BoundedBy = "how many rows there are")]
+static class Resting
+{
+    [Rule] static Facts<HasStep> Itself(Table<Placed> placed) => from one in placed.Rows where Placing.IsComplete(one) select new HasStep(one, one);
 
-    [Rule] static Facts<At> OfRows(Table<IsInCase> all) => from one in all from row in one.Placed.Row select new At(one.In, row);
+    [Rule] static Facts<HasStep> Earlier(Table<HasStep> all) => from one in all from before in one.Step.Before select new HasStep(one.Rows, before);
 
-    [Rule]
-    static Facts<At> OfHead(Table<Case> cases, Table<SaysOf> says) =>
-        from one in cases.Rows from rows in one.Root.RowsOf join said in says on new { Rows = rows, Formula = one.Root.Of.Made } equals new { said.Rows, said.Formula } select new At(one, said.Term);
+    [Rule] static Facts<RestsOn> OnItself(Table<Placed> placed) => from one in placed.Rows where Placing.IsComplete(one) select new RestsOn(one, one, 0);
 
-    [Rule] static Facts<At> PartA(Table<At> all) => from at in all.Rows from part in at.Term.A select new At(at.In, part);
+    [Rule] static Facts<RestsOn> OnMakers(Table<RestsOn> all, Table<HasStep> steps) => from one in all join step in steps on one.Other equals step.Rows from maker in step.Step.By select new RestsOn(one.Rows, maker, one.Depth + 1);
+}
 
-    [Rule] static Facts<At> PartB(Table<At> all) => from at in all.Rows from part in at.Term.B select new At(at.In, part);
+[Repeat(BoundedBy = "how deep expressions are")]
+static class Gathering
+{
+    [Rule] static Facts<At> Tests(Table<IsLookedAt> all, Table<SaysTest> tests) => from one in all join test in tests on one.Rows equals test.Rows select new At(one.In, test.Term);
 
-    [Rule] static Facts<At> PartC(Table<At> all) => from at in all.Rows from part in at.Term.C select new At(at.In, part);
-
-    [Rule] static Facts<AtA> KnownA(Table<At> all, Table<At> parts) => from at in all.Rows from a in at.Term.A join part in parts.Rows on new { at.In, Term = a } equals new { part.In, part.Term } select new AtA(at, part);
-
-    [Rule] static Facts<AtB> KnownB(Table<At> all, Table<At> parts) => from at in all.Rows from b in at.Term.B join part in parts.Rows on new { at.In, Term = b } equals new { part.In, part.Term } select new AtB(at, part);
-
-    [Rule] static Facts<AtC> KnownC(Table<At> all, Table<At> parts) => from at in all.Rows from c in at.Term.C join part in parts.Rows on new { at.In, Term = c } equals new { part.In, part.Term } select new AtC(at, part);
-
-    [Rule] static Facts<IsKnown> Given(Table<IsGiven> all, Table<At> ats) => from one in all join at in ats.Rows on new { one.In, one.Term } equals new { at.In, at.Term } select new IsKnown(at);
-
-    static bool Is(Ref<At> at, BinaryKind kind) => at.Term.Kind == NodeKind.Binary && (BinaryKind)at.Term.Number == kind;
-
-    [Rule] static Facts<IsKnown> FirstOfAll(Table<IsKnown> all) => from one in all where Is(one.At, BinaryKind.And) from part in one.At.AtA select new IsKnown(part);
-
-    [Rule] static Facts<IsKnown> SecondOfAll(Table<IsKnown> all) => from one in all where Is(one.At, BinaryKind.And) from part in one.At.AtB select new IsKnown(part);
-
-    // What was found for the fact of the clause itself, others have found for theirs.
-    static bool IsTaken(Ref<At> at) => at.In.As is not null && at.Term.Kind == NodeKind.FactOf && at.Term.Table == at.In.Root.Of.Makes;
+    [Rule] static Facts<At> Rows(Table<IsLookedAt> all, Table<HasStep> steps) => from one in all join step in steps on one.Rows equals step.Rows from row in step.Step.Row select new At(one.In, row);
 
     [Rule]
-    static Facts<Term> TakenAs(Table<IsKnown> all) => from one in all where IsTaken(one.At) let t = one.At.Term select new Term(t.Kind, t.Type, one.At.In.As, t.Name, t.Number, t.A, t.B, t.C);
+    static Facts<At> Made(Table<IsLookedAt> all, Table<SaysOf> says) => from one in all join said in says on new { one.Rows, Formula = one.Rows.Of.Made } equals new { said.Rows, said.Formula } select new At(one.In, said.Term);
 
-    [Rule]
-    static Facts<IsGiven> KnownAs(Table<IsKnown> all, Table<Term> terms) =>
-        from one in all
-        where IsTaken(one.At)
-        let own = one.At.Term
-        join t in terms.Rows on new { own.Kind, own.Type, Table = one.At.In.As, own.Name, own.Number, own.A, own.B, own.C } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
-        select new IsGiven(one.At.In, t);
+    [Rule] static Facts<At> InA(Table<At> all) => from at in all from part in at.Term.A select new At(at.In, part);
 
+    [Rule] static Facts<At> InB(Table<At> all) => from at in all from part in at.Term.B select new At(at.In, part);
+
+    [Rule] static Facts<At> InC(Table<At> all) => from at in all from part in at.Term.C select new At(at.In, part);
+}
+
+[Repeat(BoundedBy = "how much is the same")]
+static class Proving
+{
     // What is the same.
 
-    static bool IsOpenedTest(Ref<Placed> placed) => placed.By is not null && placed.Item is { } item && item.Table is null;
+    [Rule] static Facts<SameAs> Itself(Table<At> all) => from at in all.Rows select new SameAs(at, at);
 
-    static Ref<Term>? FirstColumn(Ref<Term>? made) => made is { } known && known.A is { } columns ? columns.A : null;
+    [Rule] static Facts<SameAs> Alike(Table<IsAlike> all) => from one in all select new SameAs(one.One, one.Other);
 
-    static Ref<Term>? SecondColumn(Ref<Term>? made) => made is { } known && known.A is { } columns && columns.B is { } rest ? rest.A : null;
-
-    static Ref<Formula>? AskedBy(Ref<Placed> placed) => placed.Item is { } item ? Shortening.AskedIn(item.Formula) : null;
-
-    [Rule]
-    static Facts<IsAlike> KeyOfMade(Table<IsInCase> all, Table<SaysOf> says) =>
-        from one in all
-        where IsOpenedTest(one.Placed)
-        from rows in one.Placed.RowsOf
-        from asked in AskedBy(one.Placed)
-        join said in says on new { Rows = rows, Formula = asked } equals new { said.Rows, said.Formula }
-        from row in said.Term.A
-        from key in FirstColumn(one.Placed.Row)
-        select new IsAlike(one.In, row, key);
-
-    [Rule]
-    static Facts<IsAlike> ValueOfMade(Table<IsInCase> all, Table<SaysOf> says, Table<At> ats) =>
-        from one in all
-        where IsOpenedTest(one.Placed)
-        from rows in one.Placed.RowsOf
-        from asked in AskedBy(one.Placed)
-        join said in says on new { Rows = rows, Formula = asked } equals new { said.Rows, said.Formula }
-        join value in ats.Rows on new { one.In, Kind = NodeKind.ValueOf, A = (Ref<Term>?)said.Term } equals new { value.In, value.Term.Kind, value.Term.A }
-        from made in SecondColumn(one.Placed.Row)
-        select new IsAlike(one.In, value.Term, made);
-
-    [Rule] static Facts<SameAs> AsItself(Table<At> all) => from at in all.Rows select new SameAs(at, at);
-
-    [Rule]
-    static Facts<SameAs> Alike(Table<IsAlike> all, Table<At> ones, Table<At> others) =>
-        from one in all
-        join at in ones.Rows on new { one.In, Term = one.One } equals new { at.In, at.Term }
-        join other in others.Rows on new { one.In, Term = one.Other } equals new { other.In, other.Term }
-        select new SameAs(at, other);
+    static bool Is(Ref<At> at, BinaryKind kind) => at.Term.Kind == NodeKind.Binary && (BinaryKind)at.Term.Number == kind;
 
     [Rule] static Facts<SameAs> Equal(Table<IsKnown> all) => from one in all where Is(one.At, BinaryKind.Equal) from a in one.At.AtA from b in one.At.AtB select new SameAs(a, b);
 
@@ -929,190 +946,92 @@ static class Proving
     static bool SayTheSame(Ref<Term> one, Ref<Term> other) => one.Kind == other.Kind && one.Type == other.Type && one.Table == other.Table && one.Name == other.Name && one.Number == other.Number;
 
     [Rule]
-    static Facts<SameAs> ByA(Table<SameAs> all, Table<At> ones, Table<At> others) =>
+    static Facts<SameAs> ByA(Table<SameAs> all, Table<AtA> ones, Table<AtA> others) =>
         from same in all
         where same.One != same.Other
-        join one in ones.Rows on new { same.One.In, A = (Ref<Term>?)same.One.Term } equals new { one.In, one.Term.A }
-        join other in others.Rows on new { same.Other.In, A = (Ref<Term>?)same.Other.Term } equals new { other.In, other.Term.A }
-        where SayTheSame(one.Term, other.Term)
-        from b in one.AtB from b2 in other.AtB where b.SameAs.Contains(b2)
-        from c in one.AtC from c2 in other.AtC where c.SameAs.Contains(c2)
-        select new SameAs(one, other);
+        join one in ones on same.One equals one.Part
+        join other in others on same.Other equals other.Part
+        where SayTheSame(one.Of.Term, other.Of.Term)
+        from b in one.Of.AtB from b2 in other.Of.AtB where b.SameAs.Contains(b2)
+        from c in one.Of.AtC from c2 in other.Of.AtC where c.SameAs.Contains(c2)
+        select new SameAs(one.Of, other.Of);
 
     [Rule]
-    static Facts<SameAs> ByB(Table<SameAs> all, Table<At> ones, Table<At> others) =>
+    static Facts<SameAs> ByB(Table<SameAs> all, Table<AtB> ones, Table<AtB> others) =>
         from same in all
         where same.One != same.Other
-        join one in ones.Rows on new { same.One.In, B = (Ref<Term>?)same.One.Term } equals new { one.In, one.Term.B }
-        join other in others.Rows on new { same.Other.In, B = (Ref<Term>?)same.Other.Term } equals new { other.In, other.Term.B }
-        where SayTheSame(one.Term, other.Term)
-        from a in one.AtA from a2 in other.AtA where a.SameAs.Contains(a2)
-        from c in one.AtC from c2 in other.AtC where c.SameAs.Contains(c2)
-        select new SameAs(one, other);
+        join one in ones on same.One equals one.Part
+        join other in others on same.Other equals other.Part
+        where SayTheSame(one.Of.Term, other.Of.Term)
+        from a in one.Of.AtA from a2 in other.Of.AtA where a.SameAs.Contains(a2)
+        from c in one.Of.AtC from c2 in other.Of.AtC where c.SameAs.Contains(c2)
+        select new SameAs(one.Of, other.Of);
 
     [Rule]
-    static Facts<SameAs> ByC(Table<SameAs> all, Table<At> ones, Table<At> others) =>
+    static Facts<SameAs> ByC(Table<SameAs> all, Table<AtC> ones, Table<AtC> others) =>
         from same in all
         where same.One != same.Other
-        join one in ones.Rows on new { same.One.In, C = (Ref<Term>?)same.One.Term } equals new { one.In, one.Term.C }
-        join other in others.Rows on new { same.Other.In, C = (Ref<Term>?)same.Other.Term } equals new { other.In, other.Term.C }
-        where SayTheSame(one.Term, other.Term)
-        from a in one.AtA from a2 in other.AtA where a.SameAs.Contains(a2)
-        from b in one.AtB from b2 in other.AtB where b.SameAs.Contains(b2)
-        select new SameAs(one, other);
+        join one in ones on same.One equals one.Part
+        join other in others on same.Other equals other.Part
+        where SayTheSame(one.Of.Term, other.Of.Term)
+        from a in one.Of.AtA from a2 in other.Of.AtA where a.SameAs.Contains(a2)
+        from b in one.Of.AtB from b2 in other.Of.AtB where b.SameAs.Contains(b2)
+        select new SameAs(one.Of, other.Of);
 
     [Rule]
-    static Facts<SameAs> InOptional(Table<SameAs> all, Table<At> ats) =>
-        from same in all
-        where same.Other.Term.Kind == NodeKind.Some
-        join value in ats.Rows on new { same.One.In, Kind = NodeKind.ValueOf, A = (Ref<Term>?)same.One.Term } equals new { value.In, value.Term.Kind, value.Term.A }
-        from inside in same.Other.AtA
-        select new SameAs(value, inside);
+    static Facts<SameAs> InOptional(Table<SameAs> all, Table<AtA> ats) =>
+        from same in all where same.Other.Term.Kind == NodeKind.Some join value in ats on same.One equals value.Part where value.Of.Term.Kind == NodeKind.ValueOf from inside in same.Other.AtA select new SameAs(value.Of, inside);
 
-    [Rule] static Facts<SameAs> Chosen(Table<At> ats) => from at in ats.Rows where at.Term.Kind == NodeKind.Choose from condition in at.AtA where condition.Holds from value in at.AtB select new SameAs(at, value);
+    /// <summary>A choice that has a value only if its condition holds.</summary>
+    static Ref<At>? ChoiceIn(Ref<At> test) => test.Term.Kind == NodeKind.HasValue && test.AtA is { } choice && choice.Term.Kind == NodeKind.Choose && choice.Term.C is { } other && other.Kind == NodeKind.None ? choice : null;
 
-    // What holds.
+    [Rule] static Facts<SameAs> Chosen(Table<IsKnown> all) => from one in all from choice in ChoiceIn(one.At) from value in choice.AtB select new SameAs(choice, value);
 
-    [Rule] static Facts<Holds> IfKnown(Table<IsKnown> all) => from one in all select new Holds(one.At);
+    // What is so.
 
-    [Rule] static Facts<Holds> True(Table<At> ats) => from at in ats.Rows where at.Term.Kind == NodeKind.Const && at.Term.Number == 1 select new Holds(at);
+    [Rule] static Facts<IsKnown> Given(Table<IsGiven> all, Table<At> ats) => from one in all join at in ats.Rows on new { one.In, one.Term } equals new { at.In, at.Term } select new IsKnown(at);
 
-    [Rule] static Facts<Holds> Both(Table<At> ats) => from at in ats.Rows where Is(at, BinaryKind.And) from a in at.AtA from b in at.AtB where a.Holds && b.Holds select new Holds(at);
+    [Rule] static Facts<IsKnown> True(Table<At> ats) => from at in ats.Rows where at.Term.Kind == NodeKind.Const && at.Term.Number == 1 select new IsKnown(at);
 
-    [Rule] static Facts<Holds> Either(Table<At> ats) => from at in ats.Rows where Is(at, BinaryKind.Or) from a in at.AtA from b in at.AtB where a.Holds || b.Holds select new Holds(at);
+    [Rule] static Facts<IsKnown> FirstOfAll(Table<IsKnown> all) => from one in all where Is(one.At, BinaryKind.And) from part in one.At.AtA select new IsKnown(part);
 
-    [Rule] static Facts<Holds> Equals(Table<At> ats) => from at in ats.Rows where Is(at, BinaryKind.Equal) from a in at.AtA from b in at.AtB where a.SameAs.Contains(b) select new Holds(at);
+    [Rule] static Facts<IsKnown> SecondOfAll(Table<IsKnown> all) => from one in all where Is(one.At, BinaryKind.And) from part in one.At.AtB select new IsKnown(part);
 
-    [Rule] static Facts<Holds> HasValue(Table<At> ats) => from at in ats.Rows where at.Term.Kind == NodeKind.HasValue from optional in at.AtA where optional.IsThere select new Holds(at);
+    [Rule] static Facts<IsKnown> Both(Table<At> ats) => from at in ats.Rows where Is(at, BinaryKind.And) from a in at.AtA from b in at.AtB where a.IsKnown && b.IsKnown select new IsKnown(at);
 
-    [Rule] static Facts<Holds> LikeOther(Table<SameAs> all) => from one in all where one.Other.Holds select new Holds(one.One);
+    [Rule] static Facts<IsKnown> Either(Table<At> ats) => from at in ats.Rows where Is(at, BinaryKind.Or) from a in at.AtA from b in at.AtB where a.IsKnown || b.IsKnown select new IsKnown(at);
 
-    [Rule] static Facts<IsThere> ThereLikeOther(Table<SameAs> all) => from one in all where one.Other.IsThere || one.Other.Term.Kind == NodeKind.Some select new IsThere(one.One);
+    [Rule] static Facts<IsKnown> Equals(Table<At> ats) => from at in ats.Rows where Is(at, BinaryKind.Equal) from a in at.AtA from b in at.AtB where a.SameAs.Contains(b) select new IsKnown(at);
 
-    [Rule] static Facts<IsThere> IfKnownThere(Table<IsKnown> all) => from one in all where one.At.Term.Kind == NodeKind.HasValue from optional in one.At.AtA select new IsThere(optional);
+    [Rule]
+    static Facts<IsKnown> HasValue(Table<SameAs> all, Table<AtA> ats) => from same in all where same.Other.Term.Kind == NodeKind.Some join test in ats on same.One equals test.Part where test.Of.Term.Kind == NodeKind.HasValue select new IsKnown(test.Of);
+
+    [Rule] static Facts<IsKnown> LikeOther(Table<SameAs> all) => from one in all where one.One != one.Other && one.Other.IsKnown select new IsKnown(one.One);
+
+    [Rule] static Facts<IsKnown> ConditionOfChoice(Table<IsKnown> all) => from one in all from choice in ChoiceIn(one.At) from condition in choice.AtA select new IsKnown(condition);
+
+    // What was found for the fact of the clause itself, others have found for theirs.
+    [Rule]
+    static Facts<IsKnown> TakenAs(Table<IsKnown> all, Table<At> ats) =>
+        from one in all
+        where one.At.Term.Kind == NodeKind.FactOf && one.At.Term.Table == one.At.In.Root.Of.Makes
+        from taken in one.At.In.As
+        join at in ats.Rows on new { one.At.In, Kind = NodeKind.FactOf, Table = (Ref<Declared>?)taken } equals new { at.In, at.Term.Kind, at.Term.Table }
+        from a in one.At.AtA from b in at.AtA
+        where a.SameAs.Contains(b)
+        select new IsKnown(at);
 
     // Every row has a group.
     [Rule]
-    static Facts<IsThere> Groups(Table<Grouping> all, Table<At> ats) =>
+    static Facts<IsKnown> InGroup(Table<Grouping> all, Table<At> ats) =>
         from groups in all.Rows
         from fact in groups.Of.Makes
         where fact.FirstSaying == groups.Of && fact.LastSaying == groups.Of
-        join at in ats.Rows on new { Kind = NodeKind.FactOf, Table = (Ref<Declared>?)fact } equals new { at.Term.Kind, at.Term.Table }
-        select new IsThere(at);
-
-    // Other clauses on the rows of a case.
-
-    [Rule] static Facts<IsRow> RowsOfCase(Table<IsInCase> all) => from one in all from item in one.Placed.Item from table in item.Table from row in one.Placed.Row select new IsRow(one.In, table, row);
-
-    static Ref<Declared>? TableOf(Ref<Term> row) => row.Type is { } type && type.Form == TypeForm.Ref ? type.Declared : null;
-
-    // A row that is not gone over is there too if something refers to it.
-    [Rule]
-    static Facts<IsRow> RowOfHead(Table<Case> cases, Table<SaysOf> says) =>
-        from one in cases.Rows
-        from rows in one.Root.RowsOf
-        join said in says on new { Rows = rows, Formula = one.Root.Of.Made } equals new { said.Rows, said.Formula }
-        from row in FirstColumn(said.Term)
-        from table in TableOf(row)
-        select new IsRow(one, table, row);
-
-    [Rule]
-    static Facts<IsMet> Begin(Table<Case> cases, Table<IsTried> tried, Table<Placed> placed) =>
-        from one in cases.Rows
-        join clause in tried on new { one.Root.Of, one.As } equals new { clause.Of, clause.As }
-        join start in placed.Rows on new { Of = clause.By, Item = (Ref<Item>?)null } equals new { start.Of, start.Item }
-        select new IsMet(one, start, 0);
-
-    [Rule]
-    static Facts<TriesRow> Next(Table<IsMet> all, Table<Item> items, Table<IsRow> rows) =>
-        from one in all
-        where one.Items < one.Placed.Of.Rows
-        join item in items.Rows on new { one.Placed.Of, Place = one.Items } equals new { item.Of, item.Place }
-        from table in item.Table
-        join row in rows on new { one.In, Table = table } equals new { row.In, row.Table }
-        select new TriesRow(one.In, one.Placed, item, row.Row);
-
-    [Rule] static Facts<Placed> Tried(Table<TriesRow> all) => from one in all select new Placed(one.Before.Of, one.Before, one.Item, one.Row, null);
-
-    [Rule]
-    static Facts<IsMet> Met(Table<TriesRow> all, Table<Placed> placed) =>
-        from one in all
-        join next in placed.Rows on new { Before = (Ref<Placed>?)one.Before, Row = (Ref<Term>?)one.Row, By = (Ref<Placed>?)null } equals new { next.Before, next.Row, next.By }
-        select new IsMet(one.In, next, one.Item.Place + 1);
-
-    [Rule]
-    static Facts<At> Asked(Table<IsMet> all, Table<Item> items, Table<SaysOf> says) =>
-        from one in all
-        where one.Items >= one.Placed.Of.Rows
-        join item in items.Rows on new { one.Placed.Of, Place = one.Items } equals new { item.Of, item.Place }
-        join said in says on new { Rows = one.Placed, item.Formula } equals new { said.Rows, said.Formula }
-        select new At(one.In, said.Term);
-
-    [Rule]
-    static Facts<IsMet> MetTest(Table<IsMet> all, Table<Item> items, Table<SaysOf> says, Table<At> ats) =>
-        from one in all
-        where one.Items >= one.Placed.Of.Rows
-        join item in items.Rows on new { one.Placed.Of, Place = one.Items } equals new { item.Of, item.Place }
-        join said in says on new { Rows = one.Placed, item.Formula } equals new { said.Rows, said.Formula }
-        join at in ats.Rows on new { one.In, said.Term } equals new { at.In, at.Term }
-        where at.Holds
-        select new IsMet(one.In, one.Placed, one.Items + 1);
-
-    [Rule]
-    static Facts<At> Makes(Table<IsMet> all, Table<SaysOf> says) =>
-        from one in all
-        where one.Items == one.Placed.Of.Items && HasAllRows(one.Placed)
-        join said in says on new { Rows = one.Placed, Formula = one.Placed.Of.Made } equals new { said.Rows, said.Formula }
-        select new At(one.In, said.Term);
-
-    [Rule]
-    static Facts<Finds> Finding(Table<IsMet> all, Table<SaysOf> says, Table<At> ats) =>
-        from one in all
-        where one.Items == one.Placed.Of.Items && HasAllRows(one.Placed)
-        join said in says on new { Rows = one.Placed, Formula = one.Placed.Of.Made } equals new { said.Rows, said.Formula }
-        join at in ats.Rows on new { one.In, said.Term } equals new { at.In, at.Term }
-        select new Finds(one.In, one.Placed.Of, at);
-
-    // Facts that are finished before the repeat are there as soon as one of their rules finds them. What the repeat itself finds is only
-    // there once it was found, so nothing else may follow from it.
-
-    static bool IsFinished(Ref<Clause> clause) => clause.Kind == ClauseKind.Rule && !clause.Of.In.IsRepeat;
-
-    [Rule] static Facts<IsRow> RowsFound(Table<Finds> all) => from one in all where IsFinished(one.By) && one.By.Makes.Combine == Combining.Any && !Bypassing.HasValue(one.By.Makes) select new IsRow(one.In, one.By.Makes, one.Made.Term);
-
-    [Rule]
-    static Facts<Holds> FlagsFound(Table<Finds> all, Table<At> ats) =>
-        from one in all
-        where IsFinished(one.By) && Shortening.IsFlag(one.By.Makes)
-        join at in ats.Rows on new { one.In, Kind = NodeKind.FactOf, Table = (Ref<Declared>?)one.By.Makes } equals new { at.In, at.Term.Kind, at.Term.Table }
-        from about in at.AtA from columns in one.Made.AtA from key in columns.AtA
-        where about.SameAs.Contains(key)
-        select new Holds(at);
-
-    static bool IsOptional(Ref<Term> term) => term.Type is { } type && type.Form == TypeForm.Optional;
-
-    [Rule]
-    static Facts<IsThere> ValuesFound(Table<Finds> all, Table<At> ats) =>
-        from one in all
-        where IsFinished(one.By) && one.By.Makes.Keys == 1
-        join at in ats.Rows on new { one.In, Kind = NodeKind.FactOf, Table = (Ref<Declared>?)one.By.Makes } equals new { at.In, at.Term.Kind, at.Term.Table }
-        where IsOptional(at.Term)
-        from about in at.AtA from columns in one.Made.AtA from key in columns.AtA
-        where about.SameAs.Contains(key)
-        select new IsThere(at);
-
-    // Only one value there means that it is the one that was found.
-    [Rule]
-    static Facts<SameAs> ValueFound(Table<Finds> all, Table<At> ats, Table<At> values) =>
-        from one in all
-        where IsFinished(one.By) && one.By.Makes.Keys == 1 && one.By.Makes.Combine == Combining.Only
-        join at in ats.Rows on new { one.In, Kind = NodeKind.FactOf, Table = (Ref<Declared>?)one.By.Makes } equals new { at.In, at.Term.Kind, at.Term.Table }
-        from about in at.AtA from columns in one.Made.AtA from key in columns.AtA
-        where about.SameAs.Contains(key)
-        join value in values.Rows on new { one.In, Kind = NodeKind.ValueOf, A = (Ref<Term>?)at.Term } equals new { value.In, value.Term.Kind, value.Term.A }
-        from rest in columns.AtB
-        from made in rest.AtA
-        select new SameAs(value, made);
+        join at in ats.Rows on (Ref<Declared>?)fact equals at.Term.Table
+        where at.Term.Kind == NodeKind.FactOf
+        join test in ats.Rows on new { at.In, A = (Ref<Term>?)at.Term } equals new { test.In, test.Term.A }
+        where test.Term.Kind == NodeKind.HasValue
+        select new IsKnown(test);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]
