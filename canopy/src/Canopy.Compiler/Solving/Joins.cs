@@ -1,65 +1,81 @@
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Solving;
 
-/// <summary>
-/// Puts the steps of a rule in the order in which they do the least. A condition is tested as soon as all it needs is
-/// known. Rows that are only asked whether there are any are looked up and not gone over. And rows that will meet none
-/// further on are dropped before they meet others, so what a rule goes over is as much as what it reads and makes, and no
-/// more (Yannakakis 1981). Where rows meet in a circle there is no such order. There each row goes over the shorter of two
-/// lists and looks up in the other, which no order of whole tables can do as well (Ngo, Porat, Ré and Rudra 2012).
-/// </summary>
-static class Joins
+/// <summary>Has Canopy's own rules put the steps of rules that join tables in the order in which they do the least. See <see cref="Joining"/>.</summary>
+sealed class Joins
 {
     /// <summary>How many circles of a rule are split. Each doubles its kernels.</summary>
     const int MostCircles = 2;
 
+    /// <summary>What a rule does with some rows.</summary>
+    /// <param name="First">The rows that it begins with.</param>
+    sealed record Rows(Ref<Walk> At, Func<Relation> First, List<Link> Steps);
+
     /// <summary>One step of a rule, after the rows it begins with.</summary>
-    /// <param name="On">The step over some rows.</param>
-    /// <param name="Needs">The variables it uses of the rows before it.</param>
-    /// <param name="Gives">The variables it defines.</param>
-    sealed record Link(Func<Relation, Relation> On, HashSet<int> Needs, HashSet<int> Gives, Join? Join = null);
+    /// <param name="On">The step over some rows, if it is no join.</param>
+    sealed record Link(Ref<WalkStep> At, Func<Relation, Relation> On, bool GoesOver, Join? Join = null, Rows? Other = null);
 
-    /// <summary>The rules that together do what one did.</summary>
-    /// <param name="isCounted">Whether it matters how often the rule makes a fact.</param>
-    public static IEnumerable<Rule> Plan(Rule rule, bool isCounted)
-    {
-        if (!Nodes.All(rule.Rows).Any(n => n is Join)) return [rule];
-        var (first, links) = Taken(rule.Rows);
-        first = Inside(first);
-        links = Early(links, ref first);
-        if (rule.Output is not Emit) return [rule with { Rows = Whole(first, links) }];
-        return Split(links, MostCircles).Select(way =>
-        {
-            var begin = first;
-            if (!isCounted) way = Asked(way, rule.Output, ref begin);
-            (begin, way) = Reduced(begin, way);
-            return rule with { Rows = Whole(begin, way) };
-        });
-    }
+    readonly JoinPlacing.Input input = new();
+    readonly Dictionary<Relation, Rows> others = new(ReferenceEqualityComparer.Instance);
+    readonly List<Link> links = [];
+    readonly Dictionary<Rows, Relation> built = new(ReferenceEqualityComparer.Instance), plain = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<Link, Relation> kept = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The same for rows that something needs all of before the rest of the rule goes on.</summary>
-    static Relation Inside(Relation rows)
+    /// <summary>Other rows of joins. Those that are equal are one, so that what finds them is made once for all rules.</summary>
+    readonly Dictionary<Relation, Relation> same = [];
+
+    Relation Same(Relation rows) => same.TryAdd(rows, rows) ? rows : same[rows];
+
+    // What was found out, by the numbers of steps and rows.
+    ILookup<int, Link> homes = Array.Empty<Link>().ToLookup(_ => 0);
+    ILookup<int, Link> meeting = Array.Empty<Link>().ToLookup(_ => 0), begin = Array.Empty<Link>().ToLookup(_ => 0);
+    Dictionary<int, (int After, int Rank)> places = [];
+    HashSet<int> asking = [];
+
+    /// <summary>For each rule the rules that together do what it did.</summary>
+    /// <param name="rules">The rules, and whether it matters how often they make a fact.</param>
+    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted)> rules)
     {
-        Relation Of(Relation input)
+        var joining = rules.Index().Where(r => Nodes.All(r.Item.Rule.Rows).Any(n => n is Join)).ToList();
+        var result = rules.Select(r => (IReadOnlyList<Rule>)[r.Rule]).ToArray();
+        if (joining.Count == 0) return result;
+        var first = Placed([.. joining.Select(r => r.Item)], mayTurn: true);
+
+        // Where some rows had better take joins the other way round there are several rules, each for some of the rows.
+        var turned = joining.Zip(first).Where(r => r.Second.Turned.Count > 0).ToList();
+        var second = turned.Count == 0 ? [] : Placed([.. turned.SelectMany(r => r.Second.Turned.Select(rule => (rule, r.First.Item.IsCounted)))], mayTurn: false);
+        var next = 0;
+        foreach (var ((index, _), (placed, ways)) in joining.Zip(first))
         {
-            var (first, links) = Taken(input);
-            first = Inside(first);
-            (first, links) = Reduced(first, Early(links, ref first));
-            return Whole(first, links);
+            result[index] = ways.Count == 0 ? [placed] : [.. second.Skip(next).Take(ways.Count).Select(w => w.Rule)];
+            next += ways.Count;
         }
 
-        return rows switch
-        {
-            Group group => group with { Input = Of(group.Input) },
-            Number number => number with { Input = Of(number.Input) },
-            RunningTotal running => running with { Input = Of(running.Input) },
-            _ => rows,
-        };
+        return result;
     }
 
-    static HashSet<int> VariablesOf(params object[] parts) => 
-        [.. parts.SelectMany(p => p as IEnumerable<object> ?? [p]).SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id)];
+    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<(Rule Rule, bool IsCounted)> rules, bool mayTurn)
+    {
+        var joins = new Joins();
+        var all = rules.Select(r =>
+        {
+            var isMade = r.Rule.Output is Emit;
+            var variables = new Dictionary<int, Ref<WalkVariable>>();
+            var rows = joins.Add(r.Rule.Rows, null, variables, isMade, isMade && !r.IsCounted, isMade && mayTurn);
+            joins.input.EndUse.AddRange([.. VariablesOf(r.Rule.Output).Where(variables.ContainsKey).Select(v => new EndUse(variables[v]))]);
+            return rows;
+        }).ToList();
+        var result = JoinPlacing.Run(joins.input, Device.SingleCore);
+        var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        joins.Learn(made);
+        return [.. rules.Zip(all, (rule, rows) => (rule.Rule with { Rows = joins.Built(rows) }, joins.Turned(rule.Rule, rows, made)))];
+    }
+
+    // From the plan.
+
+    static HashSet<int> VariablesOf(params IEnumerable<object> parts) => [.. parts.SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id)];
 
     /// <summary>The variables that rows have. Rows that were only asked about give none.</summary>
     public static HashSet<int> GivenBy(Relation rows) => rows switch
@@ -75,160 +91,182 @@ static class Joins
         _ => VariablesOf(rows),
     };
 
-    static Relation Whole(Relation first, IEnumerable<Link> links) => links.Aggregate(first, (rows, link) => link.On(rows));
-
-    /// <summary>Takes a relation apart into the rows it begins with and what happens to them.</summary>
-    static (Relation First, List<Link> Links) Taken(Relation rows)
+    Rows Add(Relation relation, Ref<WalkStep>? inside, Dictionary<int, Ref<WalkVariable>> variables, bool isReduced, bool mayAsk, bool mayTurn)
     {
-        var links = new List<Link>();
-        while (true)
+        var steps = new Stack<Relation>();
+        while (relation is Filter or Let or Present or Expand or Members or Join or Fewer)
         {
-            Link? link = rows switch
+            steps.Push(relation);
+            relation = relation switch
             {
-                Filter filter => FilterOf(filter.Condition),
-                Let let => new(r => let with { Input = r }, VariablesOf(let.Value), [let.Variable.Id]),
-                Present present => new(r => present with { Input = r }, VariablesOf(present.Optional), [present.Value.Id]),
-                Expand expand => new(r => expand with { Input = r }, VariablesOf(expand.Range), [expand.Row.Id]),
-                Members members => new(r => members with { Input = r }, VariablesOf(members.Set), [members.Member.Id]),
-                Join join => LinkOf(join),
-                _ => null,
+                Filter filter => filter.Input,
+                Let let => let.Input,
+                Present present => present.Input,
+                Expand expand => expand.Input,
+                Members members => members.Input,
+                Fewer fewer => fewer.Input,
+                var other => ((Join)other).Left,
             };
-            if (link is null) break;
-            links.Insert(0, link);
-            rows = rows switch { Filter f => f.Input, Let l => l.Input, Present p => p.Input, Expand e => e.Input, Members m => m.Input, var other => ((Join)other).Left };
         }
 
-        return (rows, links);
-
-        static Link FilterOf(Expr condition) => new(r => new Filter(r, condition), VariablesOf(condition), []);
+        var at = input.Walk.Add(new(inside, isReduced, mayAsk, mayTurn));
+        foreach (var variable in GivenBy(relation)) variables[variable] = input.WalkVariable.Add(new(at, null));
+        var rows = new Rows(at, FirstOf(relation), []);
+        while (steps.TryPop(out var step)) rows.Steps.Add(Add(step, at, rows.Steps.Count, variables));
+        return rows;
     }
 
-    static Link LinkOf(Join join) => new(r => join with { Left = r }, VariablesOf(join.LeftKeys), GivenBy(join.Right), join);
-
-    static bool IsJoin(Link link) => link.Join is not null;
-
-    /// <summary>Moves what goes over nothing to where all it needs is known, and into the other rows of a join if it needs only those.</summary>
-    static List<Link> Early(List<Link> links, ref Relation first)
+    /// <summary>The rows that all begins with. What needs all of some rows has an order of its own for those.</summary>
+    Func<Relation> FirstOf(Relation relation)
     {
-        var result = new List<Link>();
-        foreach (var link in links)
+        Rows Inner(Relation given) => Add(given, null, [], isReduced: true, mayAsk: false, mayTurn: false);
+        switch (relation)
         {
-            var next = link;
-            if (IsJoin(link))
-            {
-                // Steps inside the other rows have an order too.
-                var (inner, steps) = Taken(link.Join!.Right);
-                steps = Early(steps, ref inner);
-                next = LinkOf(link.Join with { Right = Whole(inner, steps) });
-            }
-
-            var goesOver = link.On(new Unit()) is Join or Expand or Members;
-            var at = result.Count;
-            while (!goesOver && at > 0 && !result[at - 1].Gives.Overlaps(next.Needs)) at--;
-            if (!goesOver && at > 0 && result[at - 1] is { Join: { } join } before && next.Needs.Count > 0 && next.Needs.IsSubsetOf(before.Gives))
-            {
-                result[at - 1] = LinkOf(join with { Right = next.On(join.Right) });
-                continue;
-            }
-
-            result.Insert(at, next);
+            case Group group:
+                var grouped = Inner(group.Input);
+                return () => group with { Input = Built(grouped) };
+            case Number number:
+                var numbered = Inner(number.Input);
+                return () => number with { Input = Built(numbered) };
+            case RunningTotal running:
+                var totaled = Inner(running.Input);
+                return () => running with { Input = Built(totaled) };
+            default: return () => relation;
         }
-
-        return result;
     }
 
-    /// <summary>Only asks whether there are rows, where nothing further on uses them and it does not matter how many there are.</summary>
-    static List<Link> Asked(List<Link> links, Output output, ref Relation first)
+    Link Add(Relation step, Ref<Walk> of, int number, Dictionary<int, Ref<WalkVariable>> variables)
     {
-        for (var i = links.Count - 1; i >= 0; i--)
+        var place = input.WalkStep.Reserve(1)[0];
+        Rows? other = null;
+        if (step is Join { Right: var right })
         {
-            if (links[i].Join is not { } join) continue;
-            var used = VariablesOf([output, .. links.Skip(i + 1).Select(l => (object)l.On(new Unit()))]);
-            if (!used.Overlaps(links[i].Gives)) links[i] = Ask(join.Right, join.LeftKeys, join.RightKeys);
+            other = Add(right, place, variables, false, false, false);
+            others[right] = other;
         }
 
-        return Early(links, ref first);
+        var used = (step switch
+        {
+            Filter filter => VariablesOf(filter.Condition),
+            Let let => VariablesOf(let.Value),
+            Present present => VariablesOf(present.Optional),
+            Expand expand => VariablesOf(expand.Range),
+            Members members => VariablesOf(members.Set),
+            Fewer fewer => VariablesOf([.. fewer.OneKeys, .. fewer.TwoKeys]),
+            var join => VariablesOf(((Join)join).LeftKeys),
+        }).Where(variables.ContainsKey).ToList();
+        for (var i = 0; i < used.Count; i++) input.StepUse.Add(new(place, i, variables[used[i]]));
+        if (step is Join { LeftKeys: var keys })
+            for (var k = 0; k < keys.Count; k++) input.KeyUse.AddRange([.. VariablesOf(keys[k]).Where(variables.ContainsKey).Select(v => new KeyUse(place, k, variables[v]))]);
+        var goesOver = step is Join or Expand or Members;
+        input.WalkStep[place] = new(of, number, goesOver, other?.At, used.Count);
+        if (step switch { Let let => let.Variable, Present present => present.Value, Expand expand => expand.Row, Members members => members.Member, _ => null } is { } given)
+            variables[given.Id] = input.WalkVariable.Add(new(of, place));
+        Link link = new(place, rows => step switch
+        {
+            Filter filter => filter with { Input = rows },
+            Let let => let with { Input = rows },
+            Present present => present with { Input = rows },
+            Expand expand => expand with { Input = rows },
+            Members members => members with { Input = rows },
+            Fewer fewer => fewer with { Input = rows, One = Built(others[fewer.One]), Two = Built(others[fewer.Two]) },
+            _ => throw new NotSupportedException(step.GetType().Name),
+        }, goesOver, step as Join, other);
+        links.Add(link);
+        return link;
     }
 
-    static Link Ask(Relation other, Seq<Expr> keys, Seq<Expr> otherKeys) => new(r => new Exists(r, other, keys, otherKeys), VariablesOf(keys), []);
+    // Back to a plan.
+
+    void Learn(JoinPlacing.Output made)
+    {
+        var by = links.ToDictionary(l => l.At.Index);
+        asking = [.. made.OnlyAsks.Select(a => a.Join.Index)];
+        var ranks = made.Rank.ToDictionary(r => r.Step.Index, r => r.Number);
+        places = made.ComesAfter.ToDictionary(c => c.Step.Index, c => (c.Number, ranks[c.Step.Index]));
+        homes = made.HomeOf.Where(h => !by[h.Step.Index].GoesOver || asking.Contains(h.Step.Index)).ToLookup(h => h.Walk.Index, h => by[h.Step.Index]);
+        meeting = made.KeepsWhatMeets.Where(k => k.Join is not null).ToLookup(k => k.Join!.Index, k => by[k.Later.Index]);
+        begin = made.KeepsWhatMeets.Where(k => k.Join is null).ToLookup(k => input.WalkStep[by[k.Later.Index].At].Of.Index, k => by[k.Later.Index]);
+    }
+
+    static Exists Asks(Relation rows, Link join, Relation other) => new(rows, other, join.Join!.LeftKeys, join.Join.RightKeys);
+
+    /// <summary>Rows with their steps in order.</summary>
+    Relation Built(Rows rows)
+    {
+        if (built.TryGetValue(rows, out var known)) return known;
+
+        // What takes a look into other rows comes after what is known at once.
+        var between = homes[rows.At.Index].Concat(begin[rows.At.Index])
+            .OrderBy(l => places[l.At.Index].After).ThenBy(l => places[l.At.Index].Rank).ThenBy(l => l.Join is not null).ThenBy(l => l.At.Index).ToLookup(l => places[l.At.Index].After);
+        var result = between[-1].Aggregate(rows.First(), Between);
+        foreach (var (number, step) in rows.Steps.Index())
+        {
+            if (!step.GoesOver || asking.Contains(step.At.Index)) continue;
+            result = step.Join is { } join ? join with { Left = result, Right = Kept(step) } : step.On(result);
+            result = between[number].Aggregate(result, Between);
+        }
+
+        return built[rows] = Same(result);
+
+        Relation Between(Relation on, Link step) => step.Join is null ? step.On(on) : Asks(on, step, Kept(step));
+    }
+
+    /// <summary>The other rows of a join, without those that will meet none.</summary>
+    Relation Kept(Link join) => kept.TryGetValue(join, out var known) ? known
+        : kept[join] = Same(meeting[join.At.Index].OrderBy(l => l.At.Index).Aggregate(Built(join.Other!), (rows, later) => Asks(rows, later, Kept(later))));
+
+    /// <summary>Rows as they were given, with the steps that belong to them now.</summary>
+    Relation Plain(Rows rows) => plain.TryGetValue(rows, out var known) ? known
+        : plain[rows] = homes[rows.At.Index].Where(l => !l.GoesOver && !rows.Steps.Contains(l)).OrderBy(l => l.At.Index)
+            .Aggregate(rows.Steps.Where(l => StaysIn(rows, l)).Aggregate(rows.First(), PlainOn), (on, step) => step.On(on));
+
+    Relation PlainOn(Relation rows, Link step) => step.Join is { } join ? join with { Left = rows, Right = Plain(step.Other!) } : step.On(rows);
+
+    bool StaysIn(Rows rows, Link step) => step.GoesOver || homes[rows.At.Index].Contains(step);
 
     /// <summary>
-    /// Drops rows that will meet none. Every join looks for rows by what one of the tables before it has. So tables form a
-    /// tree, and from its leaves up each keeps only rows that meet some of every table below it.
+    /// The rules that take some joins one way and the other way round, or none if there is no gain. Where a join looks for rows by what two
+    /// tables have, one of which was just joined, some rows had better meet the other table first. Each row takes the way that is shorter for it.
     /// </summary>
-    static (Relation, List<Link>) Reduced(Relation first, List<Link> links)
+    IReadOnlyList<Rule> Turned(Rule rule, Rows rows, JoinPlacing.Output made)
     {
-        var joins = links.Select((l, i) => (Link: l, At: i)).Where(l => IsJoin(l.Link)).ToList();
-        if (joins.Count < 2) return (first, links);
-
-        // What each table gives, with what is computed from that alone. Table zero is what the rule begins with.
-        var given = new List<HashSet<int>> { GivenBy(first) };
-        foreach (var link in links)
+        var numbers = rows.Steps.Index().ToDictionary(s => s.Item.At.Index, s => s.Index);
+        var pairs = new List<(int Near, int Far)>();
+        foreach (var (near, far) in made.CanTurn.Where(c => numbers.ContainsKey(c.Near.Index)).Select(c => (Near: numbers[c.Near.Index], Far: numbers[c.Far.Index])).Order())
+            if (pairs.Count < MostCircles && (pairs.Count == 0 || near > pairs[^1].Far)) pairs.Add((near, far));
+        if (pairs.Count == 0) return [];
+        var early = made.IsEarlyKey.ToLookup(k => k.Join.Index, k => k.Key);
+        return [.. Enumerable.Range(0, 1 << pairs.Count).Select(way =>
         {
-            if (IsJoin(link)) given.Add([.. link.Gives]);
-            else if (link.Needs.Count > 0 && given.FirstOrDefault(link.Needs.IsSubsetOf) is { } owner) owner.UnionWith(link.Gives);
-            else if (link.Gives.Count > 0) given[0].ExceptWith(link.Gives);
-        }
-
-        var result = links.ToList();
-        var asked = new Dictionary<int, List<Join>>();
-        for (var i = joins.Count - 1; i >= 0; i--)
-        {
-            var join = result[joins[i].At].Join!;
-            if (asked.TryGetValue(i + 1, out var below))
-                join = join with { Right = below.Aggregate(join.Right, (rows, b) => new Exists(rows, b.Right, b.LeftKeys, b.RightKeys)) };
-            result[joins[i].At] = LinkOf(join);
-            var needs = links[joins[i].At].Needs;
-            if (needs.Count == 0 || given.FindIndex(needs.IsSubsetOf) is not (>= 0 and var parent) || parent > i) continue;
-
-            // The other rows of the parent must define all that the keys use, and not something computed from them later.
-            if (parent > 0 && !needs.IsSubsetOf(GivenBy(links[joins[parent - 1].At].Join!.Right))) continue;
-            if (!asked.TryGetValue(parent, out var list)) asked.Add(parent, list = []);
-            list.Insert(0, join);
-        }
-
-        // The first table's rows are asked about all but the join that comes first, which finds out by itself. Each question is put where
-        // all that it needs is known, and then goes to the first such place.
-        if (asked.TryGetValue(0, out var all))
-            foreach (var join in all.Where(j => !ReferenceEquals(j, result[joins[0].At].Join)))
-                result.Insert(result.FindIndex(l => ReferenceEquals(l.Join, join)), Ask(join.Right, join.LeftKeys, join.RightKeys));
-        return (first, Early(result, ref first));
-    }
-
-    /// <summary>
-    /// Where a join looks for rows by what two tables have, one of which was just joined, some rows had better meet the
-    /// other table first. Each row takes the way that is shorter for it.
-    /// </summary>
-    static IEnumerable<List<Link>> Split(List<Link> links, int left)
-    {
-        for (var i = 0; left > 0 && i + 1 < links.Count; i++)
-        {
-            if (links[i].Join is not { } near || links[i + 1].Join is not { } far) continue;
-
-            // The keys of the second that the first does not give are enough to find some of its rows.
-            var isEarly = far.LeftKeys.Select(k => !VariablesOf(k).Overlaps(links[i].Gives)).ToList();
-            if (isEarly.All(e => e) || !isEarly.Contains(true) || VariablesOf(near.LeftKeys).Count == 0) continue;
-            Seq<Expr> Some(Seq<Expr> keys, bool early) => keys.Where((_, k) => isEarly[k] == early).ToSeq();
-            if (!Some(far.LeftKeys, true).SelectMany(Nodes.All).OfType<Local>().Any()) continue;
-            var turned = near with
+            var result = rows.First();
+            foreach (var (number, step) in rows.Steps.Index())
             {
-                Left = far with { LeftKeys = Some(far.LeftKeys, true), RightKeys = Some(far.RightKeys, true) },
-                LeftKeys = near.LeftKeys.Concat(Some(far.RightKeys, false)).ToSeq(),
-                RightKeys = near.RightKeys.Concat(Some(far.LeftKeys, false)).ToSeq(),
-            };
-            Link Choice(bool isFirst) => new(
-                r => new Fewer(r, near.Right, near.LeftKeys, near.RightKeys, far.Right, Some(far.LeftKeys, true), Some(far.RightKeys, true), isFirst), VariablesOf(near.LeftKeys, Some(far.LeftKeys, true)), []);
-            var (before, after) = (links.Take(i).ToList(), links.Skip(i + 2).ToList());
-            var other = (Join)turned.Left;
-            foreach (var rest in Split(after, left - 1))
-            {
-                yield return [.. before, Choice(true), links[i], links[i + 1], .. rest];
-                yield return [.. before, Choice(false), LinkOf(other), LinkOf(turned), .. rest];
+                // Nothing between the two joins needs the first, so both can be done where the second is.
+                if (pairs.Any(p => p.Near == number) || !StaysIn(rows, step)) continue;
+                var at = pairs.FindIndex(p => p.Far == number);
+                if (at < 0)
+                {
+                    result = PlainOn(result, step);
+                    continue;
+                }
+
+                Join JoinOf(Link link) => link.Join! with { Right = Plain(link.Other!) };
+                var (near, far, isFirst) = (JoinOf(rows.Steps[pairs[at].Near]), JoinOf(step), (way >> (pairs.Count - 1 - at) & 1) == 0);
+                var isEarly = early[step.At.Index].ToHashSet();
+                Seq<Expr> Some(Seq<Expr> keys, bool areEarly) => keys.Where((_, k) => isEarly.Contains(k) == areEarly).ToSeq();
+                result = new Fewer(result, near.Right, near.LeftKeys, near.RightKeys, far.Right, Some(far.LeftKeys, true), Some(far.RightKeys, true), isFirst);
+                result = isFirst
+                    ? far with { Left = near with { Left = result } }
+                    : near with
+                    {
+                        Left = far with { Left = result, LeftKeys = Some(far.LeftKeys, true), RightKeys = Some(far.RightKeys, true) },
+                        LeftKeys = near.LeftKeys.Concat(Some(far.RightKeys, false)).ToSeq(),
+                        RightKeys = near.RightKeys.Concat(Some(far.LeftKeys, false)).ToSeq(),
+                    };
             }
 
-            yield break;
-        }
-
-        yield return links;
+            return rule with { Rows = result };
+        })];
     }
 }

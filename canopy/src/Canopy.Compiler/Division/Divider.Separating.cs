@@ -5,8 +5,9 @@ namespace Canopy.Compiler.Division;
 
 /// <summary>
 /// Repeats whose rules go from one growing fact to another. Rows are found by a value through an index, which grows as rows are added. A
-/// value that comes from a growing fact is not there when its row is, so an index by it would miss rows. There the rows that have been found
-/// so far become a fact of their own, a helper. It grows like every other one, so each step goes over what is new and nothing twice.
+/// value that comes from a growing fact is not there when its row is, so an index by it would miss rows. And where rows are found by joining
+/// others, new ones come between those that were there, so an index of them would find the wrong ones. In both cases the rows that have been
+/// found so far become a fact of their own, a helper. It grows like every other one, so each step goes over what is new and nothing twice.
 /// </summary>
 sealed partial class Divider
 {
@@ -52,7 +53,10 @@ sealed partial class Divider
         return names.Count == 0 ? repeat : repeat with { Grows = repeat.Grows.Concat(names).ToSeq(), Rules = rules.Concat(made).ToSeq() };
     }
 
-    /// <summary>The innermost rows of a rule that something is found by, or asked about, through a value of a growing fact.</summary>
+    /// <summary>
+    /// The innermost rows of a rule that something is found by, or asked about, through a value of a growing fact, or that are themselves found
+    /// by going over others while they are looked up.
+    /// </summary>
     static Relation? CutOf(Rule rule, HashSet<string> grows)
     {
         return Of(rule.Rows) ?? (AsksLate(rule.Output, rule.Rows) ? rule.Rows : null);
@@ -64,9 +68,7 @@ sealed partial class Divider
                     return inner;
             return rows switch
             {
-                Join join => VariablesOf(join.RightKeys).Any(v => IsLate(v, join.Right)) ? join.Right
-                    : VariablesOf(join.LeftKeys).Any(v => IsLate(v, join.Left)) && ReadsAny(join.Right) ? join.Left
-                    : null,
+                Join join => IsUnsteady(join.Right, join.RightKeys) ? join.Right : ReadsAny(join.Right) && IsUnsteady(join.Left, join.LeftKeys) ? join.Left : null,
                 Filter filter when AsksLate(filter.Condition, filter.Input) => filter.Input,
                 Let let when AsksLate(let.Value, let.Input) => let.Input,
                 Present present when AsksLate(present.Optional, present.Input) => present.Input,
@@ -75,6 +77,10 @@ sealed partial class Divider
                 _ => null,
             };
         }
+
+        // Whether rows of a repeat do not simply come one after another, each with its keys.
+        bool IsUnsteady(Relation side, Seq<Expr> keys) =>
+            VariablesOf(keys).Any(v => IsLate(v, side)) || (ReadsAny(side) && Nodes.All(side).Any(n => n is Join or Plan.Expand or Members));
 
         // Whether a growing fact is read of a row that itself comes from one.
         bool AsksLate(object part, Relation from) => Nodes.All(part).Any(n => n is FactOf fact && grows.Contains(fact.Fact) && VariablesOf([fact.Row]).Any(v => IsLate(v, from)));

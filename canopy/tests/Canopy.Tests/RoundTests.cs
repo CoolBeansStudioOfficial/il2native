@@ -327,4 +327,96 @@ public class RoundTests
             foreach (var last in (int[])[1, 60, 0, 100, 3, 3, 40]) Assert.Equal(last + 1L, Passed(device, last, mayAsk: false));
         }
     }
+
+    /// <summary>
+    /// Which parts of a text a grammar can make. Rules join what is known of two and of three neighbouring parts, all of it new in some round, so
+    /// what is looked up is itself found by looking something up.
+    /// </summary>
+    [Fact]
+    public void Rules_that_join_a_growing_fact_several_times_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct Letter(int Place, int Kind);
+            [Table] public readonly partial record struct Two(int Of, int First, int Second);
+            [Table] public readonly partial record struct Three(int Of, int First, int Second, int Third);
+            [Table] public readonly partial record struct Word(Range<Letter> Letters);
+            [Fact(Combine.Any)] public readonly partial record struct Makes(int Kind, int From, int To);
+            [Fact(Combine.Min)] public readonly partial record struct Shortest(int Kind, int Length);
+            [Repeat(BoundedBy = "the length of the text")]
+            static class Parsing
+            {
+                [Rule] static Facts<Makes> Letters(Table<Letter> letters) => from one in letters select new Makes(one.Kind, one.Place, one.Place + 1);
+                [Rule] static Facts<Makes> Pairs(Table<Two> rules, Table<Makes> firsts, Table<Makes> seconds) =>
+                    from rule in rules
+                    join a in firsts on rule.First equals a.Kind
+                    join b in seconds on new { Kind = rule.Second, From = a.To } equals new { b.Kind, b.From }
+                    select new Makes(rule.Of, a.From, b.To);
+                [Rule] static Facts<Makes> Triples(Table<Three> rules, Table<Makes> firsts, Table<Makes> seconds, Table<Makes> thirds) =>
+                    from rule in rules
+                    join a in firsts on rule.First equals a.Kind
+                    join b in seconds on new { Kind = rule.Second, From = a.To } equals new { b.Kind, b.From }
+                    join c in thirds on new { Kind = rule.Third, From = b.To } equals new { c.Kind, c.From }
+                    select new Makes(rule.Of, a.From, c.To);
+
+                // The other side goes over ranges.
+                [Rule] static Facts<Shortest> Lengths(Table<Makes> all, Table<Makes> others, Table<Word> words) =>
+                    from one in all
+                    join other in (from word in words from letter in word.Letters.Rows join m in others on letter.Place equals m.From select new { m.Kind, m.From, m.To }) on new { one.Kind, one.To } equals new { other.Kind, To = other.From }
+                    select new Shortest(one.Kind, one.To - one.From);
+            }
+
+            // What a tree gives is known once it is for all three of its parts, which are asked for from the top.
+            [Table] public readonly partial record struct Tree(int Value, Ref<Tree>? A, Ref<Tree>? B, Ref<Tree>? C);
+            [Fact(Combine.Any)] public readonly partial record struct Asked(Ref<Tree> Of, int With);
+            [Fact(Combine.Only)] public readonly partial record struct Given(Ref<Tree> Of, int With, int Is);
+            [Repeat(BoundedBy = "how deep trees are")]
+            static class Giving
+            {
+                [Rule] static Facts<Asked> Top(Table<Tree> trees) => from tree in trees.Rows where tree.Value % 3 == 0 select new Asked(tree, tree.Value % 2);
+                [Rule] static Facts<Asked> First(Table<Asked> all) => from one in all from part in one.Of.A select new Asked(part, one.With);
+                [Rule] static Facts<Asked> Second(Table<Asked> all) => from one in all from part in one.Of.B select new Asked(part, one.With);
+                [Rule] static Facts<Asked> Third(Table<Asked> all) => from one in all from part in one.Of.C select new Asked(part, one.With);
+                [Rule] static Facts<Given> Leaves(Table<Asked> all) => from one in all where one.Of.A is null select new Given(one.Of, one.With, one.Of.Value + one.With);
+                [Rule] static Facts<Given> Trees(Table<Asked> all, Table<Given> firsts, Table<Given> seconds, Table<Given> thirds) =>
+                    from one in all
+                    from a in one.Of.A from b in one.Of.B from c in one.Of.C
+                    join x in firsts on new { Of = a, one.With } equals new { x.Of, x.With }
+                    join y in seconds on new { Of = b, one.With } equals new { y.Of, y.With }
+                    join z in thirds on new { Of = c, one.With } equals new { z.Of, z.With }
+                    select new Given(one.Of, one.With, (x.Is * 5 + y.Is * 3 + z.Is) % 1000 + one.With);
+            }
+            [Stage(Reads = [typeof(Letter), typeof(Two), typeof(Three), typeof(Word), typeof(Tree)], Rules = [typeof(Parsing), typeof(Giving)])] public static class S;
+            [Pipeline(Inputs = [typeof(Letter), typeof(Two), typeof(Three), typeof(Word), typeof(Tree)], Stages = [typeof(S)], Outputs = [typeof(Makes), typeof(Shortest), typeof(Given)])] public static partial class Parsed;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Parsed.Input();
+                    var letters = input.Letter.AddRange([.. Enumerable.Range(0, random.Next(2, 15)).Select(i => new Letter(i, random.Next(4)))]);
+                    input.Word.Add(new(letters));
+                    for (var i = random.Next(1, 6); i > 0; i--) input.Two.Add(new(random.Next(6), random.Next(6), random.Next(6)));
+                    for (var i = random.Next(1, 6); i > 0; i--) input.Three.Add(new(random.Next(6), random.Next(6), random.Next(6), random.Next(6)));
+                    var trees = input.Tree.Reserve(30);
+                    for (var i = 0; i < 30; i++)
+                    {
+                        Ref<Tree>? Part() => i < 6 ? null : trees[random.Next(i)];
+                        input.Tree[trees[i]] = new(random.Next(100), Part(), Part(), Part());
+                    }
+
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Parsed")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 60; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            Agreement.Check(type, expected, seed);
+            foreach (var device in seed < 12 ? Devices.For(15) : Devices.For(15).Where(d => d.Name.Contains("core"))) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+        }
+    }
 }

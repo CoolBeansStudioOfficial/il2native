@@ -280,6 +280,10 @@ sealed class Solver
         var levels = Fused.Levels([.. steps.Select((s, i) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)[.. Reads(s).SelectMany(f => producers[f]).Where(p => p != i).Distinct()]))]);
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
+        var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
+        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum))])
+            .Zip(single).ToDictionary(j => j.Second, j => j.First);
+
         // Steps that are no pass stay what they are, and come before the passes of their level.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
         foreach (var level in steps.GroupBy(s => s.Level).OrderBy(g => g.Key))
@@ -287,7 +291,7 @@ sealed class Solver
             var groups = new List<List<General>>();
             foreach (var step in level)
             {
-                if (step.General is not { } general) solved.AddRange(step.Plan is RunRule run ? Joins.Plan(run.Rule, run.Rule.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum).Select(r => new RunRule(r)) : [step.Plan]);
+                if (step.General is not { } general) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
                 else if (groups.FirstOrDefault(g => HaveSameRows(g[0], general)) is { } group) group.Add(general);
                 else groups.Add([general]);
             }
