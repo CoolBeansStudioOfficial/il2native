@@ -149,6 +149,7 @@ sealed partial class WgslKernels
 
             """.Replace("\r", ""), 0));
 
+        // Drivers write a loop out as many times as it runs if they know how often, which takes them up to a second here.
         kernels.Add(($"{common}{called}{found}" + $$"""
             var<workgroup> maps: array<Map, {{threads}}>;
             var<workgroup> starts: array<Carried, {{threads}}>;
@@ -174,7 +175,7 @@ sealed partial class WgslKernels
                 if (member == 0u) {
                     var carried: Carried;
                     carried.s = first_state();
-                    for (var i = 0u; i < {{threads}}u; i++) {
+                    for (var i = 0u; i < min(blocks, {{threads}}u); i++) {
                         starts[i] = carried;
                         carried = after(carried, maps[i]);
                     }
@@ -208,7 +209,7 @@ sealed partial class WgslKernels
                     var carried: Carried;
                     carried.s = heap[place];
                     {{Each(i => $"carried.a{i} = {LoadTotal(i, "place")}; ")}}
-                    for (var i = 0u; i < {{threads}}u; i++) {
+                    for (var i = 0u; i < min((rows - min(rows, first) + {{RowsInThread - 1}}u) / {{RowsInThread}}u, {{threads}}u); i++) {
                         starts[i] = carried;
                         carried = after(carried, maps[i]);
                     }

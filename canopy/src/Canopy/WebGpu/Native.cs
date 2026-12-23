@@ -27,6 +27,7 @@ sealed unsafe class Native : IDisposable
         DeviceCreateBindGroup = (delegate* unmanaged<nint, BindGroupDescriptor*, nint>)Find("wgpuDeviceCreateBindGroup");
         DeviceCreatePipelineLayout = (delegate* unmanaged<nint, PipelineLayoutDescriptor*, nint>)Find("wgpuDeviceCreatePipelineLayout");
         DeviceCreateShaderModule = (delegate* unmanaged<nint, ShaderModuleDescriptor*, nint>)Find("wgpuDeviceCreateShaderModule");
+        DeviceCreateComputePipeline = (delegate* unmanaged<nint, ComputePipelineDescriptor*, nint>)Find("wgpuDeviceCreateComputePipeline");
         DeviceCreateComputePipelineAsync =
             (delegate* unmanaged<nint, ComputePipelineDescriptor*, CallbackInfo, ulong>)Find("wgpuDeviceCreateComputePipelineAsync");
         DeviceCreateQuerySet = (delegate* unmanaged<nint, QuerySetDescriptor*, nint>)Find("wgpuDeviceCreateQuerySet");
@@ -77,6 +78,7 @@ sealed unsafe class Native : IDisposable
     public readonly delegate* unmanaged<nint, BindGroupDescriptor*, nint> DeviceCreateBindGroup;
     public readonly delegate* unmanaged<nint, PipelineLayoutDescriptor*, nint> DeviceCreatePipelineLayout;
     public readonly delegate* unmanaged<nint, ShaderModuleDescriptor*, nint> DeviceCreateShaderModule;
+    public readonly delegate* unmanaged<nint, ComputePipelineDescriptor*, nint> DeviceCreateComputePipeline;
     public readonly delegate* unmanaged<nint, ComputePipelineDescriptor*, CallbackInfo, ulong> DeviceCreateComputePipelineAsync;
     public readonly delegate* unmanaged<nint, QuerySetDescriptor*, nint> DeviceCreateQuerySet;
     public readonly delegate* unmanaged<nint, void*, nint> DeviceCreateCommandEncoder;

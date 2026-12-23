@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Canopy.Parallel;
@@ -70,31 +72,90 @@ sealed unsafe class CudaSession : IDisposable
         if (result != 0) throw new DeviceLostException($"The card's driver reported error {result} for {call}.");
     }
 
-    /// <summary>Has the driver translate kernels. It takes one module at a time, and much longer for many small ones.</summary>
-    static (IReadOnlyList<(nint Function, int Threads)> Kernels, IReadOnlyList<nint> Modules) Translate(IReadOnlyList<string> texts)
+    /// <summary>
+    /// Has the driver translate kernels, over all cores. It loads one module at a time however many threads ask, and
+    /// would translate each while it loads it. Linking is not held up like that, and leaves only the loading.
+    /// </summary>
+    (IReadOnlyList<(nint Function, int Threads)> Kernels, IReadOnlyList<nint> Modules) Translate(IReadOnlyList<string> texts)
     {
-        const int ErrorLog = 5, ErrorLogSize = 6, Room = 8192, InModule = 64;
-        var (made, modules) = (new List<(nint, int)>(), new List<nint>());
-        var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
-        var log = stackalloc byte[Room];
-        var values = stackalloc void*[2] { log, (void*)Room };
-        foreach (var part in texts.Chunk(InModule))
+        // Loading takes a few milliseconds for each module, so small programs do not get one for each core.
+        const int LeastInModule = 1 << 16;
+        var parts = new List<int>[Math.Clamp(texts.Sum(t => t.Length) / LeastInModule, 1, Environment.ProcessorCount)];
+        var sizes = new int[parts.Length];
+        for (var i = 0; i < parts.Length; i++) parts[i] = [];
+        foreach (var number in Enumerable.Range(0, texts.Count).OrderByDescending(i => texts[i].Length))
         {
-            var (code, kernels) = PtxWriter.Join(part);
+            // The longest go first, each to the module with the least so far, so that all take about as long.
+            var least = Array.IndexOf(sizes, sizes.Min());
+            parts[least].Add(number);
+            sizes[least] += texts[number].Length;
+        }
+
+        var (made, modules) = (new (nint, int)[texts.Count], new List<nint>());
+        var joined = parts.Select(p => PtxWriter.Join([.. p.Select(i => texts[i])])).ToList();
+        foreach (var ((image, (_, kernels)), numbers) in Linked([.. joined.Select(j => j.Module)]).Zip(joined).Zip(parts))
+        {
             nint module;
-            log[0] = 0;
-            fixed (byte* image = Encoding.ASCII.GetBytes(code + "\0"))
-                if (Driver.ModuleLoad(&module, image, 2, names, values) != 0) throw new InvalidOperationException($"A kernel was rejected. {Marshal.PtrToStringUTF8((nint)log)}");
+            fixed (byte* data = image) Check(Driver.ModuleLoad(&module, data, 0, null, null));
             modules.Add(module);
-            foreach (var (called, threads) in kernels)
+            foreach (var ((called, threads), number) in kernels.Zip(numbers))
             {
                 nint function;
                 fixed (byte* name = Encoding.ASCII.GetBytes(called + "\0")) Check(Driver.ModuleGetFunction(&function, module, name));
-                made.Add((function, threads));
+                made[number] = (function, threads);
             }
         }
 
         return (made, modules);
+    }
+
+    IReadOnlyList<byte[]> Linked(IReadOnlyList<string> modules)
+    {
+        try
+        {
+            return [.. Partitioner.Create(modules, EnumerablePartitionerOptions.NoBuffering).AsParallel().AsOrdered().Select(Link)];
+        }
+        catch (AggregateException several)
+        {
+            // Whoever runs programs looks for what went wrong, not for where.
+            ExceptionDispatchInfo.Throw(several.InnerExceptions[0]);
+            throw;
+        }
+    }
+
+    /// <summary>What the card runs for the text of a module.</summary>
+    byte[] Link(string code)
+    {
+        const int ErrorLog = 5, ErrorLogSize = 6, Room = 8192, Text = 1;
+        var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
+        var log = stackalloc byte[Room];
+        var values = stackalloc void*[2] { log, (void*)Room };
+        nint link, before;
+        byte* image;
+        nuint length;
+        log[0] = 0;
+        Check(Driver.ContextGetCurrent(&before));
+        Check(Driver.ContextSetCurrent(context));
+        try
+        {
+            Check(Driver.LinkCreate(2, names, values, &link));
+            try
+            {
+                var text = Encoding.ASCII.GetBytes(code + "\0");
+                fixed (byte* data = text)
+                    if (Driver.LinkAdd(link, Text, data, (nuint)text.Length, null, 0, null, null) != 0 || Driver.LinkComplete(link, &image, &length) != 0)
+                        throw new InvalidOperationException($"A kernel was rejected. {Marshal.PtrToStringUTF8((nint)log)}");
+                return new ReadOnlySpan<byte>(image, (int)length).ToArray();
+            }
+            finally
+            {
+                _ = Driver.LinkDestroy(link);
+            }
+        }
+        finally
+        {
+            _ = Driver.ContextSetCurrent(before);
+        }
     }
 
     /// <summary>Makes memory at least so large. Much more than a run needs goes back to the card, where others may want it. Returns whether it is new.</summary>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -108,6 +109,7 @@ sealed unsafe partial class GpuSession : IDisposable
     readonly nint times;
     readonly long mostWords;
     readonly uint alignment;
+    readonly bool takesThreads;
     readonly int windowBits;
     readonly Dictionary<int, Views> views = [];
 
@@ -123,12 +125,15 @@ sealed unsafe partial class GpuSession : IDisposable
         var limits = new Native.Limits();
         native.AdapterGetLimits(adapter, &limits);
         limits.Next = null;
-        var timestamps = 9;
-        var hasTimes = native.AdapterHasFeature(adapter, timestamps) != 0;
+        // Several threads may use the device at once, if the library lets them.
+        const int Timestamps = 9, ManyThreads = 0x50004;
+        var hasTimes = native.AdapterHasFeature(adapter, Timestamps) != 0;
+        takesThreads = native.AdapterHasFeature(adapter, ManyThreads) != 0;
+        var features = stackalloc int[2] { hasTimes ? Timestamps : ManyThreads, ManyThreads };
         var description = new Native.DeviceDescriptor
         {
-            FeatureCount = hasTimes ? 1u : 0,
-            Features = &timestamps,
+            FeatureCount = (hasTimes ? 1u : 0) + (takesThreads ? 1u : 0),
+            Features = features,
             Limits = &limits,
             Lost = new()
             {
@@ -288,31 +293,33 @@ sealed unsafe partial class GpuSession : IDisposable
         return native.DeviceCreateBindGroupLayout(device, &description);
     }
 
-    /// <summary>Has the driver translate kernels, as many at a time as the library sees fit.</summary>
+    /// <summary>
+    /// Has the driver translate kernels, over all cores if the library lets threads use the device together. Asked for
+    /// later answers it would do so itself, but Dawn gives that few threads.
+    /// </summary>
     IReadOnlyList<nint> Pipelines(IReadOnlyList<string> written, int windows, nint layout)
     {
         IReadOnlyList<string> texts = [.. written.Select(t => Windows.In(t, windows, windowBits))];
+        if (takesThreads)
+        {
+            signals.Error = null;
+            var made = new nint[texts.Count];
+
+            // Some take a hundred times as long as others, so threads take one at a time.
+            var each = Partitioner.Create(Enumerable.Range(0, texts.Count), EnumerablePartitionerOptions.NoBuffering);
+            System.Threading.Tasks.Parallel.ForEach(each, i => Translate(texts[i], layout, description => made[i] = native.DeviceCreateComputePipeline(device, (Native.ComputePipelineDescriptor*)description)));
+            ThrowIfLost();
+            if (signals.Error is null && !made.Contains(0)) return made;
+
+            // Asked for later answers, the library says which kernel it rejects.
+            foreach (var pipeline in made.Where(m => m != 0)) native.PipelineRelease(pipeline);
+        }
+
         var completions = Complete(texts.Count, handle =>
         {
             var futures = new ulong[texts.Count];
-            fixed (byte* main = "main"u8)
-            {
-                for (var i = 0; i < texts.Count; i++)
-                {
-                    var bytes = Encoding.UTF8.GetBytes(texts[i]);
-                    fixed (byte* code = bytes)
-                    {
-                        const int Wgsl = 2;
-                        var source = new Native.ShaderSource { Chain = new() { Type = Wgsl }, Code = new() { Data = code, Length = (nuint)bytes.Length } };
-                        var module = new Native.ShaderModuleDescriptor { Next = &source };
-                        var shader = native.DeviceCreateShaderModule(device, &module);
-                        var description = new Native.ComputePipelineDescriptor { Layout = layout, Module = shader, EntryPoint = new() { Data = main, Length = 4 } };
-                        futures[i] = native.DeviceCreateComputePipelineAsync(device, &description, Native.Gives(handle, i));
-                        native.ShaderModuleRelease(shader);
-                    }
-                }
-            }
-
+            for (var i = 0; i < texts.Count; i++)
+                Translate(texts[i], layout, description => futures[i] = native.DeviceCreateComputePipelineAsync(device, (Native.ComputePipelineDescriptor*)description, Native.Gives(handle, i)));
             foreach (var future in futures) library.Wait(future);
         });
         ThrowIfLost();
@@ -320,6 +327,22 @@ sealed unsafe partial class GpuSession : IDisposable
             if (completions[i].Status != Native.Success)
                 throw new InvalidOperationException($"A kernel was rejected. {signals.Error} {completions[i].Message}\n{texts[i]}");
         return [.. completions.Select(c => c.Handle)];
+    }
+
+    /// <summary>Asks for one kernel.</summary>
+    void Translate(string text, nint layout, Action<nint> ask)
+    {
+        const int Wgsl = 2;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        fixed (byte* main = "main"u8, code = bytes)
+        {
+            var source = new Native.ShaderSource { Chain = new() { Type = Wgsl }, Code = new() { Data = code, Length = (nuint)bytes.Length } };
+            var module = new Native.ShaderModuleDescriptor { Next = &source };
+            var shader = native.DeviceCreateShaderModule(device, &module);
+            var description = new Native.ComputePipelineDescriptor { Layout = layout, Module = shader, EntryPoint = new() { Data = main, Length = 4 } };
+            ask((nint)(&description));
+            native.ShaderModuleRelease(shader);
+        }
     }
 
     void ThrowIfLost()

@@ -62,11 +62,26 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuCtxSetCurrent")]
     public static partial int ContextSetCurrent(nint context);
 
+    [LibraryImport(Name, EntryPoint = "cuCtxGetCurrent")]
+    public static partial int ContextGetCurrent(nint* context);
+
     [LibraryImport(Name, EntryPoint = "cuCtxSynchronize")]
     public static partial int ContextSynchronize();
 
     [LibraryImport(Name, EntryPoint = "cuModuleLoadDataEx")]
     public static partial int ModuleLoad(nint* module, byte* image, uint options, int* names, void** values);
+
+    [LibraryImport(Name, EntryPoint = "cuLinkCreate_v2")]
+    public static partial int LinkCreate(uint options, int* names, void** values, nint* link);
+
+    [LibraryImport(Name, EntryPoint = "cuLinkAddData_v2")]
+    public static partial int LinkAdd(nint link, int kind, byte* text, nuint length, byte* name, uint options, int* names, void** values);
+
+    [LibraryImport(Name, EntryPoint = "cuLinkComplete")]
+    public static partial int LinkComplete(nint link, byte** image, nuint* length);
+
+    [LibraryImport(Name, EntryPoint = "cuLinkDestroy")]
+    public static partial int LinkDestroy(nint link);
 
     [LibraryImport(Name, EntryPoint = "cuModuleUnload")]
     public static partial int ModuleUnload(nint module);
