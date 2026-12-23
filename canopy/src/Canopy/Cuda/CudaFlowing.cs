@@ -104,6 +104,7 @@ static class CudaFlowing
     /// <summary>What a table of keys has where a fact found its place but no room for its row, and the two keys that look like that or like nothing.</summary>
     public const string Keys = """
         const ulong gone = 0xfffffffffffffffeul;
+
         """;
 
     /// <summary>
