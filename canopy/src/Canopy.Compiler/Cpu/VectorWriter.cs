@@ -1,5 +1,6 @@
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Cpu;
 
@@ -10,16 +11,16 @@ namespace Canopy.Compiler.Cpu;
 /// </summary>
 sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : KernelWriter(layouts)
 {
-    const string Vector = "global::System.Numerics.Vector";
-    const string Ints = Vector + "<int>";
+    const string Ints = "global::System.Numerics.Vector<int>";
+
+    /// <summary>What the numbers of the rows themselves are called.</summary>
+    public const string Rows = "rows";
 
     public sealed class NoVectorForm : Exception;
 
-    public IReadOnlyList<string> Body => Lines;
-
     protected override bool ComputesBothSides => true;
 
-    protected override Leaf Row => new("rows", Primitive.I32);
+    protected override Leaf Row => new(Rows, Primitive.I32);
 
     protected override string TypeName(Primitive kind) => Ints;
 
@@ -34,17 +35,16 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     protected override Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing)
     {
-        if (storage[column] is not ('n' or 's') || row != "rows" || mayBeMissing) throw new NoVectorForm();
-        var value = storage[column] == 's' ? $"global::Canopy.Cpu.CpuColumns.Widen(c{column}, i)" : $"new {Ints}(c{column}, i)";
-        return new(Held(kind) == Primitive.Bool ? $"~{Vector}.Equals({value}, {Ints}.Zero)" : value, kind);
+        if (storage[column] is not ('n' or 's') || row != Rows || mayBeMissing) throw new NoVectorForm();
+        return Compute(Act.VectorLoad, Held(kind), [], storage[column] == 's' ? Primitive.U8 : Primitive.I32, column);
     }
 
-    protected override Leaf LoadRowCount(int rows) => new($"new {Ints}(c.Rows({rows}))", Primitive.I32);
+    protected override Leaf LoadRowCount(int rows) => Compute(Act.VectorRowCount, Primitive.I32, [], a: rows);
 
     protected override void StoreColumn(int column, string place, Leaf value)
     {
-        if (storage[column] != 'n' || place != "rows") throw new NoVectorForm();
-        Line(value.Kind == Primitive.Bool ? $"({value.Text} & {Ints}.One).CopyTo(c{column}, i);" : $"({value.Text}).CopyTo(c{column}, i);");
+        if (storage[column] != 'n' || place != Rows) throw new NoVectorForm();
+        Do(Act.VectorStore, [value.Text], value.Kind, a: column);
     }
 
     protected override Leaf Has(int grown, IReadOnlyList<Leaf> words) => throw new NoVectorForm();
@@ -65,82 +65,29 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     public override void CountRow(Leaf condition, int column, int part) => throw new NoVectorForm();
 
-    protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>
-        new($"{Vector}.ConditionalSelect({condition.Text}, {ifTrue.Text}, {ifFalse.Text})", ifTrue.Kind);
+    protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Compute(Act.VectorChoose, ifTrue.Kind, [condition.Text, ifTrue.Text, ifFalse.Text]);
 
-    protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) => kind switch
+    protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) =>
+        kind is UnaryKind.Not or UnaryKind.Negate or UnaryKind.Complement ? Compute(Act.VectorUnary, Held(result), [value.Text], value.Kind, (int)kind) : throw new NoVectorForm();
+
+    protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result) => kind switch
     {
-        UnaryKind.Not => new($"~{value.Text}", result),
-        UnaryKind.Negate => Fitted($"{Ints}.Zero - {value.Text}", result),
-        UnaryKind.Complement => Fitted($"~{value.Text}", result),
-        _ => throw new NoVectorForm(),
+        BinaryKind.Divide or BinaryKind.Remainder or BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned
+            or BinaryKind.RotateLeft or BinaryKind.RotateRight or BinaryKind.AddSaturating or BinaryKind.SubtractSaturating => throw new NoVectorForm(),
+        _ => Compute(Act.VectorBinary, Held(result), [left.Text, right.Text], left.Kind, (int)kind),
     };
 
-    protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result)
-    {
-        var (a, b) = (left.Text, right.Text);
-        var isUnsigned = left.Kind == Primitive.U32;
-        return kind switch
-        {
-            BinaryKind.Equal => new($"{Vector}.Equals({a}, {b})", result),
-            BinaryKind.NotEqual => new($"~{Vector}.Equals({a}, {b})", result),
-            BinaryKind.Less => Compared("LessThan"),
-            BinaryKind.LessOrEqual => Compared("LessThanOrEqual"),
-            BinaryKind.Greater => Compared("GreaterThan"),
-            BinaryKind.GreaterOrEqual => Compared("GreaterThanOrEqual"),
-            BinaryKind.And => new($"{a} & {b}", result),
-            BinaryKind.Or => new($"{a} | {b}", result),
-            BinaryKind.Xor => new($"{a} ^ {b}", result),
-            BinaryKind.Add => Fitted($"{a} + {b}", result),
-            BinaryKind.Subtract => Fitted($"{a} - {b}", result),
-            BinaryKind.Multiply => Fitted($"{a} * {b}", result),
-            BinaryKind.Min => Compared("Min"),
-            BinaryKind.Max => Compared("Max"),
-            _ => throw new NoVectorForm(),
-        };
+    protected override Leaf Convert(Leaf value, Primitive to) => Compute(Act.VectorConvert, Held(to), [value.Text], value.Kind);
 
-        Leaf Compared(string name) => new(
-            isUnsigned ? $"{Vector}.AsVectorInt32({Vector}.{name}({Vector}.AsVectorUInt32({a}), {Vector}.AsVectorUInt32({b})))" : $"{Vector}.{name}({a}, {b})", result);
-    }
+    protected override IReadOnlyList<Leaf> WordsOf(Leaf value) => [Compute(Act.VectorWord, Primitive.U32, [value.Text], Held(value.Kind))];
 
-    /// <summary>The low bits of 32, as the number they are in a smaller type.</summary>
-    static Leaf Fitted(string text, Primitive kind) => new(Held(kind) switch
-    {
-        Primitive.I8 => $"{Vector}.ShiftRightArithmetic({Vector}.ShiftLeft({text}, 24), 24)",
-        Primitive.I16 => $"{Vector}.ShiftRightArithmetic({Vector}.ShiftLeft({text}, 16), 16)",
-        Primitive.U8 => $"({text}) & new {Ints}(255)",
-        Primitive.U16 => $"({text}) & new {Ints}(65535)",
-        _ => text,
-    }, kind);
-
-    protected override Leaf Convert(Leaf value, Primitive to) =>
-        value.Kind == Primitive.Bool ? new($"{value.Text} & {Ints}.One", Held(to))
-        : to == Primitive.Bool ? new($"~{Vector}.Equals({value.Text}, {Ints}.Zero)", to)
-        : Fitted(value.Text, to);
-
-    protected override IReadOnlyList<Leaf> WordsOf(Leaf value) =>
-        [new(Let(Held(value.Kind) switch
-        {
-            Primitive.Bool => $"{value.Text} & {Ints}.One",
-            Primitive.U8 or Primitive.U16 or Primitive.U32 => value.Text,
-            _ => $"{value.Text} ^ new {Ints}(int.MinValue)",
-        }, Primitive.U32), Primitive.U32)];
-
-    protected override string Let(string value, Primitive kind)
-    {
-        var name = NewName();
-        Held(kind);
-        Line($"var {name} = {value};");
-        return name;
-    }
+    protected override string Let(string value, Primitive kind) => Compute(Act.VectorCopy, Held(kind), [value]).Text;
 
     protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned) => throw new NoVectorForm();
 
     protected override string Variable(string? value, Primitive kind) => throw new NoVectorForm();
 
-    protected override void While(string condition) => throw new NoVectorForm();
-
-    protected override string For(string counter, int count) => throw new NoVectorForm();
+    protected override string For(string counter, string count) => throw new NoVectorForm();
 
     protected override Value Call(Function function, IReadOnlyList<Value> arguments) => throw new NoVectorForm();
 

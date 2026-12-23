@@ -1,6 +1,6 @@
-using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Cpu;
 
@@ -10,11 +10,24 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 {
     readonly IReadOnlyList<char> storage = storage;
     readonly Dictionary<(string, string), CSharpFunction> functions = [];
-    readonly StringBuilder text = new();
+    readonly List<CodeLine> code = [];
     int count;
 
     /// <summary>The methods, named K0, K1 and so on.</summary>
-    public string Text => text.ToString();
+    public IReadOnlyList<CodeLine> Code => code;
+
+    void Do(int depth, Act act, int a = 0, int b = 0, Primitive kind = default, Primitive from = default, params string[] operands) =>
+        code.Add(new(act, depth, "", operands, kind, from, a, b));
+
+    /// <summary>Adds what a writer wrote, inside so many blocks.</summary>
+    void Add(int depth, IEnumerable<CodeLine> lines) => code.AddRange(lines.Select(l => l with { Depth = l.Depth + depth }));
+
+    /// <summary>Ends a block and leaves a line free.</summary>
+    void EndBlock(int depth)
+    {
+        Do(depth, Act.End);
+        Do(0, Act.Blank);
+    }
 
     /// <summary>Adds a kernel, and returns the columns and the row counts it reads.</summary>
     /// <param name="isUpdate">Whether it changes columns that exist already, in any place.</param>
@@ -22,23 +35,23 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     {
         var writer = new CSharpWriter(layouts, this);
         body(writer);
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, writer.OwnReads.Concat(writes));
-        foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
-        text.Append("        var i = from;\n");
+        Do(0, Act.Kernel, count++);
+        Name(writer.OwnReads.Concat(writes));
+        Add(2, writer.Arrays);
+        Do(2, Act.FromFirst);
         if (!isUpdate && Vectors(body) is { } lines)
         {
-            text.Append("        for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)\n        {\n");
-            foreach (var line in lines) text.Append("            ").Append(line).Append('\n');
-            text.Append("        }\n\n");
+            Do(2, Act.OverVectors);
+            Add(3, lines);
+            EndBlock(2);
         }
 
-        text.Append("        for (; i < to; i++)\n        {\n");
-        foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
-        if (writer.CanStop) text.Append("            Next:;\n");
-        text.Append("        }\n");
-        foreach (var line in writer.Endings) text.Append("        ").Append(line).Append('\n');
-        text.Append("    }\n}\n");
+        Do(2, Act.OverRest);
+        Add(3, writer.Code);
+        if (writer.CanStop) Do(3, Act.NextLabel);
+        Do(2, Act.End);
+        Add(2, writer.Endings);
+        Do(0, Act.EndOfKernel);
         return (writer.Reads, writer.Counts);
     }
 
@@ -52,21 +65,21 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             p.Body(writer);
             return writer;
         }).ToList();
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, writers.SelectMany(w => w.OwnReads).Concat(marks));
-        text.Append("        var before = 0;\n        int end;\n");
-        if (isCount) text.Append("        var number = 0;\n");
+        Do(0, Act.Kernel, count++);
+        Name(writers.SelectMany(w => w.OwnReads).Concat(marks));
+        Do(2, Act.NameBefore);
+        if (isCount) Do(2, Act.NameNumber);
         for (var i = 0; i < parts.Count; i++)
         {
-            text.Append($"        end = global::System.Math.Min(to - before, c.Rows({parts[i].Rows}));\n");
-            text.Append("        for (var i = global::System.Math.Max(from - before, 0); i < end; i++)\n        {\n");
-            foreach (var line in writers[i].Body) text.Append("            ").Append(line).Append('\n');
-            text.Append("        }\n\n");
-            if (isCount) text.Append($"        if (number != 0) global::System.Threading.Interlocked.Add(ref c{marks[0]}[{i}], number);\n        number = 0;\n");
-            text.Append($"        before += c.Rows({parts[i].Rows});\n");
+            Do(2, Act.EndOfPart, parts[i].Rows);
+            Do(2, Act.OverPart);
+            Add(3, writers[i].Code);
+            EndBlock(2);
+            if (isCount) Do(2, Act.AddNumber, marks[0], i);
+            Do(2, Act.NextPart, parts[i].Rows);
         }
 
-        text.Append("    }\n}\n");
+        Do(0, Act.EndOfKernel);
         return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
     }
 
@@ -75,9 +88,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
     void Declare(IEnumerable<int> columns, IReadOnlyList<Spreading> facts)
     {
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, columns.Concat(facts.Select(f => f.Known)).Concat(facts.Select(f => f.Words).Where(w => w >= 0)));
-        foreach (var fact in facts) text.Append($"        var n{fact.Known} = c.Rows({fact.Rows});\n");
+        Do(0, Act.Kernel, count++);
+        Name(columns.Concat(facts.Select(f => f.Known)).Concat(facts.Select(f => f.Words).Where(w => w >= 0)));
+        foreach (var fact in facts) Do(2, Act.NameRows, fact.Known, fact.Rows);
     }
 
     /// <summary>Adds a kernel that marks what is so before anything spreads.</summary>
@@ -91,15 +104,17 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             return writer;
         }).ToList();
         Declare(writers.SelectMany(w => w.OwnReads), facts);
-        text.Append("        var before = 0;\n        int end;\n");
+        Do(2, Act.NameBefore);
         for (var i = 0; i < parts.Count; i++)
         {
-            text.Append($"        end = global::System.Math.Min(to - before, c.Rows({parts[i].Rows}));\n        for (var i = global::System.Math.Max(from - before, 0); i < end; i++)\n        {{\n");
-            foreach (var line in writers[i].Body) text.Append("            ").Append(line).Append('\n');
-            text.Append($"        }}\n\n        before += c.Rows({parts[i].Rows});\n");
+            Do(2, Act.EndOfPart, parts[i].Rows);
+            Do(2, Act.OverPart);
+            Add(3, writers[i].Code);
+            EndBlock(2);
+            Do(2, Act.NextPart, parts[i].Rows);
         }
 
-        text.Append("    }\n}\n");
+        Do(0, Act.EndOfKernel);
         return ([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Concat(facts.Select(f => f.Rows)).Distinct()]);
     }
 
@@ -115,34 +130,33 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         });
         List<int> lists = [.. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)];
         Declare(writers.Values.SelectMany(w => w.OwnReads).Concat(lists), facts);
-        text.Append("        while (o.Spread.Left > 0 && o.Spread.Take(out var fact, out var row))\n        {\n            switch (fact)\n            {\n");
+        Do(2, Act.TakeFact);
         for (var i = 0; i < facts.Count; i++)
         {
             if (facts[i].Uses.Count == 0) continue;
-            text.Append($"                case {i}:\n");
+            Do(4, Act.OfFact, i);
             foreach (var use in facts[i].Uses)
             {
-                var value = use.Members < 0 ? "row" : $"c{use.Members}[at]";
-                text.Append(use.Start < 0
-                    ? "                {\n                    var at = row;\n                    o.Spread.Left--;\n"
-                    : $"                for (int at = c{use.Start}[row], end = c{use.Start}[row + 1]; at < end; at++)\n                {{\n                    o.Spread.Left--;\n");
+                Do(4, use.Start < 0 ? Act.OwnRow : Act.OverMembers, use.Start);
                 if (use.Target >= 0)
                 {
-                    text.Append($"                    o.Spread.Reach(c{use.Target}, n{use.Target}, {spreads[use.Target].Fact}, {value});\n");
+                    Do(5, Act.ReachMember, use.Members, spreads[use.Target].Fact, operands: Text(use.Target));
                 }
                 else
                 {
-                    text.Append($"                    var i = {value};\n");
-                    foreach (var line in writers[use].Body) text.Append("                    ").Append(line).Append('\n');
+                    Do(5, Act.NameMember, use.Members);
+                    Add(5, writers[use].Code);
                 }
 
-                text.Append("                }\n\n");
+                EndBlock(4);
             }
 
-            text.Append("                break;\n");
+            Do(4, Act.Break);
         }
 
-        text.Append("            }\n        }\n    }\n}\n");
+        Do(3, Act.End);
+        Do(2, Act.End);
+        Do(0, Act.EndOfKernel);
         return ([.. writers.Values.SelectMany(w => w.Reads).Concat(lists).Distinct()], [.. writers.Values.SelectMany(w => w.Counts).Concat(facts.Select(f => f.Rows)).Distinct()]);
     }
 
@@ -153,17 +167,19 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     public (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
     {
         var writer = new CSharpWriter(layouts, this);
-        writer.Make(body(writer), writes);
+        writer.Make(-1, body(writer), writes);
         writer.CloseLoops();
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, writer.OwnReads.Concat(changes));
-        foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
-        for (var i = 0; i < writes.Count; i++) text.Append($"        var o{i} = o.{Accessor(writes[i])}({i});\n");
-        text.Append("        var made = 0;\n        for (var i = from; i < to; i++)\n        {\n");
-        foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
-        text.Append("        }\n\n        o.Count = made;\n");
-        foreach (var line in writer.Endings) text.Append("        ").Append(line).Append('\n');
-        text.Append("    }\n}\n");
+        Do(0, Act.Kernel, count++);
+        Name(writer.OwnReads.Concat(changes));
+        Add(2, writer.Arrays);
+        for (var i = 0; i < writes.Count; i++) Do(2, Act.NameOnly, 0, i, from: StoredAs(writes[i]));
+        Do(2, Act.NoneMade);
+        Do(2, Act.OverAll);
+        Add(3, writer.Code);
+        EndBlock(2);
+        Do(2, Act.GiveMade);
+        Add(2, writer.Endings);
+        Do(0, Act.EndOfKernel);
         return (writer.Reads, writer.Counts);
     }
 
@@ -183,41 +199,41 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var variables = carried.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
         body(writer, variables);
         writer.CloseLoops();
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, writer.OwnReads.Concat(starts.OwnReads).Concat(stored));
-        foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
+        Do(0, Act.Kernel, count++);
+        Name(writer.OwnReads.Concat(starts.OwnReads).Concat(stored));
+        Add(2, writer.Arrays);
         for (var r = 0; r < writes.Count; r++)
         {
             if (writes[r] is not { } columns)
             {
-                text.Append($"        var w{r} = o.Written[{r}];\n");
+                Do(2, Act.NameWritten, r);
                 continue;
             }
 
             // Its rows are put where they belong, and not one after another.
             if (columns.Count == 0) continue;
-            text.Append($"        var r{r} = o.Results[{r}];\n        var made{r} = 0;\n");
-            for (var i = 0; i < columns.Count; i++) text.Append($"        var r{r}_{i} = r{r}.{Accessor(columns[i])}({i});\n");
+            Do(2, Act.NameResult, r);
+            for (var i = 0; i < columns.Count; i++) Do(2, Act.NameMade, r, i, from: StoredAs(columns[i]));
         }
 
-        for (var i = 0; i < carried.Count; i++) text.Append($"        var s{i} = {CSharpWriter.Unpacked($"o.Carried[{i}]", carried[i])};\n");
+        for (var i = 0; i < carried.Count; i++) Do(2, Act.TakeCarried, i, kind: carried[i]);
         if (first.Count > 0)
         {
-            text.Append("        if (from == 0)\n        {\n");
-            foreach (var line in starts.Body) text.Append("            ").Append(line).Append('\n');
-            for (var i = 0; i < first.Count; i++) text.Append($"            s{i} = {first[i].Text};\n");
-            text.Append("        }\n\n");
+            Do(2, Act.IfFirst);
+            Add(3, starts.Code);
+            for (var i = 0; i < first.Count; i++) Do(3, Act.KeepState, i, operands: first[i].Text);
+            EndBlock(2);
         }
 
-        text.Append("        for (var i = from; i < to; i++)\n        {\n");
-        foreach (var line in writer.Body) text.Append("            ").Append(line).Append('\n');
-        text.Append("        }\n\n");
-        for (var i = 0; i < carried.Count; i++) text.Append($"        o.Carried[{i}] = {CSharpWriter.Packed(variables[i])};\n");
+        Do(2, Act.OverAll);
+        Add(3, writer.Code);
+        EndBlock(2);
+        for (var i = 0; i < carried.Count; i++) Do(2, Act.GiveCarried, i, kind: carried[i], operands: variables[i].Text);
         for (var r = 0; r < writes.Count; r++)
             if (writes[r] is { Count: > 0 })
-                text.Append($"        r{r}.Count = made{r};\n");
-        foreach (var line in writer.Endings) text.Append("        ").Append(line).Append('\n');
-        text.Append("    }\n}\n");
+                Do(2, Act.GiveResult, r);
+        Add(2, writer.Endings);
+        Do(0, Act.EndOfKernel);
         return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);
     }
 
@@ -235,46 +251,19 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var first = begin(starts);
         var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
         var next = step(writer, state).Select(writer.Keep).ToList();
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done));
-        foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
-        text.Append("        if (o.Direction != 0)\n        {\n            for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)\n            {\n");
-        text.Append($"                var up = c{link}[i];\n");
-        for (var i = 0; i < kinds.Count; i++)
-            text.Append($"                var s{i} = up < 0 ? {first[i].Text} : {CSharpWriter.Unpacked($"c{known[i]}[up]", kinds[i])};\n");
-        foreach (var line in writer.Body) text.Append("                ").Append(line).Append('\n');
-        text.Append("            }\n\n            return;\n        }\n\n");
-        text.Append($$"""
-                    var path = new int[64];
-                    for (var start = from; start < to; start++)
-                    {
-                        var above = start;
-                        var length = 0;
-                        while (above >= 0 && global::System.Threading.Volatile.Read(ref c{{done}}[above]) == 0)
-                        {
-                            if (length == path.Length)
-                            {
-                                if (length > c{{done}}.Length) { o.Count = 1; return; }
-                                global::System.Array.Resize(ref path, 2 * length);
-                            }
-
-                            path[length++] = above;
-                            above = c{{link}}[above];
-                            if (length < o.Furthest) continue;
-
-                            o.IsLeft = true;
-                            return;
-                        }
-
-                        if (length == 0) continue;
-
-            """.Replace("\r", ""));
-        for (var i = 0; i < kinds.Count; i++)
-            text.Append($"            var s{i} = above < 0 ? {first[i].Text} : {CSharpWriter.Unpacked($"c{known[i]}[above]", kinds[i])};\n");
-        text.Append("            while (length > 0)\n            {\n                var i = path[--length];\n");
-        foreach (var line in writer.Body) text.Append("                ").Append(line).Append('\n');
-        for (var i = 0; i < kinds.Count; i++) text.Append($"                s{i} = {next[i].Text};\n");
-        text.Append($"                global::System.Threading.Volatile.Write(ref c{done}[i], 1);\n            }}\n        }}\n    }}\n}}\n");
+        Do(0, Act.Kernel, count++);
+        Name(writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done));
+        Add(2, starts.Code);
+        Do(2, Act.ClimbInOrder, link);
+        for (var i = 0; i < kinds.Count; i++) Do(4, Act.StateOfParent, i, known[i], kinds[i], operands: first[i].Text);
+        Add(4, writer.Code);
+        Do(2, Act.ClimbUp, link, done);
+        for (var i = 0; i < kinds.Count; i++) Do(3, Act.StateAbove, i, known[i], kinds[i], operands: first[i].Text);
+        Do(3, Act.AlongPath);
+        Add(4, writer.Code);
+        for (var i = 0; i < kinds.Count; i++) Do(4, Act.KeepState, i, operands: next[i].Text);
+        Do(4, Act.EndOfClimb, 0, done);
+        Do(0, Act.EndOfKernel);
         return ([.. writer.Reads.Concat(starts.Reads).Distinct()], [.. writer.Counts.Concat(starts.Counts).Distinct()]);
     }
 
@@ -292,42 +281,22 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
         var combined = fold(folding, state, [.. kinds.Select((kind, i) => new Leaf($"a{i}", kind))]).Select(folding.Keep).ToList();
         step(writer, state);
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, starts.OwnReads.Concat(folding.OwnReads).Concat(writer.OwnReads).Concat(writes).Concat([link, waits, start, members]));
-        foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
-        text.Append($$"""
-                    var solved = 0;
-                    for (var first = from; first < to; first++)
-                    {
-                        if (c{{start}}[first] != c{{start}}[first + 1]) continue;
-                        for (var i = first; i >= 0;)
-                        {
-
-            """.Replace("\r", ""));
-        for (var i = 0; i < kinds.Count; i++) text.Append($"            var s{i} = {first[i].Text};\n");
-        text.Append($"            for (var j = c{start}[i]; j < c{start}[i + 1]; j++)\n            {{\n                var child = c{members}[j];\n");
-        for (var i = 0; i < kinds.Count; i++) text.Append($"                var a{i} = {CSharpWriter.Unpacked($"c{known[i]}[child]", kinds[i])};\n");
-        foreach (var line in folding.Body) text.Append("                ").Append(line).Append('\n');
-        for (var i = 0; i < kinds.Count; i++) text.Append($"                s{i} = {combined[i].Text};\n");
-        text.Append("            }\n\n");
+        Do(0, Act.Kernel, count++);
+        Name(starts.OwnReads.Concat(folding.OwnReads).Concat(writer.OwnReads).Concat(writes).Concat([link, waits, start, members]));
+        Add(2, starts.Code);
+        Do(2, Act.AscendFrom, start);
+        for (var i = 0; i < kinds.Count; i++) Do(3, Act.BeginState, i, operands: first[i].Text);
+        Do(3, Act.OverChildren, start, members);
+        for (var i = 0; i < kinds.Count; i++) Do(4, Act.StateOfChild, i, known[i], kinds[i]);
+        Add(4, folding.Code);
+        for (var i = 0; i < kinds.Count; i++) Do(4, Act.KeepState, i, operands: combined[i].Text);
+        EndBlock(3);
 
         // The names inside a block may be those outside it.
-        text.Append("            {\n");
-        foreach (var line in writer.Body) text.Append("                ").Append(line).Append('\n');
-        text.Append($$"""
-                        }
-
-                        solved++;
-                        i = c{{link}}[i];
-                        if (i >= 0 && (o.IsShared ? global::System.Threading.Interlocked.Decrement(ref c{{waits}}[i]) : --c{{waits}}[i]) != 0) break;
-                    }
-                    }
-
-                    o.Count = solved;
-                }
-            }
-
-            """.Replace("\r", ""));
+        Do(3, Act.Begin);
+        Add(4, writer.Code);
+        Do(2, Act.EndOfAscend, link, waits);
+        Do(0, Act.EndOfKernel);
         CSharpWriter[] all = [starts, folding, writer];
         return ([.. all.SelectMany(w => w.Reads).Distinct()], [.. all.SelectMany(w => w.Counts).Distinct()]);
     }
@@ -344,78 +313,39 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var next = writer.Keep(step(writer, new("state", Primitive.I32)));
         const int Bits = 3;
         var table = Enumerable.Range(0, 1 << 2 * Bits).Select(i => (A: i >> Bits, B: i & (1 << Bits) - 1)).Select(p => p.A < states && p.B < states ? combined[p.A * states + p.B] : 0);
-        text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        Name(text, writer.OwnReads.Concat(writes).Concat([link, words]));
-        text.Append($"        global::System.ReadOnlySpan<byte> combined = [{string.Join(", ", table)}];\n");
-        void Step(string indent)
-        {
-            foreach (var line in writer.Body) text.Append(indent).Append(line).Append('\n');
-        }
-
-        text.Append($$"""
-                    if (o.Direction != 0)
-                    {
-                        for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)
-                        {
-                            var state = c{{words}}[i];
-
-            """.Replace("\r", ""));
-        Step("                ");
-        text.Append($$"""
-                            var up = c{{link}}[i];
-                            if (up >= 0) c{{words}}[up] = combined[c{{words}}[up] << {{Bits}} | {{next.Text}}];
-                        }
-
-                        return;
-                    }
-
-                    var rising = new global::Canopy.Cpu.Rising(c{{words}}, combined, o.IsShared);
-                    var (first, solved) = (from, 0);
-                    while (true)
-                    {
-                        var i = rising.Take();
-                        if (i < 0)
-                        {
-                            while (first < to && c{{words}}[first] != {{start}}) first++;
-                            if (first < to) i = first++;
-                            else if (rising.Drain()) continue;
-                            else break;
-                        }
-
-                        var state = c{{words}}[i] & {{(1 << Bits) - 1}};
-
-            """.Replace("\r", ""));
-        Step("            ");
-        text.Append($$"""
-                        solved++;
-                        if (c{{link}}[i] >= 0) rising.Give(c{{link}}[i], {{next.Text}});
-                    }
-
-                    o.Count = solved;
-                }
-            }
-
-            """.Replace("\r", ""));
+        Do(0, Act.Kernel, count++);
+        Name(writer.OwnReads.Concat(writes).Concat([link, words]));
+        Do(2, Act.NameCombined, operands: string.Join(", ", table));
+        Do(2, Act.RiseInOrder, words);
+        Add(4, writer.Code);
+        Do(4, Act.GiveToParent, link, words, operands: next.Text);
+        Do(2, Act.RiseUp, words, start);
+        Add(3, writer.Code);
+        Do(3, Act.EndOfRise, link, operands: next.Text);
+        Do(0, Act.EndOfKernel);
         return (writer.Reads, writer.Counts);
     }
 
     /// <summary>Gives a kernel's columns their names.</summary>
-    void Name(StringBuilder text, IEnumerable<int> columns)
+    void Name(IEnumerable<int> columns)
     {
         foreach (var column in columns.Distinct())
         {
-            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
-            if (Indexes.Contains(column)) text.Append($"        var x{column} = c.Index({column});\n");
+            Do(2, Act.NameColumn, column, from: StoredAs(column));
+            if (Indexes.Contains(column)) Do(2, Act.NameIndex, column);
         }
     }
 
     /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
     public HashSet<int> Indexes { get; } = [];
 
-    string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" };
+    /// <summary>What kind of number a column has.</summary>
+    Primitive StoredAs(int column) => storage[column] switch { 'w' => Primitive.I64, 'b' or 's' => Primitive.U8, _ => Primitive.I32 };
+
+    static string Text(int number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
-    IReadOnlyList<string>? Vectors(Action<KernelWriter> body)
+    IReadOnlyList<CodeLine>? Vectors(Action<KernelWriter> body)
     {
         var writer = new VectorWriter(layouts, storage);
         try
@@ -428,25 +358,18 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
 
         // Rows that are written from their own number need it as a vector.
-        const string Numbers = "var rows = new global::System.Numerics.Vector<int>(i) + global::System.Numerics.Vector<int>.Indices;";
-        return writer.Body.Any(l => l.Contains("rows")) ? [Numbers, .. writer.Body] : writer.Body;
+        return writer.Code.Any(l => l.Operands.Contains(VectorWriter.Rows)) ? [new(Act.VectorRows, 0, "", []), .. writer.Code] : writer.Code;
     }
-
-    const string Columns = "global::Canopy.Cpu.CpuColumns";
 
     /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
-    CSharpFunction Function(Function function, IReadOnlyList<Value> arguments)
-    {
-        var result = layouts.Leaves(function.Result);
-        var type = result.Count == 1 ? CSharpWriter.Type(result[0]) : $"({string.Join(", ", result.Select(CSharpWriter.Type))})";
-        return Method(function, arguments, type, "", (writer, parameters) => writer.Write(function, parameters));
-    }
+    CSharpFunction Function(Function function, IReadOnlyList<Value> arguments) =>
+        Method(function, arguments, layouts.Leaves(function.Result), (writer, parameters) => writer.Write(function, parameters));
 
     /// <summary>A row function that writes the bytes it describes.</summary>
     CSharpFunction Written(Description description, IReadOnlyList<Value> arguments) =>
-        Method(description, arguments, "void", ", global::Canopy.Cpu.CpuBytes w0", (writer, parameters) => writer.Write(description, parameters));
+        Method(description, arguments, [], (writer, parameters) => writer.Write(description, parameters));
 
-    CSharpFunction Method(RowFunction function, IReadOnlyList<Value> arguments, string type, string also, Action<CSharpWriter, IReadOnlyList<Value>> write)
+    CSharpFunction Method(RowFunction function, IReadOnlyList<Value> arguments, IReadOnlyList<Primitive> results, Action<CSharpWriter, IReadOnlyList<Value>> write)
     {
         var key = (function.Name, string.Join(",", arguments.Select(a => a.Set)));
         if (functions.TryGetValue(key, out var known)) return known;
@@ -455,108 +378,116 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             function.Parameters[i].Type,
             [.. layouts.Leaves(function.Parameters[i].Type).Select((kind, j) => new Leaf($"p{i}_{j}", kind))], a.Set)).ToList();
         write(writer, parameters);
-        var name = $"F{functions.Count}";
-        functions.Add(key, known = new(name, writer.Reads));
-        var list = string.Concat(parameters.SelectMany(p => p.Leaves).Select(l => $", {CSharpWriter.Type(l.Kind)} {l.Text}"));
-        text.Append($"static {type} {name}({Columns} c{also}{list})\n{{\n    unchecked\n    {{\n");
-        foreach (var line in writer.Body) text.Append("        ").Append(line).Append('\n');
-        text.Append("    }\n}\n");
+        var number = functions.Count;
+        functions.Add(key, known = new(number, writer.Reads));
+        if (results.Count <= 1)
+        {
+            Do(0, Act.Function, number, results.Count == 0 ? 1 : 0, results.FirstOrDefault());
+        }
+        else
+        {
+            Do(0, Act.FunctionOfSeveral);
+            for (var i = 0; i < results.Count; i++) Do(0, i == 0 ? Act.FirstKind : Act.NextKind, kind: results[i]);
+            Do(0, Act.EndOfKinds, number);
+        }
+
+        foreach (var leaf in parameters.SelectMany(p => p.Leaves)) Do(0, Act.Parameter, kind: leaf.Kind, operands: leaf.Text);
+        Do(0, Act.EndOfParameters);
+        Add(2, writer.Code);
+        Do(0, Act.EndOfKernel);
         return known;
     }
 
-    sealed record CSharpFunction(string Name, IReadOnlyCollection<int> Reads);
+    sealed record CSharpFunction(int Number, IReadOnlyCollection<int> Reads);
 
     public sealed class CSharpWriter(Layouts layouts, CSharpKernels kernels) : KernelWriter(layouts)
     {
-        const string Access = "global::Canopy.Cpu.CpuColumns";
-        const string Bits = "global::System.BitConverter";
-        const string Numerics = "global::System.Numerics.BitOperations";
-
         bool inFunction;
-
-        public IReadOnlyList<string> Body => Lines;
 
         /// <summary>The columns this kernel reads itself.</summary>
         public SortedSet<int> OwnReads { get; } = [];
 
         /// <summary>What declares the arrays, before the loop over rows.</summary>
-        public IReadOnlyList<string> Arrays => arrays;
-
-        readonly List<string> arrays = [];
+        public List<CodeLine> Arrays { get; } = [];
 
         /// <summary>What a core does after its last row.</summary>
-        public List<string> Endings { get; } = [];
+        public List<CodeLine> Endings { get; } = [];
 
         /// <summary>Whether the kernel can leave a row from within a loop.</summary>
         public bool CanStop { get; private set; }
 
-        protected override string LoopText => "while (true) {";
+        protected override string LoopText => throw new NotSupportedException();
 
         public override string NewArray(int count)
         {
             var name = NewName();
-            arrays.Add($"var {name} = new int[{count}];");
+            Arrays.Add(new(Act.NewArray, 0, name, [], A: count));
             return name;
         }
 
+        public override Leaf LoadArray(string array, Leaf place) => Compute(Act.LoadArray, Primitive.I32, [array, place.Text]);
+
         // Reading what is there first keeps cores from taking a place from each other for nothing.
 
-        public override void Mark(int column, Leaf row) => Line($"if (c{column}[{row.Text}] == 0) c{column}[{row.Text}] = 1;");
+        public override void Mark(int column, Leaf row) => Do(Act.Mark, [row.Text], a: column);
 
-        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest)
-        {
-            var given = Let(word.Text, Primitive.U32);
-            Line($"if ({given} {(isSmallest ? "<" : ">")} (uint)c{column}[{row.Text}]) {Access}.{(isSmallest ? "Lower" : "Raise")}(ref c{column}[{row.Text}], {given}, o.IsShared);");
-        }
+        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest) =>
+            Do(isSmallest ? Act.Lower : Act.Raise, [row.Text, Let(word.Text, Primitive.U32)], a: column);
 
         public override void Claim(int isThere, IReadOnlyList<int> columns, Leaf row, IReadOnlyList<Leaf> parts, bool isOnce, string problem)
         {
             if (isOnce)
             {
                 StoreAt(columns, parts, row);
-                if (isThere >= 0) Line($"c{isThere}[{row.Text}] = 1;");
+                if (isThere >= 0) Do(Act.SetOne, [row.Text], a: isThere);
                 return;
             }
 
-            var values = parts.Select((p, i) => Stored(p, StorageOf(columns[i]) == 'w')).ToList();
             if (isThere < 0)
             {
-                Line($"if (!{Access}.Claim(ref c{columns[0]}[{row.Text}], {values[0]}, o.IsShared)) c.Problem = {problem};");
+                Do(Act.ClaimOne, [row.Text, parts[0].Text, problem], parts[0].Kind, a: columns[0], b: IsWide(columns[0]));
                 return;
             }
 
-            Line($"if ({Access}.Begin(ref c{isThere}[{row.Text}], o.IsShared)) {{ {string.Concat(columns.Select((c, i) => $"c{c}[{row.Text}] = {values[i]}; "))}global::System.Threading.Volatile.Write(ref c{isThere}[{row.Text}], 1); }}");
-            if (columns.Count > 0) Line($"else if ({string.Join(" || ", columns.Select((c, i) => $"c{c}[{row.Text}] != ({values[i]})"))}) c.Problem = {problem};");
+            Do(Act.Claim, [row.Text], a: isThere);
+            for (var i = 0; i < columns.Count; i++) Do(Act.ClaimColumn, [row.Text, parts[i].Text], parts[i].Kind, a: columns[i], b: IsWide(columns[i]));
+            Do(Act.EndOfClaim, [row.Text], a: isThere);
+            if (columns.Count == 0) return;
+            Do(Act.ElseClaimed);
+            for (var i = 0; i < columns.Count; i++) Do(i == 0 ? Act.Differs : Act.NextDiffers, [row.Text, parts[i].Text], parts[i].Kind, a: columns[i], b: IsWide(columns[i]));
+            Do(Act.EndOfDiffers, problem);
         }
+
+        int IsWide(int column) => kernels.storage[column] == 'w' ? 1 : 0;
 
         public override void AddTo(int column, Leaf row, Leaf amount)
         {
             var name = NewName();
-            arrays.Add($"var {name} = new global::Canopy.Cpu.Sums(c{column}, o.IsShared);");
-            Line($"{name}.Add({row.Text}, {amount.Text});");
-            Endings.Add($"{name}.Finish();");
+            Arrays.Add(new(Act.NewSums, 0, name, [], A: column));
+            Do(Act.AddTo, name, row.Text, amount.Text);
+            Endings.Add(new(Act.FinishSums, 0, "", [name]));
         }
 
-        public override Leaf IsSampled(Leaf row) => new(Let($"{Access}.IsSampled({row.Text})", Primitive.Bool), Primitive.Bool);
+        public override Leaf IsSampled(Leaf row) => Compute(Act.IsSampled, Primitive.Bool, [row.Text]);
 
         public override void StopRow()
         {
             CanStop = true;
-            Line("goto Next;");
+            Do(Act.StopRow);
         }
 
         public override Leaf Await(int column, Leaf row)
         {
             Reads.Add(column);
             OwnReads.Add(column);
-            return new(Let($"{Access}.Await(c{column}, {row.Text})", Primitive.I32), Primitive.I32);
+            return Compute(Act.Await, Primitive.I32, [row.Text], a: column);
         }
 
         public override Leaf TakeOne(int column, Leaf row)
         {
             Reads.Add(column);
             OwnReads.Add(column);
-            return new(Let($"global::System.Threading.Interlocked.Decrement(ref c{column}[{row.Text}]) + 1", Primitive.I32), Primitive.I32);
+            return Compute(Act.TakeOne, Primitive.I32, [row.Text], a: column);
         }
 
         protected override Leaf Row => new("i", Primitive.I32);
@@ -574,111 +505,71 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             Write(0, description.Pieces);
         }
 
-        public static string Type(Primitive kind) => kind switch
-        {
-            Primitive.Bool => "bool",
-            Primitive.I8 => "sbyte",
-            Primitive.U8 => "byte",
-            Primitive.I16 => "short",
-            Primitive.U16 => "ushort",
-            Primitive.I32 => "int",
-            Primitive.U32 => "uint",
-            Primitive.I64 => "long",
-            Primitive.U64 => "ulong",
-            Primitive.F32 => "float",
-            _ => "double",
-        };
+        protected override string TypeName(Primitive kind) => throw new NotSupportedException();
 
-        protected override string TypeName(Primitive kind) => Type(kind);
-
-        protected override Leaf Literal(Primitive kind, string value) => new(kind switch
+        protected override Leaf Literal(Primitive kind, string value)
         {
-            Primitive.Bool => value == "0" ? "false" : value,
-            Primitive.F32 => value == "0" ? "0f" : $"{Bits}.UInt32BitsToSingle({value}u)",
-            Primitive.F64 => value == "0" ? "0d" : $"{Bits}.UInt64BitsToDouble({value}ul)",
-            Primitive.I32 => value == "-2147483648" ? "int.MinValue" : Signed(value),
-            Primitive.U32 => value + "u",
-            Primitive.I64 => value == "-9223372036854775808" ? "long.MinValue" : Signed(value + "L"),
-            Primitive.U64 => value + "ul",
-            _ => $"({Type(kind)}){Signed(value)}",
-        }, kind);
+            const string Bits = "global::System.BitConverter";
+            return new(kind switch
+            {
+                Primitive.Bool => value == "0" ? "false" : value,
+                Primitive.F32 => value == "0" ? "0f" : $"{Bits}.UInt32BitsToSingle({value}u)",
+                Primitive.F64 => value == "0" ? "0d" : $"{Bits}.UInt64BitsToDouble({value}ul)",
+                Primitive.I32 => value == "-2147483648" ? "int.MinValue" : Signed(value),
+                Primitive.U32 => value + "u",
+                Primitive.I64 => value == "-9223372036854775808" ? "long.MinValue" : Signed(value + "L"),
+                Primitive.U64 => value + "ul",
+                Primitive.I8 => $"(sbyte){Signed(value)}",
+                Primitive.U8 => $"(byte){Signed(value)}",
+                Primitive.I16 => $"(short){Signed(value)}",
+                _ => $"(ushort){Signed(value)}",
+            }, kind);
+        }
 
         static string Signed(string value) => value.StartsWith("-", StringComparison.Ordinal) ? $"({value})" : value;
 
         protected override Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing)
         {
-            var storage = StorageOf(column);
-            string array;
-            if (inFunction)
-            {
-                array = $"c.{(storage switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" })}({column})";
-            }
-            else
-            {
-                OwnReads.Add(column);
-                array = $"c{column}";
-            }
-
-            var stored = mayBeMissing || inFunction ? $"{Access}.At({array}, {row})" : $"{array}[{row}]";
-            return new(kind switch
-            {
-                Primitive.Bool => $"{stored} != 0",
-                Primitive.F32 => $"{Bits}.Int32BitsToSingle({stored})",
-                Primitive.F64 => $"{Bits}.Int64BitsToDouble({stored})",
-                Primitive.I32 when storage == 'n' => stored,
-                Primitive.I64 => stored,
-                _ => $"({Type(kind)}){stored}",
-            }, kind);
+            if (!inFunction) OwnReads.Add(column);
+            return Compute(Act.Load, kind, [row], kernels.StoredAs(column), column, inFunction ? 2 : mayBeMissing ? 1 : 0);
         }
 
-        char StorageOf(int column) => kernels.storage[column];
+        protected override Leaf LoadRowCount(int rows) => Compute(Act.RowCount, Primitive.I32, [], a: rows);
 
-        protected override Leaf LoadRowCount(int rows) => new($"c.Rows({rows})", Primitive.I32);
+        protected override void StoreColumn(int column, string place, Leaf value) => Do(Act.Store, [place, value.Text], value.Kind, a: column, b: IsWide(column));
 
-        protected override void StoreColumn(int column, string place, Leaf value)
+        protected override Leaf Has(int grown, IReadOnlyList<Leaf> words)
         {
-            Line($"c{column}[{place}] = {Stored(value, StorageOf(column) == 'w')};");
+            var result = Compute(Act.Has, Primitive.Bool, [], a: grown);
+            foreach (var word in words) Do(Act.NextWord, word.Text);
+            Do(Act.EndOfCall);
+            return result;
         }
-
-        static string Stored(Leaf value, bool isWide) => value.Kind switch
-        {
-            Primitive.Bool => isWide ? $"{value.Text} ? 1L : 0L" : $"{value.Text} ? 1 : 0",
-            Primitive.F32 => $"{Bits}.SingleToInt32Bits({value.Text})",
-            Primitive.F64 => $"{Bits}.DoubleToInt64Bits({value.Text})",
-            _ => $"({(isWide ? "long" : "int")}){value.Text}",
-        };
-
-        protected override Leaf Has(int grown, IReadOnlyList<Leaf> words) =>
-            new($"c.Has({grown}, {string.Join(", ", words.Select(w => $"(int){w.Text}"))})", Primitive.Bool);
 
         protected override Leaf LoadBit(int column, Leaf row)
         {
             OwnReads.Add(column);
-            return new($"{Access}.HasBit(c{column}, {row.Text})", Primitive.Bool);
+            return Compute(Act.HasBit, Primitive.Bool, [row.Text], a: column);
         }
 
         /// <summary>Which number each fact has while it spreads, by its bits, or -1 if nothing waits for it.</summary>
         public IReadOnlyDictionary<int, (int Fact, Spreading Spreads)> Spreads { get; init; } = new Dictionary<int, (int, Spreading)>();
 
-        public override void SetBit(Leaf condition, int column, Leaf row) =>
-            Line($"if ({condition.Text}) o.Spread.Reach(c{column}, n{column}, {Spreads[column].Fact}, {row.Text});");
+        public override void SetBit(Leaf condition, int column, Leaf row) => Do(Act.Reach, [condition.Text, row.Text], a: column, b: Spreads[column].Fact);
 
         public override Leaf Member => new("at", Primitive.I32);
 
         public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) =>
-            Line($"if ({condition.Text}) o.Spread.{(Spreads[bits].Spreads.IsSmallest ? "Lower" : "Raise")}(c{bits}, n{bits}, {Spreads[bits].Fact}, {row.Text}, c{Spreads[bits].Spreads.Words}, {word.Text});");
+            Do(Spreads[bits].Spreads.IsSmallest ? Act.SpreadLower : Act.SpreadRaise, [condition.Text, row.Text, Text(Spreads[bits].Spreads.Words), word.Text], a: bits, b: Spreads[bits].Fact);
 
-        /// <summary>A leaf as the 64 bits that carry it from one block of rows to the next.</summary>
-        public static string Packed(Leaf leaf) => leaf.Kind == Primitive.Bool ? $"{leaf.Text} ? 1L : 0L" : $"(long){leaf.Text}";
-
-        public static string Unpacked(string text, Primitive kind) => kind == Primitive.Bool ? $"{text} != 0" : $"({Type(kind)}){text}";
-
-        /// <summary>Adds a row to one result of the general form.</summary>
+        /// <summary>Adds a row to one result, or to the only one if that is -1.</summary>
         public void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
         {
-            Line($"if (made{result} == r{result}.Size) {{ r{result}.Grow(); {string.Concat(writes.Select((w, i) => $"r{result}_{i} = r{result}.{kernels.Accessor(w)}({i}); "))}}}");
-            for (var i = 0; i < writes.Count; i++) Line($"r{result}_{i}[made{result}] = {Stored(values[i], StorageOf(writes[i]) == 'w')};");
-            Line($"made{result}++;");
+            Do(Act.Grow, [], a: result);
+            for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, [], from: kernels.StoredAs(writes[i]), a: result, b: i);
+            Do(Act.EndOfGrow);
+            for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, [values[i].Text], values[i].Kind, kernels.StoredAs(writes[i]), result, i);
+            Do(Act.CountMade, [], a: result);
         }
 
         /// <summary>Writes pieces of bytes to one result of the general form.</summary>
@@ -687,137 +578,85 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             foreach (var piece in pieces)
                 switch (piece)
                 {
-                    case TextPiece text: Line($"w{result}.Constant({Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(text.Text, true)}u8);"); break;
+                    case TextPiece text: Do(Act.WriteText, [Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(text.Text, true)], a: result); break;
                     case CallPiece call:
                         var arguments = call.Arguments.Select(Evaluate).ToList();
                         var called = kernels.Written(Layouts.Description(call.Description), arguments);
                         Reads.UnionWith(called.Reads);
-                        Line($"{called.Name}(c, w{result}{string.Concat(arguments.SelectMany(a => a.Leaves).Select(l => $", {l.Text}"))});");
+                        Do(Act.WriteCall, [], a: called.Number, b: result);
+                        foreach (var leaf in arguments.SelectMany(a => a.Leaves)) Do(Act.NextOperand, leaf.Text);
+                        Do(Act.EndOfCall);
                         break;
-                    case FixedPiece number: Line($"w{result}.Fixed((ulong){Evaluate(number.Value).Only.Text}, {number.Size});"); break;
-                    case LebPiece { Signed: true } leb: Line($"w{result}.Signed({Evaluate(leb.Value).Only.Text});"); break;
-                    case LebPiece leb: Line($"w{result}.Unsigned({Evaluate(leb.Value).Only.Text});"); break;
+                    case FixedPiece number: Do(Act.WriteFixed, [Evaluate(number.Value).Only.Text], a: result, b: number.Size); break;
+                    case LebPiece leb: Do(leb.Signed ? Act.WriteSigned : Act.WriteUnsigned, [Evaluate(leb.Value).Only.Text], a: result); break;
                     case RangePiece range:
                         var (bytes, input) = (Evaluate(range.Bytes), Layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0]);
                         Reads.Add(input);
                         OwnReads.Add(input);
-                        Line($"w{result}.Range({(inFunction ? $"c.Bytes({input})" : $"c{input}")}, {bytes.Leaves[0].Text}, {bytes.Leaves[1].Text});");
+                        Do(Act.WriteRange, [bytes.Leaves[0].Text, bytes.Leaves[1].Text], from: inFunction ? Primitive.U8 : default, a: result, b: input);
                         break;
                     case ChoosePiece choose: When(Evaluate(choose.Condition).Only, () => Write(result, choose.IfTrue), () => Write(result, choose.IfFalse)); break;
                     default: throw new NotSupportedException(piece.GetType().Name);
                 }
         }
 
-        public void Make(IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets)
         {
-            Line($"if (made == o.Size) {{ o.Grow(); made = o.Count; {string.Concat(writes.Select((w, i) => $"o{i} = o.{kernels.Accessor(w)}({i}); "))}}}");
-            for (var i = 0; i < writes.Count; i++) Line($"o{i}[made] = {Stored(values[i], StorageOf(writes[i]) == 'w')};");
-            Line("made++;");
+            var result = Compute(Act.Bucket, Primitive.I32, []);
+            HashOf(words);
+            Do(Act.EndOfBucket, buckets.Text);
+            return result;
         }
 
-        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => new(
-            Let($"{Access}.Bucket({words.Aggregate("0u", (hash, word) => $"{Access}.Hash({hash}, (int){word.Text})")}, {buckets.Text})", Primitive.I32), Primitive.I32);
+        void HashOf(IReadOnlyList<Leaf> words)
+        {
+            foreach (var _ in words) Do(Act.Hash);
+            Do(Act.NoHash);
+            foreach (var word in words) Do(Act.Hashed, word.Text);
+        }
 
-        public override Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) =>
-            kernels.Indexes.Contains(start) ? new(Let($"x{start}.Place({string.Join(", ", words.Select(w => $"(int){w.Text}"))})", Primitive.I32), Primitive.I32) : Bucket(words, buckets);
+        public override Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets)
+        {
+            if (!kernels.Indexes.Contains(start)) return Bucket(words, buckets);
+            var result = Compute(Act.Place, Primitive.I32, [], a: start);
+            for (var i = 0; i < words.Count; i++) Do(i == 0 ? Act.FirstWord : Act.NextWord, words[i].Text);
+            Do(Act.EndOfCall);
+            return result;
+        }
 
-        protected override string HeadOf(int heads, IReadOnlyList<Leaf> words)
+        protected override void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words)
         {
             OwnReads.Add(heads);
-            return $"c{heads}[{Access}.Slot({words.Aggregate("0u", (hash, word) => $"{Access}.Hash({hash}, (int){word.Text})")}, c{heads}.Length)]";
+            OwnReads.Add(next);
+            BeginLoop(Act.OverChain, row, a: heads);
+            HashOf(words);
+            BeginLoop(Act.EndOfChain, row, a: heads, b: next);
         }
 
-        protected override string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything)
+        protected override void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything)
         {
             OwnReads.Add(next);
-            var after = $"c{next}[{row}]";
-            return isUnknown.Text == "false" ? after : $"{isUnknown.Text} ? {row} + 1 < {everything.Text} ? {row} + 1 : -1 : {after}";
+            BeginLoop(Act.OverSet, row, [start.Text, isUnknown.Text, everything.Text], next, isUnknown.Text == "false" ? 0 : 1);
         }
 
-        protected override string NextOf(int next, string row)
-        {
-            OwnReads.Add(next);
-            return $"c{next}[{row}]";
-        }
+        void BeginLoop(Act act, string row, IReadOnlyList<string>? operands = null, int a = 0, int b = 0) => Add(new(act, 0, row, operands ?? [], A: a, B: b));
 
-        public override void CountRow(Leaf condition, int column, int part) => Line($"if ({condition.Text}) number++;");
+        public override void CountRow(Leaf condition, int column, int part) => Do(Act.CountRow, condition.Text);
 
-        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>
-            new($"({condition.Text} ? {ifTrue.Text} : {ifFalse.Text})", ifTrue.Kind);
+        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Compute(Act.Choose, ifTrue.Kind, [condition.Text, ifTrue.Text, ifFalse.Text]);
 
-        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) => new(kind switch
-        {
-            UnaryKind.Not => $"!{value.Text}",
-            UnaryKind.Negate when result == Primitive.U64 => $"0ul - {value.Text}",
-            UnaryKind.Negate => $"({Type(result)})(-{value.Text})",
-            UnaryKind.Complement => $"({Type(result)})(~{value.Text})",
-            UnaryKind.PopCount => $"{Numerics}.PopCount({Unsigned(value)})",
-            UnaryKind.LeadingZeros => $"{Numerics}.LeadingZeroCount({Unsigned(value)})",
-            _ => $"{Numerics}.TrailingZeroCount({Unsigned(value)})",
-        }, result);
+        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) => Compute(Act.Unary, result, [value.Text], value.Kind, (int)kind);
 
-        static string Unsigned(Leaf value) => $"({(Layouts.IsWide(value.Kind) ? "ulong" : "uint")}){value.Text}";
+        protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result) => Compute(Act.Binary, result, [left.Text, right.Text], left.Kind, (int)kind);
 
-        protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result)
-        {
-            var (a, b) = (left.Text, right.Text);
-            var isBool = left.Kind == Primitive.Bool;
-            var text = kind switch
-            {
-                BinaryKind.Equal => $"{a} == {b}",
-                BinaryKind.NotEqual => $"{a} != {b}",
-                BinaryKind.Less => $"{a} < {b}",
-                BinaryKind.LessOrEqual => $"{a} <= {b}",
-                BinaryKind.Greater => $"{a} > {b}",
-                BinaryKind.GreaterOrEqual => $"{a} >= {b}",
-                BinaryKind.And => $"{a} & {b}",
-                BinaryKind.Or => $"{a} | {b}",
-                BinaryKind.Xor => $"{a} ^ {b}",
-                BinaryKind.Add => $"{a} + {b}",
-                BinaryKind.Subtract => $"{a} - {b}",
-                BinaryKind.Multiply => $"{a} * {b}",
-                BinaryKind.Divide => $"{a} / {b}",
-                BinaryKind.Remainder => $"{a} % {b}",
-                BinaryKind.ShiftLeft => $"{a} << (int){b}",
-                BinaryKind.ShiftRight => $"{a} >> (int){b}",
-                BinaryKind.ShiftRightUnsigned => $"{a} >>> (int){b}",
-                BinaryKind.RotateLeft => $"{Numerics}.RotateLeft({a}, (int){b})",
-                BinaryKind.RotateRight => $"{Numerics}.RotateRight({a}, (int){b})",
-                BinaryKind.Min => $"global::System.Math.Min({a}, {b})",
-                BinaryKind.Max => $"global::System.Math.Max({a}, {b})",
-                BinaryKind.AddSaturating or BinaryKind.SubtractSaturating when result is Primitive.I8 or Primitive.U8 or Primitive.I16 or Primitive.U16 =>
-                    $"({Type(result)})global::System.Math.Clamp({a} {(kind == BinaryKind.AddSaturating ? '+' : '-')} {b}, {Type(result)}.MinValue, {Type(result)}.MaxValue)",
-                _ => $"global::Canopy.Arithmetic.{kind}({a}, {b})",
-            };
-            var isExact = isBool || result is Primitive.Bool or Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64 or Primitive.F64;
-            return new(isExact ? text : $"({Type(result)})({text})", result);
-        }
+        protected override Leaf Convert(Leaf value, Primitive to) => Compute(Act.Convert, to, [value.Text], value.Kind);
 
-        protected override Leaf Convert(Leaf value, Primitive to) => new(
-            value.Kind == Primitive.Bool ? $"({Type(to)})({value.Text} ? 1 : 0)"
-            : to == Primitive.Bool ? $"{value.Text} != 0"
-            : $"({Type(to)}){value.Text}", to);
-
-        protected override IReadOnlyList<Leaf> WordsOf(Leaf value)
-        {
-            var (text, kind) = (value.Text, value.Kind);
-            if (kind is Primitive.F32) (text, kind) = ($"{Bits}.SingleToInt32Bits({text})", Primitive.I32);
-            if (kind is Primitive.F64) (text, kind) = ($"{Bits}.DoubleToInt64Bits({text})", Primitive.I64);
-            IReadOnlyList<string> words = kind switch
-            {
-                Primitive.Bool => [$"{text} ? 1u : 0u"],
-                Primitive.U8 or Primitive.U16 or Primitive.U32 => [$"(uint){text}"],
-                Primitive.U64 => [$"(uint)({text} >> 32)", $"(uint){text}"],
-                Primitive.I64 => [$"(uint)({text} >> 32) ^ 0x80000000u", $"(uint)({text})"],
-                _ => [$"(uint)({text}) ^ 0x80000000u"],
-            };
-            return [.. words.Select(w => new Leaf(Let(w, Primitive.U32), Primitive.U32))];
-        }
+        protected override IReadOnlyList<Leaf> WordsOf(Leaf value) =>
+            [.. (Layouts.IsWide(value.Kind) ? (int[])[1, 2] : [0]).Select(which => Compute(Act.Word, Primitive.U32, [value.Text], value.Kind, which))];
 
         protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned)
         {
-            var name = NewName();
-            Line($"var {name} = global::Canopy.Cpu.Leb128.{(isSigned ? "Signed" : "Unsigned")}({value.Text});");
+            var name = Compute(Act.Leb, Primitive.I32, [value.Text], a: isSigned ? 1 : 0).Text;
             return
             [
                 new($"{name}.Length", Primitive.I32), new($"{name}.First", Primitive.I32), new($"{name}.Second", Primitive.I32),
@@ -825,35 +664,34 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             ];
         }
 
-        protected override string Let(string value, Primitive kind)
-        {
-            var name = NewName();
-            Line($"{Type(kind)} {name} = {value};");
-            return name;
-        }
+        protected override string Let(string value, Primitive kind) => Compute(Act.Copy, kind, [value]).Text;
 
-        protected override string Variable(string? value, Primitive kind)
-        {
-            var name = NewName();
-            Line(value is null ? $"{Type(kind)} {name};" : $"{Type(kind)} {name} = {value};");
-            return name;
-        }
+        protected override string Variable(string? value, Primitive kind) => Compute(value is null ? Act.Declare : Act.Copy, kind, value is null ? [] : [value]).Text;
 
-        protected override void While(string condition) => Line($"while ({condition}) {{");
-
-        protected override string For(string counter, int count) => $"for (var {counter} = 0; {counter} < {count}; {counter}++) {{";
+        protected override string For(string counter, string count) => throw new NotSupportedException();
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {
             var called = kernels.Function(function, arguments);
             foreach (var column in called.Reads) Reads.Add(column);
             var result = Layouts.Leaves(function.Result);
-            var name = NewName();
-            Line($"var {name} = {called.Name}(c{string.Concat(arguments.SelectMany(a => a.Leaves).Select(l => $", {l.Text}"))});");
+            var name = Compute(Act.Call, default, [], a: called.Number).Text;
+            foreach (var leaf in arguments.SelectMany(a => a.Leaves)) Do(Act.NextOperand, leaf.Text);
+            Do(Act.EndOfCall);
             return new(function.Result, [.. result.Select((kind, i) => new Leaf(result.Count == 1 ? name : $"{name}.Item{i + 1}", kind))]);
         }
 
-        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves) =>
-            Line($"return {(leaves.Count == 1 ? leaves[0].Text : $"({string.Join(", ", leaves.Select(l => l.Text))})")};");
+        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves)
+        {
+            if (leaves.Count == 1)
+            {
+                Do(Act.Return, leaves[0].Text);
+                return;
+            }
+
+            Do(Act.ReturnAll);
+            for (var i = 0; i < leaves.Count; i++) Do(i == 0 ? Act.FirstOperand : Act.NextOperand, leaves[i].Text);
+            Do(Act.EndOfCall);
+        }
     }
 }

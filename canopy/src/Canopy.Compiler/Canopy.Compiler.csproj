@@ -6,11 +6,14 @@
     <IsRoslynComponent>true</IsRoslynComponent>
     <!-- The rules are documented in CANOPY.md, not in a release-tracking file. -->
     <NoWarn>$(NoWarn);RS1041;RS2008</NoWarn>
+    <!-- Its own rules run inside the C# compiler, on one core. -->
+    <CanopyCards>false</CanopyCards>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Canopy/Canopy.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" PrivateAssets="all" />
     <InternalsVisibleTo Include="Canopy.Tests" />
+    <CompilerVisibleProperty Include="CanopyCards" />
   </ItemGroup>
 
   <!-- Its own rules are Canopy, so it takes a Canopy to build it. tools/build-itself.ps1 has the one that comes out build it again. -->

@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Division;
 
@@ -8,7 +9,7 @@ namespace Canopy.Compiler.Division;
 /// </summary>
 abstract class KernelWriter(Layouts layouts)
 {
-    readonly List<string> lines = [];
+    readonly List<CodeLine> lines = [];
     readonly List<Dictionary<Expr, Value>> known = [[]];
     readonly Dictionary<int, Value> variables = [];
     IReadOnlyDictionary<int, Source> sources = new Dictionary<int, Source>();
@@ -22,7 +23,52 @@ abstract class KernelWriter(Layouts layouts)
 
     protected Layouts Layouts => layouts;
 
-    protected IReadOnlyList<string> Lines => lines;
+    /// <summary>What the kernel does.</summary>
+    public IReadOnlyList<CodeLine> Code => lines;
+
+    /// <summary>The same where every line is text already.</summary>
+    protected IReadOnlyList<string> Lines => [.. lines.Select(l => new string(' ', 4 * l.Depth) + (l.Do == Act.Text ? l.Operands[0] : TextOf(l.Do, l.Operands)))];
+
+    /// <summary>What a statement is in the languages of graphics cards.</summary>
+    protected virtual string TextOf(Act act, IReadOnlyList<string> of) => act switch
+    {
+        Act.Forever => LoopText,
+        Act.BreakUnless => $"if (!({of[0]})) {{ break; }}",
+        Act.SkipUnless => $"if (!({of[0]})) {{ {of[1]} }}",
+        Act.SetArray => $"{of[0]}[{of[1]}] = {of[2]};",
+        Act.Set => $"{of[0]} = {of[1]};",
+        Act.If => $"if ({of[0]})",
+        Act.Else => "else",
+        Act.Begin => "{",
+        Act.End => "}",
+        Act.IfBegin => $"if ({of[0]}) {{",
+        Act.ElseBegin => "} else {",
+        Act.Halve => $"if ({of[0]}) {{ {of[1]} = {of[2]}; }} else {{ {of[3]} = {of[4]}; }}",
+        Act.OverRows => $"for (var {of[0]} = {of[1]}; {of[0]} < {of[2]}; {of[0]}++)",
+        Act.OverNext => $"for (var {of[0]} = {of[1]}; {of[0]} >= 0; {of[0]} = {of[2]})",
+        Act.OverCount => For(of[0], of[1]),
+        Act.While => $"while ({of[0]}) {{",
+        Act.Break => "break;",
+        Act.Continue => "continue;",
+        _ => throw new NotSupportedException(act.ToString()),
+    };
+
+    /// <summary>Adds a line where the kernel is.</summary>
+    protected void Add(CodeLine line) => lines.Add(line with { Depth = line.Depth + depth });
+
+    /// <summary>Does something that every back end has.</summary>
+    protected void Do(Act act, params string[] operands) => lines.Add(new(act, depth, "", operands));
+
+    /// <summary>Computes a value, and gives it a name.</summary>
+    protected Leaf Compute(Act act, Primitive kind, IReadOnlyList<string> operands, Primitive from = default, int a = 0, int b = 0)
+    {
+        var name = NewName();
+        lines.Add(new(act, depth, name, operands, kind, from, a, b));
+        return new(name, kind);
+    }
+
+    protected void Do(Act act, IReadOnlyList<string> operands, Primitive kind = default, Primitive from = default, int a = 0, int b = 0) =>
+        lines.Add(new(act, depth, "", operands, kind, from, a, b));
 
     /// <summary>The columns read, by this kernel and the functions it calls.</summary>
     public SortedSet<int> Reads { get; } = [];
@@ -78,8 +124,6 @@ abstract class KernelWriter(Layouts layouts)
     protected abstract string Let(string value, Primitive kind);
 
     protected abstract string Variable(string? value, Primitive kind);
-
-    protected abstract void While(string condition);
 
     protected abstract Value Call(Function function, IReadOnlyList<Value> arguments);
 
@@ -203,12 +247,12 @@ abstract class KernelWriter(Layouts layouts)
     public void Repeat(Func<Leaf> condition, Action body)
     {
         var outer = new HashSet<int>(variables.Keys);
-        Line(LoopText);
+        Do(Act.Forever);
         Enter();
-        Line($"if (!({condition().Text})) {{ break; }}");
+        Do(Act.BreakUnless, condition().Text);
         body();
         Leave();
-        Line("}");
+        Do(Act.End);
         foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
     }
 
@@ -217,9 +261,9 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>A place for so many numbers that only this row uses.</summary>
     public virtual string NewArray(int count) => throw new NotSupportedException();
 
-    public Leaf LoadArray(string array, Leaf place) => Keep(new($"{array}[{place.Text}]", Primitive.I32));
+    public virtual Leaf LoadArray(string array, Leaf place) => Keep(new($"{array}[{place.Text}]", Primitive.I32));
 
-    public void StoreArray(string array, Leaf place, Leaf value) => Line($"{array}[{place.Text}] = {value.Text};");
+    public void StoreArray(string array, Leaf place, Leaf value) => Do(Act.SetArray, array, place.Text, value.Text);
 
     /// <summary>Ends what the kernel does for its row.</summary>
     public virtual void StopRow() => throw new NotSupportedException();
@@ -259,7 +303,7 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>A variable that later rows see changed.</summary>
     public Leaf Declare(Leaf value) => new(Variable(value.Text, value.Kind), value.Kind);
 
-    public void Assign(Leaf variable, Leaf value) => Line($"{variable.Text} = {value.Text};");
+    public void Assign(Leaf variable, Leaf value) => Do(Act.Set, variable.Text, value.Text);
 
     /// <summary>Gives a leaf a name of its own that keeps what it is now.</summary>
     public Leaf Keep(Leaf value) => new(Let(value.Text, value.Kind), value.Kind);
@@ -279,20 +323,20 @@ abstract class KernelWriter(Layouts layouts)
             return;
         }
 
-        Line($"if ({condition.Text})");
+        Do(Act.If, condition.Text);
         Block(then);
         if (otherwise is null) return;
-        Line("else");
+        Do(Act.Else);
         Block(otherwise);
 
         void Block(Action body)
         {
             var outer = new HashSet<int>(variables.Keys);
-            Line("{");
+            Do(Act.Begin);
             Enter();
             body();
             Leave();
-            Line("}");
+            Do(Act.End);
             foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
         }
     }
@@ -311,7 +355,7 @@ abstract class KernelWriter(Layouts layouts)
     public void Require(Leaf condition)
     {
         HasRequired = true;
-        Line($"if (!({condition.Text})) {{ {SkipText(loops > 0)} }}");
+        Do(Act.SkipUnless, condition.Text, SkipText(loops > 0));
     }
 
     /// <summary>Whether the kernel may leave out some rows.</summary>
@@ -329,7 +373,8 @@ abstract class KernelWriter(Layouts layouts)
         Reads.Add(next);
         var row = NewName();
         var start = If(isUnknown, If(Op(BinaryKind.Greater, everything, Int(0)), Int(0), Int(-1)), first);
-        return Open(row, $"for (var {row} = {start.Text}; {row} >= 0; {row} = {NextOfSet(next, row, isUnknown, everything)})");
+        BeginAlongSet(row, next, start, isUnknown, everything);
+        return Open(row);
     }
 
     protected virtual string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything) => throw new NotSupportedException();
@@ -338,7 +383,8 @@ abstract class KernelWriter(Layouts layouts)
     public Leaf Over(Leaf start, Leaf count)
     {
         var (row, end) = (NewName(), Named(Binary(BinaryKind.Add, start, count, Primitive.I32)));
-        return Open(row, $"for (var {row} = {start.Text}; {row} < {end.Text}; {row}++)");
+        Do(Act.OverRows, row, start.Text, end.Text);
+        return Open(row);
     }
 
     /// <summary>Begins a loop over the rows that a <see cref="Canopy.Compiler.Division"/> chain has for a hash.</summary>
@@ -347,8 +393,13 @@ abstract class KernelWriter(Layouts layouts)
         Reads.Add(heads);
         Reads.Add(next);
         var row = NewName();
-        return Open(row, $"for (var {row} = {HeadOf(heads, words)}; {row} >= 0; {row} = {NextOf(next, row)})");
+        BeginAlong(row, heads, next, words);
+        return Open(row);
     }
+
+    protected virtual void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words) => Do(Act.OverNext, row, HeadOf(heads, words), NextOf(next, row));
+
+    protected virtual void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything) => Do(Act.OverNext, row, start.Text, NextOfSet(next, row, isUnknown, everything));
 
     /// <summary>The bucket of a key by the hash of its words.</summary>
     public virtual Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => throw new NotSupportedException();
@@ -362,10 +413,9 @@ abstract class KernelWriter(Layouts layouts)
 
     int loops;
 
-    Leaf Open(string row, string header)
+    Leaf Open(string row)
     {
-        Line(header);
-        Line("{");
+        Do(Act.Begin);
         Enter();
         loops++;
         return new(row, Primitive.I32);
@@ -376,7 +426,7 @@ abstract class KernelWriter(Layouts layouts)
         for (; loops > 0; loops--)
         {
             Leave();
-            Line("}");
+            Do(Act.End);
         }
     }
 
@@ -649,13 +699,13 @@ abstract class KernelWriter(Layouts layouts)
         var end = Op(BinaryKind.Add, set.Leaves[0], set.Leaves[1]);
         var low = new Leaf(Variable(set.Leaves[0].Text, Primitive.I32), Primitive.I32);
         var high = new Leaf(Variable(end.Text, Primitive.I32), Primitive.I32);
-        While($"{low.Text} < {high.Text}");
+        Do(Act.While, $"{low.Text} < {high.Text}");
         Enter();
         var middle = Op(BinaryKind.Add, low, Op(BinaryKind.ShiftRight, Op(BinaryKind.Subtract, high, low), Int(1)));
         var isBefore = ComesBefore(Load(members, middle, mayBeMissing: true), member);
-        Line($"if ({isBefore.Text}) {{ {low.Text} = {Op(BinaryKind.Add, middle, Int(1)).Text}; }} else {{ {high.Text} = {middle.Text}; }}");
+        Do(Act.Halve, isBefore.Text, low.Text, Op(BinaryKind.Add, middle, Int(1)).Text, high.Text, middle.Text);
         Leave();
-        Line("}");
+        Do(Act.End);
         var isMember = Op(BinaryKind.And, Op(BinaryKind.Less, low, end), AreEqual(Load(members, low, mayBeMissing: true), member));
         return Op(BinaryKind.Or, Op(BinaryKind.Less, set.Leaves[1], Int(0)), isMember);
     }
@@ -681,12 +731,13 @@ abstract class KernelWriter(Layouts layouts)
         {
             var low = new Leaf(Variable(from.Text, Primitive.I32), Primitive.I32);
             var high = new Leaf(Variable(end.Text, Primitive.I32), Primitive.I32);
-            While($"{low.Text} < {high.Text}");
+            Do(Act.While, $"{low.Text} < {high.Text}");
             Enter();
             var middle = Op(BinaryKind.Add, low, Op(BinaryKind.ShiftRight, Op(BinaryKind.Subtract, high, low), Int(1)));
-            Line($"if ({isBefore(WordsAt(middle), wanted).Text}) {{ {low.Text} = {Op(BinaryKind.Add, middle, Int(1)).Text}; }} else {{ {high.Text} = {middle.Text}; }}");
+            var isLower = isBefore(WordsAt(middle), wanted);
+            Do(Act.Halve, isLower.Text, low.Text, Op(BinaryKind.Add, middle, Int(1)).Text, high.Text, middle.Text);
             Leave();
-            Line("}");
+            Do(Act.End);
             return low;
         }
     }
@@ -718,24 +769,24 @@ abstract class KernelWriter(Layouts layouts)
             return new(choose.Type, [.. ifTrue.Leaves.Zip(ifFalse.Leaves, (a, b) => If(condition, a, b))], ifTrue.Set);
 
         var results = ifTrue.Leaves.Select(leaf => new Leaf(Variable(null, leaf.Kind), leaf.Kind)).ToList();
-        Line($"if ({condition.Text}) {{");
+        Do(Act.IfBegin, condition.Text);
         Finish(before, ifTrue);
-        Line("} else {");
+        Do(Act.ElseBegin);
         Finish(after, ifFalse);
-        Line("}");
+        Do(Act.End);
         return new(choose.Type, results, ifTrue.Set);
 
-        void Finish(List<string> body, Value value)
+        void Finish(List<CodeLine> body, Value value)
         {
             lines.AddRange(body);
             depth++;
-            for (var i = 0; i < results.Count; i++) Line($"{results[i].Text} = {value.Leaves[i].Text};");
+            for (var i = 0; i < results.Count; i++) Do(Act.Set, results[i].Text, value.Leaves[i].Text);
             depth--;
         }
     }
 
     /// <summary>Evaluates apart from the statements so far.</summary>
-    (Value, List<string>) Aside(Expr expr)
+    (Value, List<CodeLine>) Aside(Expr expr)
     {
         var start = lines.Count;
         var outer = new Dictionary<int, Value>(variables);
@@ -794,7 +845,7 @@ abstract class KernelWriter(Layouts layouts)
 
     protected string NewName() => $"{Prefix}{names++}";
 
-    protected void Line(string line) => lines.Add(new string(' ', 4 * depth) + line);
+    protected void Line(string line) => lines.Add(CodeLine.Of(depth, line));
 
     static bool IsComparison(BinaryKind kind) => kind is BinaryKind.Equal or BinaryKind.NotEqual or BinaryKind.Less
         or BinaryKind.LessOrEqual or BinaryKind.Greater or BinaryKind.GreaterOrEqual;
@@ -827,30 +878,30 @@ abstract class KernelWriter(Layouts layouts)
 
                     // Copied first, because a value may be made of what it replaces.
                     var copies = value.Leaves.Select(leaf => value.Leaves.Count == 1 ? leaf.Text : Let(leaf.Text, leaf.Kind)).ToList();
-                    for (var i = 0; i < copies.Count; i++) Line($"{target.Leaves[i].Text} = {copies[i]};");
+                    for (var i = 0; i < copies.Count; i++) Do(Act.Set, target.Leaves[i].Text, copies[i]);
                     break;
 
                 case Return result:
                     ReturnLeaves(Evaluate(result.Value).Leaves);
                     return;
 
-                case Break: Line("break;"); return;
-                case Continue: Line("continue;"); return;
+                case Plan.Break: Do(Act.Break); return;
+                case Continue: Do(Act.Continue); return;
 
                 case If choice:
-                    Line($"if ({Evaluate(choice.Condition).Only.Text}) {{");
+                    Do(Act.IfBegin, Evaluate(choice.Condition).Only.Text);
                     depth++;
                     Write(choice.Then);
                     depth--;
                     if (choice.Else.Count > 0)
                     {
-                        Line("} else {");
+                        Do(Act.ElseBegin);
                         depth++;
                         Write(choice.Else);
                         depth--;
                     }
 
-                    Line("}");
+                    Do(Act.End);
                     if (Ends(statement)) return;
                     break;
 
@@ -859,14 +910,14 @@ abstract class KernelWriter(Layouts layouts)
                     var counter = NewName();
                     var values = Variable(Literal(kind, "0").Text, kind);
                     variables[loop.Variable.Id] = new(loop.Variable.Type, [new Leaf(values, kind)]);
-                    Line(For(counter, loop.Count));
+                    Do(Act.OverCount, counter, loop.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     depth++;
                     var step = Binary(BinaryKind.Multiply, As(Primitive.I64, new Leaf(CounterAsInt(counter), Primitive.I32)), Literal(Primitive.I64, Text(loop.Step)), Primitive.I64);
                     var at = Binary(BinaryKind.Add, Literal(Primitive.I64, Text(loop.Start)), Named(step), Primitive.I64);
-                    Line($"{values} = {As(kind, Named(at)).Text};");
+                    Do(Act.Set, values, As(kind, Named(at)).Text);
                     Write(loop.Body);
                     depth--;
-                    Line("}");
+                    Do(Act.End);
                     break;
             }
         }
@@ -874,14 +925,14 @@ abstract class KernelWriter(Layouts layouts)
         static string Text(long number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    protected abstract string For(string counter, int count);
+    protected abstract string For(string counter, string count);
 
     protected virtual string CounterAsInt(string counter) => counter;
 
     /// <summary>Whether nothing after a statement is reached.</summary>
     protected static bool Ends(Statement statement) => statement switch
     {
-        Return or Break or Continue => true,
+        Return or Plan.Break or Continue => true,
         If choice => choice.Then.Any(Ends) && choice.Else.Any(Ends),
         _ => false,
     };

@@ -13,13 +13,14 @@ static class ScheduleWriter
 
     /// <summary>Writes a class whose property <c>Program</c> holds a program.</summary>
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
+    /// <param name="hasCards">Whether there are kernels for graphics cards, as there are unless a project that never uses one leaves them out.</param>
     /// <param name="depth">How deep the class is in others.</param>
-    public static string Write(Pipeline plan, bool isMerged, string name, int depth)
+    public static string Write(Pipeline plan, bool isMerged, bool hasCards, string name, int depth)
     {
         var code = new CodeWriter(depth);
         var cpu = Divider.Divide(plan, Target.Cpu, isMerged);
-        var webGpu = Divider.Divide(plan, Target.WebGpu, isMerged);
-        var cuda = Divider.Divide(plan, Target.Cuda, isMerged);
+        var webGpu = Divider.Divide(plan, Target.WebGpu, isMerged, hasCards);
+        var cuda = Divider.Divide(plan, Target.Cuda, isMerged, hasCards);
         code.Line();
         code.Open($"static class {name}");
         code.Line($"public static {Parallel}.ParallelProgram Program {{ get; }} = new(");
@@ -45,7 +46,8 @@ static class ScheduleWriter
 
         // A rule may compare a value with itself, which only NaN makes false. And it may not need all of what a condition decides.
         code.Line("#pragma warning disable CS1718, CS0219");
-        foreach (var line in cpu.Cpu.Split('\n')) code.Line(line.TrimEnd());
+        code.Lines(CpuWriter.Write(cpu.Cpu, depth + 1));
+        code.Line();
         code.Line("#pragma warning restore CS1718, CS0219");
         code.Close();
         return code.ToString();

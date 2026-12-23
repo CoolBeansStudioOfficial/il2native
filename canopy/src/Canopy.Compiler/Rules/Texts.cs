@@ -5,19 +5,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What everything that writes code writes.</summary>
 static class Texts
 {
-    /// <summary>What comes before a line that is this deep. Deeper ones look the same, which changes nothing but their looks.</summary>
-    public static Write Indent(int depth) => depth switch
-    {
-        <= 0 => Write.Nothing,
-        1 => Write.Text("    "),
-        2 => Write.Text("        "),
-        3 => Write.Text("            "),
-        4 => Write.Text("                "),
-        5 => Write.Text("                    "),
-        6 => Write.Text("                        "),
-        7 => Write.Text("                            "),
-        _ => Write.Text("                                "),
-    };
+    /// <summary>What comes before a line that is this deep.</summary>
+    public static Write Indent(int depth) =>
+        ((depth & 1) != 0 ? Write.Text("    ") : Write.Nothing) + ((depth & 2) != 0 ? Write.Text("        ") : Write.Nothing)
+        + ((depth & 4) != 0 ? Write.Text("                ") : Write.Nothing) + ((depth & 8) != 0 ? Write.Text("                                ") : Write.Nothing)
+        + ((depth & 16) != 0 ? Write.Text("                                                                ") : Write.Nothing)
+        + (depth >= 32 ? Write.Text("                                                                                                                                ") : Write.Nothing) + (depth >= 64 ? Write.Text("                                                                                                                                ") : Write.Nothing);
 
     /// <summary>Ends a line that is this deep and begins what it holds.</summary>
     public static Write Begin(int depth) => Write.Text("\n") + Indent(depth) + Write.Text("{\n");

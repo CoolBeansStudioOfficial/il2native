@@ -920,9 +920,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             return name;
         }
 
-        protected override void While(string condition) => Line($"while ({condition}) {{");
-
-        protected override string For(string counter, int count) => $"for (var {counter} = 0i; {counter} < {count}i; {counter}++) {{";
+        protected override string For(string counter, string count) => $"for (var {counter} = 0i; {counter} < {count}i; {counter}++) {{";
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {

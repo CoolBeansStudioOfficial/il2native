@@ -10,7 +10,7 @@ namespace Canopy.Compiler.Division;
 /// <param name="Texts">All constant texts that rows write, one after another. They are only there for graphics cards.</param>
 sealed record DividedPipeline(
     string Columns, int Counts, IReadOnlyList<TableLayout> Inputs, IReadOnlyList<TableLayout> Facts,
-    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, string Cpu, IReadOnlyList<string> Card, string Texts);
+    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, IReadOnlyList<CodeLine> Cpu, IReadOnlyList<string> Card, string Texts);
 
 /// <summary>
 /// Divides a plan the unmerged way: one step, one kernel. What a step gives the next is stored in columns, and only
@@ -27,6 +27,9 @@ sealed partial class Divider
 
     /// <summary>Whether this is a division for a graphics card, or else the CPU's.</summary>
     readonly bool isGpu;
+
+    /// <summary>Whether the project leaves this back end out.</summary>
+    readonly bool isLeftOut;
     readonly Layouts layouts;
     readonly List<char> storage = [];
     List<string> commands = [];
@@ -45,9 +48,9 @@ sealed partial class Divider
     int kernels;
     int rule = -1;
 
-    Divider(Pipeline plan, Target target, bool isMerged)
+    Divider(Pipeline plan, Target target, bool isMerged, bool isLeftOut)
     {
-        (this.plan, isGpu, this.isMerged) = (plan, target != Target.Cpu, isMerged);
+        (this.plan, isGpu, this.isMerged, this.isLeftOut) = (plan, target != Target.Cpu, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
         cpu = new(layouts, storage);
@@ -58,7 +61,7 @@ sealed partial class Divider
         readThroughRow = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
     }
 
-    public static DividedPipeline Divide(Pipeline plan, Target target, bool isMerged) => new Divider(plan, target, isMerged).Divide();
+    public static DividedPipeline Divide(Pipeline plan, Target target, bool isMerged, bool isWanted = true) => new Divider(plan, target, isMerged, !isWanted).Divide();
 
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
@@ -124,7 +127,7 @@ sealed partial class Divider
 
         return new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, cpu.Text, card.Finish(counts), texts.ToString());
+            rules, commands, kernels, cpu.Code, card.Finish(counts), texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();
@@ -155,7 +158,8 @@ sealed partial class Divider
 
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
-        isGpu && !CanFold() ? "maps with so many states"
+        isLeftOut ? "kernels for this pipeline, because its project leaves them out"
+        : isGpu && !CanFold() ? "maps with so many states"
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>

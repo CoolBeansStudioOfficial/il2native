@@ -16,6 +16,9 @@ sealed class CodeWriter(int depth)
         if (line == "{") depth++;
     }
 
+    /// <summary>Adds whole lines that are indented already.</summary>
+    public void Lines(string lines) => text.Append(lines);
+
     public void Open(string header)
     {
         Line(header);

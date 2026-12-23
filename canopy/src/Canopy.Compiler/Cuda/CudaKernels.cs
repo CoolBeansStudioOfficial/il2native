@@ -555,9 +555,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             return name;
         }
 
-        protected override void While(string condition) => Line($"while ({condition}) {{");
-
-        protected override string For(string counter, int count) => $"for (int {counter} = 0; {counter} < {count}; {counter}++) {{";
+        protected override string For(string counter, string count) => $"for (int {counter} = 0; {counter} < {count}; {counter}++) {{";
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {
