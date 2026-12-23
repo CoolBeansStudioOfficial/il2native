@@ -16,7 +16,7 @@ static class Levels
         foreach (var command in commands)
         {
             // Nothing moves across the end of a round, or across what is handed to the next.
-            var isBoundary = command is Break or Carry or Loop or Collapse;
+            var isBoundary = command is Break or Carry or Loop or Collapse or Flow;
             var (reads, writes) = Needs(command);
             var level = isBoundary ? levels.Count : first;
             foreach (var read in reads) level = Math.Max(level, readable.GetValueOrDefault(read));
@@ -84,6 +84,7 @@ static class Levels
         Quotient c => ([c.Rows], [c.Result]),
         Gather c => ([c.Rows, c.Places], []),
         Unpack c => ([c.Words], [c.Kept]),
+        Flow c => ([.. c.First, .. c.Counts, .. c.Facts.Select(f => f.Candidates), .. c.Facts.Select(f => f.Places).Where(p => p >= 0)], [.. c.Facts.Select(f => f.Rows), .. c.Made]),
         Loop or Unsupported => ([], []),
         WriteBytes c => ([c.Rows], [c.Size]),
         MustEqual c => ([c.Expected, c.Actual], []),

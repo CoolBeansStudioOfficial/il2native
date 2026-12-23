@@ -64,6 +64,9 @@ static class Limits
             Prefer => BestKnown(
                 "go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores",
                 "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+            Flow => BestKnown(
+                "go on with each fact once", "each fact is taken once, by whoever has nothing to do, and looked up in a constant number of steps on average. Nobody waits for others, so the time is that of the longest chain of facts or of all the work",
+                "Chen and others, Atos, ICPP 2022, for queues instead of rounds. Shmueli, 1993, for why no method can know the fewest facts"),
             Chain or Merge => Proven(EachRow, "a look in a hash table for each row, which takes a constant number of steps on average"),
             Climb => Proven(EachRow, "each row is solved once. A chain that would keep one core busy too long is divided at rows picked at random"),
             Rise => Proven(EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),

@@ -955,9 +955,12 @@ class CpuRun
     void Execute(Chain chain)
     {
         var (rows, before) = (counts[chain.Rows], columns.Chained.GetValueOrDefault(chain.Heads));
-        if (columns[chain.Heads] is null || rows > columns.Narrow(chain.Next).Length)
+
+        // Arrays that were asked for with the same length may differ, because each may be one that was used before.
+        var least = columns[chain.Heads] is null ? -1 : chain.Words.Append(chain.Next).Min(c => columns.Narrow(c).Length);
+        if (rows > least)
         {
-            var room = columns[chain.Heads] is null ? rows : Math.Max(rows, 2 * columns.Narrow(chain.Next).Length);
+            var room = Math.Max(rows, 2 * least);
             before = 0;
             foreach (var word in chain.Words) Renew(word);
             Renew(chain.Next);

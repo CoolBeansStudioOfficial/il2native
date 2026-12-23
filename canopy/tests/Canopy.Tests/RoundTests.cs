@@ -416,7 +416,11 @@ public class RoundTests
             var input = fill.Invoke(null, [seed])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
             Agreement.Check(type, expected, seed);
-            foreach (var device in seed < 12 ? Devices.For(15) : Devices.For(15).Where(d => d.Name.Contains("core"))) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+            foreach (var device in seed < 12 ? Devices.For(15) : Devices.For(15).Where(d => d.Name.Contains("core")))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
         }
     }
 
@@ -453,7 +457,7 @@ public class RoundTests
                     var input = new Grows.Input();
                     var (rounds, number) = (random.Next(3, 14), 0);
                     for (var round = 0; round < rounds; round++)
-                        for (var i = random.Next(random.Next(4) == 0 ? 200 : 40); i > 0; i--) input.Comes.Add(new(round, random.Next(9), number++));
+                        for (var i = random.Next(seed % 10 == 9 ? 4000 : random.Next(4) == 0 ? 200 : 40); i > 0; i--) input.Comes.Add(new(round, random.Next(9), number++));
                     for (var round = 0; round < rounds; round++) input.Follows.Add(new(round, round + 1));
                     return input;
                 }
@@ -464,7 +468,11 @@ public class RoundTests
         {
             var input = fill.Invoke(null, [seed])!;
             var expected = Agreement.Run(type, input, Device.Scalar);
-            foreach (var device in Devices.For(15)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+            foreach (var device in Devices.For(15))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
         }
     }
 }

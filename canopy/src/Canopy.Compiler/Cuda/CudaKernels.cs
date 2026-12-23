@@ -77,7 +77,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     int SizeOf(int column) => storage[column] switch { 'w' => 8, 'b' or 's' => 1, _ => 4 };
 
-    string PointerOf(int column) => storage[column] switch { 'w' => "ulong*", 'b' or 's' => "byte*", _ => "uint*" };
+    string PointerOf(int column) => (live.Contains(column) ? "live " : "") + storage[column] switch { 'w' => "ulong*", 'b' or 's' => "byte*", _ => "uint*" };
 
     const string Find = "find_columns();";
 
@@ -244,14 +244,14 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             ) {
                 var size = n{{layout.Slots}} / 2u;
                 if (size == 0u) { return false; }
-                var slots_ = (ulong*)c{{layout.Slots}};
+                var slots_ = ({{(live.Contains(layout.Slots) ? "live " : "")}}ulong*)c{{layout.Slots}};
                 var hash = {{held.Select((_, i) => i).Aggregate("0u", (hash, i) => $"hash_word({hash}, w{i})")}};
                 var place = hash % size;
                 while (true) {
                     var other = slots_[place];
                     if (other == 0xfffffffffffffffful) { return false; }
                     var row = (uint)other;
-                    if ((uint)(other >> 32) == hash && {{string.Join(" && ", held.Select((column, i) => $"c{column}[row] == w{i}"))}}) { return true; }
+                    if ((uint)(other >> 32) == hash && row < 0xfffffffeu && {{string.Join(" && ", held.Select((column, i) => $"c{column}[row] == w{i}"))}}) { return true; }
                     place += 1u;
                     if (place == size) { place = 0u; }
                 }
@@ -331,6 +331,15 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
         {
             for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: i, b: IsWide(columns[i]));
             CountMade();
+        }
+
+        /// <summary>Keeps a fact in registers, and has it put into its table.</summary>
+        public void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
+        {
+            var (first, second) = kernels.kept[fact];
+            for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: first + i, b: kernels.widths[first + i] ? 1 : 0);
+            for (var i = 0; i < words.Count; i++) Do(Act.KeepMade, [words[i]], a: second + i, b: 0);
+            Do(Act.Put, $"insert{fact}();\n");
         }
 
         void HashOf(IReadOnlyList<Leaf> words)

@@ -60,9 +60,10 @@ sealed class CudaRecording
         {
             var ended = Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy);
             position += level.Count;
-            if (level is [Loop or Collapse])
+            if (level is [Loop or Collapse or Flow])
             {
                 if (level[0] is Loop loop) Record(loop);
+                else if (level[0] is Flow flow) Record(flow);
                 else Record((Collapse)level[0]);
                 finished.AddRange(ended.Select(Slot));
                 ReleaseFinished();
@@ -256,6 +257,82 @@ sealed class CudaRecording
             rule = -1;
         });
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
+    }
+
+    /// <summary>Records a repeat without rounds. It is a loop all the same, because it begins again if a table was too short.</summary>
+    void Record(Flow flow)
+    {
+        const int First = 1024, Counted = 4, Each = 4;
+        rule = flow.Rule;
+        var one = Rows(Schedule.One);
+        var (isFull, numbers, rooms, next) = (NewCount(), NewCount(), flow.Facts.Select(_ => NewCount()).ToList(), flow.Facts.Select(_ => NewCount()).ToList());
+        var control = Slot(flow.Control);
+        for (var i = 0; i < rooms.Count; i++) Add(Step.Scale, next[i], Rows(flow.Facts[i].Candidates), 2, First);
+        Add(Step.Scale, numbers, one, 0, Counted + Each * flow.Facts.Length + flow.Made.Length);
+
+        // A fact may be about rows of another one that is made here too. Then there are as many places as that has room for.
+        var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();
+        Repeat(0, () =>
+        {
+            foreach (var column in flow.Facts.SelectMany(f => f.All).Append(flow.Control).Where(c => c >= 0)) Add(Step.Release, Slot(column));
+            Fill(flow.Control, numbers, 0);
+            for (var i = 0; i < rooms.Count; i++) Add(Step.Scale, rooms[i], next[i], 1);
+            for (var i = 0; i < rooms.Count; i++)
+            {
+                var (fact, room) = (flow.Facts[i], rooms[i]);
+                foreach (var column in fact.Columns) PlaceColumn(column, room);
+                Fill(fact.Ready, room, 0);
+                if (fact.Slots >= 0)
+                {
+                    var slots = Scaled(room, 2);
+                    Place(Slot(fact.Slots), slots, 8);
+                    Run(CudaCommands.Fill, [slots, Slot(fact.Slots), -1, 8]);
+                }
+
+                foreach (var heads in fact.Heads) Fill(heads, Scaled(room, 2), -1);
+                foreach (var first in fact.Firsts) Fill(first, places[i], -1);
+                if (fact.Sizes >= 0) Fill(fact.Sizes, places[i], 0);
+            }
+
+            Flush();
+            Run(null, [.. rooms, .. next], flow.Kernel);
+            Flush();
+            for (var i = 0; i < rooms.Count; i++) Add(Step.Hear, Rows(flow.Facts[i].Rows), control, Counted + Each * i + 1);
+            Add(Step.Hear, isFull, control, 1);
+            Add(Step.Break, isFull);
+        });
+        for (var i = 0; i < flow.Made.Length; i++) Add(Step.Hear, Rows(flow.Made[i]), control, Counted + Each * rooms.Count + i);
+        for (var i = 0; i < rooms.Count; i++)
+        {
+            var fact = flow.Facts[i];
+            foreach (var column in fact.Columns) TrimColumn(column, Rows(fact.Rows));
+            if (fact.Problem is null && fact.TooDeep is null) continue;
+
+            // Which of the two it was says what the number is.
+            var (wrong, isDeep) = (NewCount(), NewCount());
+            Add(Step.Hear, wrong, control, Counted + Each * i + 2);
+            if (fact.TooDeep is { } deep)
+            {
+                Add(Step.IfMore, isDeep, wrong, 1, one);
+                Promise(isDeep, deep);
+            }
+
+            if (fact.Problem is { } problem) Promise(wrong, problem);
+        }
+
+        rule = -1;
+
+        void Fill(int column, int rows, int value)
+        {
+            PlaceColumn(column, rows);
+            Run(CudaCommands.Fill, [rows, Slot(column), value, SizeOf(column)]);
+        }
+
+        void Promise(int count, string problem)
+        {
+            Add(Step.MustEqual, NewCount(), count, promises.Count);
+            promises.Add(problem);
+        }
     }
 
     /// <summary>Records a loop with only one preparation in each round, which decides about the next round and also begins it.</summary>

@@ -270,7 +270,7 @@ sealed class PtxWriter
         var kind = KindOf(memory.Type.Leaves[leaf]);
         if (IsConstant(part)) part = Moved(part, kind);
         var bits = kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind);
-        Line($"{how}.{memory.Space}.{bits} {Address(memory, leaf)}, {(kind == 'b' ? Whole(part) : part)}");
+        Line($"{Access(how, memory.Space)}.{bits} {Address(memory, leaf)}, {(kind == 'b' ? Whole(part) : part)}");
     }
 
     string Moved(string part, char kind)
@@ -319,7 +319,7 @@ sealed class PtxWriter
                 {
                     var kind = KindOf(leaf);
                     var register = Register(kind == 'b' ? 'u' : kind);
-                    Line($"{how}.{memory.Space}.{(kind == 'b' ? "b32" : kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind))} {register}, {Address(memory, i)}");
+                    Line($"{Access(how, memory.Space)}.{(kind == 'b' ? "b32" : kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind))} {register}, {Address(memory, i)}");
                     if (kind != 'b') return register;
                     var truth = Truth();
                     Line($"setp.ne.u32 {truth}, {register}, 0");
@@ -328,6 +328,9 @@ sealed class PtxWriter
             default: throw new NotSupportedException(place.GetType().Name);
         }
     }
+
+    /// <summary>How memory is read or written. What other threads change is never taken from what a thread has read before.</summary>
+    static string Access(string how, string space) => space != "live" ? $"{how}.{space}" : how is "ld" or "st" ? $"{how}.volatile.global" : $"{how}.global";
 
     void Select(string result, string ifTrue, string ifFalse, string condition, char kind)
     {
@@ -895,7 +898,7 @@ sealed class PtxWriter
         var given = values.Skip(1).Select(v => Reg(Convert(v, to.Type))).ToList();
         var result = Register(kind);
         var order = function.EndsWith("Ordered", StringComparison.Ordinal) ? "acq_rel.gpu." : "";
-        Line($"atom.{order}{to.Space}.{function.Replace("Ordered", "") switch
+        Line($"atom.{order}{(to.Space == "live" ? "global" : to.Space)}.{function.Replace("Ordered", "") switch
         {
             "atomicAdd" => $"add.{(IsWide(kind) ? "u64" : "u32")}",
             "atomicMin" => $"min.{Name(kind)}",

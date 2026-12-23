@@ -343,6 +343,33 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// <param name="Changed">A column with one row, which the kernel of a graphics card sets if it marks something.</param>
 public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed) : Command;
 
+/// <summary>
+/// Makes all facts of a repeat at once, without rounds. A new fact is taken by whoever has nothing to do, and gives more. If a table turns out to
+/// be too short, everything begins again with a longer one.
+/// </summary>
+/// <param name="First">How many rows there are of rules that wait for no fact.</param>
+/// <param name="Control">A column in which the threads count.</param>
+/// <param name="Made">Where to put how many rows each of some rules has made.</param>
+public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] First, int Control, FlowTable[] Facts, int[] Made) : Command;
+
+/// <summary>The table of a fact that a <see cref="Flow"/> makes, and what finds its rows.</summary>
+/// <param name="Rows">Where the number of rows goes.</param>
+/// <param name="Candidates">How many rows it begins with.</param>
+/// <param name="Columns">The columns that have an entry for each row.</param>
+/// <param name="Ready">One that says which rows are written.</param>
+/// <param name="Slots">What finds rows by a hash, or -1.</param>
+/// <param name="Heads">What finds them by other hashes: the first of each list.</param>
+/// <param name="Places">How many rows there are that it can be about, or -1.</param>
+/// <param name="Firsts">What finds rows by those.</param>
+/// <param name="Sizes">How many each of those has, or -1.</param>
+/// <param name="Problem">What to say if there are two values for one fact, or null if it has none.</param>
+/// <param name="TooDeep">What to say if rows are nested too deep, or null if they are not nested.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Heads, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
+{
+    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Heads, .. Firsts, Sizes];
+}
+
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds
 {

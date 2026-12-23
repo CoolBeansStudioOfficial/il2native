@@ -42,8 +42,9 @@ sealed partial class Divider
 
     /// <summary>One way to begin a rule in a round: with something new, and the rows it concerns.</summary>
     /// <param name="Leaf">The part of the rule's rows that gives only those, or null to go over everything.</param>
+    /// <param name="Fact">The fact that is new, or null with everything.</param>
     /// <param name="Member">The step that goes over a growing set, if only its new members count.</param>
-    sealed record Drive(Relation? Leaf, Func<Route> Begin, Members? Member = null, Action<KernelWriter, Local>? DefineMember = null);
+    sealed record Drive(Relation? Leaf, Func<Route> Begin, string? Fact, Members? Member = null, Action<KernelWriter, Local>? DefineMember = null);
 
     /// <summary>The facts of the repeat being divided.</summary>
     Dictionary<string, Growing> repeating = [];
@@ -416,6 +417,13 @@ sealed partial class Divider
             return words(w);
         }
 
+        if (flow is not null)
+        {
+            // Rows are put in as they come.
+            flow.Values.First(f => f.Rows == rows.Rows).Indexes.Add(new(columns, heads, next, Bound));
+            return (columns, heads, next);
+        }
+
         var (reads, looked) = isGpu ? card.AddChain(Bound, columns, heads, next) : cpu.Add(w =>
         {
             var values = Bound(w);
@@ -591,12 +599,12 @@ sealed partial class Divider
         var nodes = Nodes.All(step).ToList();
         var scans = nodes.OfType<Scan>().Where(s => repeating.ContainsKey(s.Table)).ToList();
         var drives = scans.ConvertAll(s => new Drive(s, () =>
-            new(new(repeating[s.Table].New.Rows, new() { [s.Row.Id] = new(s.Row.Type, [repeating[s.Table].New.Place]) }), [], [])));
+            new(new(repeating[s.Table].New.Rows, new() { [s.Row.Id] = new(s.Row.Type, flow is null ? [repeating[s.Table].New.Place] : []) }), [], []), s.Table));
         foreach (var read in nodes.OfType<FactOf>().Where(f => repeating.ContainsKey(f.Fact)).Distinct())
         {
             var fact = repeating[read.Fact];
             var leaf = LeafOf(read.Row, step.Rows, leaves, scans);
-            if (leaf is null) return [new(null, null!)];
+            if (leaf is null) return [new(null, null!, null)];
 
             // A set that is only gone through gives nothing new but its new members.
             var going = nodes.OfType<Members>().Where(m => m.Set.Equals(read)).ToList();
@@ -608,9 +616,10 @@ sealed partial class Divider
                 : new Frame(fact.Changed.Rows, []);
             drives.Add(new(
                 leaf,
-                () => Concerned(leaf, read.Row, step.Rows, from, w => isGoneThrough ? w.ColumnAt(columns[0][0], w.Column(fact.New.Place)) : w.Column(fact.Changed.Row)),
+                () => Concerned(leaf, read.Row, step.Rows, from, w => flow is not null ? w.Column(columns[0][0]) : isGoneThrough ? w.ColumnAt(columns[0][0], w.Column(fact.New.Place)) : w.Column(fact.Changed.Row)),
+                read.Fact,
                 isGoneThrough ? going[0] : null,
-                isGoneThrough ? (w, member) => w.Define(member.Id, w.ReadAt(new(member.Type, columns[fact.Fact.Keys]), w.Column(fact.New.Place))) : null));
+                isGoneThrough ? (w, member) => w.Define(member.Id, flow is null ? w.ReadAt(new(member.Type, columns[fact.Fact.Keys]), w.Column(fact.New.Place)) : w.Read(new(member.Type, columns[fact.Fact.Keys]))) : null));
         }
 
         return drives;
