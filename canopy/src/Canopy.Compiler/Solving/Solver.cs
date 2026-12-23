@@ -447,18 +447,11 @@ sealed class Solver
     /// </summary>
     Pipeline Combined()
     {
-        // The first level a step can be in is after all that produces what it reads.
-        var producers = steps.SelectMany(s => Produces(s).Select(f => (Fact: f, Step: s))).ToLookup(p => p.Fact, p => p.Step);
-        var needs = steps.ToDictionary(s => s, s => Reads(s).SelectMany(f => producers[f]).Where(p => p != s).Distinct().ToList());
-        foreach (var step in steps) step.Level = needs[step].Select(n => n.Level + 1).Append(0).Max();
-
-        // A step that nothing waits for yet can move to where others go over the same rows.
-        foreach (var step in Enumerable.Reverse(steps).Where(s => s.General is not null))
-        {
-            var latest = steps.Where(s => needs[s].Contains(step)).Select(s => s.Level - 1).Append(steps.Max(s => s.Level)).Min();
-            var others = steps.Where(s => s != step && s.General is { } g && s.Level > step.Level && s.Level <= latest && HaveSameRows(g, step.General!)).ToList();
-            if (others.Count > 0 && !steps.Any(s => s != step && s.Level == step.Level && s.General is { } g && HaveSameRows(g, step.General!))) step.Level = others.Min(s => s.Level);
-        }
+        // Everything that a step needs comes before it.
+        var producers = steps.SelectMany((s, i) => Produces(s).Select(f => (Fact: f, Step: i))).ToLookup(p => p.Fact, p => p.Step);
+        var kinds = new List<General>();
+        var levels = Fused.Levels([.. steps.Select((s, i) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)[.. Reads(s).SelectMany(f => producers[f]).Where(p => p != i).Distinct()]))]);
+        for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
         var solved = new List<PlanStep>();
         foreach (var level in steps.GroupBy(s => s.Level).OrderBy(g => g.Key))
@@ -485,6 +478,14 @@ sealed class Solver
                 Stages = Seq.Of(stage),
             },
         };
+
+        int KindOf(General general)
+        {
+            var known = kinds.FindIndex(k => HaveSameRows(k, general));
+            if (known >= 0) return known;
+            kinds.Add(general);
+            return kinds.Count - 1;
+        }
     }
 
     static bool HaveSameRows(General a, General b)

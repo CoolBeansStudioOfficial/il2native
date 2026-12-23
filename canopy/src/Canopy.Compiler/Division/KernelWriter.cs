@@ -17,6 +17,15 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>Variables of rows that loops inside the kernel go over.</summary>
     readonly Dictionary<int, (Source Source, Leaf Row)> attached = [];
     readonly Dictionary<int, Expr> later = [];
+
+    /// <summary>In how many of the loops the kernel is that began before a variable got its value.</summary>
+    readonly Dictionary<int, int> within = [];
+
+    /// <summary>Where each loop begins that the kernel is in: its line, and how many blocks that is in.</summary>
+    readonly List<(int Line, int Depth)> begun = [];
+
+    /// <summary>Lines where something begins that is taken out again, the innermost last.</summary>
+    readonly List<int> aside = [];
     int names;
     int depth;
     bool isFunction;
@@ -121,7 +130,7 @@ abstract class KernelWriter(Layouts layouts)
     public Value Assume(IReadOnlyList<(int Variable, Value Value)> values, Expr expr)
     {
         known.Add([]);
-        foreach (var (variable, value) in values) variables[variable] = value;
+        foreach (var (variable, value) in values) Define(variable, value);
         var result = Evaluate(expr);
         foreach (var (variable, _) in values) variables.Remove(variable);
         known.RemoveAt(known.Count - 1);
@@ -191,7 +200,7 @@ abstract class KernelWriter(Layouts layouts)
     public virtual Leaf Member => throw new NotSupportedException();
 
     /// <summary>Gives a variable a value for the rest of the kernel.</summary>
-    public void Define(int variable, Value value) => variables[variable] = value;
+    public void Define(int variable, Value value) => (variables[variable], within[variable]) = (value, loops);
 
     /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
     public void Store(IReadOnlyList<int> columns, Value value)
@@ -316,6 +325,7 @@ abstract class KernelWriter(Layouts layouts)
         foreach (var variable in row)
         {
             attached[variable.Key] = (variable.Value, at);
+            within[variable.Key] = loops;
             variables.Remove(variable.Key);
         }
     }
@@ -342,6 +352,7 @@ abstract class KernelWriter(Layouts layouts)
         Reads.Add(next);
         var row = NewName();
         var start = If(isUnknown, If(Op(BinaryKind.Greater, everything, Int(0)), Int(0), Int(-1)), first);
+        BeginLoop();
         BeginAlongSet(row, next, start, isUnknown, everything);
         return Open(row);
     }
@@ -350,6 +361,7 @@ abstract class KernelWriter(Layouts layouts)
     public Leaf Over(Leaf start, Leaf count)
     {
         var (row, end) = (NewName(), Named(Binary(BinaryKind.Add, start, count, Primitive.I32)));
+        BeginLoop();
         Do(Act.OverRows, row, start.Text, end.Text);
         return Open(row);
     }
@@ -360,6 +372,7 @@ abstract class KernelWriter(Layouts layouts)
         Reads.Add(heads);
         Reads.Add(next);
         var row = NewName();
+        BeginLoop();
         BeginAlong(row, heads, next, words);
         return Open(row);
     }
@@ -377,6 +390,8 @@ abstract class KernelWriter(Layouts layouts)
 
     int loops;
 
+    void BeginLoop() => begun.Add((lines.Count, depth));
+
     Leaf Open(string row)
     {
         Do(Act.Begin);
@@ -391,6 +406,7 @@ abstract class KernelWriter(Layouts layouts)
         {
             Leave();
             Do(Act.End);
+            begun.RemoveAt(begun.Count - 1);
         }
     }
 
@@ -470,7 +486,46 @@ abstract class KernelWriter(Layouts layouts)
         for (var i = known.Count - 1; i >= 0; i--)
             if (known[i].TryGetValue(expr, out var before))
                 return before;
-        return known[known.Count - 1][expr] = Compute(expr);
+        return known[known.Count - 1][expr] = loops > 0 && !ComputesBothSides && TakesLong(expr) && LoopsOf(expr) is var outer && outer < loops ? ComputeOnce(expr, outer) : Compute(expr);
+    }
+
+    /// <summary>Whether something is worth remembering rather than computing it again.</summary>
+    static bool TakesLong(Expr expr) => Nodes.All(expr).Any(n => n is Plan.Call or SetContains);
+
+    /// <summary>In how many loops an expression must be, because of what it uses.</summary>
+    int LoopsOf(Expr expr) => Nodes.All(expr).OfType<Local>().Select(l => within.TryGetValue(l.Id, out var known) ? known : later.TryGetValue(l.Id, out var value) ? within[l.Id] = LoopsOf(value) : 0).Append(0).Max();
+
+    /// <summary>
+    /// Computes something that is the same for all rows of a loop where one of them first needs it. So that happens at most once for each
+    /// time the loop runs, and not at all if no row needs it.
+    /// </summary>
+    Value ComputeOnce(Expr expr, int outer)
+    {
+        var (value, body) = Aside(() => Compute(expr));
+
+        // What is remembered is there before the loop begins.
+        var at = lines.Count;
+        var (line, blocks) = begun[outer];
+        var (inside, results) = (depth, new List<Leaf>());
+        depth = blocks;
+        var isKnown = new Leaf(Variable(Bool(false).Text, Primitive.Bool), Primitive.Bool);
+        foreach (var leaf in value.Leaves) results.Add(new(Variable(Literal(leaf.Kind, leaf.Kind == Primitive.Bool ? "false" : "0").Text, leaf.Kind), leaf.Kind));
+        depth = inside;
+        var before = lines.GetRange(at, lines.Count - at);
+        lines.RemoveRange(at, before.Count);
+        lines.InsertRange(line, before);
+        for (var i = outer; i < begun.Count; i++) begun[i] = (begun[i].Line + before.Count, begun[i].Depth);
+        for (var i = 0; i < aside.Count; i++)
+            if (aside[i] >= line) aside[i] += before.Count;
+
+        Do(Act.IfBegin, Unary(UnaryKind.Not, isKnown, Primitive.Bool).Text);
+        lines.AddRange(body);
+        depth++;
+        for (var i = 0; i < results.Count; i++) Do(Act.Set, results[i].Text, value.Leaves[i].Text);
+        Do(Act.Set, isKnown.Text, Bool(true).Text);
+        depth--;
+        Do(Act.End);
+        return value with { Leaves = results };
     }
 
     Value Compute(Expr expr)
@@ -726,8 +781,8 @@ abstract class KernelWriter(Layouts layouts)
             return new(choose.Type, [.. yes.Leaves.Zip(no.Leaves, (a, b) => If(condition, a, b))], yes.Set);
         }
 
-        var (ifTrue, before) = Aside(choose.IfTrue);
-        var (ifFalse, after) = Aside(choose.IfFalse);
+        var (ifTrue, before) = Aside(() => Evaluate(choose.IfTrue));
+        var (ifFalse, after) = Aside(() => Evaluate(choose.IfFalse));
         if (ifTrue.Set != ifFalse.Set) throw new NotSupportedException("A choice between sets of two facts.");
         if (before.Count == 0 && after.Count == 0)
             return new(choose.Type, [.. ifTrue.Leaves.Zip(ifFalse.Leaves, (a, b) => If(condition, a, b))], ifTrue.Set);
@@ -750,15 +805,17 @@ abstract class KernelWriter(Layouts layouts)
     }
 
     /// <summary>Evaluates apart from the statements so far.</summary>
-    (Value, List<CodeLine>) Aside(Expr expr)
+    (Value, List<CodeLine>) Aside(Func<Value> evaluate)
     {
-        var start = lines.Count;
+        aside.Add(lines.Count);
         var outer = new Dictionary<int, Value>(variables);
         Enter();
-        var value = Evaluate(expr);
+        var value = evaluate();
         Leave();
         if (!isFunction)
             foreach (var loaded in variables.Keys.Except(outer.Keys).ToList()) variables.Remove(loaded);
+        var start = aside[^1];
+        aside.RemoveAt(aside.Count - 1);
         var body = lines.GetRange(start, lines.Count - start);
         lines.RemoveRange(start, body.Count);
         return (value, body);
