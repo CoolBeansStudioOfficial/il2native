@@ -361,21 +361,18 @@ public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, in
 /// <param name="Ready">One that says which rows are written.</param>
 /// <param name="Slots">What finds rows by a hash, or -1.</param>
 /// <param name="Held">The columns that this hash is of.</param>
-/// <param name="Indexes">What finds them by other hashes.</param>
+/// <param name="IsKeyed">Whether these have so few bits that they are what finds a row themselves.</param>
+/// <param name="Indexes">What finds rows by other hashes: the first row of each list.</param>
 /// <param name="Places">How many rows there are that it can be about, or -1.</param>
 /// <param name="Firsts">What finds rows by those.</param>
 /// <param name="Sizes">How many each of those has, or -1.</param>
 /// <param name="Problem">What to say if there are two values for one fact, or null if it has none.</param>
 /// <param name="TooDeep">What to say if rows are nested too deep, or null if they are not nested.</param>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, FlowList[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
+public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, bool IsKeyed, int[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
 {
-    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes.Select(i => i.Heads), .. Firsts, Sizes];
+    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes, .. Firsts, Sizes];
 }
-
-/// <summary>What finds rows by the hash of some columns: the first of each list, and the row after each. The columns belong to the table.</summary>
-[EditorBrowsable(EditorBrowsableState.Never)]
-public sealed record FlowList(int[] Words, int Heads, int Next);
 
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds

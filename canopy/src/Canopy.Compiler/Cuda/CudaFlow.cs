@@ -59,16 +59,16 @@ sealed partial class CudaKernels
         kept.Clear();
         live.Clear();
         bool IsWide(int column) => storage[column] == 'w';
-        var narrow = facts.Max(f => f.Known.Count(c => !IsWide(c)) + f.Layout.Held.Count);
+        var narrow = facts.Max(f => f.Known.Count(c => !IsWide(c)) + f.Held.Count);
         var registers = new StringBuilder();
         for (var i = 0; i < narrow; i++) registers.Append($"own uint x{i};\n");
         for (var i = 0; i < facts.Max(f => f.Known.Count(IsWide)); i++) registers.Append($"own ulong x{narrow + i};\n");
         foreach (var fact in facts)
         {
             var (small, wide) = (0, narrow);
-            kept.Add(new(fact.Known, [.. fact.Known.Select(c => IsWide(c) ? wide++ : small++)], [.. fact.Layout.Held.Select(_ => small++)]));
+            kept.Add(new(fact.Known, [.. fact.Known.Select(c => IsWide(c) ? wide++ : small++)], [.. fact.Held.Select(_ => small++)]));
             live.UnionWith([
-                .. fact.Known, .. fact.Layout.Held, fact.Layout.Next, fact.Layout.Index, fact.Layout.First, fact.Layout.Count, fact.Layout.Slots, fact.Ready,
+                .. fact.Known, .. fact.Held, fact.Layout.Next, fact.Layout.Index, fact.Layout.First, fact.Layout.Count, fact.Layout.Slots, fact.Ready,
                 .. fact.Indexes.SelectMany(i => (int[])[.. i.Columns, i.Heads, i.Next])]);
         }
 
@@ -469,24 +469,53 @@ sealed partial class CudaKernels
     /// <summary>
     /// The function with which the threads of a warp put facts into a table, if they are not there. Whoever claims the place of one writes it.
     /// Others with the same fact wait until that is done, but not before those of their own warp who claimed one have written theirs. The
-    /// warp's new rows are next to each other. What finds a row comes after everything that the row says, and the row is taken only after that.
+    /// warp's new rows are next to each other. If the place holds all of the fact, nobody has to wait. What finds a row comes after everything that the row says, and the row is taken only after that.
     /// </summary>
     string InsertInto(FlowFact fact, int number, int control, Func<Action<KernelWriter>, CudaWriter> write)
     {
         var (_, values, words) = kept[number];
         var layout = fact.Layout;
-        var all = layout.Held.Count;
+        var (all, isKeyed) = (fact.Held.Count, fact.Keys.Count > 0);
         var isHashed = layout.Slots >= 0;
         if (isHashed) sizes.Add(layout.Slots);
         var wrong = $"counted({CudaFlowing.LineOf(number, CudaFlowing.Wrong)}u)";
         const string Stop = "counted(0u)";
-        var isOther = string.Join(" || ", Enumerable.Range(fact.Identity, all - fact.Identity).Select(i => $"c{layout.Held[i]}[held] != x{words[i]}"));
-        var agrees = all == fact.Identity ? "" : $"if ({isOther}) {{ write({wrong}, 1u); }}";
+        var isOther = string.Join(" || ", Enumerable.Range(fact.Identity, Math.Max(all - fact.Identity, 0)).Select(i => $"c{fact.Held[i]}[held] != x{words[i]}"));
+        var agrees = isOther == "" ? "" : $"if ({isOther}) {{ write({wrong}, 1u); }}";
 
         // A lane looks for a place (1), has claimed one (2), waits for who has (3), had no room (4) or is done (0).
         var text = new StringBuilder($"void insert{number}(bool is_mine) {{\n    uint turn = is_mine ? 1u : 0u;\n");
         if (fact.Nesting > 0) text.Append($"    if (is_mine && (int)x{values[values.Length - 1]} > {fact.Nesting}) {{ write({wrong}, 2u); turn = 0u; }}\n");
-        if (isHashed)
+        if (isKeyed)
+            text.Append($$"""
+                    ulong key = {{(fact.Keys.Count == 1 ? $"(ulong)x{values[0]}" : $"((ulong)x{values[0]} << 32) | (ulong)x{values[1]}")}};
+
+                    // The last place is only for the key that looks like nothing.
+                    var places = n{{layout.Slots}} / 2u - 1u;
+                    var slots_ = (live ulong*)c{{layout.Slots}};
+                    var place = hash_key(key) % places;
+                    if (key == empty) {
+                        key = 0ul;
+                        place = places;
+                    }
+                    while (true) {
+                        while (turn == 1u) {
+                            var other = read(&slots_[place]);
+                            if (other == empty) {
+                                other = atomicCas(&slots_[place], empty, key);
+                                if (other == empty) { turn = 2u; }
+                            }
+                            if (other == key) { turn = 0u; }
+                            place += 1u;
+                            if (place >= places) {
+                                // Once a table is full, facts without a row may have taken all places.
+                                place = 0u;
+                                if (turn == 1u) { if (read({{Stop}}) != 0u) { turn = 4u; } }
+                            }
+                        }
+
+                """);
+        else if (isHashed)
             text.Append($$"""
                     uint hash = 0u;
                 {{string.Concat(Enumerable.Range(0, fact.Identity).Select(i => $"    hash = hash_word(hash, x{words[i]});\n"))}}
@@ -509,7 +538,7 @@ sealed partial class CudaKernels
                                     turn = 3u;
                                     break;
                                 }
-                                if ({{string.Join(" && ", Enumerable.Range(0, fact.Identity).Select(i => $"c{layout.Held[i]}[held] == x{words[i]}"))}}) {
+                                if ({{string.Join(" && ", Enumerable.Range(0, fact.Identity).Select(i => $"c{fact.Held[i]}[held] == x{words[i]}"))}}) {
                                     {{agrees}}
                                     turn = 0u;
                                     break;
@@ -526,8 +555,7 @@ sealed partial class CudaKernels
                 """);
         else
             text.Append($$"""
-                    live uint* place_ = c{{layout.Index}};
-                    if (turn != 0u) { place_ = &c{{layout.Index}}[x{{values[0]}}]; }
+                    var place_ = c{{layout.Index}} + (turn != 0u ? x{{values[0]}} : 0u);
                     while (true) {
                         if (turn == 1u) {
                             var held = acquire(place_);
@@ -556,7 +584,7 @@ sealed partial class CudaKernels
                                 {{(isHashed ? "" : "release(place_, none);")}}
                                 turn = 4u;
                             } else {
-            {{string.Concat(fact.Known.Select((c, i) => $"            c{c}[row] = x{values[i]};\n"))}}{{string.Concat(layout.Held.Select((c, i) => (c, i)).Where(h => h.c >= 0).Select(h => $"            c{h.c}[row] = x{words[h.i]};\n"))}}
+            {{string.Concat(fact.Known.Select((c, i) => $"            c{c}[row] = x{values[i]};\n"))}}{{string.Concat(fact.Held.Select((c, i) => (c, i)).Where(h => h.c >= 0).Select(h => $"            c{h.c}[row] = x{words[h.i]};\n"))}}
                                 var i = (int)row;
 
             """);
@@ -568,7 +596,7 @@ sealed partial class CudaKernels
             text.Append($"    {{\n{Lines(writer)}{PutBefore($"c{index.Heads}[{hash} % n{index.Heads}]", index.Next)}    }}\n");
         }
 
-        text.Append(isHashed ? "    release(&slots_[place], ((ulong)hash << 32) | row);\n" : "    release(place_, row);\n");
+        if (!isKeyed) text.Append(isHashed ? "    release(&slots_[place], ((ulong)hash << 32) | row);\n" : "    release(place_, row);\n");
         if (layout.First >= 0)
             text.Append($"    {{\n{PutBefore($"c{layout.First}[x{values[0]}]", layout.Next)}    }}\n    atomicAdd(&c{layout.Count}[x{values[0]}], 1u);\n");
         text.Append($$"""

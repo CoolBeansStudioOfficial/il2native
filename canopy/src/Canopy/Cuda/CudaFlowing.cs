@@ -33,37 +33,75 @@ static class CudaFlowing
 
     /// <summary>
     /// The column of counters, whether to go on, how many tasks were put down, facts, and for each how many rows its table has room for, how many it has,
-    /// and for how many it needs room next. Tables become much larger while they are small, because nothing is as slow as ending.
+    /// for how many it needs room next, and how many bytes a row has in columns that are copied and in what is made again.
     /// </summary>
+    /// <remarks>
+    /// Tables become much larger while they are small, because nothing is as slow as ending. Large ones double, or take what is left if that is less.
+    /// Lists that find rows only ever double, so small tables grow by whole times their size.
+    /// </remarks>
     public static readonly string Mend = $$"""
         kernel(256) {
-            if (is_idle() || block != 0u) { return; }
+            if (is_idle() || block + tid != 0u) { return; }
             var counts = words(0u);
-            if (tid == 0u) {
-                state[arg(1u)] = (ulong)(counts[{{Stop * Line}}u] & 1u);
-                state[arg(2u)] = (ulong)counts[{{PutDown * Line}}u];
-                counts[{{Stop * Line}}u] = 0u;
-                counts[{{PutDown * Line}}u] = 0u;
-                counts[{{PickedUp * Line}}u] = 0u;
-            }
-            if (tid < arg(3u)) {
-                var made = &counts[{{Sources * Line}}u + {{Each * Line}}u * tid + {{Made * Line}}u];
-                var room = (uint)state[arg(4u + 3u * tid)];
-                var next = (ulong)room;
-                if (*made > room - room / 4u) { next = next * (room < 1048576u ? 8ul : 2ul); }
-                *made = min(*made, room);
-                state[arg(5u + 3u * tid)] = (ulong)*made;
-                state[arg(6u + 3u * tid)] = next;
+            state[arg(1u)] = (ulong)(counts[{{Stop * Line}}u] & 1u);
+            state[arg(2u)] = (ulong)counts[{{PutDown * Line}}u];
+            counts[{{Stop * Line}}u] = 0u;
+            counts[{{PutDown * Line}}u] = 0u;
+            counts[{{PickedUp * Line}}u] = 0u;
+            var left = (state[4] - state[2]) / 8ul * 7ul;
+            for (uint i = 0u; i < arg(3u); i++) {
+                var made = &counts[{{LineOf(0, Made) * Line}}u + {{Each * Line}}u * i];
+                var fact = 4u + 5u * i;
+                var room = state[arg(fact)];
+                var next = room;
+                if ((ulong)*made > room - room / 4ul) {
+                    var copied = (ulong)arg(fact + 3u);
+                    var renewed = (ulong)arg(fact + 4u);
+                    next = room * (room < 1048576ul ? 8ul : 2ul);
+                    if (next * (copied + renewed) - room * renewed > left) {
+                        next = (left + room * renewed) / (copied + renewed);
+                        if (next >= room * 2ul) { next = next / room * room; }
+                        next = max(next, room + room / 4ul);
+                    }
+                    var needs = next * (copied + renewed) - room * renewed;
+                    left = needs < left ? left - needs : 0ul;
+                }
+                *made = min(*made, (uint)room);
+                state[arg(fact + 1u)] = (ulong)*made;
+                state[arg(fact + 2u)] = next;
             }
         }
         """;
 
-    /// <summary>Rows, heads, next, how many words, words. Puts rows into lists by the hash of their words, as whoever makes them does.</summary>
-    public static readonly string Link = CudaLibrary.ForEach("""
-        uint hash = 0u;
-        for (uint i = 0u; i < arg(3u); i++) { hash = hash_word(hash, words(4u + i)[row]); }
-        words(2u)[row] = atomicExchange(&words(1u)[hash % (uint)(state[arg(1u) + 1u] / 4ul)], row);
+    /// <summary>
+    /// Places, old, new, where the state says how many places are old. Makes more lists of rows with the same hash. There are a number of times as many as
+    /// before, so each new one begins where the old one did that has its rows. No row moves, and who was in the middle of a list goes on in it.
+    /// </summary>
+    public static readonly string Split = CudaLibrary.ForEach("""
+        var old = (uint)state[arg(3u)];
+        words(2u)[row] = old == 0u ? none : words(1u)[row % old];
         """);
 
-    public static IReadOnlyList<string> All { get; } = [Mend, Link];
+    /// <summary>Rows, slots, columns and their bytes. Finds a place for every row whose columns are 64 bits together, which are what the place holds. No two are equal.</summary>
+    public static readonly string PlaceKeys = CudaLibrary.ForEach("""
+        ulong key = 0ul;
+        for (uint i = 0u; i < arg(2u); i++) {
+            if (arg(4u + 2u * i) == 8u) { key = wides(3u + 2u * i)[row]; } else { key = (key << 32) | words(3u + 2u * i)[row]; }
+        }
+        var slots = wides(1u);
+        var places = (uint)(state[arg(1u) + 1u] / 8ul) - 1u;
+
+        // The last place is only for the key that looks like nothing.
+        if (key == 0xfffffffffffffffful) {
+            slots[places] = 0ul;
+            return;
+        }
+        var place = hash_key(key) % places;
+        while (atomicCas(&slots[place], 0xfffffffffffffffful, key) != 0xfffffffffffffffful) {
+            place += 1u;
+            if (place == places) { place = 0u; }
+        }
+        """);
+
+    public static IReadOnlyList<string> All { get; } = [Mend, Split, PlaceKeys];
 }

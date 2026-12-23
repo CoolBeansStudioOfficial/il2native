@@ -29,7 +29,7 @@ sealed class CudaRecording
 {
     enum Step
     {
-        End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore,
+        End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, GrowExactly, RenewExactly,
     }
 
     readonly Schedule schedule;
@@ -300,7 +300,7 @@ sealed class CudaRecording
                 for (var c = 0; c < spares.Length; c++)
                 {
                     (made, _) = (NewCount(), NewCount());
-                    Add(Step.Grow, spares[c], Slot(fact.Columns[c]), all, SizeOf(fact.Columns[c]), made);
+                    Add(Step.GrowExactly, spares[c], Slot(fact.Columns[c]), all, SizeOf(fact.Columns[c]), made);
                     larger.Add((Slot(fact.Columns[c]), spares[c]));
                 }
 
@@ -310,20 +310,26 @@ sealed class CudaRecording
                 foreach (var first in fact.Firsts) Widen(first, places[i], -1);
                 if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);
 
-                // What finds rows by a hash is made again.
+                // Lists get more places and stay as they are otherwise.
                 var twice = Scaled(all, 2);
-                if (fact.Slots >= 0) Renew(fact.Slots, 8, again => Run(CudaGrowing.Rehash, [again, Slot(fact.Slots), fact.Held.Length, .. fact.Held.Select(Slot)]));
-                foreach (var index in fact.Indexes)
-                    Renew(index.Heads, 4, again => Run(CudaFlowing.Link, [again, Slot(index.Heads), Slot(index.Next), index.Words.Length, .. index.Words.Select(Slot)]));
-
-                void Renew(int column, int size, Action<int> enter)
+                foreach (var heads in fact.Indexes)
                 {
-                    var (renewed, again) = (NewCount(), NewCount());
-                    Add(Step.Renew, Slot(column), twice, size, renewed);
-                    Run(CudaCommands.Fill, [renewed, Slot(column), -1, size]);
-                    Add(Step.If, again, known, renewed);
-                    lists.Add(() => enter(again));
+                    var (spare, size, before) = (NewSlot(), NewCount(), NewCount());
+                    Add(Step.Grow, spare, Slot(heads), twice, 4, size);
+                    Run(CudaFlowing.Split, [size, Slot(heads), spare, before]);
+                    larger.Add((Slot(heads), spare));
                 }
+
+                if (fact.Slots < 0) continue;
+
+                // Every row gets another place in a larger table.
+                var (renewed, again) = (NewCount(), NewCount());
+                Add(Step.RenewExactly, Slot(fact.Slots), twice, 8, renewed);
+                Run(CudaCommands.Fill, [renewed, Slot(fact.Slots), -1, 8]);
+                Add(Step.If, again, known, renewed);
+                lists.Add(() => Run(
+                    fact.IsKeyed ? CudaFlowing.PlaceKeys : CudaGrowing.Rehash,
+                    [again, Slot(fact.Slots), fact.Held.Length, .. fact.IsKeyed ? fact.Held.SelectMany(c => new[] { Slot(c), SizeOf(c) }) : fact.Held.Select(Slot)]));
             }
 
             Flush();
@@ -343,16 +349,21 @@ sealed class CudaRecording
             Flush();
             Run(null, [picked, tasks, put, jobs], flow.Kernel);
             Flush();
-            Run(CudaFlowing.Mend, [control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i] })], isAlone: true);
+            Run(CudaFlowing.Mend, [control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(NumbersOf)], isAlone: true);
             Flush();
             Add(Step.Exchange, picked, put, one);
             Add(Step.Release, put);
             Add(Step.Break, isFull);
 
+            // A row's bytes in columns that are copied, and in the table that is made again.
+            int[] NumbersOf(int i) => flow.Facts[i] is var fact
+                ? [rooms[i], Rows(fact.Rows), next[i], fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length, fact.Slots < 0 ? 0 : 16]
+                : [];
+
             void Widen(int column, int rows, int value)
             {
                 var (spare, size, before) = (NewSlot(), NewCount(), NewCount());
-                Add(Step.Grow, spare, Slot(column), rows, 4, size);
+                Add(Step.GrowExactly, spare, Slot(column), rows, 4, size);
                 Run(CudaGrowing.Widen, [size, Slot(column), spare, before, value]);
                 larger.Add((Slot(column), spare));
             }

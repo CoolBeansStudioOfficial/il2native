@@ -11,11 +11,13 @@ sealed record FlowIndex(IReadOnlyList<int> Columns, int Heads, int Next, Func<Ke
 /// <param name="Rows">Where it says at the end how many there are.</param>
 /// <param name="Candidates">What rules found that wait for nothing, and what others found before.</param>
 /// <param name="Known">Its columns.</param>
-/// <param name="Identity">How many of its words tell facts apart. The others must be the same then.</param>
+/// <param name="Held">The columns of the words that it is found by, and what else must be the same.</param>
+/// <param name="Identity">How many of these tell facts apart.</param>
+/// <param name="Keys">Instead of them: columns that have no more than 64 bits together, and tell facts apart as they are stored.</param>
 /// <param name="Ready">A column that says of which rows everything is written.</param>
 /// <param name="Uses">What each new one is for: the rules that read it.</param>
 sealed record FlowFact(
-    TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, int Identity, int Ready, int Nesting,
+    TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, IReadOnlyList<int> Held, int Identity, IReadOnlyList<int> Keys, int Ready, int Nesting,
     Func<KernelWriter, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Candidate, List<FlowIndex> Indexes, List<IReadOnlyList<FlowStage>> Uses);
 
 /// <summary>
@@ -68,8 +70,9 @@ sealed partial class Divider
             fact.Parts.Clear();
             var sources = SourcesOf(fact.Fact, fact.Candidates.Columns);
             var layout = layouts.Tables[fact.Fact.Name];
+            var keys = IsKeyed(fact.Fact) ? layout.Columns.SelectMany(c => c).ToList() : [];
             flow.Add(fact.Fact.Name, new(
-                layout, fact.Known.Rows, fact.Candidates, fact.Known.Columns, (fact.Fact.Combine == Combining.Union ? fact.Fact.Columns : fact.Fact.Columns.Take(fact.Fact.Keys)).Sum(c => WordCount(c.Type)), Column(),
+                layout, fact.Known.Rows, fact.Candidates, fact.Known.Columns, keys.Count > 0 ? [] : layout.Held, (fact.Fact.Combine == Combining.Union ? fact.Fact.Columns : fact.Fact.Columns.Take(fact.Fact.Keys)).Sum(c => WordCount(c.Type)), keys, Column(),
                 fact.Fact.Nesting, w => Made(w, fact.Fact, [.. sources.Select(w.Read)]), [], []));
         }
 
@@ -103,8 +106,8 @@ sealed partial class Divider
             string Many(IEnumerable<int> list) => $"[{string.Join(", ", list.Where(c => c >= 0))}]";
             var layout = f.Layout;
             var places = IsAboutRow(fact) ? KeyRows(fact) : RowNumber;
-            return $"new({f.Rows}, {f.Candidates.Rows}, {Many([.. f.Known, .. layout.Held, layout.Next, .. f.Indexes.SelectMany(i => i.Columns.Append(i.Next))])}, {f.Ready}, {layout.Slots}, "
-                + $"{Many(layout.Held.Take(f.Identity))}, [{string.Join(", ", f.Indexes.Select(i => $"new({Many(i.Columns)}, {i.Heads}, {i.Next})"))}], {places}, {Many([layout.Index, layout.First])}, {layout.Count}, {(fact.Combine == Combining.Only ? OnlyOne(fact) : "null")}, {(fact.Nesting > 0 ? $"\"{TooDeep(fact)}\"" : "null")})";
+            return $"new({f.Rows}, {f.Candidates.Rows}, {Many([.. f.Known, .. f.Held, layout.Next, .. f.Indexes.SelectMany(i => i.Columns.Append(i.Next))])}, {f.Ready}, {layout.Slots}, "
+                + $"{Many(f.Keys.Count > 0 ? f.Keys : f.Held.Take(f.Identity))}, {Text(f.Keys.Count > 0)}, {Many(f.Indexes.Select(i => i.Heads))}, {places}, {Many([layout.Index, layout.First])}, {layout.Count}, {(fact.Combine == Combining.Only ? OnlyOne(fact) : "null")}, {(fact.Nesting > 0 ? $"\"{TooDeep(fact)}\"" : "null")})";
         }
 
         IReadOnlyList<FlowStage> StagesOf(Route route, Rule step)
@@ -144,6 +147,17 @@ sealed partial class Divider
         }
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, IReadOnlyList<Value> values) => (
-            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], [.. values.SelectMany(v => w.Words(v))]);
+            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], IsKeyed(fact) ? [] : [.. values.SelectMany(v => w.Words(v))]);
+
+        // Rules that ask whether a set has a member compare words.
+        bool IsKeyed(FactTable fact) =>
+            layouts.Tables[fact.Name].Slots >= 0 && fact.Combine != Combining.Only && fact.Columns.Sum(c => WordCount(c.Type)) <= 2 && fact.Columns.All(c => IsExact(c.Type))
+            && !repeat.Rules.Any(r => Nodes.All(r).Any(n => n is SetContains));
+
+        // Whether values are the same exactly if what is stored of them is.
+        bool IsExact(PlanType type) =>
+            type is OptionalType optional ? optional.Of is RefType
+            : layouts.Structure(type) is { } structure ? structure.Fields.All(f => IsExact(f.Type))
+            : layouts.Leaves(type).All(k => k is not (Primitive.F32 or Primitive.F64));
     }
 }
