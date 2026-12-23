@@ -39,7 +39,7 @@ static class CudaComponents
 
         """;
 
-    static string ForEach(string body) => CudaLibrary.ForEach(body, Common);
+    static string ForEach(string body, string helpers = "") => CudaLibrary.ForEach(body, Common + helpers);
 
     /// <summary>Puts two rows and all that are with them in one group.</summary>
     public const string UniteRows = FirstOf + """
@@ -252,29 +252,46 @@ static class CudaComponents
         return words(6u)[a] == 0u && words(6u)[b] == 0u && words(5u)[a] == words(5u)[b] ? 1u : 0u;
         """, "if (value != 0u) { words(7u)[place] = words(2u)[row]; }", "state[arg(8u)] = total;", isFlag: true);
 
-    /// <summary>Rows, learned, group, mates. Rows that have no group yet know only themselves.</summary>
-    public static readonly string Begin = ForEach("if (words(2u)[row] == 0u) { wides(1u)[row] = (ulong)height(row) * 0x100000001ul; words(3u)[row] = row; }");
+    /// <summary>Rows, learned, group. Rows that have no group yet know only themselves.</summary>
+    public static readonly string Begin = ForEach("if (words(2u)[row] == 0u) { wides(1u)[row] = (ulong)height(row) * 0x100000001ul; }");
 
     /// <summary>
     /// Lets both ends of a link learn from each other, and then from the row that they learned of: what leads to a row that leads
-    /// here leads here. Says whether that changed anything. A row that finds that one row leads here and is led to from here remembers it, because both
-    /// are in one group whatever else is learned, and tells it everything that is learned later. So where links go both ways groups join each other as
-    /// whole trees (Shiloach and Vishkin, 1982), and nothing has to go through them step by step.
+    /// here leads here. Says whether that changed anything. If one row leads here and is led to from here, both are in one group whatever else is learned. So they
+    /// are put together at once, and from then on learn as one. Where links go both ways groups join as whole trees that way, and nothing has to go through them step by step.
     /// </summary>
-    const string Learn = """
-        bool learn(uint* learned, uint* mates, uint row, uint side, uint better) {
+    const string Learn = UniteRows + """
+        void join(uint* learned, uint* mates, uint one, uint other) {
+            var a = one;
+            var b = other;
+            while (true) {
+                a = first_of(mates, a);
+                b = first_of(mates, b);
+                if (a == b) { return; }
+                var high = max(a, b);
+                var low = min(a, b);
+                if (atomicCas(mates + high, high, low) == high) {
+                    // Whoever still tells the other one something says that it was new, and so comes again.
+                    atomicMax(learned + 2u * low, read(learned + 2u * high));
+                    atomicMax(learned + 2u * low + 1, read(learned + 2u * high + 1));
+                    return;
+                }
+            }
+        }
+        bool learn(uint* learned, uint* mates, uint row, uint side, uint offered) {
             var place = learned + 2u * row + side;
             var mine = read(place);
-            var further = read(learned + 2u * row_of(max(better, mine)) + side);
-            better = max(better, further);
+            var better = max(mine, offered);
+            better = max(better, read(learned + 2u * first_of(mates, row_of(better)) + side));
             if (better <= mine) { return false; }
             if (atomicMax(place, better) >= better) { return false; }
-            var mate = read(mates + row);
-            if (mate != row) { if (read(learned + 2u * mate + side) < better) { atomicMax(learned + 2u * mate + side, better); } }
-            if (read(learned + 2u * row + (1u - side)) == better) { write(mates + row, row_of(better)); }
+            if (read(learned + 2u * row + (1u - side)) == better) { join(learned, mates, row, row_of(better)); }
             return true;
         }
-        bool learn_from(uint* learned, uint* mates, uint a, uint b) {
+        bool learn_from(uint* learned, uint* mates, uint from, uint to) {
+            var a = first_of(mates, from);
+            var b = first_of(mates, to);
+            if (a == b) { return false; }
             var above = learn(learned, mates, b, 0u, read(learned + 2u * a));
             var below = learn(learned, mates, a, 1u, read(learned + 2u * b + 1));
             return above || below;
@@ -282,7 +299,7 @@ static class CudaComponents
 
         """;
 
-    /// <summary>How many links a thread goes over, and how many times a block does so again as long as that changes something.</summary>
+    /// <summary>How many links a thread goes over, and how many times a block does so again as long as at least one of eight of them changes something.</summary>
     const int LinksEach = 8, Repeats = 16;
 
     /// <summary>
@@ -308,14 +325,16 @@ static class CudaComponents
                 }
                 if (tid == 0u) { news = 0u; }
                 sync();
-                for (uint i = 1u; i <= {{Repeats}}u; i++) {
-                    var changed = false;
-                    for (uint j = 0u; j < own_; j++) { if (learn_from(words(4u), words(6u), from[j], to[j])) { changed = true; } }
-                    if (changed) { news = i; }
+                uint before_ = 0u;
+                for (uint i = 0u; i < {{Repeats}}u; i++) {
+                    uint changed = 0u;
+                    for (uint j = 0u; j < own_; j++) { if (learn_from(words(4u), words(6u), from[j], to[j])) { changed += 1u; } }
+                    if (changed != 0u) { atomicAdd(&news, changed); }
                     sync();
-                    var goes = news == i;
+                    var now_ = news;
                     sync();
-                    if (!goes) { break; }
+                    if ((now_ - before_) * 8u < min(count - tile * {{256 * LinksEach}}u, {{256 * LinksEach}}u)) { break; }
+                    before_ = now_;
                 }
                 if (tid == 0u && news != 0u) { write(words(5u), 1u); }
             }
@@ -344,12 +363,10 @@ static class CudaComponents
             var mates = words(7u);
             while (count > 0u) {
                 for (uint i = tid; i < count; i += 256u) {
-                    var a = from[links[i]];
-                    var b = to[links[i]];
+                    var a = first_of(mates, from[links[i]]);
+                    var b = first_of(mates, to[links[i]]);
                     ((ulong*)learned)[a] = (ulong)height(a) * 0x100000001ul;
                     ((ulong*)learned)[b] = (ulong)height(b) * 0x100000001ul;
-                    mates[a] = a;
-                    mates[b] = b;
                 }
                 var is_new = true;
                 while (is_new) {
@@ -364,13 +381,13 @@ static class CudaComponents
                 if (tid == 0u) { flag = 0u; }
                 sync();
                 for (uint i = tid; i < count; i += 256u) {
-                    var a = from[links[i]];
-                    var b = to[links[i]];
+                    var a = first_of(mates, from[links[i]]);
+                    var b = first_of(mates, to[links[i]]);
                     var first = ((ulong*)learned)[a];
                     var second = ((ulong*)learned)[b];
                     if ((uint)first == (uint)(first >> 32)) { group[a] = (uint)first; }
                     if ((uint)second == (uint)(second >> 32)) { group[b] = (uint)second; }
-                    if (first == second && (uint)first != (uint)(first >> 32)) { others[atomicAdd(&flag, 1u)] = links[i]; }
+                    if (a != b && first == second && (uint)first != (uint)(first >> 32)) { others[atomicAdd(&flag, 1u)] = links[i]; }
                 }
                 sync();
                 count = flag;
@@ -382,33 +399,37 @@ static class CudaComponents
         """;
 
     /// <summary>
-    /// Its part of an epoch, links, links left, from, to, learned, links that stay, how many. A link stays only between rows that
-    /// learned the same, but not who they are.
+    /// Its part of an epoch, links, links left, from, to, learned, links that stay, how many, mates. A link stays only between rows that
+    /// learned the same, but not who they are, and that are not known to be in one group.
     /// </summary>
     public static readonly string Stays = CudaLibrary.Chain(
         "at(1u)",
         """
         var link = words(2u)[row];
-        var learned = wides(5u)[words(3u)[link]];
-        return learned == wides(5u)[words(4u)[link]] && (uint)learned != (uint)(learned >> 32) ? 1u : 0u;
-        """, "if (value != 0u) { words(6u)[place] = words(2u)[row]; }", "state[arg(7u)] = total;", isFlag: true, helpers: Common);
+        var a = first_of(words(8u), words(3u)[link]);
+        var b = first_of(words(8u), words(4u)[link]);
+        var learned = wides(5u)[a];
+        return a != b && learned == wides(5u)[b] && (uint)learned != (uint)(learned >> 32) ? 1u : 0u;
+        """, "if (value != 0u) { words(6u)[place] = words(2u)[row]; }", "state[arg(7u)] = total;", isFlag: true, helpers: Common + FirstOf);
 
-    /// <summary>Rows, learned, group.</summary>
+    /// <summary>Rows, learned, group, mates.</summary>
     public static readonly string Assign = ForEach("""
         if (words(2u)[row] != 0u) { return; }
-        var learned = wides(1u)[row];
+        var learned = wides(1u)[first_of(words(3u), row)];
         if ((uint)learned == (uint)(learned >> 32)) { words(2u)[row] = (uint)learned; }
-        """);
+        """, FirstOf);
 
-    /// <summary>Rows, group, first. A row that no link was left for is a group of its own.</summary>
+    /// <summary>Rows, group, first, mates. A row that no link was left for is in a group with those that are known to be in one with it.</summary>
     public static readonly string First = ForEach("""
         var group = words(1u)[row];
         if (group == 0u) {
-            group = height(row);
-            words(1u)[row] = group;
+            var mate = first_of(words(3u), row);
+            group = read(words(1u) + mate);
+            if (group == 0u) { group = height(mate); }
+            write(words(1u) + row, group);
         }
         atomicMin(&words(2u)[row_of(group)], row);
-        """);
+        """, FirstOf);
 
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("words(1u)[row] = words(2u)[row_of(words(1u)[row])];");

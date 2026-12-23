@@ -98,37 +98,56 @@ static class GpuComponents
         atomicStore(&heap[at(4u) + row], select(0u, 1u, a < at(3u) && b < at(3u) && a != b));
         """);
 
-    /// <summary>Rows, above, below, group, mates. Rows that have no group yet know only themselves.</summary>
+    /// <summary>Rows, above, below, group. Rows that have no group yet know only themselves.</summary>
     public static readonly string Begin = ForEach("""
         if (load(at(3u) + row) != 0u) { return; }
         atomicStore(&heap[at(1u) + row], height(row));
         atomicStore(&heap[at(2u) + row], height(row));
-        atomicStore(&heap[at(4u) + row], row);
         """);
 
     /// <summary>
-    /// Lets a row learn of a better row that leads here, or that this leads to, and then from that one: what leads to a row that leads here leads here.
-    /// Says whether that changed anything. A row that finds that one row leads here and is led to from here remembers it, because both are in one group whatever else is
-    /// learned, and tells it everything that is learned later. So where links go both ways groups join each other as whole trees (Shiloach and Vishkin, 1982), and
-    /// nothing has to go through them step by step.
+    /// Lets both ends of a link learn from each other, and then from the row that they learned of: what leads to a row that leads
+    /// here leads here. Says whether that changed anything. If one row leads here and is led to from here, both are in one group whatever else is learned. So they
+    /// are put together at once, and from then on learn as one. Where links go both ways groups join as whole trees that way, and nothing has to go through them step by step.
     /// </summary>
-    const string Learn = """
-        fn learn(side: u32, other: u32, row: u32, offered: u32) -> bool {
+    const string Learn = UniteRows + """
+        fn join(above: u32, below: u32, mates: u32, one: u32, other: u32) {
+            var a = one;
+            var b = other;
+            loop {
+                a = first_of(mates, a);
+                b = first_of(mates, b);
+                if (a == b) { return; }
+                let high = max(a, b);
+                let low = min(a, b);
+                if (atomicCompareExchangeWeak(&heap[mates + high], high, low).exchanged) {
+                    // Whoever still tells the other one something says that it was new, and so comes again.
+                    atomicMax(&heap[above + low], load(above + high));
+                    atomicMax(&heap[below + low], load(below + high));
+                    return;
+                }
+            }
+        }
+        fn learn(side: u32, other: u32, mates: u32, row: u32, offered: u32) -> bool {
             let mine = load(side + row);
             let first = max(mine, offered);
-            let better = max(first, load(side + row_of(first)));
+            let better = max(first, load(side + first_of(mates, row_of(first))));
             if (better <= mine) { return false; }
             if (atomicMax(&heap[side + row], better) >= better) { return false; }
-            let mates = at(7u);
-            let mate = load(mates + row);
-            if (mate != row) { if (load(side + mate) < better) { atomicMax(&heap[side + mate], better); } }
-            if (load(other + row) == better) { atomicStore(&heap[mates + row], row_of(better)); }
+            if (load(other + row) == better) { join(side, other, mates, row, row_of(better)); }
             return true;
+        }
+        fn learn_from(above: u32, below: u32, mates: u32, from_: u32, to_: u32) -> bool {
+            let a = first_of(mates, from_);
+            let b = first_of(mates, to_);
+            if (a == b) { return false; }
+            let further = learn(above, below, mates, b, load(above + a));
+            return learn(below, above, mates, a, load(below + b)) || further;
         }
 
         """;
 
-    /// <summary>How many links a thread goes over, and how many times a group of threads does so again as long as that changes something.</summary>
+    /// <summary>How many links a thread goes over, and how many times a group of threads does so again as long as at least one of eight of them changes something.</summary>
     public const int LinksEach = 8, Repeats = 16;
 
     /// <summary>
@@ -138,12 +157,14 @@ static class GpuComponents
     public static readonly string Spread = Common + Learn + $$"""
         var<workgroup> news: atomic<u32>;
         var<workgroup> goes_on: u32;
+        var<workgroup> known: u32;
         @compute @workgroup_size(64)
         fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             let first = ((group.y * 32768u + group.x) * 64u + member) * {{LinksEach}}u;
             let links = at(0u);
             let above = at(4u);
             let below = at(5u);
+            let mates = at(7u);
             var from_: array<u32, {{LinksEach}}>;
             var to_: array<u32, {{LinksEach}}>;
             var count = 0u;
@@ -153,48 +174,52 @@ static class GpuComponents
                 to_[count] = load(at(3u) + link);
             }
             for (var i = 0u; i < {{Repeats}}u; i++) {
-                var changed = false;
+                var changed = 0u;
                 for (var j = 0u; j < count; j++) {
-                    let a = from_[j];
-                    let b = to_[j];
-                    if (learn(above, below, b, load(above + a))) { changed = true; }
-                    if (learn(below, above, a, load(below + b))) { changed = true; }
+                    if (learn_from(above, below, mates, from_[j], to_[j])) { changed++; }
                 }
-                if (changed) { atomicStore(&news, i + 1u); }
+                if (changed != 0u) { atomicAdd(&news, changed); }
                 workgroupBarrier();
-                if (member == 0u) { goes_on = select(0u, 1u, atomicLoad(&news) == i + 1u); }
+                if (member == 0u) {
+                    let now = atomicLoad(&news);
+                    goes_on = select(0u, 1u, (now - known) * 8u >= min(links - first, {{64 * LinksEach}}u));
+                    known = now;
+                }
                 if (workgroupUniformLoad(&goes_on) == 0u) { break; }
             }
             if (member == 0u && atomicLoad(&news) != 0u) { atomicStore(&heap[at(6u)], 1u); }
         }
         """;
 
-    /// <summary>Links, links left, from, to, above, below, flags. A link stays only between rows that learned the same, but not who they are.</summary>
-    public static readonly string Stays = ForEach("""
+    /// <summary>Links, links left, from, to, above, below, flags, mates. A link stays only between rows that learned the same, but not who they are, and that are not known to be in one group.</summary>
+    public static readonly string Stays = FirstOf + ForEach("""
         let link = load(at(1u) + row);
-        let a = load(at(2u) + link);
-        let b = load(at(3u) + link);
+        let a = first_of(at(7u), load(at(2u) + link));
+        let b = first_of(at(7u), load(at(3u) + link));
         let above = load(at(4u) + a);
         let below = load(at(5u) + a);
-        let stays = above == load(at(4u) + b) && below == load(at(5u) + b) && above != below;
+        let stays = a != b && above == load(at(4u) + b) && below == load(at(5u) + b) && above != below;
         atomicStore(&heap[at(6u) + row], select(0u, 1u, stays));
         """);
 
-    /// <summary>Rows, above, below, group.</summary>
-    public static readonly string Assign = ForEach("""
+    /// <summary>Rows, above, below, group, mates.</summary>
+    public static readonly string Assign = FirstOf + ForEach("""
         if (load(at(3u) + row) != 0u) { return; }
-        let above = load(at(1u) + row);
-        if (above == load(at(2u) + row)) { atomicStore(&heap[at(3u) + row], above); }
+        let mate = first_of(at(4u), row);
+        let above = load(at(1u) + mate);
+        if (above == load(at(2u) + mate)) { atomicStore(&heap[at(3u) + row], above); }
         """);
 
     /// <summary>Links, flags, places, list, next list. Keeps the links of a list that have a flag.</summary>
     public static readonly string Compact = GpuCommands.Placed("heap[at(4u) + place] = heap[at(3u) + row];");
 
-    /// <summary>Rows, group, first. A row that no link was left for is a group of its own.</summary>
-    public static readonly string First = ForEach("""
+    /// <summary>Rows, group, first, mates. A row that no link was left for is in a group with those that are known to be in one with it.</summary>
+    public static readonly string First = FirstOf + ForEach("""
         var group_ = load(at(1u) + row);
         if (group_ == 0u) {
-            group_ = height(row);
+            let mate = first_of(at(3u), row);
+            group_ = load(at(1u) + mate);
+            if (group_ == 0u) { group_ = height(mate); }
             atomicStore(&heap[at(1u) + row], group_);
         }
         atomicMin(&heap[at(2u) + row_of(group_)], row);

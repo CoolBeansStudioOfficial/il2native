@@ -531,6 +531,7 @@ sealed class GpuRecording
         foreach (var slot in new[] { flags, left, next }) Place(slot, links);
         Place(changed, Rows(Schedule.One));
         Run(GpuCommands.Fill, rows, [rows, group, 0]);
+        Run(GpuCommands.Number, rows, [rows, mates]);
         Run(GpuComponents.Exists, links, [links, from, to, rows, flags]);
         Flush();
         Compact(links, 0);
@@ -542,7 +543,7 @@ sealed class GpuRecording
         isInLoop = true;
         var first = steps.Count;
         Add(Step.If, vertices, rows, ends);
-        Run(GpuComponents.Begin, vertices, [vertices, above, below, group, mates]);
+        Run(GpuComponents.Begin, vertices, [vertices, above, below, group]);
         Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), changed, 0]);
         for (var i = 0; i < 2; i++) Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed, mates], group: 64 * GpuComponents.LinksEach);
 
@@ -552,8 +553,8 @@ sealed class GpuRecording
         Add(Step.IfNot, ends, Rows(Schedule.One), news);
         Add(Step.IfNot, active, count, news);
         Add(Step.IfNot, vertices, rows, news);
-        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags]);
-        Run(GpuComponents.Assign, vertices, [vertices, above, below, group]);
+        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags, mates]);
+        Run(GpuComponents.Assign, vertices, [vertices, above, below, group, mates]);
         Flush();
         var kept = NewCount();
         Compact(active, left, kept);
@@ -564,7 +565,7 @@ sealed class GpuRecording
         var lowest = above;
         Run(GpuCommands.Fill, rows, [rows, lowest, -1]);
         Flush();
-        Run(GpuComponents.First, rows, [rows, group, lowest]);
+        Run(GpuComponents.First, rows, [rows, group, lowest, mates]);
         Flush();
         Run(GpuComponents.Name, rows, [rows, group, lowest]);
         finished.AddRange([above, below, mates, flags, left, next, changed]);

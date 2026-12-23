@@ -892,10 +892,11 @@ sealed class CudaRecording
         Place(learned, rows, 8);
         Place(mates, rows);
         Place(changed, one);
+        Run(CudaComponents.Alone, [rows, mates]);
         Repeat(0, () =>
         {
             Add(Step.If, vertices, rows, ends);
-            Run(CudaComponents.Begin, [vertices, learned, group, mates]);
+            Run(CudaComponents.Begin, [vertices, learned, group]);
             Run(CudaCommands.Fill, [one, changed, 0, 4]);
             for (var i = 0; i < 4; i++) Run(CudaComponents.Spread, [busy, left, from, to, learned, changed, mates]);
             Flush();
@@ -904,8 +905,8 @@ sealed class CudaRecording
             Add(Step.IfNot, ends, busy, news);
             Add(Step.IfNot, active, busy, news);
             Add(Step.If, vertices, rows, ends);
-            RunChain(CudaComponents.Stays, [active, left, from, to, learned, next, kept]);
-            Run(CudaComponents.Assign, [vertices, learned, group]);
+            RunChain(CudaComponents.Stays, [active, left, from, to, learned, next, kept, mates]);
+            Run(CudaComponents.Assign, [vertices, learned, group, mates]);
             Flush();
             Add(Step.Exchange, left, next, ends);
             Add(Step.If, busy, kept, ends, busy);
@@ -921,7 +922,7 @@ sealed class CudaRecording
         Place(lowest, rows);
         Run(CudaCommands.Fill, [rows, lowest, -1, 4]);
         Flush();
-        Run(CudaComponents.First, [rows, group, lowest]);
+        Run(CudaComponents.First, [rows, group, lowest, mates]);
         Flush();
         Run(CudaComponents.Name, [rows, group, lowest]);
         finished.AddRange([learned, mates, left, next, changed, lowest]);
