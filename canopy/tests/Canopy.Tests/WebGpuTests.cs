@@ -36,4 +36,45 @@ public class WebGpuTests
             Assert.Equal(RunStatus.NeedsMoreRoom, Collapsed.Run(large, device, new() { Memory = 1L << 30 }).Status);
         }
     }
+
+    /// <summary>
+    /// How the list of what has a place is gone through depends on how long it can be: near by if it is short, with more room near by, or
+    /// where it is.
+    /// </summary>
+    [Theory]
+    [Trait("Needs", "Cards")]
+    [InlineData(12)]
+    [InlineData(64)]
+    public void Programs_with_many_columns_agree(int tables)
+    {
+        var all = Enumerable.Range(0, tables).ToList();
+        var columns = string.Join(", ", Enumerable.Range(0, 16).Select(c => $"int C{c}"));
+        var values = string.Join(", ", Enumerable.Range(0, 16).Select(c => $"i * {c + 3} % 7"));
+        var program = Build.Load($$"""
+            using Canopy;
+            using System.Linq;
+            {{string.Join("\n", all.Select(t => $"[Table] public readonly partial record struct T{t}({columns});\n[Fact(Combine.Sum)] public readonly partial record struct F{t}(int Key, long Total);"))}}
+            static class Rules
+            {
+                {{string.Join("\n", all.Select(t => $"[Rule] static Facts<F{t}> R{t}(Table<T{t}> rows) => from r in rows group r by r.C{t % 16} into g select new F{t}(g.Key, g.Sum(r => (long)r.C{(t + 5) % 16}));"))}}
+            }
+            [Stage(Reads = [{{string.Join(", ", all.Select(t => $"typeof(T{t})"))}}], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [{{string.Join(", ", all.Select(t => $"typeof(T{t})"))}}], Stages = [typeof(S)], Outputs = [{{string.Join(", ", all.Select(t => $"typeof(F{t})"))}}])] public static partial class Wide;
+            public static class Host
+            {
+                public static object Fill()
+                {
+                    var input = new Wide.Input();
+                    for (var i = 0; i < 90; i++) { {{string.Join(" ", all.Select(t => $"if (i % {t % 4 + 1} == 0) input.T{t}.Add(new({values}));"))}} }
+                    return input;
+                }
+            }
+            """);
+        var (type, input) = (program.GetType("Wide")!, program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, null)!);
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{tables} tables, {device.Name}");
+        });
+    }
 }

@@ -278,11 +278,7 @@ public class RoundTests
         }
     }
 
-    /// <summary>A rule that only passes facts on looks at each of them once, and not at all of them in each round.</summary>
-    [Fact]
-    public void Rules_that_pass_facts_on_look_at_what_is_new()
-    {
-        var program = Build.Load("""
+    static readonly Lazy<System.Reflection.Assembly> Passing = new(() => Build.Load("""
             using Canopy;
             using System.Linq;
             [Table] public readonly partial record struct Begin(int Last);
@@ -299,16 +295,36 @@ public class RoundTests
             [Pipeline(Inputs = [typeof(Begin)], Stages = [typeof(S)], Outputs = [typeof(Here)])] public static partial class Passed;
             public static class Host
             {
-                public static long Run(Device device)
+                public static long Run(Device device, int last, bool mayAsk)
                 {
                     var input = new Passed.Input();
-                    input.Begin.Add(new(40));
+                    input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
-                    while (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
-                    return result.Output!.Here.Count == 41 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
+                    while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
+                    return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
             }
-            """);
-        foreach (var device in Devices.Parallel) Assert.Equal(41L, program.GetType("Host")!.GetMethod("Run")!.Invoke(null, [device]));
+            """));
+
+    static object? Passed(Device device, int last, bool mayAsk) => Passing.Value.GetType("Host")!.GetMethod("Run")!.Invoke(null, [device, last, mayAsk]);
+
+    /// <summary>A rule that only passes facts on looks at each of them once, and not at all of them in each round.</summary>
+    [Fact]
+    public void Rules_that_pass_facts_on_look_at_what_is_new()
+    {
+        foreach (var device in Devices.Parallel) Assert.Equal(41L, Passed(device, 40, mayAsk: true));
+    }
+
+    /// <summary>A card records as few rounds as the last run took. More than that is found out without asking, up to what was allowed before.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Rounds_that_were_learned_are_no_limit()
+    {
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+        {
+            Assert.Equal(101L, Passed(device, 100, mayAsk: true));
+            foreach (var last in (int[])[1, 60, 0, 100, 3, 3, 40]) Assert.Equal(last + 1L, Passed(device, last, mayAsk: false));
+        }
     }
 }
