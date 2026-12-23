@@ -176,7 +176,7 @@ public static class Results
     static Write Body(Ref<Node> node, int number)
     {
         var name = Write.Bytes(node.Name);
-        if (node.Kind == Kind.Barrier) return name;
+        if (node.Kind == Kind.Barrier) return Write.Text("a barrier: ä€") + name;
         return name + node.Kind switch
         {
             Kind.Leaf when number > 100 => Write.UInt32((uint)number),

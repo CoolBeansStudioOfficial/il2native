@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
@@ -668,7 +669,17 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         /// <summary>Writes pieces of bytes to one result of the general form.</summary>
         public void Write(int result, IEnumerable<Piece> pieces)
         {
+            var constant = new List<byte>();
             foreach (var piece in pieces)
+            {
+                if (piece is FixedPiece { Value: Const { Type: PrimitiveType { Kind: not Primitive.Bool } } known, Size: var size })
+                {
+                    var number = known.Value.StartsWith('-') ? (ulong)long.Parse(known.Value, CultureInfo.InvariantCulture) : ulong.Parse(known.Value, CultureInfo.InvariantCulture);
+                    for (var i = 0; i < size; i++) constant.Add((byte)(number >> (8 * i)));
+                    continue;
+                }
+
+                End();
                 switch (piece)
                 {
                     case FixedPiece number: Line($"w{result}.Fixed((ulong){Evaluate(number.Value).Only.Text}, {number.Size});"); break;
@@ -683,6 +694,16 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
                     case ChoosePiece choose: When(Evaluate(choose.Condition).Only, () => Write(result, choose.IfTrue), () => Write(result, choose.IfFalse)); break;
                     default: throw new NotSupportedException(piece.GetType().Name);
                 }
+            }
+
+            End();
+
+            // What follows each other and is always the same is copied at once.
+            void End()
+            {
+                if (constant.Count > 0) Line($"w{result}.Constant([{string.Join(", ", constant)}]);");
+                constant.Clear();
+            }
         }
 
         public void Make(IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)

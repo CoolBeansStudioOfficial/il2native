@@ -361,7 +361,7 @@ sealed class CudaRecording
         void Go()
         {
             Add(Step.Subtract, stopped, one, one);
-            RunQueue(null, push.Kernel, room, [stopped, Rows(push.Rounds)]);
+            RunQueue(null, push.Kernel, room, [stopped, Rows(push.Rounds), push.Links.Length, .. push.Links.Select(l => Slot(l.Members))]);
             Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), one);
             Add(Step.Break, stopped);
             Add(Step.EndRound, 0, others);

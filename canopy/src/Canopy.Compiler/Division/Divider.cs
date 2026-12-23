@@ -265,6 +265,20 @@ sealed partial class Divider
         var write = (WriteBytes)step.Output;
         var needed = VariablesOf(write.Pieces);
         var sorted = InOrder(Rows(step.Rows, With(needed, [.. write.Order])), write.Order, needed);
+        if (!isGpu)
+        {
+            // Each block of rows writes its own bytes, one row after another, and nothing that a row does not write.
+            var (reads, looked) = cpu.AddAlong([], _ => [], (w, _) =>
+            {
+                w.Bind(sorted.Variables);
+                w.Write(0, write.Pieces);
+            }, [null], []);
+            var (count, output) = (Count(), Column('b'));
+            Command("Along", kernels++, -1, sorted.Rows, reads, looked, "[[]]", 0, $"[new({count}, [], {output}, -1)]", (IReadOnlyList<int>)[]);
+            rules.Add((step.Name, count, output, One));
+            return;
+        }
+
         var pieces = PiecesOf(write);
         var parts = Enumerable.Range(0, 4).Select(_ => Column()).ToList();
         Apply(sorted, parts, w =>
@@ -278,30 +292,55 @@ sealed partial class Divider
         WritePieces(step.Name, sorted.Rows, pieces, parts);
     }
 
-    /// <summary>The pieces that a row may write, at least one.</summary>
-    static IReadOnlyList<(IReadOnlyList<(Expr Condition, bool Holds)> Conditions, Piece? Piece)> PiecesOf(WriteBytes write)
+    /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
+    sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
     {
-        var pieces = Flatten(write.Pieces, []).ToList();
-        if (pieces.Count == 0) pieces.Add(([], null));
-        return pieces;
+        public bool HasRange => Piece is RangePiece || IfTrue?.HasRange == true || IfFalse?.HasRange == true;
     }
 
-    /// <summary>A piece's length and its three words. One that is not written has no length.</summary>
-    static IReadOnlyList<Leaf> LeavesOf(KernelWriter w, (IReadOnlyList<(Expr Condition, bool Holds)> Conditions, Piece? Piece) written)
+    /// <summary>
+    /// The places for the pieces that a row writes, at least one. Pieces that exclude each other share one, so there are as many as the
+    /// longest row needs.
+    /// </summary>
+    static IReadOnlyList<Slot> PiecesOf(WriteBytes write)
     {
-        IReadOnlyList<Leaf> leaves = written.Piece is null ? [w.Int(0), w.Int(0), w.Int(0), w.Int(0)] : w.Piece(written.Piece);
-        var length = written.Conditions.Aggregate(leaves[0], (size, c) =>
+        var all = Of(write.Pieces);
+        return all.Count > 0 ? all : [new(null)];
+
+        static List<Slot> Of(Seq<Piece> pieces)
         {
-            var holds = w.Evaluate(c.Condition).Only;
-            return w.If(holds, c.Holds ? size : w.Int(0), c.Holds ? w.Int(0) : size);
-        });
-        return [length, .. leaves.Skip(1)];
+            var slots = new List<Slot>();
+            foreach (var piece in pieces)
+            {
+                if (piece is not ChoosePiece choose)
+                {
+                    slots.Add(new(piece));
+                    continue;
+                }
+
+                var (first, second) = (Of(choose.IfTrue), Of(choose.IfFalse));
+                for (var i = 0; i < Math.Max(first.Count, second.Count); i++) slots.Add(new(null, choose.Condition, first.ElementAtOrDefault(i), second.ElementAtOrDefault(i)));
+            }
+
+            return slots;
+        }
     }
 
-    void WritePieces(string name, int rows, IReadOnlyList<(IReadOnlyList<(Expr, bool)> Conditions, Piece? Piece)> pieces, IReadOnlyList<int> parts)
+    /// <summary>A piece's length and its three words. One that is not written has no length, and its words do not matter.</summary>
+    static IReadOnlyList<Leaf> LeavesOf(KernelWriter w, Slot? slot)
+    {
+        if (slot?.Condition is not { } condition) return slot?.Piece is { } piece ? w.Piece(piece) : [w.Int(0), w.Int(0), w.Int(0), w.Int(0)];
+        var holds = w.Evaluate(condition).Only;
+        var (first, second) = (LeavesOf(w, slot.IfTrue), LeavesOf(w, slot.IfFalse));
+        return [.. first.Zip(second, (a, b) => (a, b)).Select((both, i) =>
+            i > 0 && slot.IfFalse is null ? both.a : i > 0 && slot.IfTrue is null ? both.b : both.a == both.b ? both.a
+            : i == 0 ? w.If(holds, both.a, both.b) : w.If(holds, w.As(Primitive.U32, both.a), w.As(Primitive.U32, both.b)))];
+    }
+
+    void WritePieces(string name, int rows, IReadOnlyList<Slot> pieces, IReadOnlyList<int> parts)
     {
         var (bytes, output) = (Count(), Column('b'));
-        var input = pieces.Any(p => p.Piece is RangePiece) ? layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0] : RowNumber;
+        var input = pieces.Any(p => p.HasRange) ? layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0] : RowNumber;
         Command("WriteBytes", rows, pieces.Count, parts[0], parts[1], parts[2], parts[3], input, bytes, output);
         rules.Add((name, bytes, output, One));
     }
@@ -335,13 +374,6 @@ sealed partial class Divider
         });
         return (rows.Rows, [.. columns.SelectMany(c => c)]);
     }
-
-    /// <summary>The pieces a row may write, each with the conditions under which it does.</summary>
-    static IEnumerable<(IReadOnlyList<(Expr Condition, bool Holds)> Conditions, Piece? Piece)> Flatten(
-        IEnumerable<Piece> pieces, IReadOnlyList<(Expr, bool)> conditions) =>
-        pieces.SelectMany(piece => piece is ChoosePiece choose
-            ? Flatten(choose.IfTrue, [.. conditions, (choose.Condition, true)]).Concat(Flatten(choose.IfFalse, [.. conditions, (choose.Condition, false)]))
-            : [(conditions, piece)]);
 
     Frame InOrder(Frame rows, Seq<SortKey> order, HashSet<int> needed) =>
         Gather(rows, Order(rows, order), rows.Rows, needed);

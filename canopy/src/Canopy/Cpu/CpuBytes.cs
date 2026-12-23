@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Numerics;
 
@@ -21,12 +22,15 @@ public sealed class CpuBytes
         return room;
     }
 
-    /// <summary>The low bytes of a number, the lowest first.</summary>
+    /// <summary>The low bytes of a number, the lowest first. Writes a whole word, because one store is cheaper than several.</summary>
     public void Fixed(ulong value, int size)
     {
-        var room = Room(size);
-        for (var i = 0; i < room.Length; i++, value >>= 8) room[i] = (byte)value;
+        BinaryPrimitives.WriteUInt64LittleEndian(Room(8), value);
+        Count -= 8 - size;
     }
+
+    /// <summary>Bytes that are always the same.</summary>
+    public void Constant(ReadOnlySpan<byte> bytes) => bytes.CopyTo(Room(bytes.Length));
 
     /// <summary>The shortest unsigned LEB128 form.</summary>
     public void Unsigned(ulong value)

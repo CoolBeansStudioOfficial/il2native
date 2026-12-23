@@ -381,6 +381,9 @@ sealed partial class RuleReader
                 return Seq.Of<Piece>(new ChoosePiece(ReadExpr(choice.Condition), ReadPieces(choice.WhenTrue), ReadPieces(whenFalse)));
             case IPropertyReferenceOperation { Property: { Name: "Nothing", ContainingType: var type } } when type.Is("Write"):
                 return Seq<Piece>.Empty;
+            case IInvocationOperation { TargetMethod: { Name: "Text", ContainingType: var type } } call when type.Is("Write"):
+                return call.Arguments[0].Value.ConstantValue is { HasValue: true, Value: string text } ? Constant(text)
+                    : throw Unsupported(call, "Write.Text takes a constant text. Text of a table is Write.Bytes.");
             case IInvocationOperation { TargetMethod: { ContainingType: var type } target } call when type.Is("Write"):
                 var value = ReadExpr(call.Arguments[0].Value);
                 return Seq.Of<Piece>(target.Name switch
@@ -410,6 +413,24 @@ sealed partial class RuleReader
         throw Unsupported(operation, "Describe a row's bytes with Write, + and conditions, or with a row function that does.");
     }
 
+    /// <summary>A constant text as numbers, each as long as can be, so it takes the fewest writes.</summary>
+    static Seq<Piece> Constant(string text)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        var pieces = new List<Piece>();
+        for (var at = 0; at < bytes.Length;)
+        {
+            var size = (bytes.Length - at) switch { >= 8 => 8, >= 4 => 4, >= 2 => 2, _ => 1 };
+            var number = 0UL;
+            for (var i = 0; i < size; i++) number |= (ulong)bytes[at + i] << (8 * i);
+            var kind = size switch { 8 => Primitive.U64, 4 => Primitive.U32, 2 => Primitive.U16, _ => Primitive.U8 };
+            pieces.Add(new FixedPiece(new Const(new PrimitiveType(kind), number.ToString(System.Globalization.CultureInfo.InvariantCulture)), size));
+            at += size;
+        }
+
+        return pieces.ToSeq();
+    }
+
     /// <summary>How many bytes a description is.</summary>
     static Expr SizeOf(Seq<Piece> pieces)
     {
@@ -428,14 +449,16 @@ sealed partial class RuleReader
                 : Of(BinaryKind.Max, Of(BinaryKind.Divide, Of(BinaryKind.Add, used, Number(6)), Number(7)), Number(1));
         }
 
-        return pieces.Count == 0 ? Number(0) : pieces.Select(piece => piece switch
+        var constant = pieces.OfType<FixedPiece>().Sum(p => p.Size);
+        var sizes = pieces.Where(p => p is not FixedPiece).Select(piece => piece switch
         {
-            FixedPiece number => Number(number.Size),
             LebPiece leb => Leb(leb),
             RangePiece range => new RangeCount(I32, range.Bytes),
             ChoosePiece choose => new Choose(I32, choose.Condition, SizeOf(choose.IfTrue), SizeOf(choose.IfFalse)),
             _ => throw new NotSupportedException(piece.GetType().Name),
-        }).Aggregate((a, b) => Of(BinaryKind.Add, a, b));
+        }).ToList();
+        if (constant > 0 || sizes.Count == 0) sizes.Add(Number(constant));
+        return sizes.Aggregate((a, b) => Of(BinaryKind.Add, a, b));
     }
 
     Single ReadTotal(IInvocationOperation call, Grouped group)

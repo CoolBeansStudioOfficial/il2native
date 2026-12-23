@@ -69,7 +69,9 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         type.SpecialType == SpecialType.System_Byte
         || type.Attribute("TableAttribute") is not null || type.Attribute("FactAttribute") is not null;
 
-    public TableDeclaration Table(string name) => name == Bytes.Name ? Bytes : Table(symbols[name]);
+    /// <summary>A table by its name. One that only the plan of a library has named has no symbol here.</summary>
+    public TableDeclaration Table(string name) =>
+        name == Bytes.Name ? Bytes : tables.TryGetValue(name, out var table) ? table : Table(symbols[name]);
 
     public TableDeclaration Table(ITypeSymbol symbol)
     {
@@ -256,7 +258,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         var described = isLibrary ? ownDescriptions.Select(d => descriptions[d]!).ToSeq() : Seq<Description>.Empty;
         foreach (var description in described) Need(description);
         return new(
-            neededTypes.Select(t => types[t]).ToSeq(), neededTables.Select(TableByName).ToSeq(),
+            neededTypes.Select(t => types[t]).ToSeq(), neededTables.Select(Table).ToSeq(),
             neededFunctions.Select(Function).ToSeq(), described, stages.ToSeq());
 
         void Need(object part)
@@ -272,7 +274,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         void NeedTable(string name)
         {
             if (!neededTables.Add(name)) return;
-            foreach (var column in TableByName(name).Columns) NeedType(column.Type);
+            foreach (var column in Table(name).Columns) NeedType(column.Type);
         }
 
         void NeedType(PlanType type)
@@ -314,9 +316,6 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
             foreach (var nested in TypesIn(inner)) yield return nested;
         }
     }
-
-    TableDeclaration TableByName(string name) =>
-        name == Bytes.Name ? Bytes : tables.TryGetValue(name, out var table) ? table : Table(symbols[name]);
 
     string RowsOf(INamedTypeSymbol type, Location? place) =>
         type.TypeArguments[0] is var rows && rows.TypeKind == TypeKind.Error ? throw new NotCSharp()

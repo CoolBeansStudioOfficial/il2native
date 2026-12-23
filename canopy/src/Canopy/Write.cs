@@ -75,6 +75,9 @@ public readonly struct Write
         return new(bytes.ToArray());
     }
 
+    /// <summary>A constant text in UTF-8, such as a word of a format.</summary>
+    public static Write Text(string constant) => new(System.Text.Encoding.UTF8.GetBytes(constant));
+
     /// <summary>The bytes of a range.</summary>
     public static Write Bytes(Range<byte> bytes) =>
         new(Scalar.Access.Slice(bytes));

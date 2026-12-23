@@ -128,9 +128,10 @@ static class CudaLibrary
     /// GPUs", PPoPP 2021). Until many rows are found again, which they count in <c>agains</c>, there is no limit. <c>key_of(row)</c> gives the key of a row in the queue.
     /// </param>
     /// <param name="canStop">
-    /// Whether all warps stop if some have had nothing to do for long, which they then say in the state where the next number of the
-    /// script says. Along long chains there is work for few, and another method is faster. It takes about as long as they wait,
-    /// so both together never take more than about twice as long as the better one.
+    /// Whether all warps stop where little comes of a whole while, which they then say in the state where the next number of the script
+    /// says. Along long chains there is work for few, and another method is faster. A while is about as long as that takes, so both
+    /// together never take more than about twice as long as the better one. The script goes on with how often that was done
+    /// already, how many lists of links there are, and those lists, because each link is looked at then.
     /// </param>
     public static string Queue(string shares, string seeds, bool hasFences, string before = "", bool isRing = false, bool canStop = false)
     {
@@ -158,6 +159,14 @@ static class CudaLibrary
                 {{(isRing ? "if (row != none) { write(place, none); }" : "")}}
                 return row;
             }
+            {{(canStop ? """
+            ulong while_of() {
+                ulong looks = at(4u);
+                for (uint i = 0u; i < arg(7u); i++) { looks += state[arg(8u + i) + 1u] / 4ul; }
+                return (200000ul + looks) << min((uint)at(6u), 20u);
+            }
+
+            """ : "")}}
             {{(isRing ? """
             bool is_far(uint key) {
                 var limit = *counted(6u);
@@ -222,9 +231,9 @@ static class CudaLibrary
                 uint credits = 0u;
                 uint job = 0u;
                 uint phase = 0u;
-                {{(canStop ? "uint turns = 0u; uint idle_ = 0u;" : "")}}
+                {{(canStop ? "uint turns = 0u; uint idle_ = 0u; uint did_ = 0u;" : "")}}
                 while (true) {
-                    {{(canStop ? "turns += 1u; if (count == 0u || (turns & 15u) == 0u) { if (any(lane == 0u && read(counted(5u)) != 0u)) { return; } }" : "")}}
+                    {{(canStop ? "turns += 1u; did_ += count; if (count == 0u || (turns & 15u) == 0u) { if (did_ != 0u && lane == 0u) { atomicAdd(counted(7u), did_); } did_ = 0u; if (any(lane == 0u && read(counted(5u)) != 0u)) { return; } }" : "")}}
                     uint chunk = none;
                     uint total = 0u;
                     ulong what = 0ul;
@@ -237,7 +246,7 @@ static class CudaLibrary
                             // has not begun, because it may not begin until others end, and they wait for all shares.
                             uint share = 0u;
                             if (lane == 0u) {
-                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32); if (next == 0ul) { note(); }" : $"share = atomicAdd(counter, 1u); if (share == 0u) {{ note(); {(canStop ? "write((ulong*)counted(4u), clock() + ((200000ul + at(4u)) << min((uint)at(6u), 20u)));" : "")} }}")}}
+                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32); if (next == 0ul) { note(); }" : $"share = atomicAdd(counter, 1u); if (share == 0u) {{ note(); {(canStop ? "write((ulong*)counted(4u), clock() + while_of());" : "")} }}")}}
                             }
                             share = shuffle(share, 0u);
                             {{(isRing ? "phase = shuffle(phase, 0u);" : "")}}
@@ -313,8 +322,15 @@ static class CudaLibrary
                                     if (idle_ > 64u && lane == 0u) {
                                         var end_ = read((ulong*)counted(4u));
                                         if (end_ != 0ul && end_ < clock()) {
-                                            state[arg(5u)] = 1ul;
-                                            write(counted(5u), 1u);
+                                            if (atomicCas((ulong*)counted(4u), end_, clock() + while_of()) == end_) {
+                                                // An eighth of all rows in a while means that few such whiles are left.
+                                                var done_ = read(counted(7u));
+                                                var before_ = atomicExchange(counted(6u), done_);
+                                                if (done_ - before_ < (uint)at(4u) / 8u) {
+                                                    state[arg(5u)] = 1ul;
+                                                    write(counted(5u), 1u);
+                                                }
+                                            }
                                         }
                                     }
                                     """ : "")}}
