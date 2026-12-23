@@ -21,8 +21,14 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>In how many of the loops the kernel is that began before a variable got its value.</summary>
     readonly Dictionary<int, int> within = [];
 
-    /// <summary>Where each loop begins that the kernel is in: its line, and how many blocks that is in.</summary>
-    readonly List<(int Line, int Depth)> begun = [];
+    /// <summary>Places that something can still be put at: a line, and how many blocks that is in.</summary>
+    readonly List<(int Line, int Depth)> places = [];
+
+    /// <summary>Where each loop begins that the kernel is in.</summary>
+    readonly List<int> begun = [];
+
+    /// <summary>Variables that are remembered once they are computed, and where that is said.</summary>
+    readonly Dictionary<int, int> remembered = [];
 
     /// <summary>Lines where something begins that is taken out again, the innermost last.</summary>
     readonly List<int> aside = [];
@@ -390,7 +396,24 @@ abstract class KernelWriter(Layouts layouts)
 
     int loops;
 
-    void BeginLoop() => begun.Add((lines.Count, depth));
+    void BeginLoop() => begun.Add(NewPlace());
+
+    int NewPlace()
+    {
+        places.Add((lines.Count, depth));
+        return places.Count - 1;
+    }
+
+    /// <summary>
+    /// Has variables that take long computed where one is first needed, and remembered for all of the kernel that follows. What is needed
+    /// in several places that not every row comes to is then computed at most once, and not at all for the other rows.
+    /// </summary>
+    public void Remember(IEnumerable<int> variables)
+    {
+        var place = NewPlace();
+        foreach (var variable in variables)
+            if (later.TryGetValue(variable, out var value) && TakesLong(value)) remembered.TryAdd(variable, place);
+    }
 
     Leaf Open(string row)
     {
@@ -486,7 +509,7 @@ abstract class KernelWriter(Layouts layouts)
         for (var i = known.Count - 1; i >= 0; i--)
             if (known[i].TryGetValue(expr, out var before))
                 return before;
-        return known[known.Count - 1][expr] = loops > 0 && !ComputesBothSides && TakesLong(expr) && LoopsOf(expr) is var outer && outer < loops ? ComputeOnce(expr, outer) : Compute(expr);
+        return known[known.Count - 1][expr] = loops > 0 && !ComputesBothSides && TakesLong(expr) && LoopsOf(expr) is var outer && outer < loops ? ComputeOnce(expr, begun[outer]) : Compute(expr);
     }
 
     /// <summary>Whether something is worth remembering rather than computing it again.</summary>
@@ -496,16 +519,16 @@ abstract class KernelWriter(Layouts layouts)
     int LoopsOf(Expr expr) => Nodes.All(expr).OfType<Local>().Select(l => within.TryGetValue(l.Id, out var known) ? known : later.TryGetValue(l.Id, out var value) ? within[l.Id] = LoopsOf(value) : 0).Append(0).Max();
 
     /// <summary>
-    /// Computes something that is the same for all rows of a loop where one of them first needs it. So that happens at most once for each
-    /// time the loop runs, and not at all if no row needs it.
+    /// Computes something that is the same from a place on where it is first needed, and remembers it. For a loop that is at most once for
+    /// each time it runs, and not at all if no row needs it.
     /// </summary>
-    Value ComputeOnce(Expr expr, int outer)
+    Value ComputeOnce(Expr expr, int place)
     {
         var (value, body) = Aside(() => Compute(expr));
 
         // What is remembered is there before the loop begins.
         var at = lines.Count;
-        var (line, blocks) = begun[outer];
+        var (line, blocks) = places[place];
         var (inside, results) = (depth, new List<Leaf>());
         depth = blocks;
         var isKnown = new Leaf(Variable(Bool(false).Text, Primitive.Bool), Primitive.Bool);
@@ -514,7 +537,8 @@ abstract class KernelWriter(Layouts layouts)
         var before = lines.GetRange(at, lines.Count - at);
         lines.RemoveRange(at, before.Count);
         lines.InsertRange(line, before);
-        for (var i = outer; i < begun.Count; i++) begun[i] = (begun[i].Line + before.Count, begun[i].Depth);
+        for (var i = 0; i < places.Count; i++)
+            if (places[i].Line >= line) places[i] = (places[i].Line + before.Count, places[i].Depth);
         for (var i = 0; i < aside.Count; i++)
             if (aside[i] >= line) aside[i] += before.Count;
 
@@ -534,7 +558,7 @@ abstract class KernelWriter(Layouts layouts)
         {
             case Local local:
                 if (variables.TryGetValue(local.Id, out var variable)) return variable;
-                if (later.TryGetValue(local.Id, out var definition)) return variables[local.Id] = Evaluate(definition);
+                if (later.TryGetValue(local.Id, out var definition)) return variables[local.Id] = remembered.TryGetValue(local.Id, out var place) && depth > places[place].Depth ? ComputeOnce(definition, place) : Evaluate(definition);
                 var loaded = attached.TryGetValue(local.Id, out var other)
                     ? other.Source.Columns.Count == 0 ? new(other.Source.Type, [other.Row]) : Load(other.Source, other.Row, mayBeMissing: false)
                     : Load(sources[local.Id]);

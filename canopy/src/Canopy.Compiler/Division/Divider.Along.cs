@@ -177,17 +177,19 @@ sealed partial class Divider
 
         void Do(bool isInside)
         {
-            // What several parts need is computed for all of them. What one needs is computed where it does.
+            // What several parts need is computed for all of them, if one certainly does. Otherwise it is computed where it is needed.
             var items = parts.Cast<object>().Concat(results).Where(i => i is not (Named or Climbed) && IsInside(i) == isInside).ToList();
-            var needed = Needed(items);
+            var (needed, certain) = (Needed(items), Certain(items));
             var uses = items.Concat(parts.OfType<Named>().Where(n => needed.Contains(n.Variable.Id)))
                 .SelectMany(p => Nodes.All(p).OfType<Local>().Select(l => l.Id).Distinct()).GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+            bool IsShared(int variable) => uses.TryGetValue(variable, out var count) && count > 2;
+            w.Remember(parts.OfType<Named>().Select(n => n.Variable.Id).Where(v => IsShared(v) && !certain.Contains(v)));
             foreach (var part in parts)
             {
                 if (part is Named named)
                 {
                     // It also counts where it is defined.
-                    if (uses.TryGetValue(named.Variable.Id, out var count) && count > 2) w.Evaluate(named.Variable);
+                    if (IsShared(named.Variable.Id) && certain.Contains(named.Variable.Id)) w.Evaluate(named.Variable);
                     continue;
                 }
 
@@ -217,6 +219,22 @@ sealed partial class Divider
                     else w.Write(number, ((WriteBytes)result.Output).Pieces);
                 });
             }
+        }
+
+        // The variables that some parts and results need for every row, whatever is chosen there.
+        HashSet<int> Certain(IEnumerable<object> items)
+        {
+            var certain = new HashSet<int>();
+            var definitions = parts.OfType<Named>().ToDictionary(n => n.Variable.Id, n => n.Value);
+            var waiting = new Stack<object>(items.Select(i => i switch { Result result => result.Condition, CarriedTotal total => total.Amount, CarriedState state => (object)state.Next, _ => i }));
+            while (waiting.Count > 0)
+            {
+                var node = waiting.Pop();
+                if (node is Local local && certain.Add(local.Id) && definitions.TryGetValue(local.Id, out var value)) waiting.Push(value);
+                foreach (var part in node is Choose choose ? [choose.Condition] : Nodes.Children(node)) waiting.Push(part);
+            }
+
+            return certain;
         }
 
         // The variables that some parts and results use, also through others.

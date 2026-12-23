@@ -23,6 +23,12 @@ public enum NodeKind
 
     // Outputs, and whole rules and functions.
     Emit, WriteBytes, FixedPiece, LebPiece, RangePiece, ChoosePiece, TextPiece, CallPiece, Rule, Function, Description,
+
+    // What solving makes of them. A list is its first item and the rest of it, and what is not there is Absent.
+    Absent, Items, Append,
+
+    // What is carried to a row: a state before and after it, and a total. Climbed is what a tree or a graph gives it.
+    StateBefore, StateAfter, CarriedTotal, Climbed,
 }
 
 public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }

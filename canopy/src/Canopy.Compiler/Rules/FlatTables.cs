@@ -20,6 +20,9 @@ sealed class FlatTables(
     /// <summary>The tables, by their numbers.</summary>
     public IReadOnlyList<TableDeclaration> Tables { get; private set; } = [];
 
+    /// <summary>The names, by their numbers.</summary>
+    public IReadOnlyList<string> Names { get; private set; } = [];
+
     public void Learn(string text) => texts.Add(text);
 
     public void LearnTable(string name)
@@ -54,10 +57,26 @@ sealed class FlatTables(
         }
     }
 
+    /// <summary>Learns what a node of a plan names itself, without its parts.</summary>
+    /// <param name="hasTexts">Whether texts that are written are names too.</param>
+    public void LearnNode(object node, bool hasTexts = false)
+    {
+        if (node is Plan.RangePiece) LearnTable(Model.Bytes.Name);
+        foreach (var property in Flat.Shape.Of(node.GetType()).Others)
+            switch (property.GetValue(node))
+            {
+                case string when node is Plan.TextPiece && !hasTexts: break;
+                case string text when Flat.Shape.IsTable(property): LearnTable(text); break;
+                case string text: Learn(text); break;
+                case PlanType type: LearnType(type); break;
+            }
+    }
+
     /// <summary>Adds everything that was learned, names and tables in order.</summary>
     public void Fill()
     {
         Tables = [.. tables.Select(tableOf)];
+        Names = [.. texts];
         foreach (var text in texts) nameOf.Add(text, names.Add(new(Bytes(text))));
         var places = declared.Reserve(Tables.Count);
         for (var i = 0; i < Tables.Count; i++) placeOf.Add(Tables[i].Name, places[i]);

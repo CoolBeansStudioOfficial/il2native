@@ -32,25 +32,12 @@ sealed class Flat
 
         all.AddRange(orders.Select(order => ((object)order, given.Count)));
         Owners = [.. all.Select(o => o.Owner)];
-        foreach (var node in Owners.SelectMany(Nodes.All)) Learn(node);
+        foreach (var node in Owners.SelectMany(Nodes.All)) tables.LearnNode(node);
         tables.Fill();
 
         var together = groups.AddRange([.. given.Select(g => new Together(g.IsRepeat)), new(false)]);
         var ownerPlaces = places = owners.Reserve(all.Count);
         for (var i = 0; i < all.Count; i++) Add(all[i].Owner, ownerPlaces[i], together[all[i].Group]);
-
-        void Learn(object node)
-        {
-            if (node is Plan.RangePiece) tables.LearnTable(Canopy.Compiler.Reading.Model.Bytes.Name);
-            foreach (var property in Shape.Of(node.GetType()).Others)
-                switch (property.GetValue(node))
-                {
-                    case string when node is Plan.TextPiece: break;
-                    case string text when Shape.IsTable(property): tables.LearnTable(text); break;
-                    case string text: tables.Learn(text); break;
-                    case PlanType type: tables.LearnType(type); break;
-                }
-        }
     }
 
     /// <summary>Adds a rule, a function or an order. Its parts come before what they are in.</summary>
@@ -115,7 +102,7 @@ sealed class Flat
     }
 
     /// <summary>The properties of one kind of node.</summary>
-    sealed record Shape(NodeKind Kind, IReadOnlyList<PropertyInfo> Parts, IReadOnlyList<PropertyInfo> Others)
+    internal sealed record Shape(NodeKind Kind, IReadOnlyList<PropertyInfo> Parts, IReadOnlyList<PropertyInfo> Others)
     {
         static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, Shape> Known = new();
 

@@ -453,7 +453,8 @@ sealed class Solver
         var levels = Fused.Levels([.. steps.Select((s, i) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)[.. Reads(s).SelectMany(f => producers[f]).Where(p => p != i).Distinct()]))]);
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
-        var solved = new List<PlanStep>();
+        // Steps that are no pass stay what they are, and come before the passes of their level.
+        var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
         foreach (var level in steps.GroupBy(s => s.Level).OrderBy(g => g.Key))
         {
             var groups = new List<List<General>>();
@@ -464,11 +465,14 @@ sealed class Solver
                 else groups.Add([general]);
             }
 
-            solved.AddRange(groups.Select(Together));
+            passes.AddRange(groups);
+            solved.AddRange(groups.Select(_ => (PlanStep?)null));
         }
 
-        var made = solved.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
-        var stage = new Stage(StageName, plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), solved.ToSeq());
+        var together = new Queue<Solved>(Passes.Together(passes, plan.Contents));
+        List<PlanStep> all = [.. solved.Select(s => s ?? together.Dequeue())];
+        var made = all.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
+        var stage = new Stage(StageName, plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), all.ToSeq());
         return plan with
         {
             Assumes = assumed.ToSeq(),
@@ -501,67 +505,5 @@ sealed class Solver
             for (var i = 0; i < variables.Count; i++) map[variables[i].Id] = new Local(variables[i].Type, i);
             return Nodes.Replace(general.Rows, map);
         }
-    }
-
-    /// <summary>Several rules over the same rows as one operation. What they have in common is there once.</summary>
-    static Solved Together(List<General> rules)
-    {
-        var numbers = new Numbers([rules[0].Rows]);
-        var (rows, parts, results) = (rules[0].Rows, new List<Part>(), new List<Result>());
-        foreach (var rule in rules)
-        {
-            // Lets the rule use the shared rows, and gives everything else numbers of its own.
-            var own = rule.Renamed(numbers, [.. rules[0].RowVariables]);
-            var same = new Dictionary<int, Expr>();
-            foreach (var part in own.Parts.Select(p => Simplify.All(p)))
-            {
-                var next = General.RenamePart(part, same);
-                if (parts.FirstOrDefault(p => IsSame(p, next)) is { } known)
-                    foreach (var (a, b) in General.Defined(next).Zip(General.Defined(known), (a, b) => (a, b))) same[a.Id] = b;
-                else if (next is Named { Value: Local alias } renamed) same[renamed.Variable.Id] = alias;
-                else parts.Add(next);
-            }
-
-            results.Add(new(rule.Rule, Simplify.All(Nodes.Replace(own.Condition, same)), Simplify.All(Nodes.Replace(own.Output, same))));
-        }
-
-        // What a rule makes may be part of another one's value already, where that is there whenever the rule makes something.
-        var optionals = parts.OfType<Named>().Where(n => n.Value is Choose { IfTrue: Some { Value: not (Local or Const) }, IfFalse: None }).ToList();
-        for (var i = 0; i < results.Count; i++)
-        {
-            var asked = All(results[i].Condition).ToList();
-            foreach (var optional in optionals)
-                if ((Choose)optional.Value is { IfTrue: Some { Value: var value } } choose && All(choose.Condition).All(asked.Contains))
-                    results[i] = results[i] with { Output = Nodes.Rewrite(results[i].Output, node => value.Equals(node) ? new ValueOf(value.Type, optional.Variable) : node) };
-        }
-
-        return new("rows of " + (rows is Scan scan ? scan.Table : ((Scan)((Expand)rows).Input).Table), rows, Needed(parts, results).ToSeq(), results.ToSeq());
-
-        static IEnumerable<Expr> All(Expr condition) => condition is Binary { Kind: BinaryKind.And } both ? All(both.Left).Concat(All(both.Right)) : [condition];
-
-        static bool IsSame(Part a, Part b) => (a, b) switch
-        {
-            (Named x, Named y) => x.Value.Equals(y.Value),
-            (CarriedTotal x, CarriedTotal y) => x.Amount.Equals(y.Amount),
-            (Climbed x, Climbed y) => x.From.Equals(y.From),
-            (CarriedState x, CarriedState y) => x.Start.Equals(y.Start) && x.Restarts == y.Restarts && x.Before.Type.Equals(y.Before.Type)
-                && x.Next.Equals(Nodes.Replace(y.Next, new Dictionary<int, Expr> { [y.Before.Id] = x.Before })),
-            _ => false,
-        };
-    }
-
-    /// <summary>Leaves out the parts that no result needs.</summary>
-    static IEnumerable<Part> Needed(List<Part> parts, List<Result> results)
-    {
-        var needed = new HashSet<int>(results.SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id));
-        var kept = new List<Part>();
-        foreach (var part in Enumerable.Reverse(parts))
-        {
-            if (!General.Defined(part).Any(v => needed.Contains(v.Id))) continue;
-            kept.Insert(0, part);
-            needed.UnionWith(Nodes.All(part).OfType<Local>().Select(l => l.Id));
-        }
-
-        return kept;
     }
 }
