@@ -326,7 +326,7 @@ sealed unsafe class CudaSession : IDisposable
         var recording = prepared.Recording;
 
         // A sort has the most tiles: 256 statuses for each of its own, of rows that have at least three columns of 4 bytes.
-        var tiles = room / 12 / CudaCommands.RowsInSort * 256 + 4096;
+        var tiles = room / 12 / CudaSorting.RowsInBlock * 256 + 4096;
         Reserve(heap, room);
         Reserve(state, (ulong)recording.StateSize * 8);
         Reserve(counters, (ulong)recording.Counters * 4 + 4);

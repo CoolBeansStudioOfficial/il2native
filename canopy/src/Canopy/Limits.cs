@@ -80,6 +80,9 @@ static class Limits
                 "look at each row and each link once", "every link in every round until nobody learns more",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
             Sort when on == Backend.Cpu => Proven(EachRow, "nothing more if rows are in order. Otherwise the words become numbers of 64 bits with no more of them than the values need, and a pass for each 11 of those bits puts them in order. Few rows are compared instead, which is faster for them"),
+            Sort when on == Backend.Cuda => Proven(
+                EachRow, "nothing more if rows are in order. Otherwise the words become one number with no more bits than the values need, and a pass for each 8 of those bits puts them in order. One launch does all of it, and one block alone if it has room for the rows",
+                "Adinets and Merrill, arXiv 2206.01784, for the passes"),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
                 "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
