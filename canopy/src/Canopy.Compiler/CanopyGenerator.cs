@@ -31,14 +31,7 @@ public sealed class CanopyGenerator : IIncrementalGenerator
 
         // Rules use the properties that were just written, so they are read with them in place.
         var program = ProgramReader.Read(compilation.AddSyntaxTrees(trees), output.CancellationToken);
-        foreach (var holder in program.Rules.GroupBy(r => r.Symbol.ContainingType, SymbolEqualityComparer.Default))
-        {
-            var type = (INamedTypeSymbol)holder.Key!;
-            output.AddSource($"{Names.Of(type)}.Rules.g.cs", PipelineWriter.WriteRules(type, holder));
-        }
-
+        foreach (var (name, code) in PipelineWriter.Write(program, isMerged)) output.AddSource(name, SourceText.From(code, code.Length, Encoding.UTF8));
         if (program.Library is { } library) output.AddSource("Library.g.cs", PipelineWriter.WriteLibrary(library));
-        foreach (var pipeline in program.Pipelines)
-            output.AddSource($"{pipeline.Plan.Name}.Pipeline.g.cs", PipelineWriter.Write(pipeline, isMerged));
     }
 }

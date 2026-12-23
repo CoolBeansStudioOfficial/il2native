@@ -17,7 +17,7 @@ sealed record Findings(IReadOnlyDictionary<Plan.Rule, string> Faults, IReadOnlyD
     {
         var input = new ProgramCheck.Input();
         var flat = new Flat(
-            new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, tables, types), (input.Node, input.Inside, input.Together, input.Owner), groups, orders, functions);
+            new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, tables, types), (input.Node, input.Inside, input.Together, input.Owner), groups, orders, functions, out _);
         var result = ProgramCheck.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var needed = output.NeededAll.GroupBy(n => n.Rule).ToDictionary(g => g.Key, g => g.First().Declared);

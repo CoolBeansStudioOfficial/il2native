@@ -1,0 +1,116 @@
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
+
+// The classes through which pipelines in any assembly call rules, which may be private.
+
+/// <summary>A class that has rules.</summary>
+/// <param name="Name">Its whole name.</param>
+/// <param name="Metadata">What .NET calls it.</param>
+/// <param name="Lines">All that there are, which are the same for every class.</param>
+[Table] public readonly partial record struct RuleClass(Ref<Name> Name, Range<byte> Metadata, Range<ClassRule> Rules, Range<ClassLine> Lines);
+
+/// <param name="Returns">What the method returns in C#.</param>
+/// <param name="Tables">The rows of each table that it is given, in C#.</param>
+[Table] public readonly partial record struct ClassRule(Range<byte> Method, Range<byte> Returns, Ref<Owner> Plan, Range<RowType> Tables);
+
+[Table] public readonly partial record struct RowType(Range<byte> Name);
+
+/// <summary>What is written for a class, in its order. Those between the first and the last are there for each rule.</summary>
+public enum RuleLine { Begin, NameOfClass, EndOfHead, Head, Divide, Emit, EndOfEmit, Accessor, EndOfAccessor, End }
+
+[Table] public readonly partial record struct ClassLine(RuleLine Line);
+
+/// <summary>Something that is written for a class.</summary>
+/// <param name="Place">The number of the rule in its class, or of all lines that come after the rules.</param>
+/// <param name="Item">Which of several it is.</param>
+[Fact(Combine.Any)] public readonly partial record struct RulePiece(Ref<RuleClass> Class, int Place, RuleLine Line, int Item, Ref<ClassRule>? Rule, Ref<Node>? Node, Ref<Break>? Break);
+
+[Fact(Combine.Sum)] public readonly partial record struct RuleCodeSize(Ref<RuleClass> Class, long Bytes);
+
+[Stage(Reads =
+[
+    typeof(RuleClass), typeof(ClassRule), typeof(RowType), typeof(ClassLine), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together),
+    typeof(LastDot), typeof(Break), typeof(NextBreak), typeof(byte),
+])]
+public static class RuleCode
+{
+    static bool IsOnce(RuleLine line) => line is RuleLine.Begin or RuleLine.EndOfHead or RuleLine.End;
+
+    static bool IsForRule(RuleLine line) => line is RuleLine.Head or RuleLine.Emit or RuleLine.EndOfEmit or RuleLine.Accessor or RuleLine.EndOfAccessor;
+
+    [Rule]
+    static Facts<RulePiece> Once(Table<RuleClass> classes) =>
+        from type in classes.Rows
+        from line in type.Lines.Rows
+        where IsOnce(line.Line)
+        select new RulePiece(type, line.Line == RuleLine.End ? type.Rules.Count : -1, line.Line, 0, null, null, null);
+
+    [Rule]
+    static Facts<RulePiece> NamesOfClasses(Table<RuleClass> classes, Table<Break> breaks) =>
+        from type in classes.Rows
+        join part in breaks.Rows on type.Name equals part.Name
+        select new RulePiece(type, -1, RuleLine.NameOfClass, part.At, null, null, part);
+
+    [Rule]
+    static Facts<RulePiece> OfRules(Table<RuleClass> classes) =>
+        from type in classes.Rows
+        from rule in type.Rules.Rows
+        from line in type.Lines.Rows
+        where IsForRule(line.Line)
+        select new RulePiece(type, type.Rules.IndexOf(rule) ?? 0, line.Line, 0, rule, null, null);
+
+    // A state that is carried along the range of each row needs to know those ranges.
+    [Rule]
+    static Facts<RulePiece> Dividing(Table<RuleClass> classes) =>
+        from type in classes.Rows
+        from rule in type.Rules.Rows
+        from node in rule.Plan.Nodes.Rows
+        where node.Kind == NodeKind.SolveSequence && node.First is { } rows && rows.Kind == NodeKind.Scan && node.Second is { } range && range.Kind == NodeKind.ColumnOf
+        select new RulePiece(type, type.Rules.IndexOf(rule) ?? 0, RuleLine.Divide, rule.Plan.Nodes.IndexOf(node) ?? 0, rule, node, null);
+
+    // The tables come after what they belong to.
+    [Rule]
+    static Facts<RulePiece> Tables(Table<RuleClass> classes) =>
+        from type in classes.Rows
+        from rule in type.Rules.Rows
+        from line in type.Lines.Rows
+        where line.Line is RuleLine.Emit or RuleLine.Accessor
+        from table in rule.Tables.Rows
+        select new RulePiece(type, type.Rules.IndexOf(rule) ?? 0, line.Line, (rule.Tables.IndexOf(table) ?? 0) + 1, rule, null, null);
+
+    [Rule] static Facts<RuleCodeSize> Sizes(Table<RulePiece> pieces) => from piece in pieces.Rows select new RuleCodeSize(piece.Class, Code(piece).Size);
+
+    [Rule] static Bytes Rules(Table<RulePiece> pieces) => (from piece in pieces.Rows orderby piece select piece).WriteBytes(piece => Code(piece));
+
+    static Write Code(Ref<RulePiece> piece) =>
+        piece.Break is { } part ? Naming.InIdentifier(part)
+        : piece.Rule is { } rule ? piece.Node is { } node ? Divide(node) : piece.Item > 0 ? OfTable(rule, piece.Line, piece.Item - 1) : OfRule(piece.Class, rule, piece.Line)
+        : piece.Line switch
+        {
+            RuleLine.Begin => Write.Text("// <auto-generated/>\n#nullable enable\nnamespace Canopy.Generated\n{\n    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n    public static class "),
+            RuleLine.EndOfHead => Write.Text("\n    {\n"),
+            _ => Write.Text("    }\n}\n"),
+        };
+
+    static Write OfRule(Ref<RuleClass> type, Ref<ClassRule> rule, RuleLine line) => line switch
+    {
+        RuleLine.Head => Write.Text("        public static void ") + Write.Bytes(rule.Method) + Write.Text("(global::Canopy.Scalar.ScalarRun run)\n        {\n"),
+        RuleLine.Emit => Write.Text("            run.Emit(Call") + Write.Bytes(rule.Method) + Write.Text("(null"),
+        RuleLine.EndOfEmit => Write.Text("));\n        }\n"),
+        RuleLine.Accessor => Write.Text("        [global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.StaticMethod, Name = \"") + Write.Bytes(rule.Method)
+            + Write.Text("\")]\n        static extern ") + Write.Bytes(rule.Returns) + Write.Text(" Call") + Write.Bytes(rule.Method)
+            + Write.Text("([global::System.Runtime.CompilerServices.UnsafeAccessorType(\"") + Write.Bytes(type.Metadata) + Write.Text("\")] object? holder"),
+        _ => Write.Text(");\n"),
+    };
+
+    static Write OfTable(Ref<ClassRule> rule, RuleLine line, int number) =>
+        rule.Tables.At(number) is not { } table ? Write.Nothing
+        : line == RuleLine.Emit ? Write.Text(", run.Table<") + Write.Bytes(table.Name) + Write.Text(">()")
+        : Write.Text(", global::Canopy.Table<") + Write.Bytes(table.Name) + Write.Text("> t") + Texts.Decimal(number);
+
+    static Write Divide(Ref<Node> sequence) =>
+        sequence.First is { } rows && rows.Declared is { } owner && sequence.Second is { } range && range.Name is { } column && range.Type is { } type && type.Declared is { } divided
+            ? Write.Text("            run.Divide<") + Texts.RowsOf(divided) + Write.Text(", ") + Texts.RowsOf(owner) + Write.Text(">(static row => row.") + Write.Bytes(column.Text) + Write.Text(");\n")
+            : Write.Nothing;
+}

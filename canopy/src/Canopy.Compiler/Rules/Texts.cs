@@ -35,6 +35,9 @@ static class Texts
 
     static Write Digit(int number) => Write.Byte((byte)(48 + number % 10));
 
+    /// <summary>What C# calls the rows of a table.</summary>
+    public static Write RowsOf(Ref<Declared> table) => table.IsBytes ? Write.Text("byte") : Write.Text("global::") + Write.Bytes(table.Name.Text);
+
     /// <summary>What C# calls a type.</summary>
     public static Write Keyword(Primitive primitive) => primitive switch
     {

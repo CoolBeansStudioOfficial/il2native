@@ -11,10 +11,12 @@ static class ScheduleWriter
 {
     const string Parallel = "global::Canopy.Parallel";
 
-    /// <summary>Writes a class that holds a program, and returns the name of the property that has it.</summary>
+    /// <summary>Writes a class whose property <c>Program</c> holds a program.</summary>
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
-    public static string Write(CodeWriter code, Pipeline plan, Func<string, string> typeName, bool isMerged, string name)
+    /// <param name="depth">How deep the class is in others.</param>
+    public static string Write(Pipeline plan, bool isMerged, string name, int depth)
     {
+        var code = new CodeWriter(depth);
         var cpu = Divider.Divide(plan, Target.Cpu, isMerged);
         var webGpu = Divider.Divide(plan, Target.WebGpu, isMerged);
         var cuda = Divider.Divide(plan, Target.Cuda, isMerged);
@@ -36,8 +38,8 @@ static class ScheduleWriter
         code.Open($"static void Tables({Parallel}.FinishedTables tables)");
         var position = 0;
         foreach (var input in plan.Inputs)
-            code.Line(input == Model.Bytes.Name ? "tables.Bytes();" : $"tables.Input<{typeName(input)}>({position++});");
-        for (var i = 0; i < cpu.Facts.Count; i++) code.Line($"tables.Fact<{typeName(cpu.Facts[i].Table.Name)}>({i});");
+            code.Line(input == Model.Bytes.Name ? "tables.Bytes();" : $"tables.Input<{TypeName(input)}>({position++});");
+        for (var i = 0; i < cpu.Facts.Count; i++) code.Line($"tables.Fact<{TypeName(cpu.Facts[i].Table.Name)}>({i});");
         code.Close();
         code.Line();
 
@@ -46,7 +48,9 @@ static class ScheduleWriter
         foreach (var line in cpu.Cpu.Split('\n')) code.Line(line.TrimEnd());
         code.Line("#pragma warning restore CS1718, CS0219");
         code.Close();
-        return $"{name}.Program";
+        return code.ToString();
+
+        static string TypeName(string table) => table == Model.Bytes.Name ? "byte" : $"global::{table}";
 
         // Where the starts and the counts of the ranges are, and the table they cover.
         string Assumed(Tiling tiling)

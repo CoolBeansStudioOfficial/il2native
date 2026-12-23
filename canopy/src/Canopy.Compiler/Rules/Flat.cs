@@ -19,7 +19,7 @@ sealed class Flat
 
     public Flat(
         FlatTables tables, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
-        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction> functionOf)
+        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction> functionOf, out Range<Owner> places)
     {
         this.tables = tables;
         (nodes, insides, var groups, owners) = into;
@@ -36,7 +36,7 @@ sealed class Flat
         tables.Fill();
 
         var together = groups.AddRange([.. given.Select(g => new Together(g.IsRepeat)), new(false)]);
-        var ownerPlaces = owners.Reserve(all.Count);
+        var ownerPlaces = places = owners.Reserve(all.Count);
         for (var i = 0; i < all.Count; i++) Add(all[i].Owner, ownerPlaces[i], together[all[i].Group]);
 
         void Learn(object node)

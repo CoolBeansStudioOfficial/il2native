@@ -475,7 +475,7 @@ public static class TableCode
     static Write NameOf(Ref<Typed> type) => type.Name is { } name ? Write.Bytes(name.Text) : Write.Nothing;
 
     static Write TableOf(Ref<Typed> type) =>
-        type.Declared is not { } table ? Write.Nothing : table.IsBytes ? Write.Text("byte") : Write.Text("global::") + Write.Bytes(table.Name.Text);
+        type.Declared is { } table ? Texts.RowsOf(table) : Write.Nothing;
 
     /// <summary>Compares a part of two rows. The first difference decides, so each comparison but the last asks whether there is one.</summary>
     static Write Compare(Ref<Part> part, Step step, bool isMerge, int first, int last)
