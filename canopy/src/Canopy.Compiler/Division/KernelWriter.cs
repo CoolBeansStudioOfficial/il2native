@@ -7,92 +7,6 @@ namespace Canopy.Compiler.Division;
 /// <summary>One number, bool or reference inside a kernel: a leaf of something that the kernel computes.</summary>
 readonly record struct Leaf(Ref<Quantity> Of, int Number, Primitive Kind);
 
-/// <summary>What all kernels of a division have in common.</summary>
-/// <param name="storage">How each column is stored.</param>
-sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> storage, Target target)
-{
-    readonly Dictionary<string, List<KernelWriter>> functions = [];
-
-    public Bodies Bodies => bodies;
-
-    public Layouts Layouts => layouts;
-
-    public Target Target => target;
-
-    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
-    public HashSet<int> Indexes { get; } = [];
-
-    /// <summary>The growing sets in which kernels look for something, by their numbers.</summary>
-    public Dictionary<int, TableLayout> Sets { get; } = [];
-
-    public Primitive StoredAs(int column) => storage[column] switch { 'w' => Primitive.I64, 'b' or 's' => Primitive.U8, _ => Primitive.I32 };
-
-    public bool IsWide(int column) => storage[column] == 'w';
-
-    public bool IsText(int column) => storage[column] == 'b';
-
-    /// <summary>What a body does, for a kernel or a part of one.</summary>
-    /// <param name="changes">The columns that the kernel changes in any place, so that it matters when it reads them.</param>
-    /// <param name="mayBeVectors">Whether it may do several rows at a time.</param>
-    /// <param name="spreads">Which facts it lets spread, by their bits, and the number of each.</param>
-    public KernelWriter Record(
-        Func<KernelWriter, IReadOnlyList<Leaf>> body, IEnumerable<int>? changes = null, bool mayBeVectors = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null)
-    {
-        var writer = new KernelWriter(this, changes, mayBeVectors, spreads);
-        writer.Give(body(writer));
-        writer.CloseLoops();
-        return writer;
-    }
-
-    public KernelWriter Record(
-        Action<KernelWriter> body, IEnumerable<int>? changes = null, bool mayBeVectors = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null) => Record(
-        w =>
-        {
-            body(w);
-            return [];
-        }, changes, mayBeVectors, spreads);
-
-    /// <summary>Records something only to look at it.</summary>
-    public KernelWriter Try(Action<KernelWriter> body) => new KernelRecorder(new(), layouts, storage, target).Record(body);
-
-    /// <summary>A row function, once for each choice of the facts its sets come from.</summary>
-    public KernelWriter Function(Function function, IReadOnlyList<Value> arguments) =>
-        Method(function.Name, [.. function.Parameters.Zip(arguments, (p, a) => (p.Type, a.Set))], layouts.Leaves(function.Result), (w, parameters) => w.Write(function, parameters));
-
-    /// <summary>A row function that writes the bytes it describes.</summary>
-    public KernelWriter Written(Description description, IReadOnlyList<Value> arguments) =>
-        Method(description.Name, [.. description.Parameters.Zip(arguments, (p, a) => (p.Type, a.Set))], [], (w, parameters) =>
-        {
-            for (var i = 0; i < parameters.Count; i++) w.Define(description.Parameters[i].Id, parameters[i]);
-            w.Write(0, description.Pieces);
-        });
-
-    /// <summary>The function that finds a member among the sorted members of a set.</summary>
-    public KernelWriter Search(FactTable fact, IReadOnlyList<int> columns, string set) =>
-        Method($"members of {fact.Name}", [(new SetType(fact.Columns[fact.Keys].Type), set), (fact.Columns[fact.Keys].Type, null)], [Primitive.Bool], (w, parameters) =>
-            w.Return([w.IsAmong(new(fact.Columns[fact.Keys].Type, columns), parameters[0], parameters[1])]));
-
-    /// <summary>What a kernel needs to know of where a table is.</summary>
-    public readonly record struct TablePlace(TableLayout Layout, int Index, int Nesting, int First, int Count);
-
-    public TablePlace PlaceOf(string table) => layouts.Tables[table] is var layout ? new(layout, layout.Index, layout.Nesting, layout.First, layout.Count) : default;
-
-    KernelWriter Method(string name, IReadOnlyList<(PlanType Type, string? Set)> parameters, IReadOnlyList<Primitive> results, Action<KernelWriter, IReadOnlyList<Value>> write)
-    {
-        var key = $"{name} {string.Join(",", parameters.Select(p => p.Set))}";
-        if (!functions.TryGetValue(key, out var known)) functions.Add(key, known = []);
-
-        // Where a fact is may have changed since.
-        if (known.FirstOrDefault(f => f.Tables.All(r => r.Value == PlaceOf(r.Key))) is { } same) return same;
-        var writer = new KernelWriter(this, null, false, null, results);
-        List<Value> values = [.. parameters.Select((p, i) => new Value(p.Type, [.. layouts.Leaves(p.Type).Select((kind, j) => writer.Named($"p{i}_{j}", kind))], p.Set))];
-        writer.Parameters = [.. parameters.SelectMany((p, i) => layouts.Leaves(p.Type).Select((kind, j) => new Spelled($"p{i}_{j}", kind)))];
-        write(writer, values);
-        known.Add(writer);
-        return writer;
-    }
-}
-
 /// <summary>
 /// Records what a kernel does. It decides nothing: by which operations something is computed, where and in what order is found by rules, for
 /// all kernels together.
@@ -119,6 +33,9 @@ sealed class KernelWriter
     readonly HashSet<Ref<Quantity>> changing = [];
     readonly Dictionary<Ref<Quantity>, Ref<Quantity>> looked = [];
     readonly Stack<Ref<Block>> loops = new();
+
+    /// <summary>The blocks that end with what they are in.</summary>
+    readonly HashSet<Ref<Block>> rests = [];
     Ref<Block> block;
     int effects;
 
@@ -253,6 +170,7 @@ sealed class KernelWriter
 
     void End()
     {
+        while (rests.Contains(block)) block = bodies.Blocks[block].Outer!;
         block = bodies.Blocks[block].Outer!;
         looked.Clear();
         Do(Act.End);
@@ -350,6 +268,9 @@ sealed class KernelWriter
     /// <summary>A value of the same kind at another row.</summary>
     public Value ReadAt(Source source, Leaf row) => Load(source, row, mayBeMissing: false);
 
+    /// <summary>The same at a row that may not exist. It then has no meaning.</summary>
+    public Value ReadAtOrNothing(Source source, Leaf row) => Load(source, row, mayBeMissing: true);
+
     /// <summary>Whether a row has its bit.</summary>
     public Leaf Bit(int column, Leaf row) => Only(QuantityKind.HasBit, Primitive.Bool, column, Of(row));
 
@@ -399,54 +320,8 @@ sealed class KernelWriter
     /// <summary>The bucket of a key among those that some starts belong to.</summary>
     public Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => recorder.Indexes.Contains(start) ? Only(QuantityKind.Bucket, Primitive.I32, start, List(words)) : Bucket(words, buckets);
 
-    // Searches.
-
-    /// <summary>Finds the rows with some values among sorted ones, by halves.</summary>
-    /// <param name="isOne">Whether there is at most one.</param>
-    public (Leaf Start, Leaf Count) Among(Leaf start, Leaf count, IReadOnlyList<Source> columns, IReadOnlyList<Value> values, bool isOne)
-    {
-        IReadOnlyList<Leaf> wanted = [.. values.SelectMany(v => Words(v))];
-        IReadOnlyList<Leaf> WordsAt(Leaf row) => [.. columns.SelectMany(c => Words(Load(c, row, mayBeMissing: true)))];
-        var end = Op(BinaryKind.Add, start, count);
-        var first = Search(start, end, row => ComesBefore(WordsAt(row), wanted));
-        if (isOne)
-        {
-            var isThere = WordsAt(first).Zip(wanted, (a, b) => Op(BinaryKind.Equal, a, b)).Aggregate(Op(BinaryKind.Less, first, end), (a, b) => Op(BinaryKind.And, a, b));
-            return (first, If(isThere, Int(1), Int(0)));
-        }
-
-        var last = Search(first, end, row => Not(ComesBefore(wanted, WordsAt(row))));
-        return (first, Op(BinaryKind.Subtract, last, first));
-    }
-
-    /// <summary>The first of some rows that does not come before what is searched. All that do come first.</summary>
-    Leaf Search(Leaf start, Leaf end, Func<Leaf, Leaf> isBefore)
-    {
-        var (low, high) = (Declare(start), Declare(end));
-        Repeat(() => Op(BinaryKind.Less, low, high), () =>
-        {
-            var middle = Op(BinaryKind.Add, low, Op(BinaryKind.ShiftRight, Op(BinaryKind.Subtract, high, low), Int(1)));
-            When(isBefore(middle), () => Assign(low, Op(BinaryKind.Add, middle, Int(1))), () => Assign(high, middle));
-        });
-        return Keep(low);
-    }
-
-    Leaf ComesBefore(IReadOnlyList<Leaf> a, IReadOnlyList<Leaf> b)
-    {
-        var result = Op(BinaryKind.Less, a[a.Count - 1], b[b.Count - 1]);
-        for (var i = a.Count - 2; i >= 0; i--)
-            result = If(Op(BinaryKind.Equal, a[i], b[i]), result, Op(BinaryKind.Less, a[i], b[i]));
-        return result;
-    }
-
-    /// <summary>Whether a set has something among its members, which are sorted. An unknown one has everything.</summary>
-    public Leaf IsAmong(Source members, Value set, Value member)
-    {
-        var end = Op(BinaryKind.Add, set.Leaves[0], set.Leaves[1]);
-        var place = Search(set.Leaves[0], end, row => ComesBefore(Words(Load(members, row, mayBeMissing: true)), Words(member)));
-        var isMember = Op(BinaryKind.And, Op(BinaryKind.Less, place, end), Only(QuantityKind.Binary, Primitive.Bool, (int)BinaryKind.Equal, Of(Load(members, place, mayBeMissing: true)), Of(member)));
-        return Op(BinaryKind.Or, Op(BinaryKind.Less, set.Leaves[1], Int(0)), isMember);
-    }
+    /// <summary>Whether two values of one type are equal.</summary>
+    public Leaf AreEqual(Value left, Value right) => Only(QuantityKind.Binary, Primitive.Bool, (int)BinaryKind.Equal, Of(left), Of(right));
 
     // Expressions, and what their variables are.
 
@@ -629,7 +504,13 @@ sealed class KernelWriter
     public void Require(Leaf condition)
     {
         HasRequired = true;
-        Do(Act.SkipUnless, x: IsInLoop || recorder.Target == Target.Cpu ? 1 : 0, operands: Of(condition));
+        var asked = Of(condition);
+
+        // What follows is a block of its own, because not every row comes there. Something may mean nothing for the others.
+        var rest = Inner(effects, isLoop: false);
+        Do(Act.SkipUnless, x: IsInLoop || recorder.Target == Target.Cpu ? 1 : 0, opens: rest, operands: asked);
+        rests.Add(rest);
+        block = rest;
     }
 
     /// <summary>Does something only if a condition holds. What is computed for that is computed only then.</summary>
@@ -834,7 +715,6 @@ sealed class KernelWriter
     /// <summary>What this gives to whoever has it written.</summary>
     public void Give(IReadOnlyList<Leaf> leaves)
     {
-        // Before the loops end, which go on until then.
         for (var i = 0; i < leaves.Count; i++) Do(Act.Give, leaves[i].Kind, x: i, operands: Of(leaves[i]));
     }
 

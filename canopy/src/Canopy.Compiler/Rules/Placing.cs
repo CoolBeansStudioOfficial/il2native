@@ -8,7 +8,7 @@ namespace Canopy.Compiler.Rules;
 //
 // Some quantities have blocks of their own: a choice has one for each side, and a call and all that only it needs is done in one that can
 // be left out. Which other zones such a block is inside of follows from who needs the quantity. It is the innermost zone that everyone who
-// needs it is in, which is its dominator in the graph of who needs what (Lengauer and Tarjan, TOPLAS 1979).
+// needs it is in: its dominator in the graph of who needs what.
 
 /// <summary>Which part of what it belongs to a zone is.</summary>
 public enum Side

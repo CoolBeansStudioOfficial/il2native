@@ -8,40 +8,48 @@ namespace Canopy.Compiler.Division;
 /// <summary>Turns what the rules found for all bodies into lines, with the names that values have in them.</summary>
 sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<KernelWriter> writers)
 {
+    readonly KernelLine[] lines = [.. output.KernelLine];
+    readonly Deed[] steps = [.. output.Deed];
+    readonly LineOperand[] operands = [.. output.LineOperand];
+
     /// <summary>What each line's value is called.</summary>
     readonly string[] names = new string[output.KernelLine.Count];
 
     /// <summary>Where the operands of each line begin.</summary>
-    readonly int[] operands = new int[output.KernelLine.Count + 1];
+    readonly int[] starts = new int[output.KernelLine.Count + 1];
 
     public void All()
     {
-        foreach (var operand in output.LineOperand) operands[operand.Line.Index + 1]++;
-        for (var i = 1; i < operands.Length; i++) operands[i] += operands[i - 1];
-        foreach (var line in output.BodyLine) names[line.Line.Index] = $"{writers[line.Body.Index].Prefix}{line.Place}";
+        foreach (var operand in operands) starts[operand.Line.Index + 1]++;
+        for (var i = 1; i < starts.Length; i++) starts[i] += starts[i - 1];
+        BodyLine[] all = [.. output.BodyLine];
+        foreach (var line in all) names[line.Line.Index] = writers[line.Body.Index].Prefix + line.Place.ToString(CultureInfo.InvariantCulture);
         var at = 0;
         for (var i = 0; i < writers.Count; i++)
         {
-            var (code, vectors) = (new List<BodyLine>(), new List<BodyLine>());
-            for (; at < output.BodyLine.Count && output.BodyLine[at].Body.Index == i; at++) (output.BodyLine[at].IsVectors ? vectors : code).Add(output.BodyLine[at]);
-            writers[i].Lines = Of(writers[i], code, vectors);
+            var begin = at;
+            while (at < all.Length && all[at].Body.Index == i && !all[at].IsVectors) at++;
+            var middle = at;
+            while (at < all.Length && all[at].Body.Index == i) at++;
+            writers[i].Lines = Of(writers[i], all.AsSpan(begin..middle), all.AsSpan(middle..at));
         }
     }
 
-    Lines Of(KernelWriter writer, List<BodyLine> code, List<BodyLine> vectors)
+    Lines Of(KernelWriter writer, ReadOnlySpan<BodyLine> code, ReadOnlySpan<BodyLine> vectors)
     {
-        var lines = new Lines([], null, [], [], [], [], [], [], []);
+        var result = new Lines([], null, [], [], [], [], [], [], []);
         var (given, functions) = (new List<Spelled>(), new List<int>());
         var isInFunction = writer.Results is not null;
 
         // A function that goes over something calls its columns by names too, so that they are found once.
-        var hasNames = writer.Recorder.Target == Target.Cpu && (!isInFunction || code.Any(l => output.KernelLine[l.Line.Index].Do is Act.Forever or Act.OverCount));
+        var hasNames = writer.Recorder.Target == Target.Cpu && !isInFunction;
+        foreach (var line in code) hasNames |= writer.Recorder.Target == Target.Cpu && lines[line.Line.Index].Do is Act.Forever or Act.OverCount;
         var all = Spell(writer, code, isVector: false, given, hasNames);
-        foreach (var line in all) Learn(line, lines, functions, isInFunction && !hasNames && writer.Recorder.Target != Target.Cuda, writer.Recorder.Target);
-        return lines with
+        foreach (var line in all) Learn(line, result, functions, isInFunction && !hasNames && writer.Recorder.Target != Target.Cuda, writer.Recorder.Target);
+        return result with
         {
             Code = all, Given = given, Functions = functions,
-            Vectors = vectors.Count == 0 ? null : Spell(writer, vectors, isVector: true, [], hasNames) is var several && several.Any(l => l.Operands.Any(o => o.Text == Rows)) ? [new(Act.VectorRows, 0, "", []), .. several] : several,
+            Vectors = vectors.Length == 0 ? null : Spell(writer, vectors, isVector: true, [], hasNames) is var several && several.Any(l => l.Operands.Any(o => o.Text == Rows)) ? [new(Act.VectorRows, 0, "", []), .. several] : several,
         };
     }
 
@@ -77,13 +85,13 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         }
     }
 
-    List<CodeLine> Spell(KernelWriter writer, List<BodyLine> body, bool isVector, List<Spelled> given, bool hasNames)
+    List<CodeLine> Spell(KernelWriter writer, ReadOnlySpan<BodyLine> body, bool isVector, List<Spelled> given, bool hasNames)
     {
-        var (result, depth, target) = (new List<CodeLine>(), 0, writer.Recorder.Target);
+        var (result, depth, target) = (new List<CodeLine>(body.Length), 0, writer.Recorder.Target);
         foreach (var placed in body)
         {
-            var line = output.KernelLine[placed.Line.Index];
-            var step = line.Step is { } s ? output.Deed[s.Index] : (Deed?)null;
+            var line = lines[placed.Line.Index];
+            var step = line.Step is { } s ? steps[s.Index] : (Deed?)null;
             var effect = line.Effect is { } e ? bodies[e] : (Effect?)null;
 
             // All pieces of a line have the name of the first.
@@ -157,7 +165,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
 
     Spelled[] OperandsOf(int index, KernelLine line, Deed? step, Target target, bool isVector)
     {
-        var result = new Spelled[4];
+        var result = new Spelled[line.Piece > 0 ? 1 : 4];
         var count = 0;
         void Put(int place, Spelled operand)
         {
@@ -169,14 +177,14 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         if (line.Rank == LineRank.Value && line.Piece == 0 && step is { } own && !Lower.TakesList(own.Is.Do) && line.Do is not (Act.Vary or Act.Declare))
             for (var i = 0; i < 3; i++)
                 if (Lower.OperandAt(own.Is, i) is var code && Lower.IsConstant(code)) Put(i, Constant(target, own.Is.Do == Act.Choose ? own.Is.Kind : own.Is.From, code, isVector));
-        for (var i = operands[index]; i < operands[index + 1]; i++)
+        for (var i = starts[index]; i < starts[index + 1]; i++)
         {
-            var operand = output.LineOperand[i];
+            var operand = operands[i];
 
             // A part of what a call gives may have a variable of its own.
-            var isOwn = operand.Name is { } by && output.KernelLine[by.Index].Step?.Index == operand.Step?.Index;
+            var isOwn = operand.Name is { } by && lines[by.Index].Step?.Index == operand.Step?.Index;
             var name = operand.Name is { } from ? names[from.Index] : null;
-            Put(operand.Place, operand.Step is { } s && !(isOwn && output.Deed[s.Index].Is.Do == Act.Item) ? Named(output.Deed[s.Index], name, target, isVector) : new(name!, operand.Step is { } o ? output.Deed[o.Index].Is.Kind : Primitive.Bool));
+            Put(operand.Place, operand.Step is { } s && !(isOwn && steps[s.Index].Is.Do == Act.Item) ? Named(steps[s.Index], name, target, isVector) : new(name!, operand.Step is { } o ? steps[o.Index].Is.Kind : Primitive.Bool));
         }
 
         // Whether something is known.

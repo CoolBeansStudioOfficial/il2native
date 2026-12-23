@@ -68,6 +68,25 @@ public class LoweringTests
     }
 
     [Fact]
+    public void What_follows_a_requirement_is_not_computed_before_it()
+    {
+        var (code, _) = Kernel(w =>
+        {
+            var value = w.ColumnAt(2, w.Column(3));
+            w.When(w.Op(BinaryKind.Less, w.Column(0), w.Int(5)), () => w.Store(1, value));
+            w.Require(w.Op(BinaryKind.Less, w.Column(3), w.Int(7)));
+            w.Store(4, value);
+            w.Store(5, value);
+        });
+
+        // Some rows meet neither, and for those there may be no such row.
+        Assert.Equal(2, Times(code, "c2["));
+        Assert.Equal(1, Times(code, "c3["));
+        Assert.True(code.IndexOf("c2[", StringComparison.Ordinal) > code.IndexOf("if (", StringComparison.Ordinal), code);
+        Assert.True(code.LastIndexOf("c2[", StringComparison.Ordinal) > code.IndexOf("continue;", StringComparison.Ordinal), code);
+    }
+
+    [Fact]
     public void Nothing_is_computed_that_nothing_needs()
     {
         var (code, _) = Kernel(w =>

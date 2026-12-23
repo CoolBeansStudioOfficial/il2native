@@ -524,10 +524,10 @@ public static class Operating
     static Facts<Passed> OfParts(Table<Quantity> all) =>
         from q in all.Rows
         from slot in q.Body.Slots.Part(0, q.Size).Rows
-        let from_ = Lower.SourceOf(q, slot.Number)
-        where !Lower.IsOwn(from_)
-        from part in Lower.PartOf(q, from_)
-        select new Passed(q, slot.Number, part, Lower.LeafOf(from_));
+        let at = Lower.SourceOf(q, slot.Number)
+        where !Lower.IsOwn(at)
+        from part in Lower.PartOf(q, at)
+        select new Passed(q, slot.Number, part, Lower.LeafOf(at));
 
     [Rule]
     static Facts<Takes> Own(Table<Deed> steps, Table<Deed> others) =>

@@ -373,10 +373,10 @@ public static class Lining
         from line in lines.Rows
         from first in line.Area.FirstLine
         from number in line.LineNumber
-        from from_ in first.LineNumber
+        from begin in first.LineNumber
         from inner in line.InnerBefore
         from before in first.InnerBefore
-        select new PlaceInArea(line, number - from_ + (int)(inner - before));
+        select new PlaceInArea(line, number - begin + (int)(inner - before));
 
     [Rule] static Facts<OpenedAt> Openings(Table<KernelLine> lines) => from line in lines.Rows from area in line.Opens from place in line.PlaceInArea select new OpenedAt(area, place + 1);
 
@@ -398,19 +398,19 @@ static class Nesting
 
     [Rule]
     static Facts<Area> OfBlocks(Table<Area> areas, Table<Outer> outers) =>
-        from area in areas.Rows join outer in outers on area.Zone equals outer.Is where outer.Zone.Side == Side.Block && area.Nesting < 4000 select new Area(area, outer.Zone);
+        from area in areas.Rows join outer in outers on area.Zone equals outer.Is where outer.Zone.Side == Side.Block select new Area(area, outer.Zone);
 
     [Rule]
     static Facts<Area> OfSites(Table<Area> areas, Table<Site> sites) =>
-        from area in areas.Rows join site in sites.Rows on area.Zone equals site.Zone where !site.IsSiteCovered && area.Nesting < 4000 from all in site.Of.AllOf select new Area(area, all);
+        from area in areas.Rows join site in sites.Rows on area.Zone equals site.Zone where !site.IsSiteCovered from all in site.Of.AllOf select new Area(area, all);
 
     [Rule]
     static Facts<Area> OfFirst(Table<Area> areas) =>
-        from area in areas.Rows where area.Zone.Side == Side.All && area.Nesting < 4000 from q in area.Zone.Of where q.IsBranching from first in q.FirstOf select new Area(area, first);
+        from area in areas.Rows where area.Zone.Side == Side.All from q in area.Zone.Of where q.IsBranching from first in q.FirstOf select new Area(area, first);
 
     [Rule]
     static Facts<Area> OfSecond(Table<Area> areas) =>
-        from area in areas.Rows where area.Zone.Side == Side.All && area.Nesting < 4000 from q in area.Zone.Of where q.IsBranching from second in q.SecondOf select new Area(area, second);
+        from area in areas.Rows where area.Zone.Side == Side.All from q in area.Zone.Of where q.IsBranching from second in q.SecondOf select new Area(area, second);
 }
 
 [Repeat(BoundedBy = "how deep zones are")]
