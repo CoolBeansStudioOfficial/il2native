@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <param name="Namespace">Empty for none.</param>
 /// <param name="Steps">What it does in scalar mode, in order.</param>
-/// <param name="Plan">The whole pipeline in the text form of plans, as a literal of C#.</param>
+/// <param name="Plan">The whole pipeline in the text form of plans, packed.</param>
 /// <param name="Program">What parallel back ends need.</param>
 /// <param name="Solution">The same for its solution, if there is one.</param>
 /// <param name="Lines">All that there are, which are the same for every pipeline.</param>
@@ -218,7 +218,7 @@ public static class PipelineCode
     static Write Plan(Ref<Pipe> pipe) =>
         Texts.End(Inside(pipe) + 1) + Texts.End(Inside(pipe)) + Write.Text("\n")
         + Texts.Indent(Inside(pipe)) + Write.Text("/// <summary>The whole pipeline as the back ends see it.</summary>\n")
-        + Texts.Indent(Inside(pipe)) + Write.Text("public const string Plan = ") + Write.Bytes(pipe.Plan) + Write.Text(";\n\n")
+        + Texts.Indent(Inside(pipe)) + Write.Text("public static string Plan => global::Canopy.Parallel.PackedText.Unpack(\"") + Write.Bytes(pipe.Plan) + Write.Text("\"u8);\n\n")
         + Texts.Indent(Inside(pipe)) + Write.Text("/// <summary>Runs the pipeline on one device, from start to finish.</summary>\n")
         + Texts.Indent(Inside(pipe)) + Write.Text("public static global::Canopy.RunResult<Output> Run(Input input, global::Canopy.Device device, global::Canopy.RunOptions? options = null)") + Texts.Begin(Inside(pipe))
         + Texts.Indent(Inside(pipe) + 1) + Write.Text("return global::Canopy.Parallel.PipelineRun.Execute(input, device, options, Schedule, Program, Solution, static results => new Output(results));\n")

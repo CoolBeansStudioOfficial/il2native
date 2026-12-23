@@ -118,7 +118,7 @@ public class ShortestTests
     {
         var program = Build.Load(Start + rules + End);
         var type = program.GetType("P")!;
-        var solved = Solver.Solve(PlanText.Read<Pipeline>((string)type.GetField("Plan")!.GetValue(null)!));
+        var solved = Solver.Solve(PlanText.Read<Pipeline>((string)type.GetProperty("Plan")!.GetValue(null)!));
         var steps = solved.Contents.Stages.SelectMany(s => s.Steps).ToList();
         Assert.True(isDetour == steps is [Repeat], $"{name} became\n{string.Join("\n", steps.Select(PlanText.Write))}");
 

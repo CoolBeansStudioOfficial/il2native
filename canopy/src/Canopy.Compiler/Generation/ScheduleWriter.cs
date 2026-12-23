@@ -1,9 +1,8 @@
-using System.IO.Compression;
-using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
 using Canopy.Compiler.Rules;
+using Canopy.Parallel;
 
 namespace Canopy.Compiler.Generation;
 
@@ -35,7 +34,7 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
         }
 
         Ref<Rules.Division> Divided(DividedPipeline divided) => input.Division.Add(new(
-            tables.Bytes(divided == cpu ? "" : Packed(divided.Card)), tables.Bytes(divided.Columns), divided.Counts,
+            tables.Bytes(divided == cpu ? "" : PackedText.Pack(string.Concat(divided.Card.Select(k => k + "\0")))), tables.Bytes(divided.Columns), divided.Counts,
             Places(divided.Inputs, _ => false), Places(divided.Facts, plan.Outputs.Contains), input.PlacedRule.AddRange([.. divided.Rules.Select(Placed)]),
             input.Commanding.AddRange([.. divided.Commands.Select(c => new Commanding(tables.Bytes(c)))]),
             tables.Bytes(divided.Texts.Length == 0 ? "" : Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(divided.Texts, true))));
@@ -55,12 +54,4 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
         [.. layouts.Select(t => new PlacedTable(tables.TableOf(t.Table.Name), isOutput(t.Table.Name), t.Rows, Numbers(t.Columns.SelectMany(c => c)), t.UnknownRows, Numbers(t.Unknown)))]);
 
     Range<NumberOf> Numbers(IEnumerable<int> numbers) => input.NumberOf.AddRange([.. numbers.Select(n => new NumberOf(n))]);
-
-    static string Packed(IReadOnlyList<string> kernels)
-    {
-        var packed = new MemoryStream();
-        using (var deflated = new DeflateStream(packed, CompressionLevel.Optimal, leaveOpen: true))
-            foreach (var kernel in kernels) deflated.Write(Encoding.UTF8.GetBytes(kernel + "\0"));
-        return System.Convert.ToBase64String(packed.ToArray());
-    }
 }

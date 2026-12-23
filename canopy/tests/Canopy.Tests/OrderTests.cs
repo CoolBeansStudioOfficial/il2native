@@ -125,7 +125,7 @@ public class OrderTests
     [Fact]
     public void Facts_in_their_order_are_not_sorted_again()
     {
-        var plan = PlanText.Read<Pipeline>((string)Build.Load(Source).GetType("P")!.GetField("Plan")!.GetValue(null)!);
+        var plan = PlanText.Read<Pipeline>((string)Build.Load(Source).GetType("P")!.GetProperty("Plan")!.GetValue(null)!);
         Assert.NotEmpty(Nodes.All(plan).OfType<RunningTotal>());
         Assert.Empty(Nodes.All(Solver.Solve(plan)).OfType<RunningTotal>());
     }

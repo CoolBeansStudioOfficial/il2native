@@ -85,7 +85,7 @@ public class JoinTests
             var source = Program(new Random(seed), 6);
             var assembly = Build.Load(source);
             var pipeline = assembly.GetType("Joined")!;
-            var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+            var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
             for (var run = 0; run < 4; run++)
             {
                 var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [seed + run, run * 12, 2 + run * 2])!;
@@ -104,7 +104,7 @@ public class JoinTests
             static class Rules { [Rule] static Facts<F> Rule(Table<P> ps, Table<Q> qs, Table<R> rs) => {{rule}}; }
             [Stage(Reads = [typeof(P), typeof(Q), typeof(R)], Rules = [typeof(Rules)])] public static class S;
             [Pipeline(Inputs = [typeof(N), typeof(P), typeof(Q), typeof(R)], Stages = [typeof(S)], Outputs = [typeof(F)])] public static partial class Joined;
-            """).GetType("Joined")!.GetField("Plan")!.GetValue(null)!));
+            """).GetType("Joined")!.GetProperty("Plan")!.GetValue(null)!));
         (int Joins, int Asked, int Rules) Of(Pipeline plan)
         {
             var steps = plan.Contents.Stages[0].Steps.OfType<RunRule>().Select(r => r.Rule).ToList();

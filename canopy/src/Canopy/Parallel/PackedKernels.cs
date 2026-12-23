@@ -1,8 +1,5 @@
-using System.Buffers.Text;
 using System.Collections;
 using System.ComponentModel;
-using System.IO.Compression;
-using System.Text;
 
 namespace Canopy.Parallel;
 
@@ -30,10 +27,7 @@ public sealed class PackedKernels(PackedKernels.Packed packed) : IReadOnlyList<s
 
     static string[] Unpack(ReadOnlySpan<byte> packed)
     {
-        var bytes = new byte[Base64.GetMaxDecodedFromUtf8Length(packed.Length)];
-        Base64.DecodeFromUtf8(packed, bytes, out _, out var size);
-        using var inflated = new DeflateStream(new MemoryStream(bytes, 0, size), CompressionMode.Decompress);
-        var text = new StreamReader(inflated, Encoding.UTF8).ReadToEnd();
+        var text = PackedText.Unpack(packed);
         return text.Length == 0 ? [] : text[..^1].Split('\0');
     }
 

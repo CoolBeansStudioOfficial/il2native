@@ -73,7 +73,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
 
         static List<Rule> Rules(Type pipeline)
         {
-            var stage = Assert.Single(Solver.Solve(PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!)).Contents.Stages);
+            var stage = Assert.Single(Solver.Solve(PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!)).Contents.Stages);
             var repeat = Assert.IsType<Repeat>(Assert.Single(stage.Steps));
 
             // Only the names of rules and variables may differ.
@@ -100,7 +100,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         for (var seed = part * 100; seed < part * 100 + 12; seed++)
         {
             var (pipeline, input) = RandomPrograms.Load(5000 + seed, flat);
-            var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+            var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
             var random = new Random(seed);
             for (var run = 0; run < 5; run++)
             {
@@ -125,7 +125,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     [InlineData(typeof(Collapsed))]
     public void Examples_have_a_solution(Type pipeline)
     {
-        var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+        var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
         var solved = Solver.Solve(plan);
         log.WriteLine($"{Facts(plan)} facts became {Facts(solved)}, {Steps(plan)} steps became {Steps(solved)}");
         log.WriteLine(PlanText.Write(solved.Contents.Stages));
@@ -201,7 +201,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             }
             [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(First), typeof(Second), typeof(Third)])] public static class S;
             [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(A), typeof(C)])] public static partial class P;
-            """).GetType("P")!.GetField("Plan")!.GetValue(null)!);
+            """).GetType("P")!.GetProperty("Plan")!.GetValue(null)!);
         var repeats = Solver.Solve(plan).Contents.Stages[0].Steps.OfType<Repeat>().ToList();
 
         // The third tests whether facts of the second are missing, so it has to wait for all of them.

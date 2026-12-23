@@ -10,7 +10,7 @@ static class Agreement
     /// <summary>Runs the plan of a pipeline on the inputs of a finished scalar run, and requires the same tables and bytes.</summary>
     public static void Check(Type pipeline, object result, int seed)
     {
-        var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+        var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
         var runner = new PlanRunner(plan, Inputs(pipeline, plan, result), seed);
         runner.Run();
         foreach (var fact in plan.Contents.Tables.OfType<FactTable>())
@@ -64,7 +64,7 @@ static class Agreement
     /// <summary>Requires that two devices gave the same tables, sets and bytes.</summary>
     public static void Same(Type pipeline, object expected, object actual, string where)
     {
-        var plan = PlanText.Read<Pipeline>((string)pipeline.GetField("Plan")!.GetValue(null)!);
+        var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
         foreach (var table in plan.Contents.Tables)
         {
             var (first, second) = (Captured(expected, pipeline.Assembly, table.Name), Captured(actual, pipeline.Assembly, table.Name));

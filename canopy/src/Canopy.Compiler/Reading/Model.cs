@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using Canopy.Parallel;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -231,7 +232,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         if (libraries.TryGetValue(assembly, out var known)) return known;
         var text = assembly.GetAttributes()
             .FirstOrDefault(a => a.AttributeClass?.Name == "LibraryPlanAttribute")?.ConstructorArguments[0].Value;
-        return libraries[assembly] = text is string plan ? PlanText.Read<Library>(plan) : null;
+        return libraries[assembly] = text is string plan ? PlanText.Read<Library>(PackedText.Unpack(System.Text.Encoding.ASCII.GetBytes(plan))) : null;
     }
 
     /// <summary>Makes the declarations that part of another assembly's plan uses available here.</summary>
