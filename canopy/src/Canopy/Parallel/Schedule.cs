@@ -345,30 +345,37 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 
 /// <summary>
 /// Makes all facts of a repeat at once, without rounds. A new fact is taken by whoever has nothing to do, and gives more. If a table turns out to
-/// be too short, everything begins again with a longer one.
+/// be too short, it gets longer and everybody goes on.
 /// </summary>
-/// <param name="First">How many rows there are of rules that wait for no fact.</param>
+/// <param name="Given">The row counts of what there is to begin with: first what other rules found of each fact, and then the rows of rules that wait for no fact.</param>
 /// <param name="Control">A column in which the threads count.</param>
+/// <param name="Tasks">How many tasks a block of threads has at most.</param>
+/// <param name="TaskWords">How many words each of them has.</param>
 /// <param name="Made">Where to put how many rows each of some rules has made.</param>
-public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] First, int Control, FlowTable[] Facts, int[] Made) : Command;
+public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made) : Command;
 
 /// <summary>The table of a fact that a <see cref="Flow"/> makes, and what finds its rows.</summary>
 /// <param name="Rows">Where the number of rows goes.</param>
-/// <param name="Candidates">How many rows it begins with.</param>
+/// <param name="Candidates">How many rows others found.</param>
 /// <param name="Columns">The columns that have an entry for each row.</param>
 /// <param name="Ready">One that says which rows are written.</param>
 /// <param name="Slots">What finds rows by a hash, or -1.</param>
-/// <param name="Heads">What finds them by other hashes: the first of each list.</param>
+/// <param name="Held">The columns that this hash is of.</param>
+/// <param name="Indexes">What finds them by other hashes.</param>
 /// <param name="Places">How many rows there are that it can be about, or -1.</param>
 /// <param name="Firsts">What finds rows by those.</param>
 /// <param name="Sizes">How many each of those has, or -1.</param>
 /// <param name="Problem">What to say if there are two values for one fact, or null if it has none.</param>
 /// <param name="TooDeep">What to say if rows are nested too deep, or null if they are not nested.</param>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Heads, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
+public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, FlowList[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
 {
-    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Heads, .. Firsts, Sizes];
+    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes.Select(i => i.Heads), .. Firsts, Sizes];
 }
+
+/// <summary>What finds rows by the hash of some columns: the first of each list, and the row after each. The columns belong to the table.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record FlowList(int[] Words, int Heads, int Next);
 
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds

@@ -383,6 +383,9 @@ abstract class KernelWriter(Layouts layouts)
         return Open(row);
     }
 
+    /// <summary>The first row that a chain has for a hash, or a negative number.</summary>
+    public virtual Leaf FirstOf(int heads, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
+
     /// <summary>Begins a loop over the rows that have a hash.</summary>
     protected virtual void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
 

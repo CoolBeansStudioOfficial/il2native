@@ -16,7 +16,14 @@ sealed record FlowIndex(IReadOnlyList<int> Columns, int Heads, int Next, Func<Ke
 /// <param name="Uses">What each new one is for: the rules that read it.</param>
 sealed record FlowFact(
     TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, int Identity, int Ready, int Nesting,
-    Func<KernelWriter, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Candidate, List<FlowIndex> Indexes, List<Action<KernelWriter>> Uses);
+    Func<KernelWriter, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Candidate, List<FlowIndex> Indexes, List<IReadOnlyList<FlowStage>> Uses);
+
+/// <summary>
+/// A part of a rule. Wherever a row meets several others, one part ends, and the next one is for each of them. So threads can share those.
+/// </summary>
+/// <param name="Body">Writes it. It is given the rows that were met before, of which the last is the one it is for. The first part has none.</param>
+/// <param name="Next">The column that says which row is after the one it is for, or -1 if they are next to each other.</param>
+sealed record FlowStage(Action<KernelWriter, IReadOnlyList<Leaf>> Body, int Next);
 
 /// <summary>
 /// Repeats without rounds, for a card whose threads go on whatever others do. Rounds that find little take as long as starting all of their
@@ -31,7 +38,8 @@ sealed partial class Divider
 
     /// <summary>Whether a repeat can do without rounds.</summary>
     bool CanFlow(Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Drive>> drives) =>
-        cuda is not null && IsSolved && growing.Count <= CudaFlow.MostFacts && drives.Values.All(d => d.All(one => one.Fact is not null))
+        cuda is not null && IsSolved && growing.Count <= CudaFlow.MostFacts && drives.Values.Sum(d => d.Count) + growing.Count + drives.Count <= CudaFlow.MostUses
+        && drives.Values.All(d => d.All(one => one.Fact is not null))
         && growing.Values.All(f => f.Fact.Limit == 0 && (f.Fact.Combine is Combining.Union or Combining.Only || (f.Fact.Combine == Combining.Any && !f.Fact.HasValue)));
 
     void Flow(Repeat repeat, Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Drive>> drives)
@@ -66,11 +74,11 @@ sealed partial class Divider
         }
 
         // Rules that only look whether there is a fact begin with all their rows.
-        var first = new List<(int Rows, Action<KernelWriter> Body)>();
+        var first = new List<(int Rows, IReadOnlyList<FlowStage> Stages)>();
         foreach (var step in begins)
         {
             var route = RouteOf(step.Rows, VariablesOf(((Emit)step.Output).Columns));
-            first.Add((route.From.Rows, w => Go(w, route, step)));
+            first.Add((route.From.Rows, StagesOf(route, step)));
         }
 
         foreach (var step in repeat.Rules)
@@ -79,15 +87,15 @@ sealed partial class Divider
                 drive = begin;
                 var route = RouteOf(step.Rows, VariablesOf(((Emit)step.Output).Columns));
                 drive = null;
-                flow[begin.Fact!].Uses.Add(w => Go(w, route, step));
+                flow[begin.Fact!].Uses.Add(StagesOf(route, step));
             }
 
         var control = Column();
         List<FlowFact> all = [.. flow.Values];
-        var (reads, looked) = cuda!.AddFlow(all, first, counted.Count, control);
+        var (reads, looked) = cuda!.AddFlow(all, first, counted.Count, control, out var given, out var tasks, out var taskWords);
         flow = null;
         Command(
-            "Flow", kernels++, reads, looked, first.Select(f => f.Rows), control,
+            "Flow", kernels++, reads, looked, given, control, tasks, taskWords,
             $"[{string.Join(", ", growing.Values.Zip(all, (g, f) => TextOf(g.Fact, f)))}]", counted.Select(r => rules[r].Rows));
 
         string TextOf(FactTable fact, FlowFact f)
@@ -96,23 +104,43 @@ sealed partial class Divider
             var layout = f.Layout;
             var places = IsAboutRow(fact) ? KeyRows(fact) : RowNumber;
             return $"new({f.Rows}, {f.Candidates.Rows}, {Many([.. f.Known, .. layout.Held, layout.Next, .. f.Indexes.SelectMany(i => i.Columns.Append(i.Next))])}, {f.Ready}, {layout.Slots}, "
-                + $"{Many(f.Indexes.Select(i => i.Heads))}, {places}, {Many([layout.Index, layout.First])}, {layout.Count}, {(fact.Combine == Combining.Only ? OnlyOne(fact) : "null")}, {(fact.Nesting > 0 ? $"\"{TooDeep(fact)}\"" : "null")})";
+                + $"{Many(layout.Held.Take(f.Identity))}, [{string.Join(", ", f.Indexes.Select(i => $"new({Many(i.Columns)}, {i.Heads}, {i.Next})"))}], {places}, {Many([layout.Index, layout.First])}, {layout.Count}, {(fact.Combine == Combining.Only ? OnlyOne(fact) : "null")}, {(fact.Nesting > 0 ? $"\"{TooDeep(fact)}\"" : "null")})";
         }
 
-        void Go(KernelWriter w, Route route, Rule step)
+        IReadOnlyList<FlowStage> StagesOf(Route route, Rule step)
         {
+            List<int> ends = [.. Enumerable.Range(0, route.Steps.Count).Where(i => route.Steps[i].Goes is not null), route.Steps.Count];
             var emit = (Emit)step.Output;
-            w.Bind(route.From.Variables);
-            foreach (var one in route.Steps)
+            return ends.ConvertAll(end =>
             {
-                if (one.Goes is { } goes) goes.Enter(w, goes.Range is { } range ? range(w) is var (start, count) ? w.Over(start, count) : default : goes.Walk!(w));
-                else one.Run!(w);
-            }
+                var stage = ends.IndexOf(end);
+                var before = stage == 0 ? null : route.Steps[ends[stage - 1]].Goes;
+                return new FlowStage((w, members) => Write(w, members, stage, end), before is { Range: null } ? before.Next : -1);
+            });
 
-            if (counted.IndexOf(numbers[step]) is >= 0 and var number) w.CountRow(w.Bool(true), 0, number);
-            var names = growing.Keys.ToList();
-            var (values, words) = Made(w, growing[emit.Fact].Fact, [.. emit.Columns.Select(w.Evaluate)]);
-            CudaKernels.Insert(w, names.IndexOf(emit.Fact), values, words);
+            void Write(KernelWriter w, IReadOnlyList<Leaf> members, int stage, int end)
+            {
+                w.Bind(route.From.Variables);
+                var met = 0;
+                for (var i = 0; i < end; i++)
+                {
+                    var isOver = stage > 0 && i < ends[stage - 1];
+                    if (route.Steps[i].Goes is { } goes) (isOver ? goes.Define : goes.Enter)(w, members[met++]);
+                    else (isOver ? route.Steps[i].Define! : route.Steps[i].Run!)(w);
+                }
+
+                if (end < route.Steps.Count)
+                {
+                    var next = route.Steps[end].Goes!;
+                    if (next.Range is { } range) CudaKernels.Go(w, range(w));
+                    else CudaKernels.Follow(w, next.First!(w));
+                    return;
+                }
+
+                if (counted.IndexOf(numbers[step]) is >= 0 and var number) CudaKernels.CountFor(w, number);
+                var (values, words) = Made(w, growing[emit.Fact].Fact, [.. emit.Columns.Select(w.Evaluate)]);
+                CudaKernels.Insert(w, growing.Keys.ToList().IndexOf(emit.Fact), values, words);
+            }
         }
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, IReadOnlyList<Value> values) => (

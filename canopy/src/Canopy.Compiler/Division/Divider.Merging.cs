@@ -29,7 +29,11 @@ sealed partial class Divider
     /// <param name="Walk">Otherwise begins a loop that finds one after another.</param>
     /// <param name="Enter">What happens to each of them. It may go on to the next row.</param>
     /// <param name="Define">Only gives variables their meaning.</param>
-    sealed record Goes(Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define);
+    /// <param name="First">For what is found one after another: the first one, or a negative number, without a loop.</param>
+    /// <param name="Next">The column that says which one is after each.</param>
+    sealed record Goes(
+        Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define,
+        Func<KernelWriter, Leaf>? First = null, int Next = -1);
 
     /// <summary>The rows a merged kernel goes over, and what it does with each.</summary>
     /// <param name="Variables">Those that the steps define.</param>
@@ -167,7 +171,8 @@ sealed partial class Divider
                 route.Steps.Add(new(new Goes(
                     side.Start < 0 ? null : w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, driverKeys), w.RowCount(side.Route.From.Rows))),
                     side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w, driverKeys)),
-                    (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false))));
+                    (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false),
+                    side.Start >= 0 ? null : w => w.FirstOf(side.Heads, WordsOf(w, driverKeys)), side.Next)));
                 route.Variables.AddRange(side.Route.Variables);
                 route.Variables.AddRange(side.Route.From.Variables.Select(v => new Local(v.Value.Type, v.Key)));
                 return route;
@@ -308,7 +313,8 @@ sealed partial class Divider
                 var (set, isUnknown) = (w.Evaluate(members.Set), IsUnknown(w));
                 return (w.If(isUnknown, w.Int(0), set.Leaves[0]), w.If(isUnknown, Everything(w), set.Leaves[1]));
             },
-            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define);
+            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define,
+            isList && fact.Limit == 0 ? w => w.Evaluate(members.Set).Leaves[0] : null, layout.Next);
     }
 
     /// <summary>
@@ -648,7 +654,7 @@ sealed partial class Divider
             {
                 w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(chain.Word, at), target(w)));
                 w.Attach(row, at);
-            }, (w, at) => w.Attach(row, at)))], [scan.Row]);
+            }, (w, at) => w.Attach(row, at), w => w.FirstOf(chain.Heads, [target(w)]), chain.Next))], [scan.Row]);
         }
 
         var all = ready[leaf];

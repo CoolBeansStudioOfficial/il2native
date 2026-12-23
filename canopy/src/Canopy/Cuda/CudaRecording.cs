@@ -53,6 +53,7 @@ sealed class CudaRecording
     public CudaRecording(Schedule schedule, bool capture)
     {
         this.schedule = schedule;
+        Blocks = NewCount();
         var levels = Levels.Of(schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
@@ -93,7 +94,7 @@ sealed class CudaRecording
         script.AddRange(new uint[PtxWriter.NumbersGiven]);
     }
 
-    const int MostTemporarySlots = 512;
+    const int MostTemporarySlots = 2048;
 
     int FirstSlot => CudaState.FirstCount + schedule.Counts;
 
@@ -116,6 +117,9 @@ sealed class CudaRecording
     public int TimesStart { get; }
 
     public int StateSize { get; }
+
+    /// <summary>Where the state says how many blocks of 256 threads the card runs at a time.</summary>
+    public int Blocks { get; }
 
     public int Counters => counters;
 
@@ -259,50 +263,103 @@ sealed class CudaRecording
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
     }
 
-    /// <summary>Records a repeat without rounds. It is a loop all the same, because it begins again if a table was too short.</summary>
+    /// <summary>Records a repeat without rounds. It is a loop all the same, because the kernel ends when a table is full, and goes on once that is larger.</summary>
     void Record(Flow flow)
     {
-        const int First = 1024, Counted = 4, Each = 4;
+        const int First = 4096;
         rule = flow.Rule;
-        var one = Rows(Schedule.One);
+        var (one, facts, control) = (Rows(Schedule.One), flow.Facts.Length, Slot(flow.Control));
         var (isFull, numbers, rooms, next) = (NewCount(), NewCount(), flow.Facts.Select(_ => NewCount()).ToList(), flow.Facts.Select(_ => NewCount()).ToList());
-        var control = Slot(flow.Control);
-        for (var i = 0; i < rooms.Count; i++) Add(Step.Scale, next[i], Rows(flow.Facts[i].Candidates), 2, First);
-        Add(Step.Scale, numbers, one, 0, Counted + Each * flow.Facts.Length + flow.Made.Length);
+        for (var i = 0; i < facts; i++)
+        {
+            Add(Step.Subtract, Rows(flow.Facts[i].Rows), one, one);
+            Add(Step.Scale, next[i], Rows(flow.Facts[i].Candidates), 2, First);
+        }
+
+        var sources = facts + flow.Given.Length;
+        Add(Step.Scale, numbers, one, 0, CudaFlowing.WordsOf(sources, flow.Made.Length));
+        Fill(flow.Control, numbers, 0);
+        var (jobs, picked, put, jobWords, tasks, room, words, nothing) = (NewSlot(), NewSlot(), NewSlot(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Add(Step.Scale, jobWords, one, 0, CudaFlowing.MostJobs * CudaFlowing.JobWords);
+        Place(jobs, jobWords);
+        Run(CudaCommands.Fill, [jobWords, jobs, 0, 4]);
+        foreach (var zero in new[] { tasks, nothing }) Add(Step.Subtract, zero, one, one);
+        Place(picked, tasks);
 
         // A fact may be about rows of another one that is made here too. Then there are as many places as that has room for.
         var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();
         Repeat(0, () =>
         {
-            foreach (var column in flow.Facts.SelectMany(f => f.All).Append(flow.Control).Where(c => c >= 0)) Add(Step.Release, Slot(column));
-            Fill(flow.Control, numbers, 0);
-            for (var i = 0; i < rooms.Count; i++) Add(Step.Scale, rooms[i], next[i], 1);
-            for (var i = 0; i < rooms.Count; i++)
+            // Everything gets room for what is there and for more. At first nothing has any.
+            var (larger, lists) = (new List<(int To, int From)>(), new List<Action>());
+            for (var i = 0; i < facts; i++) Add(Step.Scale, rooms[i], next[i], 1);
+            for (var i = 0; i < facts; i++)
             {
-                var (fact, room) = (flow.Facts[i], rooms[i]);
-                foreach (var column in fact.Columns) PlaceColumn(column, room);
-                Fill(fact.Ready, room, 0);
-                if (fact.Slots >= 0)
+                var (fact, all, known) = (flow.Facts[i], rooms[i], Rows(flow.Facts[i].Rows));
+                var (copied, spares, made) = (NewCount(), Array.ConvertAll(fact.Columns, _ => NewSlot()), 0);
+                for (var c = 0; c < spares.Length; c++)
                 {
-                    var slots = Scaled(room, 2);
-                    Place(Slot(fact.Slots), slots, 8);
-                    Run(CudaCommands.Fill, [slots, Slot(fact.Slots), -1, 8]);
+                    (made, _) = (NewCount(), NewCount());
+                    Add(Step.Grow, spares[c], Slot(fact.Columns[c]), all, SizeOf(fact.Columns[c]), made);
+                    larger.Add((Slot(fact.Columns[c]), spares[c]));
                 }
 
-                foreach (var heads in fact.Heads) Fill(heads, Scaled(room, 2), -1);
-                foreach (var first in fact.Firsts) Fill(first, places[i], -1);
-                if (fact.Sizes >= 0) Fill(fact.Sizes, places[i], 0);
+                Add(Step.If, copied, known, made);
+                Run(CudaCommands.Append, [copied, nothing, spares.Length, .. fact.Columns.Zip(spares, (c, s) => new[] { Slot(c), s, SizeOf(c) }).SelectMany(c => c)]);
+                Widen(fact.Ready, all, 0);
+                foreach (var first in fact.Firsts) Widen(first, places[i], -1);
+                if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);
+
+                // What finds rows by a hash is made again.
+                var twice = Scaled(all, 2);
+                if (fact.Slots >= 0) Renew(fact.Slots, 8, again => Run(CudaGrowing.Rehash, [again, Slot(fact.Slots), fact.Held.Length, .. fact.Held.Select(Slot)]));
+                foreach (var index in fact.Indexes)
+                    Renew(index.Heads, 4, again => Run(CudaFlowing.Link, [again, Slot(index.Heads), Slot(index.Next), index.Words.Length, .. index.Words.Select(Slot)]));
+
+                void Renew(int column, int size, Action<int> enter)
+                {
+                    var (renewed, again) = (NewCount(), NewCount());
+                    Add(Step.Renew, Slot(column), twice, size, renewed);
+                    Run(CudaCommands.Fill, [renewed, Slot(column), -1, size]);
+                    Add(Step.If, again, known, renewed);
+                    lists.Add(() => enter(again));
+                }
             }
 
             Flush();
-            Run(null, [.. rooms, .. next], flow.Kernel);
+            foreach (var (to, from) in larger)
+            {
+                Add(Step.Adopt, to, from);
+                freeSlots.Push(from);
+            }
+
+            foreach (var list in lists) list();
+
+            // Every block may put down as many tasks as it can have, and those that nobody has picked up are there too.
+            Add(Step.Scale, room, Blocks, flow.Tasks);
+            Add(Step.Add, room, room, tasks);
+            Add(Step.Scale, words, room, flow.TaskWords);
+            Place(put, words);
             Flush();
-            for (var i = 0; i < rooms.Count; i++) Add(Step.Hear, Rows(flow.Facts[i].Rows), control, Counted + Each * i + 1);
-            Add(Step.Hear, isFull, control, 1);
+            Run(null, [picked, tasks, put, jobs], flow.Kernel);
+            Flush();
+            Run(CudaFlowing.Mend, [control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i] })], isAlone: true);
+            Flush();
+            Add(Step.Exchange, picked, put, one);
+            Add(Step.Release, put);
             Add(Step.Break, isFull);
+
+            void Widen(int column, int rows, int value)
+            {
+                var (spare, size, before) = (NewSlot(), NewCount(), NewCount());
+                Add(Step.Grow, spare, Slot(column), rows, 4, size);
+                Run(CudaGrowing.Widen, [size, Slot(column), spare, before, value]);
+                larger.Add((Slot(column), spare));
+            }
         });
-        for (var i = 0; i < flow.Made.Length; i++) Add(Step.Hear, Rows(flow.Made[i]), control, Counted + Each * rooms.Count + i);
-        for (var i = 0; i < rooms.Count; i++)
+        finished.AddRange([jobs, picked, put]);
+        for (var i = 0; i < flow.Made.Length; i++) Add(Step.Hear, Rows(flow.Made[i]), control, CudaFlowing.NumbersAt(sources) + i);
+        for (var i = 0; i < facts; i++)
         {
             var fact = flow.Facts[i];
             foreach (var column in fact.Columns) TrimColumn(column, Rows(fact.Rows));
@@ -310,7 +367,7 @@ sealed class CudaRecording
 
             // Which of the two it was says what the number is.
             var (wrong, isDeep) = (NewCount(), NewCount());
-            Add(Step.Hear, wrong, control, Counted + Each * i + 2);
+            Add(Step.Hear, wrong, control, CudaFlowing.LineOf(i, CudaFlowing.Wrong) * CudaFlowing.Line);
             if (fact.TooDeep is { } deep)
             {
                 Add(Step.IfMore, isDeep, wrong, 1, one);

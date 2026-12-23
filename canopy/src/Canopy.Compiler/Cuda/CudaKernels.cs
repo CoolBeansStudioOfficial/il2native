@@ -67,11 +67,16 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
     void Finish(string own, string text)
     {
         var declared = new StringBuilder();
-        foreach (var column in pointers) declared.Append($"own {PointerOf(column)} c{column};\n");
-        foreach (var column in sizes) declared.Append($"own uint n{column};\n");
+        string Place(int column) => $"({PointerOf(column)})state[slots + {2 * column}u]";
+        string Size(int column) => $"(uint)(state[slots + {2 * column + 1}u] / {SizeOf(column)}ul)";
+
+        // There are not registers enough for very many. Reading again where a column is takes less than putting that aside.
+        var areKept = pointers.Count <= MostKept;
+        foreach (var column in pointers) declared.Append(areKept ? $"own {PointerOf(column)} c{column};\n" : $"const ulong c{column} = {Place(column)};\n");
+        foreach (var column in sizes) declared.Append(areKept ? $"own uint n{column};\n" : $"const uint n{column} = {Size(column)};\n");
         declared.Append(own).Append(called).Append("void find_columns() {\n");
-        foreach (var column in pointers) declared.Append($"    c{column} = ({PointerOf(column)})state[slots + {2 * column}u];\n");
-        foreach (var column in sizes) declared.Append($"    n{column} = (uint)(state[slots + {2 * column + 1}u] / {SizeOf(column)}ul);\n");
+        foreach (var column in areKept ? pointers : []) declared.Append($"    c{column} = {Place(column)};\n");
+        foreach (var column in areKept ? sizes : []) declared.Append($"    n{column} = {Size(column)};\n");
         kernels.Add(declared.Append("}\n").Append(text).ToString());
     }
 
@@ -80,6 +85,9 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
     string PointerOf(int column) => (live.Contains(column) ? "live " : "") + storage[column] switch { 'w' => "ulong*", 'b' or 's' => "byte*", _ => "uint*" };
 
     const string Find = "find_columns();";
+
+    /// <summary>Of how many columns a thread keeps the places in registers.</summary>
+    const int MostKept = 40;
 
     public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
     {
@@ -333,14 +341,23 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             CountMade();
         }
 
-        /// <summary>Keeps a fact in registers, and has it put into its table.</summary>
+        /// <summary>Keeps a fact in registers, and says into which table it goes.</summary>
         public void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
         {
-            var (first, second) = kernels.kept[fact];
-            for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: first + i, b: kernels.widths[first + i] ? 1 : 0);
-            for (var i = 0; i < words.Count; i++) Do(Act.KeepMade, [words[i]], a: second + i, b: 0);
-            Do(Act.Put, $"insert{fact}();\n");
+            var kept = kernels.kept[fact];
+            for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: kept.Values[i], b: IsWide(kept.Columns[i]));
+            for (var i = 0; i < words.Count; i++) Do(Act.KeepMade, [words[i]], a: kept.Words[i], b: 0);
+            Do(Act.Put, $"target = {fact}u;\n");
         }
+
+        /// <summary>Says which rows, next to each other, the rest of a rule is for.</summary>
+        public void Go(Leaf start, Leaf count) => Do(Act.Put, $"next_first = (uint){start.Text}; next_count = {count.Text} > 0 ? (uint){count.Text} : 0u;\n");
+
+        /// <summary>The same for rows of which each leads to the next one.</summary>
+        public void Follow(Leaf first) => Do(Act.Put, $"next_first = (uint){first.Text}; next_count = {first.Text} >= 0 ? 1u : 0u;\n");
+
+        /// <summary>Says for which rule this counts.</summary>
+        public void CountFor(int number) => Do(Act.Put, $"made_by = {number}u;\n");
 
         void HashOf(IReadOnlyList<Leaf> words)
         {
@@ -355,6 +372,8 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             HashOf(words);
             Add(new(Act.EndOfChain, 0, row, [], A: heads, B: Place(next)));
         }
+
+        public override Leaf FirstOf(int heads, IReadOnlyList<Leaf> words) => ColumnAt(heads, Bucket(words, new($"n{Size(heads)}", Primitive.U32)));
 
         protected override void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything) => Add(new(Act.OverSet, 0, row, [start, isUnknown, everything], A: Place(next)));
 
