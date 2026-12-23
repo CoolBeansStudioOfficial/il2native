@@ -291,12 +291,19 @@ sealed partial class Divider
         var depth = Count();
         Loop(nested.Max(f => f.Fact.Nesting) + 1, "Waits", () =>
         {
-            foreach (var fact in nested)
+            var found = nested.ConvertAll(fact =>
             {
                 var (rows, known) = fact.Known;
                 var flags = Column();
                 Apply(new(rows, NoVariables), [flags], w => w.Store(flags, w.Op(BinaryKind.Equal, w.Column(known[known.Count - 1]), w.RowCount(depth))));
-                var (kept, index) = Keep(flags, rows);
+                return Keep(flags, rows);
+            });
+
+            // A row is nested one deeper than some row that it refers to, so where there is none at a depth there are none below.
+            Command("Break", found.Select(f => f.Rows));
+            foreach (var (fact, (kept, index)) in nested.Zip(found))
+            {
+                var (rows, known) = fact.Known;
                 var columns = Final(fact.Fact, kept, Take(index, kept, [.. known.Take(known.Count - 1)]), places);
                 var sources = SourcesOf(fact.Fact, columns);
                 var order = Sort(Words(new(kept, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type))), kept);
