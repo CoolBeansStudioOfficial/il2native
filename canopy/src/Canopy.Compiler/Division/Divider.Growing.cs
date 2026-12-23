@@ -27,9 +27,8 @@ sealed partial class Divider
         // What does not depend on the repeat is computed once.
         var leaves = new Dictionary<Rule, List<Relation>>();
         foreach (var step in repeat.Rules) leaves.Add(step, [.. Finished(step.Rows, growing)]);
-        foreach (var step in repeat.Rules)
-            foreach (var leaf in leaves[step])
-                ready.Add(leaf, Rows(leaf, VariablesOf([step])));
+        foreach (var leaf in repeat.Rules.SelectMany(step => leaves[step].Select(rows => (Rows: rows, Step: step))).GroupBy(l => l.Rows, l => l.Step, ready.Comparer))
+            ready.Add(leaf.Key, Rows(leaf.Key, VariablesOf([.. leaf])));
         foreach (var fact in growing.Values)
         {
             var columns = ColumnsFor(fact.Fact);
