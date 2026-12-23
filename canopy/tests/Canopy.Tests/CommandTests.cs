@@ -215,6 +215,50 @@ public class CommandTests
         }
     }
 
+    /// <summary>What a key is in tables of different shapes: all the same, few, many, and one that most rows have.</summary>
+    static IEnumerable<int[]> Keys(Random random, int size) =>
+        [new int[size], Numbers(random, size, 0, 3), Numbers(random, size, 0, Math.Max(size / 2, 1)), [.. Numbers(random, size, 0, Math.Max(size / 50, 2)).Select(k => random.Next(10) == 0 ? k : 1)]];
+
+    /// <summary>The best rows of groups by one word or several, where few values make many rows equal, or none are.</summary>
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    public void Best_of_groups(int size)
+    {
+        var random = new Random(size);
+        foreach (var word in Keys(random, size))
+            foreach (var isSorted in (bool[])[false, true])
+            {
+                var bench = new Bench();
+                int[][] values = [Numbers(random, size, int.MinValue, int.MaxValue), Numbers(random, size, -1, 2), Numbers(random, size, 0, 3), Numbers(random, size, 5, 7)];
+                var key = isSorted ? word.Order().ToArray() : word;
+                var order = Sorted(size, key);
+                var (rows, table) = bench.Input([key, order, .. values]);
+                var (groups, start) = (bench.Count(), bench.Column());
+                var starts = Enumerable.Range(0, size).Where(i => i == 0 || key[order[i]] != key[order[i - 1]]).Append(size).ToArray();
+                var by = isSorted ? Schedule.RowNumber : table[1];
+                var (commands, results) = (new List<Command> { new Divide([table[0]], by, rows, groups, start) }, new List<int[]>());
+                foreach (var words in (int[][])[[0], [1], [1, 0], [1, 2, 3], [1, 2, 3, 0]])
+                    foreach (var last in (bool[])[false, true])
+                    {
+                        commands.Add(new PickBest([.. words.Select(w => table[2 + w])], by, rows, start, groups, last, bench.Column()));
+                        var best = new int[starts.Length - 1];
+                        for (var group = 0; group < best.Length; group++)
+                        {
+                            best[group] = order[starts[group]];
+                            for (var i = starts[group] + 1; i < starts[group + 1]; i++)
+                                if (Compare(words, order[i], best[group]) is var sign && (last ? sign > 0 : sign < 0))
+                                    best[group] = order[i];
+                        }
+
+                        results.Add(best);
+                    }
+
+                bench.Output(groups, [.. commands.OfType<PickBest>().Select(c => c.Row)]);
+                bench.Check([.. commands], [[.. results]]);
+
+                int Compare(int[] words, int a, int b) => words.Select(w => ((uint)values[w][a]).CompareTo((uint)values[w][b])).FirstOrDefault(c => c != 0, a.CompareTo(b));
+            }
+    }
+
     [Theory, MemberData(nameof(Sizes))]
     public void Moves(int size)
     {
