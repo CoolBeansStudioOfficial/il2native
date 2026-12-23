@@ -22,15 +22,14 @@ sealed partial class WgslKernels
     /// <param name="given">The row counts of all there is to begin with.</param>
     /// <param name="uses">What the rows of each fact are for, and then those of all that is given.</param>
     /// <param name="recordWords">How many words say all of a fact.</param>
-    /// <param name="words">Which of these tell facts apart, and how many follow that must be the same then.</param>
     public KernelReads AddAdvance(
         IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first,
-        out IReadOnlyList<int> given, out IReadOnlyList<int> uses, out IReadOnlyList<WgslPart> parts, out int recordWords, out IReadOnlyList<(int First, int Count, int Others)> words)
+        out IReadOnlyList<int> given, out IReadOnlyList<int> uses, out IReadOnlyList<WgslPart> parts, out int recordWords)
     {
         int WordsOf(IEnumerable<int> columns) => columns.Sum(c => storage[c] == 'w' ? 2 : 1);
 
-        // How deep a row is nested is after its columns, and says nothing about whether two are the same.
-        words = [.. facts.Select(f => f.Keys.Count > 0
+        // Which words of a record tell facts apart, and how many follow that must be the same then. How deep a row is nested is after its columns, and says nothing about whether two are the same.
+        List<(int First, int Count, int Others)> words = [.. facts.Select(f => f.Keys.Count > 0
             ? (1, WordsOf(f.Keys.Take(f.KeyColumns)), WordsOf(f.Keys.Skip(f.KeyColumns)))
             : (1 + WordsOf(f.Known), f.Identity, f.Held.Count - f.Identity))];
         var record = recordWords = 1 + facts.Max(f => WordsOf(f.Known) + f.Held.Count);
@@ -49,6 +48,7 @@ sealed partial class WgslKernels
         var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(given));
         for (var p = 0; p < most; p++) AddPart(p);
         AddRows();
+        AddClaims(words);
         return new(reads, looked);
 
         void Note(WgslWriter writer)
@@ -208,15 +208,36 @@ sealed partial class WgslKernels
                     }
                     return at(list + 1u) + left * script[1];
                 }
+                // The rows of a group are next to each other and in the order of their records. So they are in about the order in which rules went over theirs, which
+                // makes less of a mess in memory, and less to do for whoever puts them in order.
+                var<workgroup> kinds: array<u32, 64>;
+                var<workgroup> begins: array<u32, 64>;
                 @compute @workgroup_size(64)
                 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
                     let item = (group.y * 32768u + group.x) * 64u + member;
-                    if (item >= at(0u)) { return; }
-                    let found = heap[at(2u) + item];
-                    if (found == 0xffffffffu) { return; }
-                    let record = record_of(item);
-                    let fact = (heap[record] & 127u) - 1u;
-                    let number = atomicAdd(&heap[at(3u) + fact], 1u);
+                    var found = 0xffffffffu;
+                    if (item < at(0u)) { found = heap[at(2u) + item]; }
+                    var record = 0u;
+                    var kind = 0u;
+                    if (found != 0xffffffffu) {
+                        record = record_of(item);
+                        kind = heap[record] & 127u;
+                    }
+                    kinds[member] = kind;
+                    workgroupBarrier();
+                    var before = 0u;
+                    var after = 0u;
+                    if (kind != 0u) {
+                        for (var i = 0u; i < member; i++) { if (kinds[i] == kind) { before++; } }
+                        if (before == 0u) {
+                            for (var i = member; i < 64u; i++) { if (kinds[i] == kind) { after++; } }
+                            begins[kind] = atomicAdd(&heap[at(3u) + kind - 1u], after);
+                        }
+                    }
+                    workgroupBarrier();
+                    if (kind == 0u) { return; }
+                    let fact = kind - 1u;
+                    let number = begins[kind] + before;
                     let logged = heap[at(4u) + fact] + number;
                     let entry = at(6u) + logged * script[1];
                     for (var j = 0u; j < script[1]; j++) { heap[entry + j] = heap[record + j]; }
@@ -227,6 +248,131 @@ sealed partial class WgslKernels
                 """);
             for (var k = 0; k < facts.Count; k++) text.Fill("        case §n0§u: { add§n0§(record, row); }\n", k);
             Finish(text.Fill("        default: { }\n    }\n}\n"), isShared: true);
+        }
+
+        // The first of equal records claims their place, if the log has none. Another kernel puts all of the log into a larger table.
+        void AddClaims(IReadOnlyList<(int First, int Count, int Others)> about)
+        {
+            // Most often the words of all facts are at the same places. Then the loops over them are none.
+            string Of(Func<(int First, int Count, int Others), int> which) =>
+                about.All(w => which(w) == which(about[0])) ? $"{which(about[0])}u" : $"array<u32, {about.Count}>({string.Join(", ", about.Select(w => $"{which(w)}u"))})[fact]";
+            var common = $$"""
+                {{Script}}const none = 0xffffffffu;
+                const claim = 0x80000000u;
+                const stride = {{record}}u;
+                fn at(parameter: u32) -> u32 { return state[script[parameter]]; }
+                fn mixed_with(hash: u32, word: u32) -> u32 {
+                    let mixed = (hash ^ word) * 0x9E3779B1u;
+                    return mixed ^ (mixed >> 15u);
+                }
+                fn hash_of(record: u32, fact: u32) -> u32 {
+                    let begin = record + {{Of(w => w.First)}};
+                    let count = {{Of(w => w.Count)}};
+                    var hash = mixed_with(0u, fact);
+                    for (var i = 0u; i < count; i++) { hash = mixed_with(hash, atomicLoad(&heap[begin + i])); }
+                    return hash;
+                }
+
+                """;
+            var claims = Begin(isShared: true).Fill(Shared).Fill(common).Fill($$"""
+                // Records, slots and how many, log, found, how many are new of each fact, how many each rule made, what is wrong with each fact, and for each list of records how many there are and where.
+                var<workgroup> news: array<atomic<u32>, 64>;
+                var<workgroup> mades: array<atomic<u32>, 256>;
+                fn record_of(number: u32) -> u32 {
+                    var left = number;
+                    var list = 8u;
+                    loop {
+                        let count = at(list);
+                        if (left < count) { break; }
+                        left -= count;
+                        list += 2u;
+                    }
+                    return at(list + 1u) + left * stride;
+                }
+                fn look(row: u32) -> u32 {
+                    let record = record_of(row);
+                    let first = atomicLoad(&heap[record]);
+                    if (first == 0u) { return none; }
+                    let fact = (first & 127u) - 1u;
+                    if ((first & claim) != 0u) {
+                        atomicMax(&heap[at(7u) + fact], 2u);
+                        return none;
+                    }
+                    let rule = (first >> {{GpuAdvancing.RuleAt}}u) & 0x7fffffu;
+                    if (rule != 0u) { atomicAdd(&mades[rule - 1u], 1u); }
+                    let begin = {{Of(w => w.First)}};
+                    let count = {{Of(w => w.Count)}};
+                    let others = {{Of(w => w.Others)}};
+                    let slots_ = at(1u);
+                    let size = state[script[1] + 1u];
+                    let log = at(2u);
+                    var place = hash_of(record, fact) % size;
+                    loop {
+                        var held = atomicLoad(&heap[slots_ + place]);
+                        if (held == none) {
+                            let result = atomicCompareExchangeWeak(&heap[slots_ + place], none, claim | row);
+                            if (result.exchanged) {
+                                atomicAdd(&news[fact], 1u);
+                                return slots_ + place;
+                            }
+                            held = result.old_value;
+                            if (held == none) { continue; }
+                        }
+                        var other = log + held * stride;
+                        if (held >= claim) { other = record_of(held ^ claim); }
+                        var is_same = ((atomicLoad(&heap[other]) ^ first) & 127u) == 0u;
+                        for (var i = 0u; i < count && is_same; i++) { is_same = atomicLoad(&heap[other + begin + i]) == atomicLoad(&heap[record + begin + i]); }
+                        if (is_same) {
+                            for (var i = count; i < count + others; i++) {
+                                if (atomicLoad(&heap[other + begin + i]) != atomicLoad(&heap[record + begin + i])) { atomicMax(&heap[at(7u) + fact], 1u); }
+                            }
+                            return none;
+                        }
+                        place += 1u;
+                        if (place == size) { place = 0u; }
+                    }
+                    return none;
+                }
+                @compute @workgroup_size(64)
+                fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+                    let row = (group.y * 32768u + group.x) * 64u + member;
+                    if (row < at(0u)) {
+                        let found = look(row);
+                        atomicStore(&heap[at(3u) + row], found);
+                    }
+                    workgroupBarrier();
+                    if (member < {{facts.Count}}u) {
+                        let number = atomicLoad(&news[member]);
+                        if (number != 0u) { atomicAdd(&heap[at(4u) + member], number); }
+                    }
+                    for (var i = member; i < script[6]; i += 64u) {
+                        let number = atomicLoad(&mades[i]);
+                        if (number != 0u) { atomicAdd(&heap[at(5u) + i], number); }
+                    }
+                }
+
+                """);
+            Finish(claims, isShared: true);
+            Finish(Begin(isShared: true).Fill(Shared).Fill(common).Fill("""
+                // Records in the log, slots, log.
+                @compute @workgroup_size(64)
+                fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+                    let row = (group.y * 32768u + group.x) * 64u + member;
+                    if (row >= at(0u)) { return; }
+                    let slots_ = at(1u);
+                    let size = state[script[1] + 1u];
+                    let record = at(2u) + row * stride;
+                    var place = hash_of(record, (atomicLoad(&heap[record]) & 127u) - 1u) % size;
+                    loop {
+                        let result = atomicCompareExchangeWeak(&heap[slots_ + place], none, row);
+                        if (result.exchanged) { break; }
+                        if (result.old_value == none) { continue; }
+                        place += 1u;
+                        if (place == size) { place = 0u; }
+                    }
+                }
+
+                """), isShared: true);
         }
 
         static string Each(int count, Func<int, string> text) => string.Concat(Enumerable.Range(0, Math.Max(count, 0)).Select(text));

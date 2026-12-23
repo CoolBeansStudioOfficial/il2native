@@ -68,7 +68,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
     {
         var declared = new StringBuilder();
         string Place(int column) => $"({PointerOf(column)})state[slots + {2 * column}u]";
-        string Size(int column) => $"(uint)(state[slots + {2 * column + 1}u] / {SizeOf(column)}ul)";
+        string Size(int column) => $"(uint)(state[slots + {2 * column + 1}u] >> {SizeOf(column) switch { 8 => 3, 4 => 2, _ => 0 }}u)";
 
         // There are not registers enough for very many. Reading again where a column is takes less than putting that aside.
         var areKept = pointers.Count <= MostKept;

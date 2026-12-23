@@ -384,13 +384,13 @@ public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Read
 /// Makes all facts of a repeat round by round, with one kernel for each part that rules have, however many rules and facts there are. For a card on which
 /// threads may not wait for each other.
 /// </summary>
-/// <param name="Kernel">The first of the kernels: one for each part of rules, and one that gives new facts their rows.</param>
+/// <param name="Kernel">The first of the kernels: one for each part of rules, one that gives new facts their rows, one that finds out which are new, and one
+/// that makes what they are found by larger.</param>
 /// <param name="Given">The same as for <see cref="Flow"/>.</param>
 /// <param name="Uses">For each fact, and then for all that is there to begin with, what each row is for: how many rules read it.</param>
 /// <param name="Parts">What rules do in each part.</param>
 /// <param name="RecordWords">How many words say all of a fact.</param>
-/// <param name="Words">For each fact: which of these words tell facts apart, and how many follow that must be the same then.</param>
-public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, AdvanceWords[] Words, FlowTable[] Facts, int[] Made) : Command;
+public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, FlowTable[] Facts, int[] Made) : Command;
 
 /// <summary>What some part of all rules does.</summary>
 /// <param name="HasFacts">Whether it gives facts.</param>
@@ -398,9 +398,6 @@ public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given,
 /// <param name="HasLists">Whether some of those are found one after another.</param>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record AdvancePart(bool HasFacts, bool GoesOn, bool HasLists);
-
-[EditorBrowsable(EditorBrowsableState.Never)]
-public sealed record AdvanceWords(int First, int Count, int Others);
 
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds

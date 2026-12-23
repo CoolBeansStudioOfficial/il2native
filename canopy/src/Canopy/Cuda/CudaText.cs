@@ -112,12 +112,21 @@ sealed record CudaFunction(string Name, IReadOnlyList<(string Name, CudaType Typ
     /// <summary>The names that are given new values.</summary>
     public HashSet<string> Changes => field ??= [.. ChangedBy(Body)];
 
-    static IEnumerable<string> ChangedBy(CudaStatement? statement) => statement switch
+    public static IEnumerable<string> ChangedBy(CudaStatement? statement) => statement switch
     {
         CudaStatement.Block block => block.Statements.SelectMany(ChangedBy),
-        CudaStatement.Assign { Target: CudaExpr.Name name } => [name.Text],
+        CudaStatement.Assign assign => ChangedBy(assign.Target),
         CudaStatement.If choice => ChangedBy(choice.Then).Concat(ChangedBy(choice.Else)),
         CudaStatement.Loop loop => ChangedBy(loop.First).Concat(ChangedBy(loop.Next)).Concat(ChangedBy(loop.Body)),
+        _ => [],
+    };
+
+    /// <summary>The variable that a place is, or is a part of.</summary>
+    static IEnumerable<string> ChangedBy(CudaExpr target) => target switch
+    {
+        CudaExpr.Name name => [name.Text],
+        CudaExpr.Field field => ChangedBy(field.Of),
+        CudaExpr.Index index => ChangedBy(index.Of),
         _ => [],
     };
 }

@@ -106,10 +106,9 @@ sealed partial class Divider
         var made = counted.Select(r => rules[r].Rows);
         if (cuda is null)
         {
-            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, out var starts, out var uses, out var parts, out var recordWords, out var words);
-            Command("Advance", kernels, columns, counts, starts, uses, $"[{string.Join(", ", parts.Select(p => $"new({Text(p.HasFacts)}, {Text(p.GoesOn)}, {Text(p.HasLists)})"))}]", recordWords,
-                $"[{string.Join(", ", words.Select(w => $"new({w.First}, {w.Count}, {w.Others})"))}]", tables, made);
-            kernels += parts.Count + 1;
+            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, out var starts, out var uses, out var parts, out var recordWords);
+            Command("Advance", kernels, columns, counts, starts, uses, $"[{string.Join(", ", parts.Select(p => $"new({Text(p.HasFacts)}, {Text(p.GoesOn)}, {Text(p.HasLists)})"))}]", recordWords, tables, made);
+            kernels += parts.Count + 3;
             flow = null;
             return;
         }

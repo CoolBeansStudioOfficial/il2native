@@ -7,147 +7,33 @@ namespace Canopy.WebGpu;
 /// </summary>
 /// <remarks>
 /// Threads of WebGPU may not wait for each other, so one kernel writes the records, the next one lets the first of equal ones claim their place, and
-/// a third one gives those their rows.
+/// a third one gives those their rows. What these do depends on the facts, so the generator writes them. Here is what is the same for all repeats.
 /// </remarks>
 static class GpuAdvancing
 {
     /// <summary>The first word of a record: the fact's number and one more, then the rule's and one more. The highest bit says that the row is nested too deep.</summary>
     public const int RuleAt = 8;
 
-    const string Common = """
-        @group(0) @binding(0) var<storage, read_write> heap: array<atomic<u32>>;
+    /// <summary>Items, places, first rows, lists, words of an item, members. For what is found one after another: writes down all of it. An item says where the state has the column that leads on, or zero.</summary>
+    public static readonly string Walk = """
+        @group(0) @binding(0) var<storage, read_write> heap: array<u32>;
         @group(0) @binding(1) var<storage, read_write> state: array<u32>;
         @group(0) @binding(2) var<storage, read> script: array<u32>;
-        const none = 0xffffffffu;
-        const claim = 0x80000000u;
         fn at(parameter: u32) -> u32 { return state[script[parameter]]; }
-        fn hash_word(hash: u32, word: u32) -> u32 {
-            let mixed = (hash ^ word) * 0x9E3779B1u;
-            return mixed ^ (mixed >> 15u);
-        }
-        fn hash_of(record: u32, facts: u32) -> u32 {
-            let fact = atomicLoad(&heap[record]) & 127u;
-            let about = facts + 3u * (fact - 1u);
-            var hash = hash_word(0u, fact);
-            for (var i = 0u; i < script[about + 1u]; i++) { hash = hash_word(hash, atomicLoad(&heap[record + script[about] + i])); }
-            return hash;
-        }
-
-        """;
-
-    /// <summary>Items, places, first rows, lists, words of an item, members. For what is found one after another: writes down all of it. An item says where the state has the column that leads on, or zero.</summary>
-    public static readonly string Walk = Common + """
         @compute @workgroup_size(64)
         fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             let item = (group.y * 32768u + group.x) * 64u + member;
             if (item >= at(0u)) { return; }
-            let list = atomicLoad(&heap[at(3u) + item * script[4] + 2u]);
+            let list = heap[at(3u) + item * script[4] + 2u];
             if (list == 0u) { return; }
-            var row = atomicLoad(&heap[at(2u) + item]);
-            let end = atomicLoad(&heap[at(1u) + item + 1u]);
-            for (var place = atomicLoad(&heap[at(1u) + item]); place < end; place++) {
-                atomicStore(&heap[at(5u) + place], row);
-                row = atomicLoad(&heap[state[list] + row]);
+            var row = heap[at(2u) + item];
+            let end = heap[at(1u) + item + 1u];
+            for (var place = heap[at(1u) + item]; place < end; place++) {
+                heap[at(5u) + place] = row;
+                row = heap[state[list] + row];
             }
         }
         """;
-
-    /// <summary>Records in the log, slots, log, words of a record, facts. Finds a place for each. No two are equal.</summary>
-    public static readonly string Rehash = Common + """
-        @compute @workgroup_size(64)
-        fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
-            let row = (group.y * 32768u + group.x) * 64u + member;
-            if (row >= at(0u)) { return; }
-            let size = state[script[1] + 1u];
-            var place = hash_of(at(2u) + row * script[3], 4u) % size;
-            loop {
-                let result = atomicCompareExchangeWeak(&heap[at(1u) + place], none, row);
-                if (result.exchanged) { break; }
-                if (result.old_value == none) { continue; }
-                place += 1u;
-                if (place == size) { place = 0u; }
-            }
-        }
-        """;
-
-    /// <summary>
-    /// Records, slots, log, words of a record, found, how many are new of each fact, how many each rule made, what is wrong with each fact, how many lists of
-    /// records there are, how many facts, rules. Then for each fact where the words begin that tell facts apart, how many these are, and how many more there are
-    /// that must be the same then. And then for each list how many records it has, and where it is.
-    /// The first of equal records claims their place, if the log has none.
-    /// </summary>
-    public static readonly string Claim = Common + $$"""
-        var<workgroup> news: array<atomic<u32>, 256>;
-        var<workgroup> mades: array<atomic<u32>, 256>;
-        fn record_of(number: u32) -> u32 {
-            var left = number;
-            var list = {{FactsAt}}u + 3u * script[9];
-            loop {
-                let count = at(list);
-                if (left < count) { break; }
-                left -= count;
-                list += 2u;
-            }
-            return at(list + 1u) + left * script[3];
-        }
-        fn look(row: u32) {
-            let record = record_of(row);
-            let first = atomicLoad(&heap[record]);
-            atomicStore(&heap[at(4u) + row], none);
-            if (first == 0u) { return; }
-            let fact = (first & 127u) - 1u;
-            if ((first & claim) != 0u) {
-                atomicMax(&heap[at(7u) + fact], 2u);
-                return;
-            }
-            let rule = (first >> {{RuleAt}}u) & 0x7fffffu;
-            if (rule != 0u) { atomicAdd(&mades[rule - 1u], 1u); }
-            let about = {{FactsAt}}u + 3u * fact;
-            let begin = script[about];
-            let count = script[about + 1u];
-            let size = state[script[1] + 1u];
-            var place = hash_of(record, {{FactsAt}}u) % size;
-            loop {
-                let result = atomicCompareExchangeWeak(&heap[at(1u) + place], none, claim | row);
-                if (result.exchanged) {
-                    atomicAdd(&news[fact], 1u);
-                    atomicStore(&heap[at(4u) + row], at(1u) + place);
-                    return;
-                }
-                let held = result.old_value;
-                if (held == none) { continue; }
-                var other = at(2u) + held * script[3];
-                if (held >= claim) { other = record_of(held ^ claim); }
-                var is_same = ((atomicLoad(&heap[other]) ^ first) & 127u) == 0u;
-                for (var i = 0u; i < count && is_same; i++) { is_same = atomicLoad(&heap[other + begin + i]) == atomicLoad(&heap[record + begin + i]); }
-                if (is_same) {
-                    for (var i = count; i < count + script[about + 2u]; i++) {
-                        if (atomicLoad(&heap[other + begin + i]) != atomicLoad(&heap[record + begin + i])) { atomicMax(&heap[at(7u) + fact], 1u); }
-                    }
-                    return;
-                }
-                place += 1u;
-                if (place == size) { place = 0u; }
-            }
-        }
-        @compute @workgroup_size(64)
-        fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
-            let row = (group.y * 32768u + group.x) * 64u + member;
-            if (row < at(0u)) { look(row); }
-            workgroupBarrier();
-            for (var i = member; i < script[9]; i += 64u) {
-                let number = atomicLoad(&news[i]);
-                if (number != 0u) { atomicAdd(&heap[at(5u) + i], number); }
-            }
-            for (var i = member; i < script[10]; i += 64u) {
-                let number = atomicLoad(&mades[i]);
-                if (number != 0u) { atomicAdd(&heap[at(6u) + i], number); }
-            }
-        }
-        """;
-
-    /// <summary>Where the script of <see cref="Claim"/> has the words of facts, and then the lists of records.</summary>
-    const int FactsAt = 11;
 
     /// <summary>
     /// Whether this is before the first round, how many are new of each fact, how many of these have rows, where the records of each begin in the log, records in the log, how many
@@ -244,5 +130,5 @@ static class GpuAdvancing
     /// <summary>In place of a value for new words: each gets what the word had that it follows from, because there are a number of times as many lists now.</summary>
     public const int Again = 2;
 
-    public static IReadOnlyList<string> All { get; } = [Walk, Rehash, Claim, Settle, Enlarge];
+    public static IReadOnlyList<string> All { get; } = [Walk, Settle, Enlarge];
 }
