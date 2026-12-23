@@ -752,23 +752,27 @@ sealed class CudaRecording
                 // What is known at once of every tile: its map, and what is carried to the row after it.
                 var (blocks, maps) = (NewCount(), NewSlot());
                 Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
-                var isTwice = fold.Results.Any(r => r.Counted >= 0);
                 Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
-                if (isTwice)
-                {
-                    RunChain(null, [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))], fold.Kernel);
-                    yield return default;
-                }
 
+                // Where a total decides the places of results, every row could have one until it is known how many do.
+                int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 foreach (var result in fold.Results)
                 {
-                    var entries = result.Scale == 1 ? Rows(result.Rows) : Scaled(Rows(result.Rows), result.Scale);
+                    var entries = Entries(result, Rows(result.Counted < 0 ? result.Rows : fold.Rows));
                     foreach (var column in result.Columns) PlaceColumn(column, entries);
                     if (result.Flags >= 0) PlaceColumn(result.Flags, Rows(fold.Rows));
                 }
 
-                RunChain(null, [maps], fold.Kernel + 1);
+                RunChain(null, [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))], fold.Kernel);
                 finished.Add(maps);
+                if (fold.Results.All(r => r.Counted < 0)) break;
+                yield return default;
+                foreach (var result in fold.Results.Where(r => r.Counted >= 0))
+                {
+                    var entries = Entries(result, Rows(result.Rows));
+                    foreach (var column in result.Columns) TrimColumn(column, entries);
+                }
+
                 break;
             }
 
