@@ -31,7 +31,8 @@ sealed class GpuRecording
     readonly List<GpuOutput> outputs = [];
     readonly List<string> promises = [];
     readonly long room;
-    readonly int rounds;
+    readonly IReadOnlyList<int> rounds;
+    readonly int mostRounds;
     readonly int doublings;
     readonly int digitsFrom;
 
@@ -41,17 +42,25 @@ sealed class GpuRecording
     readonly List<int> finished = [];
     int counts;
     int slots;
+
+    /// <summary>What may have a place, and the most that ever may. In a loop everything that one of its rounds places counts for all of them.</summary>
+    readonly HashSet<int> placed = [], placedInLoop = [];
+    int mostPlaced;
+    bool isInLoop;
     int rule = -1;
 
     /// <param name="alignment">What the start of each part of the script must be a multiple of, in words.</param>
     /// <param name="room">The most words the heap can have, which bounds how many rows there can be to sort.</param>
     /// <param name="result">How many words of outputs are copied out of the heap in the same submission.</param>
-    /// <param name="rounds">How many rounds are recorded of a loop that has no limit of its own.</param>
+    /// <param name="rounds">How many rounds are recorded of each loop that has no limit of its own.</param>
+    /// <param name="mostRounds">The same for those that nothing is known of yet.</param>
     /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, int rounds, int doublings, int digitsFrom)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom)
     {
-        (this.schedule, this.alignment, this.room, this.rounds, this.doublings, this.digitsFrom) = (schedule, alignment, room, rounds, doublings, digitsFrom);
+        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom);
+
+        placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
 
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
@@ -92,13 +101,16 @@ sealed class GpuRecording
 
         PublishOutputs(result);
         Flush();
+        var prepare = GpuCommands.PrepareFor(Math.Max(mostPlaced, placed.Count));
+        for (var i = 0; i < steps.Count; i++)
+            if (steps[i].Work < 0) steps[i] = steps[i] with { Command = prepare };
 
         // Every kernel sees as much of the script as the one that needs the most.
         script.AddRange(new uint[PartSize]);
 
         // Counts and places that only commands need come after those that the generated kernels know.
         PlacesStart = TemporaryCounts + counts;
-        StateSize = PlacesStart + schedule.Columns.Length + slots;
+        StateSize = PlacesStart + GpuState.WordsPerPlace * (schedule.Columns.Length + slots) + GpuState.AfterPlaces;
     }
 
     // The temporary places come before the temporary counts, and there is room for every one a pipeline can need.
@@ -193,13 +205,29 @@ sealed class GpuRecording
     void Flush()
     {
         if (preparation.Count == 0) return;
+        CountPlaced();
         Add(Step.End, 0);
 
-        steps.Add(new(-1, GpuCommands.Prepare, Write(preparation), -1, rule));
+        // The first word says how many there are, and whether it may be left out once its loop is over.
+        steps.Add(new(-1, GpuCommands.Prepare, Write(preparation.Prepend((uint)(preparation.Count + 1) << 1)), -1, rule));
         steps.AddRange(waiting);
         preparation.Clear();
         waiting.Clear();
         ReleaseFinished();
+    }
+
+    /// <summary>Follows what a preparation gives a place, and what it frees.</summary>
+    void CountPlaced()
+    {
+        for (var i = 0; i < preparation.Count; i += 6)
+        {
+            var (step, slot) = ((Step)preparation[i], (int)preparation[i + 1]);
+            if (step == Step.Release) placed.Remove(slot);
+            if (step is not (Step.Place or Step.Grow or Step.Adopt or Step.Renew or Step.Move)) continue;
+            placed.Add(slot);
+            if (isInLoop) placedInLoop.Add(slot);
+            mostPlaced = Math.Max(mostPlaced, placed.Count + placedInLoop.Count);
+        }
     }
 
     void ReleaseFinished()
@@ -389,7 +417,8 @@ sealed class GpuRecording
     void Record(Loop loop)
     {
         Flush();
-        var count = loop.Rounds == Rounds.DoublingsInInput ? Math.Min(loop.Limit, doublings) : loop.Limit == 0 ? rounds : loop.Limit;
+        isInLoop = true;
+        var count = loop.Rounds == Rounds.DoublingsInInput ? Math.Min(loop.Limit, doublings) : loop.Limit == 0 ? RoundsHere() : loop.Limit;
 
         // A command that goes over its rows several times makes as many rounds of one.
         var times = loop.Body.Select(c => c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();
@@ -414,6 +443,9 @@ sealed class GpuRecording
 
     readonly List<(int, int)> loopRounds = [];
 
+    /// <summary>How many rounds are recorded of the loop without a limit that is being recorded.</summary>
+    int RoundsHere() => loopRounds.Count < rounds.Count ? rounds[loopRounds.Count] : mostRounds;
+
     /// <summary>The steps of the round being recorded that are a leap, if it has one.</summary>
     (int Start, int End) leap;
 
@@ -434,8 +466,25 @@ sealed class GpuRecording
         // Leaps are worth a try after 1, 2, 4 and so on of these. In between even steps without work would take their time.
         List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
         for (var i = 1; i < count; i++) steps.AddRange((i & (i + 1)) == 0 ? round : plain);
+
+        // The first round after the last one leaves nothing for its kernels to do, and the ones after that need not say so again. That
+        // is so for what every round has, if a round ends in one place.
+        var preparations = plain.Where(s => s.Work < 0).ToList();
+        if (preparations.Sum(BreaksIn) == 1)
+            foreach (var step in preparations) script[step.Script] |= 1;
         leap = default;
         Add(Step.EndLoop, times > 0 ? 1 : 0);
+        isInLoop = false;
+        placedInLoop.Clear();
+    }
+
+    /// <summary>How many times a preparation may end a loop.</summary>
+    int BreaksIn(GpuStep step)
+    {
+        var breaks = 0;
+        for (var at = step.Script + 1; script[at] != (uint)Step.End; at += 6)
+            if (script[at] == (uint)Step.Break) breaks++;
+        return breaks;
     }
 
     void Record(Collapse collapse)
@@ -459,6 +508,7 @@ sealed class GpuRecording
         // one ended, and ends if nothing changed. In between its kernels have no rows.
         Add(Step.Scale, ends, Rows(Schedule.One), 1);
         Flush();
+        isInLoop = true;
         var first = steps.Count;
         Add(Step.If, vertices, rows, ends);
         Run(GpuComponents.Begin, vertices, [vertices, above, below, group]);
@@ -482,7 +532,7 @@ sealed class GpuRecording
         Compact(active, left, kept);
         Add(Step.If, count, kept, ends, count);
         Add(Step.Break, count);
-        Repeat(first, rounds, 1);
+        Repeat(first, RoundsHere(), 1);
 
         var lowest = above;
         Run(GpuCommands.Fill, rows, [rows, lowest, -1]);

@@ -36,9 +36,11 @@ sealed unsafe partial class GpuSession
     /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs if they came along.</summary>
     delegate DeviceResult? Finish(ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times, byte* outputs);
 
-    readonly Dictionary<(ParallelProgram, bool, int, int, int, uint, int, int), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram, bool, string, int, int, uint, int, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
-    readonly Dictionary<ParallelProgram, int> rounds = [];
+
+    /// <summary>How many rounds to record of each loop of a program, if a run has shown it.</summary>
+    readonly Dictionary<ParallelProgram, int[]> rounds = [];
 
     /// <summary>The most rounds that a program may have without the host being asked. Fewer are recorded once it is known how many it takes.</summary>
     readonly Dictionary<ParallelProgram, int> granted = [];
@@ -50,14 +52,14 @@ sealed unsafe partial class GpuSession
 
     Prepared Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
     {
-        var recorded = rounds.GetValueOrDefault(program, firstRounds);
+        var (recorded, most) = (rounds.GetValueOrDefault(program, []), granted.GetValueOrDefault(program, firstRounds));
 
         // Runs of about the same size have the same recording.
         var doublings = BitOperations.Log2((uint)longest) + 1;
         var windows = WindowsOf(room);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
         var given = results.GetValueOrDefault((program, capture), FewestResults);
-        var key = (program, capture, recorded, doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows);
+        var key = (program, capture, string.Join(' ', recorded.Append(most)), doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows);
         uses++;
         if (programs.TryGetValue(key, out var known))
         {
@@ -65,7 +67,7 @@ sealed unsafe partial class GpuSession
             return known;
         }
 
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, doublings, digitsFrom);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
@@ -120,22 +122,17 @@ sealed unsafe partial class GpuSession
                 return new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs);
             if (final[GpuState.Failure] == GpuState.NoRounds)
             {
-                var had = rounds.GetValueOrDefault(program, firstRounds);
-                var allowedRounds = granted.GetValueOrDefault(program, firstRounds);
-                if (had < allowedRounds)
-                {
-                    rounds[program] = allowedRounds;
-                    return null;
-                }
-
-                rounds[program] = granted[program] = had * 2;
+                // Loops may take more rounds than the last time without asking the host, up to what it has allowed.
+                var had = granted.GetValueOrDefault(program, firstRounds);
+                if (rounds.Remove(program, out var learnedRounds) && learnedRounds.Any(r => r < had)) return null;
+                granted[program] = had * 2;
                 return new(RunStatus.NeedsMoreRounds, $"A repeat was not finished after {had} rounds. The next run has {had * 2}.", most * 4, costs);
             }
 
             learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
-            var taken = 0;
-            foreach (var (count, stands) in recording.LoopRounds) taken = Math.Max(taken, (int)final[count] * stands);
-            rounds[program] = Math.Min(RoundsFor(taken), granted.GetValueOrDefault(program, firstRounds));
+            var enough = new int[recording.LoopRounds.Count];
+            for (var i = 0; i < enough.Length; i++) enough[i] = Math.Min(RoundsFor((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), granted.GetValueOrDefault(program, firstRounds));
+            rounds[program] = enough;
             var size = 0L;
             foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
             results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, MostResults);
@@ -185,7 +182,8 @@ sealed unsafe partial class GpuSession
                 if (size == 0) continue;
                 state[recording.Slot(column)] = (uint)next;
                 state[recording.Slot(column) + 1] = (uint)size;
-                state[recording.PlacesStart + placed++] = (uint)recording.Slot(column);
+                var place = recording.PlacesStart + GpuState.WordsPerPlace * placed++;
+                (state[place], state[place + 1], state[place + 2]) = ((uint)recording.Slot(column), (uint)next, (uint)size);
                 next += size;
             }
         }

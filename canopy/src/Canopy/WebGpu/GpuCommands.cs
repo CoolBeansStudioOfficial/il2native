@@ -37,7 +37,14 @@ static class GpuCommands
     /// Carries out the small steps between commands: frees and places columns, and works out how much there is to do.
     /// It is one thread, and everything it needs is in the state. After a failure it gives every kernel nothing to do.
     /// </summary>
-    public const string Prepare = Common + """
+    /// <remarks>
+    /// One thread that goes through memory far away waits for it at each step. So all threads of a group fetch the list of places and the
+    /// script, one works on them near by, and all bring the list back. If the list could be longer than there is room for near by, it
+    /// stays where it is.
+    /// </remarks>
+    /// <param name="places">How many places there is room for near by, or zero for none. A card clears that memory each time, so it is no more than needed.</param>
+    /// <param name="words">The same for the script. What is beyond that is read where it is.</param>
+    static string Preparing(int places, int words) => Common + $$"""
         @group(1) @binding(0) var<storage, read_write> arguments: array<u32>;
 
         fn add(a: u32, b: u32) -> u32 { return select(a + b, 0xffffffffu, a + b < a); }
@@ -47,14 +54,51 @@ static class GpuCommands
             return select(a * b, 0xffffffffu, high > 0xffffu);
         }
 
+        const near_words = {{words}}u;
+        var<workgroup> list: array<u32, {{GpuState.WordsPerPlace * places + GpuState.AfterPlaces}}>;
+        var<workgroup> orders: array<u32, near_words>;
+        var<workgroup> held: u32;
+        fn order(i: u32) -> u32 {
+            if (i < near_words) { return orders[i]; }
+            return script[i];
+        }
+
+        fn four(i: u32) -> vec4<u32> { return vec4<u32>(PLACES[i], PLACES[i + 1u], PLACES[i + 2u], PLACES[i + 3u]); }
+        // The same number of four places of the list.
+        fn each(i: u32) -> vec4<u32> { return vec4<u32>(PLACES[i], PLACES[i + 3u], PLACES[i + 6u], PLACES[i + 9u]); }
+        fn put(i: u32, words: vec4<u32>) {
+            PLACES[i] = words.x;
+            PLACES[i + 1u] = words.y;
+            PLACES[i + 2u] = words.z;
+            PLACES[i + 3u] = words.w;
+        }
+
+        // Where the list of places has a slot, which it has.
+        fn find(slot: u32) -> u32 {
+            var i = FIRST;
+            loop {
+                let is_here = each(i) == vec4<u32>(slot);
+                if (any(is_here)) { return i + select(select(select(9u, 6u, is_here.z), 3u, is_here.y), 0u, is_here.x); }
+                i += 12u;
+            }
+            return i;
+        }
+
         fn release(slot: u32) {
             let size = state[slot + 1u];
             if (size == 0u) { return; }
-            let first = state[8];
-            var i = 0u;
-            while (state[first + i] != slot) { i++; }
-            state[5] -= 1u;
-            for (; i < state[5]; i++) { state[first + i] = state[first + i + 1u]; }
+            var i = find(slot);
+            let count = held - 1u;
+            held = count;
+            let end = FIRST + 3u * count;
+            for (; i < end; i += 12u) {
+                let a = four(i + 3u);
+                let b = four(i + 7u);
+                let c = four(i + 11u);
+                put(i, a);
+                put(i + 4u, b);
+                put(i + 8u, c);
+            }
             state[2] -= size;
             state[slot + 1u] = 0u;
         }
@@ -67,16 +111,15 @@ static class GpuCommands
             if (size == 0u) { return; }
             state[to_ + 1u] = size;
             state[from_ + 1u] = 0u;
-            var i = state[8];
-            while (state[i] != from_) { i++; }
-            state[i] = to_;
+            PLACES[find(from_)] = to_;
         }
 
         fn exchange(a: u32, b: u32) {
-            let first = state[8];
-            for (var i = 0u; i < state[5]; i++) {
-                let slot = state[first + i];
-                if (slot == a) { state[first + i] = b; } else if (slot == b) { state[first + i] = a; }
+            let first = FIRST;
+            let end = first + 3u * held;
+            for (var i = first; i < end; i += 3u) {
+                let slot = PLACES[i];
+                if (slot == a) { PLACES[i] = b; } else if (slot == b) { PLACES[i] = a; }
             }
             let start = state[a];
             let size = state[a + 1u];
@@ -90,14 +133,22 @@ static class GpuCommands
             state[slot] = 0u;
             state[slot + 1u] = 0u;
             if (size == 0u) { return; }
-            let first = state[8];
-            let count = state[5];
+            let first = FIRST;
+            let count = held;
             var start = 0u;
             var i = 0u;
-            for (; i < count; i++) {
-                let next = state[first + i];
-                if (state[next] - start >= size) { break; }
-                start = state[next] + state[next + 1u];
+            var is_found = false;
+            while (i < count && !is_found) {
+                let next = each(first + 3u * i + 1u);
+                let sizes = each(first + 3u * i + 2u);
+                for (var k = 0u; k < 4u && i < count; k++) {
+                    if (next[k] - start >= size) {
+                        is_found = true;
+                        break;
+                    }
+                    start = next[k] + sizes[k];
+                    i++;
+                }
             }
             let used = add(state[2], size);
             state[3] = max(state[3], used);
@@ -106,28 +157,44 @@ static class GpuCommands
                 state[6] = select(used, add(state[4], size), used <= state[4]);
                 return;
             }
-            for (var j = count; j > i; j--) { state[first + j] = state[first + j - 1u]; }
-            state[first + i] = slot;
+            let own = first + 3u * i;
+            var j = first + 3u * count;
+            for (; j >= own + 12u; j -= 12u) {
+                let a = four(j - 12u);
+                let b = four(j - 8u);
+                let c = four(j - 4u);
+                put(j - 9u, a);
+                put(j - 5u, b);
+                put(j - 1u, c);
+            }
+            for (; j > own; j -= 3u) {
+                let entry = vec3<u32>(PLACES[j - 3u], PLACES[j - 2u], PLACES[j - 1u]);
+                PLACES[j] = entry.x;
+                PLACES[j + 1u] = entry.y;
+                PLACES[j + 2u] = entry.z;
+            }
+            PLACES[own] = slot;
+            PLACES[own + 1u] = start;
+            PLACES[own + 2u] = size;
             state[slot] = start;
             state[slot + 1u] = size;
-            state[5] = count + 1u;
+            held = count + 1u;
             state[2] = used;
         }
 
         const none = 0xffffffffu;
 
-        @compute @workgroup_size(1)
-        fn main() {
-            var next = 0u;
+        fn prepare() {
+            var next = 1u;
             var isIdle = false;
             loop {
-                let step = script[next];
+                let step = order(next);
                 if (step == 0u) { break; }
-                let a = script[next + 1u];
-                let b = script[next + 2u];
-                let c = script[next + 3u];
-                let d = script[next + 4u];
-                let e = script[next + 5u];
+                let a = order(next + 1u);
+                let b = order(next + 2u);
+                let c = order(next + 3u);
+                let d = order(next + 4u);
+                let e = order(next + 5u);
                 next += 6u;
                 if (step == 1u) {
                     let count = state[b];
@@ -144,7 +211,11 @@ static class GpuCommands
                     state[1] = 0u;
                     continue;
                 }
-                if (state[0] != 0u || state[1] != 0u) { continue; }
+                if (state[0] != 0u) { continue; }
+                if (state[1] != 0u) {
+                    if (step == 11u) { state[1] = 2u; }
+                    continue;
+                }
                 switch (step) {
                     case 2u: { release(a); }
                     case 3u: { state[a] = add(multiply(state[b], c), d); }
@@ -219,7 +290,38 @@ static class GpuCommands
                 }
             }
         }
-        """;
+
+        @compute @workgroup_size(64)
+        fn main(@builtin(local_invocation_index) member: u32) {
+            // A round has nothing to do after one that had not either. The first word says whether that is so, and how many there are.
+            let begins = script[0];
+            let is_needed = (begins & 1u) == 0u || state[1] < 2u;
+            if (is_needed) {
+                let words = min(begins >> 1u, near_words);
+                for (var i = member; i < words; i += 64u) { orders[i] = script[i]; }
+                if (member == 0u) { held = state[5]; }
+                {{(places > 0 ? "let end = 3u * state[5];\n        let first = state[8];\n        for (var i = member; i < end; i += 64u) { list[i] = state[first + i]; }" : "")}}
+            }
+            workgroupBarrier();
+            if (is_needed && member == 0u) {
+                prepare();
+                state[5] = held;
+            }
+            workgroupBarrier();
+            {{(places > 0 ? "if (is_needed) {\n        let end = 3u * held;\n        let first = state[8];\n        for (var i = member; i < end; i += 64u) { state[first + i] = list[i]; }\n    }" : "")}}
+        }
+        """.Replace("PLACES[", places > 0 ? "list[" : "state[").Replace("FIRST", places > 0 ? "0u" : "state[8]");
+
+    /// <summary>How many places most programs have at most, and how many fit near by in all. Every device has 16 KiB for a group.</summary>
+    const int FewPlaces = 128, MostPlaces = 960;
+
+    public static readonly string Prepare = Preparing(FewPlaces, 384);
+
+    /// <summary>The same for longer lists, and for some that may not fit near by.</summary>
+    static readonly string PrepareMore = Preparing(MostPlaces, 1024), PrepareAny = Preparing(0, 1024);
+
+    /// <summary>The kernel for preparations with at most so many places.</summary>
+    public static string PrepareFor(int places) => places <= FewPlaces ? Prepare : places <= MostPlaces ? PrepareMore : PrepareAny;
 
     const string Narrow = """
         alias T = u32;
@@ -759,7 +861,7 @@ static class GpuCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        Prepare, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
+        Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, GroupTotal,
         Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All, .. GpuLeaping.All,
     ];
 }
