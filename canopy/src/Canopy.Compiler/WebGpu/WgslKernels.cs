@@ -182,11 +182,16 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     const string Shared = "// shared\n";
 
+    /// <summary>Whether a thread that gives a row a better value may go on with it at once. Whoever looks at two such facts must see both, so that is left to the next round.</summary>
+    static bool IsGoneOnWith(Spreading fact) => fact.Words >= 0 && fact.Uses.Count > 0 && fact.Uses.All(u => u.IsOnlyWait);
+
     /// <summary>The functions that mark a row of each fact.</summary>
-    static void Marks(CardText text, IReadOnlyList<Spreading> facts, int changed)
+    /// <param name="goesOn">Whether there is a function <c>arrive</c> that takes rows with better values.</param>
+    static void Marks(CardText text, IReadOnlyList<Spreading> facts, int changed, bool goesOn = false)
     {
-        foreach (var fact in facts)
+        for (var i = 0; i < facts.Count; i++)
         {
+            var fact = facts[i];
             text.Fill(fact.Words >= 0 ? "fn mark§n0§(row: u32, value: u32) {\n" : "fn mark§n0§(row: u32) {\n", fact.Known)
                 .Fill("    if (row >= §r0§) { return; }\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n", fact.Rows);
 
@@ -200,7 +205,8 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                     fact.Words, fact.Known);
             else
                 text.Fill("    if ((atomicLoad(&heap[§p0§ + word]) & bit) != 0u) { return; }\n    if ((atomicOr(&heap[§p0§ + word], bit) & bit) != 0u) { return; }\n", fact.Known);
-            if (fact.Uses.Count > 0) text.Fill("    atomicOr(&heap[select(§p0§, §p1§, phase == 0u) + word], bit);\n    atomicOr(&heap[§p2§], 1u);\n", fact.Next[0], fact.Next[1], changed);
+            if (goesOn && IsGoneOnWith(fact)) text.Fill("    arrive(§n0§u, row);\n", i);
+            else if (fact.Uses.Count > 0) text.Fill("    atomicOr(&heap[select(§p0§, §p1§, phase == 0u) + word], bit);\n    atomicOr(&heap[§p2§], 1u);\n", fact.Next[0], fact.Next[1], changed);
             text.Fill("}\n");
         }
     }
@@ -289,21 +295,23 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         bodies.Fill("        default: { }\n    }\n    atomicOr(&heap[§p0§], 1u);\n}\n", changed).Fill("""
             var<private> kept: array<vec2<u32>, 32>;
             var<private> held: u32;
-            fn chase(part: u32, row: u32) {
-                if (!fresh(part, row)) { return; }
+            var<private> taken: u32;
+            fn arrive(part: u32, row: u32) {
                 let count = waiting(part, row);
                 if (count == 0u) { return; }
                 if (count <= 16u && held < 32u) {
-                    kept[held] = vec2<u32>(part, row);
+                    kept[(taken + held) & 31u] = vec2<u32>(part, row);
                     held++;
                     return;
                 }
                 enlist(part, row);
             }
+            fn chase(part: u32, row: u32) { if (fresh(part, row)) { arrive(part, row); } }
             fn go_on() {
                 for (var step = 0u; held > 0u; step++) {
                     held--;
-                    let next = kept[held];
+                    let next = kept[(taken + select(held, 0u, FIRST_COMES_FIRST)) & 31u];
+                    if (FIRST_COMES_FIRST) { taken++; }
                     if (step >= §n0§u) {
                         enlist(next.x, next.y);
                         continue;
@@ -314,8 +322,9 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             }
 
             """, StepsAlone);
-        text.Fill(Shared + Script + "var<private> phase: u32;\n");
-        Marks(text, all, changed);
+        // What spreads with a value is better gone on with in the order in which it was found, because what is found late has come a longer way.
+        text.Fill(Shared + Script + $"var<private> phase: u32;\nconst FIRST_COMES_FIRST = {(all.Any(f => f.Words >= 0) ? "true" : "false")};\n");
+        Marks(text, all, changed, goesOn: true);
         text.Add(called).Add(degrees).Add(bodies).Fill("""
             var<workgroup> before: array<u32, 512>;
             var<workgroup> sums: array<u32, 64>;
