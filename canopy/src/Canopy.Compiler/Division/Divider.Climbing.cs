@@ -125,7 +125,7 @@ sealed partial class Divider
             w, w.Assume([(down.Step.Row.Id, new(down.Step.Row.Type, [row])), (down.Step.State.Id, states.ValueOf(w, state))], down.Step.Result));
 
         // What a row makes of each state that the row it climbed to could have.
-        string? map = null;
+        Leaf map = default;
         var (picked, maps) = Pick(rows.Rows, link, states.Count, (w, row) =>
         {
             w.Bind(rows.Variables);
@@ -133,9 +133,9 @@ sealed partial class Divider
             for (var s = 0; s < states.Count; s++) w.StoreArray(map, w.Int(s), Next(w, row, w.Int(s)));
         }, (w, row) =>
         {
-            var changed = Enumerable.Range(0, states.Count).Select(s => w.LoadArray(map!, Next(w, row, w.Int(s)))).ToList();
-            for (var s = 0; s < changed.Count; s++) w.StoreArray(map!, w.Int(s), changed[s]);
-        }, (w, s) => w.LoadArray(map!, w.Int(s)));
+            var changed = Enumerable.Range(0, states.Count).Select(s => w.LoadArray(map, Next(w, row, w.Int(s)))).ToList();
+            for (var s = 0; s < changed.Count; s++) w.StoreArray(map, w.Int(s), changed[s]);
+        }, (w, s) => w.LoadArray(map, w.Int(s)));
         var open = Follow(down.Table, picked.Rows, picked.Link, [maps], states.Count, (w, to, isLinked, together) =>
         {
             for (var s = 0; s < states.Count; s++)
@@ -214,7 +214,7 @@ sealed partial class Divider
             body(w);
         }
 
-        var (reads, looked) = isGpu ? card.AddStage(Bound, [], rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true).AsReads();
+        var (reads, looked) = isGpu ? card.AddStage(Bound, [], rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true);
         return [kernels++, rows.Rows, reads, looked, changes];
     }
 

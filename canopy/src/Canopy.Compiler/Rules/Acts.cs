@@ -17,7 +17,7 @@ public enum Act
     /// <summary>Leaves the loop unless the first holds.</summary>
     BreakUnless,
 
-    /// <summary>Goes on with the next row unless the first holds. The second is the statement that does.</summary>
+    /// <summary>Goes on with the next row unless the first holds. A is 1 if that is the next turn of a loop.</summary>
     SkipUnless,
 
     /// <summary>Puts the third at the place that is the second in the array that is the first.</summary>
@@ -28,19 +28,16 @@ public enum Act
 
     If, Else, Begin, End, IfBegin, ElseBegin,
 
-    /// <summary>A step of a search by halves: if the first holds, the second becomes the third, and otherwise the fourth the fifth.</summary>
-    Halve,
+    /// <summary>Begins what is done unless the first holds.</summary>
+    UnlessBegin,
 
     /// <summary>A loop that the first goes through from the second to before the third.</summary>
     OverRows,
 
-    /// <summary>A loop that the first goes through from the second on, each time to what the third says, as long as that is a row.</summary>
-    OverNext,
-
     /// <summary>A loop that is run as often as the second says.</summary>
     OverCount,
 
-    While, Break, Continue,
+    Break, Continue,
 
     // Values. Each gets a name.
 
@@ -232,18 +229,6 @@ public enum Act
     /// <summary>A variable that begins as its operand.</summary>
     Vary,
 
-    /// <summary>Waits until the variable that is the first operand is not below zero. The second is the row, and A the column.</summary>
-    AwaitRow,
-
-    /// <summary>Where a number with 64 bits is. A is the column.</summary>
-    WidePlace,
-
-    /// <summary>Adds the low word of the second operand at the place that is the first, and gives what was there.</summary>
-    AddLow,
-
-    /// <summary>Adds the high word, and what the low ones carry. The third operand is what the low word was.</summary>
-    AddHigh,
-
     // Folds. A is the number of a total, or -1 for the state. B is the number of a state, or -1 for the one that a loop is at.
 
     /// <summary>A field of the map that is the operand.</summary>
@@ -263,6 +248,29 @@ public enum Act
 
     /// <summary>Stores the value that is the second operand.</summary>
     StoreTotal,
+
+    // What is found out before there are lines, and never written.
+
+    /// <summary>A constant. A is a small one, as <see cref="Lower"/> has it, unless the quantity says which.</summary>
+    Literal,
+
+    /// <summary>Something that has a name already.</summary>
+    Named,
+
+    /// <summary>The number of the row, and its place among those that wait.</summary>
+    Row, Member,
+
+    /// <summary>What an effect gives.</summary>
+    Result,
+
+    /// <summary>A part of what a call gives. A is its number, and B is 1 for the bytes of a number.</summary>
+    Item,
+
+    /// <summary>The beginning of what is done for something, in the block that is there.</summary>
+    Enter,
+
+    /// <summary>What a body gives to whoever wrote it. A is its number.</summary>
+    Give,
 }
 
 /// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>

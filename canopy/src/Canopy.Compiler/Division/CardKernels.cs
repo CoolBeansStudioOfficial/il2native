@@ -3,15 +3,10 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>Whose kernels and commands a division makes.</summary>
-enum Target { Cpu, WebGpu, Cuda }
+public enum Target { Cpu, WebGpu, Cuda }
 
 /// <summary>What a kernel reads: columns and row counts.</summary>
 readonly record struct KernelReads(IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts);
-
-static class KernelReadsOfPairs
-{
-    public static KernelReads AsReads(this (IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts) pair) => new(pair.Columns, pair.Counts);
-}
 
 /// <summary>The sizes that a recording needs to know of a fold.</summary>
 /// <param name="GroupRows">How many rows a group of threads takes together.</param>

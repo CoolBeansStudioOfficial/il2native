@@ -241,7 +241,8 @@ public static class CudaCode
         Act.Reach => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("((uint)") + Of(line, 1) + Write.Text("); }"),
         Act.SpreadLower => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("((uint)") + Of(line, 1) + Write.Text(", ") + Word(line, 2) + Write.Text("); }"),
         Act.CountRow => Write.Text("if (") + Of(line, 0) + Write.Text(") { number") + Number(line.B) + Write.Text(" += 1u; }"),
-        Act.AwaitRow => Write.Text("for (uint i_ = 0u; i_ < 65536u && ") + Of(line, 1) + Write.Text(" >= 0 && ") + Of(line, 0) + Write.Text(" < 0; i_++) { ") + Of(line, 0) + Write.Text(" = (int)read(&") + Row(line, 1) + Write.Text("); }"),
+        Act.Await => Write.Text("int ") + Write.Bytes(line.Result) + Write.Text(" = -1; for (uint i_ = 0u; i_ < 65536u && ") + Of(line, 0) + Write.Text(" >= 0 && ") + Write.Bytes(line.Result) + Write.Text(" < 0; i_++) { ")
+            + Write.Bytes(line.Result) + Write.Text(" = (int)read(&") + Row(line, 0) + Write.Text("); }"),
         Act.Return => Write.Text("return ") + Of(line, 0) + Write.Text(";"),
         _ => Write.Text("return;"),
     };

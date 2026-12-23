@@ -37,6 +37,7 @@ sealed partial class Divider
     readonly Dictionary<string, List<(int Rows, IReadOnlyList<int> Columns)>> produced = [];
     readonly HashSet<string> readThroughRow, needsTable;
     readonly CSharpKernels cpu;
+    readonly Bodies bodies;
 
     /// <summary>The kernels for a graphics card, in the language of the one back end that this is for.</summary>
     readonly CardKernels card;
@@ -48,25 +49,27 @@ sealed partial class Divider
     int kernels;
     int rule = -1;
 
-    Divider(Pipeline plan, Target target, bool isMerged, bool isLeftOut)
+    Divider(Pipeline plan, Target target, Bodies bodies, bool isMerged, bool isLeftOut)
     {
-        (this.plan, isGpu, this.isMerged, this.isLeftOut) = (plan, target != Target.Cpu, isMerged, isLeftOut);
+        (this.plan, isGpu, this.bodies, this.isMerged, this.isLeftOut) = (plan, target != Target.Cpu, bodies, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
-        cpu = new(layouts, storage);
-        cuda = target == Target.Cuda ? new(layouts, storage) : null;
-        card = cuda ?? (CardKernels)new WgslKernels(layouts, storage);
+        var recorder = new KernelRecorder(bodies, layouts, storage, target);
+        cpu = new(recorder);
+        cuda = target == Target.Cuda ? new(recorder) : null;
+        card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
         needsTable = NeedingTable(plan);
         readThroughRow = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
     }
 
-    public static DividedPipeline Divide(Pipeline plan, Target target, bool isMerged, bool isWanted = true) => new Divider(plan, target, isMerged, !isWanted).Divide();
+    /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
+    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, bool isMerged, bool isWanted = true) => new Divider(plan, target, bodies, isMerged, !isWanted).Divide();
 
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
 
-    DividedPipeline Divide()
+    Func<DividedPipeline> Divide()
     {
         foreach (var table in plan.Contents.Tables.OfType<InputTable>())
         {
@@ -125,9 +128,9 @@ sealed partial class Divider
             foreach (var fact in ended.Except(placed).Where(f => !layouts.Tables.ContainsKey(f.Name))) Finish(fact);
         }
 
-        return new(
+        return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, cpu.Code, card.Finish(counts), texts.ToString());
+            rules, [.. commands.Select(bodies.Finish)], kernels, isGpu ? [] : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();
@@ -200,7 +203,7 @@ sealed partial class Divider
             body(writer);
         }
 
-        var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes).AsReads();
+        var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes);
         if (scales?.Any(s => s != scale) == true) Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes, scales);
         else Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes);
     }

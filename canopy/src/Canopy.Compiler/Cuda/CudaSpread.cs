@@ -13,11 +13,10 @@ sealed partial class CudaKernels
     /// <summary>Whether there are few enough facts for an entry of the queue to say which it is of.</summary>
     static bool IsWithoutRounds(IReadOnlyList<Spreading> facts) => facts.Count(f => f.Uses.Count > 0) <= CudaLibrary.MostSpread;
 
-    KernelReads AddSpread(IReadOnlyList<Spreading> given)
+    void AddSpread(IReadOnlyList<Spreading> given, Dictionary<Waiting, KernelWriter> writers)
     {
         var facts = given.Where(f => f.Uses.Count > 0).ToList();
         List<Spreading> all = [.. facts, .. given.Except(facts)];
-        var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(given.Select(f => f.Rows)));
         var degrees = new StringBuilder("uint waiting(uint part, uint row) {\n");
         var bodies = new StringBuilder("void spread(uint part, uint row, uint first) {\n    var left = first;\n");
         for (var i = 0; i < facts.Count; i++)
@@ -27,7 +26,6 @@ sealed partial class CudaKernels
             foreach (var use in facts[i].Uses)
             {
                 var known = new[] { use.Start, use.Members }.Where(c => c >= 0).ToList();
-                reads.UnionWith(known);
                 pointers.UnionWith(known);
                 var value = use.Members < 0 ? "row" : $"c{use.Members}[place]";
                 degrees.Append(use.Start < 0 ? " + 1u" : $" + c{use.Start}[row + 1u] - c{use.Start}[row]");
@@ -39,10 +37,7 @@ sealed partial class CudaKernels
                 }
                 else
                 {
-                    var writer = Written(use.Body!);
-                    reads.UnionWith(writer.Reads);
-                    looked.UnionWith(writer.Counts);
-                    bodies.Append($"                var i = (int){value};\n{Lines(writer)}");
+                    bodies.Append($"                var i = (int){value};\n{Lines(writers[use])}");
                 }
 
                 bodies.Append("                return;\n            }\n            left -= count;\n        }\n");
@@ -132,6 +127,5 @@ sealed partial class CudaKernels
         if (isRing) shares += "if (phase != 0u) { for (uint i = 0u; i < 8u; i++) { if ((bits >> i & 1u) != 0u) { if (!is_due(part, share * 256u + lane * 8u + i)) { bits = bits & ~(1u << i); } } } }\n";
         Finish("", $"{marks}{degrees}{bodies}{(isRing ? $"{began}{keys}{due}" : "")}" + CudaLibrary.Queue(
             string.Join(" + ", facts.Select(f => $"((uint){CountAt(f.Rows)} + 255u) / 256u")), $"var part = none;\nuint bits = 0u;\n{shares}{CudaLibrary.ListBits}", hasFences, Find, isRing, stop: Spreading.LinksOf(given).Count > 0 ? 5 : -1));
-        return new(reads, looked);
     }
 }

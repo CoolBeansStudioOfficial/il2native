@@ -58,7 +58,7 @@ public static class WgslUses
         Act.Binary when KindOf(line) == Primitive.F32 => LibraryPart.F64FromF32,
         Act.Convert when IsWidened(KindOf(line)) && (IsWide(line.Kind) || line.Kind == Primitive.F32) => LibraryPart.Widen,
         Act.Store when line.B == 1 && IsWidened(SecondKind(line)) => LibraryPart.Widen,
-        Act.AddLow or Act.AddHigh when IsWidened(SecondKind(line)) => LibraryPart.Widen,
+        Act.AddTo when IsWidened(SecondKind(line)) => LibraryPart.Widen,
         _ => LibraryPart.None,
     };
 

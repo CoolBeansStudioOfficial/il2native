@@ -37,7 +37,7 @@ public static class WgslCode
 
     static bool IsStatement(Act act) => act is >= Act.Forever and <= Act.Continue;
 
-    static bool IsValue(Act act) => act is Act.Copy or >= Act.Load and <= Act.Leb and not Act.Await or Act.Narrow or Act.WidePlace or Act.AddLow;
+    static bool IsValue(Act act) => act is Act.Copy or >= Act.Load and <= Act.Leb and not Act.Await or Act.Narrow;
 
     static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or >= Act.Put and <= Act.EndOfLine;
 
@@ -158,8 +158,6 @@ public static class WgslCode
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         Act.Leb => (line.A == 1 ? Write.Text("leb_signed(") : Write.Text("leb_unsigned(")) + Of(line, 0) + Write.Text(")"),
         Act.Narrow => BeforeFitted(line.Kind) + Of(line, 0) + Write.Text(".x") + AfterFitted(line.Kind),
-        Act.WidePlace => Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text(")"),
-        Act.AddLow => Write.Text("atomicAdd(&heap[") + Of(line, 0) + Write.Text("], ") + Wide(line, 1) + Write.Text(".x)"),
         _ => Of(line, 0),
     };
 
@@ -384,13 +382,15 @@ public static class WgslCode
         Act.NewArray => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(": array<i32, ") + Number(line.A) + Write.Text(">;"),
         Act.NamePlace => Write.Text("let ") + Column(line.A) + Write.Text(" = ") + PlaceOf(line.A) + Write.Text(";"),
         Act.NameSize => Write.Text("let n") + Number(line.A) + Write.Text(" = ") + SizeOf(line.A) + Write.Text(";"),
-        Act.AwaitRow => Write.Text("for (var i_ = 0u; i_ < 65536u && ") + Of(line, 1) + Write.Text(" >= 0i && ") + Of(line, 0) + Write.Text(" < 0i; i_++) { ") + Of(line, 0) + Write.Text(" = bitcast<i32>(")
-            + Read(isShared) + Row(line, 1) + EndOfRead(isShared) + Write.Text("); }"),
+        Act.Await => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = -1i; for (var i_ = 0u; i_ < 65536u && ") + Of(line, 0) + Write.Text(" >= 0i && ") + Write.Bytes(line.Result) + Write.Text(" < 0i; i_++) { ")
+            + Write.Bytes(line.Result) + Write.Text(" = bitcast<i32>(") + Read(isShared) + Row(line, 0) + EndOfRead(isShared) + Write.Text("); }"),
         Act.Mark => StoreAt(isShared) + Row(line, 0) + StoreValue(isShared) + Write.Text("1u") + EndOfStore(isShared),
         Act.Lower => Write.Text("atomicMin(&heap[") + Row(line, 0) + Write.Text("], ") + Word(line, 1) + Write.Text(");"),
         Act.Raise => Write.Text("atomicMax(&heap[") + Row(line, 0) + Write.Text("], ") + Word(line, 1) + Write.Text(");"),
-        Act.AddHigh => Write.Text("atomicAdd(&heap[") + Of(line, 0) + Write.Text(" + 1u], ") + Wide(line, 1) + Write.Text(".y + select(0u, 1u, ") + Of(line, 2) + Write.Text(" + ") + Wide(line, 1) + Write.Text(".x < ")
-            + Wide(line, 1) + Write.Text(".x));"),
+
+        // Whoever makes the low word wrap also adds what that carries, and the order does not matter.
+        Act.AddTo => Write.Text("{ let place_ = ") + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text("); let low_ = atomicAdd(&heap[place_], ") + Wide(line, 1)
+            + Write.Text(".x); atomicAdd(&heap[place_ + 1u], ") + Wide(line, 1) + Write.Text(".y + select(0u, 1u, low_ + ") + Wide(line, 1) + Write.Text(".x < ") + Wide(line, 1) + Write.Text(".x)); }"),
         Act.CountMade => Write.Text("made += 1u;"),
         Act.Reach => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("(bitcast<u32>(") + Of(line, 1) + Write.Text(")); }"),
         Act.SpreadLower => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("(bitcast<u32>(") + Of(line, 1) + Write.Text("), ") + Word(line, 2) + Write.Text("); }"),

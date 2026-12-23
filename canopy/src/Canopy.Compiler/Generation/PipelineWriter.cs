@@ -1,4 +1,5 @@
 using System.Text;
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
 using Canopy.Compiler.Rules;
@@ -52,8 +53,13 @@ static class PipelineWriter
 
         var parts = input.PipeLine.AddRange(
             [.. Enum.GetValues<PipeLineKind>().SelectMany(line => Enum.GetValues<StepPart>().Where(p => p == StepPart.Begin || line == PipeLineKind.Step).Select(part => new PipeLine(line, part)))]);
+        // The lines of all kernels are found together.
+        var bodies = new Bodies();
+        var divisions = program.Pipelines.Select(p => (
+            Parts: ScheduleWriter.Divide(p.Plan, bodies, isMerged, hasCards), Solved: isMerged ? ScheduleWriter.Divide(Solving.Solver.Solve(p.Plan), bodies, isMerged, hasCards) : null)).ToList();
+        bodies.Lower();
         var schedules = new ScheduleWriter(input, tables);
-        foreach (var (symbol, plan) in program.Pipelines)
+        foreach (var ((symbol, plan), divided) in program.Pipelines.Zip(divisions))
         {
             var steps = plan.Contents.Stages.SelectMany(s => s.Steps).Select(step => new StepOf(
                 step is Repeat,
@@ -63,8 +69,7 @@ static class PipelineWriter
             input.Pipe.Add(new(
                 tables.Bytes(symbol.ContainingNamespace.IsGlobalNamespace ? "" : symbol.ContainingNamespace.ToDisplayString()), tables.Bytes(symbol.Name),
                 Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(plan))),
-                schedules.Add(plan, isMerged, hasCards, "ParallelParts", depth),
-                isMerged ? schedules.Add(Solving.Solver.Solve(plan), isMerged, hasCards, "SolvedParts", depth) : null, parts));
+                schedules.Add(divided.Parts, "ParallelParts", depth), divided.Solved is { } solved ? schedules.Add(solved, "SolvedParts", depth) : null, parts));
         }
 
         var result = ProgramWriting.Run(input, Device.SingleCore);

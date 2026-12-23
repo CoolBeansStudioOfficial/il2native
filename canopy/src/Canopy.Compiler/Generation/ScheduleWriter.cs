@@ -11,14 +11,18 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
 {
     readonly Range<PartOf> parts = input.PartOf.AddRange([.. Enum.GetValues<SchedulePart>().Select(p => new PartOf(p))]);
 
+    /// <summary>A pipeline divided for each back end, once the lines of all kernels are there.</summary>
+    public sealed record Divisions(Pipeline Plan, Func<DividedPipeline> Cpu, Func<DividedPipeline> WebGpu, Func<DividedPipeline> Cuda);
+
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
     /// <param name="hasCards">Whether there are kernels for graphics cards, as there are unless a project that never uses one leaves them out.</param>
+    public static Divisions Divide(Pipeline plan, Bodies bodies, bool isMerged, bool hasCards) => new(
+        plan, Divider.Divide(plan, Target.Cpu, bodies, isMerged), Divider.Divide(plan, Target.WebGpu, bodies, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, isMerged, hasCards));
+
     /// <param name="depth">How deep the class is in others.</param>
-    public Ref<ProgramParts> Add(Pipeline plan, bool isMerged, bool hasCards, string name, int depth)
+    public Ref<ProgramParts> Add(Divisions divided, string name, int depth)
     {
-        var cpu = Divider.Divide(plan, Target.Cpu, isMerged);
-        var webGpu = Divider.Divide(plan, Target.WebGpu, isMerged, hasCards);
-        var cuda = Divider.Divide(plan, Target.Cuda, isMerged, hasCards);
+        var (plan, cpu, webGpu, cuda) = (divided.Plan, divided.Cpu(), divided.WebGpu(), divided.Cuda());
         return input.ProgramParts.Add(new(
             tables.Bytes(name), depth, Divided(cpu), Divided(webGpu), Divided(cuda), Numbers(Enumerable.Range(0, cpu.Kernels)), input.AssumedTiling.AddRange([.. plan.Assumes.Select(Assumed)]),
             Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(CpuWriter.Write(cpu.Cpu, depth + 1)), parts));

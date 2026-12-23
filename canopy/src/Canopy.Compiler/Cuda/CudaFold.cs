@@ -46,8 +46,10 @@ sealed partial class CudaKernels
         string ForStates(Func<string, string> text) => states <= MostWrittenOut
             ? string.Concat(Enumerable.Range(0, states).Select(k => $"{{ {text($"{k}u")} }}\n        "))
             : $"for (uint k = 0u; k < {states}u; k++) {{ {text("k")} }}";
-        var state = new Leaf("s", Primitive.I32);
-        var writers = new List<LineWriter>();
+        var begin = recorder.Record(w => [start(w)]);
+        var moving = recorder.Record(w => advance(w, w.Named("s", Primitive.I32)) is var (after, amounts) ? [after, .. amounts] : []);
+        var making = recorder.Record(w =>
+            finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]) is var (after, amounts) ? [after, .. amounts] : []);
 
         // A map and what is carried, and how they combine. Doing one after another is associative.
         var common = $$"""
@@ -155,19 +157,16 @@ sealed partial class CudaKernels
 
         string Advancing(bool isMoving)
         {
-            var (begin, first) = Written(w => [start(w)]);
-            var (moving, next) = Written(w => advance(w, state) is var (after, amounts) ? [after, .. amounts] : []);
-            writers.AddRange([begin, moving]);
             return $$"""
                 uint first_state() {
                     int i = 0;
-                {{Lines(begin)}}    return (uint){{first[0].Text}};
+                {{Lines(begin)}}    return (uint){{begin.Lines.Given[0].Text}};
                 }
                 Carried advance(uint row, uint state_) {
                     var i = (int)row;
                     var s = (int)state_;
                 {{Lines(moving)}}    Carried result_;
-                    {{Returned(next)}}
+                    {{Returned(moving.Lines.Given)}}
                     return result_;
                 }
                 Map rows_of(uint first, uint rows) {
@@ -183,8 +182,6 @@ sealed partial class CudaKernels
 
         string Finishing()
         {
-            var (making, made) = Written(w => finish(w, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]) is var (after, amounts) ? [after, .. amounts] : []);
-            writers.Add(making);
             pointers.UnionWith(writes);
             return $$"""
                 Carried finish(uint row, Carried before) {
@@ -192,48 +189,51 @@ sealed partial class CudaKernels
                     var s = (int)before.s;
                     {{Totals(i => $"var sum{i} = ({(totals[i] ? "long" : "int")})before.a{i}; ")}}
                 {{Lines(making)}}    Carried result_;
-                    {{Returned(made)}}
+                    {{Returned(making.Lines.Given)}}
                     return result_;
                 }
 
                 """;
         }
 
-        string Returned(IReadOnlyList<Leaf> result) =>
+        string Returned(IReadOnlyList<Spelled> result) =>
             $"result_.s = (uint){result[0].Text}; " + Totals(i => $"result_.a{i} = ({TypeOf(i)}){result[1 + i].Text}; ");
 
         // The first pass, if there is one: what is carried to each tile.
-        Begin();
-        if (isTwice)
+        Later(() =>
         {
-            var advancing = Advancing(true);
-            Finish("", common + advancing + arrive + Main(combine, ""));
-        }
-        else
-        {
-            kernels.Add("kernel(1) { }");
-        }
+            if (isTwice)
+            {
+                var advancing = Advancing(true);
+                Finish("", common + advancing + arrive + Main(combine, ""));
+            }
+            else
+            {
+                kernels.Add("kernel(1) { }");
+            }
+        }, []);
 
         // The pass that makes the results. After a first one every tile knows where it begins, and none waits.
-        Begin();
-        var maps = Advancing(!isTwice);
-        var results = Finishing();
-        var known = $$"""
-            var map = rows_of(row, rows);
-                    for (uint far = 1u; far < 32u; far = far * 2u) {
-                        var left = shuffle(map, lane - far);
-                        if (lane >= far) { map = both(left, map); }
-                    }
-                    if (lane == 31u) { maps[warp] = map; }
-                    var before = shuffle(map, lane - 1u);
-                    if (lane == 0u) { before = nothing(); }
-                    if (tid == 0u) {
-                        if (tile == 0u) { Carried begin; begin.s = first_state(); carried_in = begin; }
-                        else { carried_in = ((Tile*)at(1u))[tile - 1u].so_far; }
-                    }
-                    sync();
-            """;
-        Finish("", common + maps + results + (isTwice ? "" : arrive) + Main((isTwice ? known : combine) + "\n        " + Mine, store));
-        return ReadsOf(writers, rows);
+        return Later(() =>
+        {
+            var maps = Advancing(!isTwice);
+            var results = Finishing();
+            var known = $$"""
+                var map = rows_of(row, rows);
+                        for (uint far = 1u; far < 32u; far = far * 2u) {
+                            var left = shuffle(map, lane - far);
+                            if (lane >= far) { map = both(left, map); }
+                        }
+                        if (lane == 31u) { maps[warp] = map; }
+                        var before = shuffle(map, lane - 1u);
+                        if (lane == 0u) { before = nothing(); }
+                        if (tid == 0u) {
+                            if (tile == 0u) { Carried begin; begin.s = first_state(); carried_in = begin; }
+                            else { carried_in = ((Tile*)at(1u))[tile - 1u].so_far; }
+                        }
+                        sync();
+                """;
+            Finish("", common + maps + results + (isTwice ? "" : arrive) + Main((isTwice ? known : combine) + "\n        " + Mine, store));
+        }, [begin, moving, making], rows);
     }
 }
