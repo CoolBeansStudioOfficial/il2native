@@ -53,7 +53,7 @@ sealed class CudaRecording
     public CudaRecording(Schedule schedule, bool capture)
     {
         this.schedule = schedule;
-        Blocks = NewCount();
+        (Blocks, Longest) = (NewCount(), NewCount());
         var levels = Levels.Of(schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
@@ -120,6 +120,9 @@ sealed class CudaRecording
 
     /// <summary>Where the state says how many blocks of 256 threads the card runs at a time.</summary>
     public int Blocks { get; }
+
+    /// <summary>The same for how many nanoseconds a kernel goes on that works until nothing is left.</summary>
+    public int Longest { get; }
 
     public int Counters => counters;
 
@@ -263,7 +266,7 @@ sealed class CudaRecording
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
     }
 
-    /// <summary>Records a repeat without rounds. It is a loop all the same, because the kernel ends when a table is full, and goes on once that is larger.</summary>
+    /// <summary>Records a repeat without rounds. It is a loop all the same, because the kernel ends when a table is full, and goes on once that is larger. It also ends after some time, so that no kernel takes too long.</summary>
     void Record(Flow flow)
     {
         rule = flow.Rule;
@@ -354,7 +357,7 @@ sealed class CudaRecording
             Add(Step.Scale, words, room, flow.TaskWords);
             Place(put, words);
             Flush();
-            Run(null, [picked, tasks, put, jobs, team], flow.Kernel);
+            Run(null, [picked, tasks, put, jobs, team, Longest], flow.Kernel);
             Flush();
             Run(CudaFlowing.Mend, [control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]) })], isAlone: true);
             Flush();

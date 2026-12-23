@@ -41,7 +41,7 @@ sealed partial class Divider
         }
 
         var drives = repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r]));
-        if (CanFlow(growing, drives)) Flow(repeat, growing, drives);
+        if (CanFlow(repeat, growing, drives)) Flow(repeat, growing, drives);
         else GrowInRounds(repeat, growing, drives);
         foreach (var leaf in leaves.Values.SelectMany(l => l)) ready.Remove(leaf);
         foreach (var helper in growing.Keys.Where(helpers.ContainsKey).ToList())
@@ -81,7 +81,7 @@ sealed partial class Divider
         concernedGrowing.Clear();
     }
 
-    /// <summary>Lets facts grow round by round.</summary>
+    /// <summary>Lets facts grow round by round, with kernels of its own for each rule.</summary>
     void GrowInRounds(Repeat repeat, Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Drive>> drives)
     {
         // Nothing is known yet, so only rules that do not wait for a fact give anything.

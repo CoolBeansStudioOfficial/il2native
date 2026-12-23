@@ -32,26 +32,46 @@ static class CudaFlowing
     public static int NumbersAt(int sources) => LineOf(sources, 0) * Line;
 
     /// <summary>
-    /// How many facts, and for each how many rows others found, for how many it needs room, and how many bytes a row has.
-    /// Small tables become larger so seldom that it matters little how they begin, but if there is not much memory they begin smaller.
+    /// A kernel of one block, in which one thread does something with the bytes that are <c>left</c>: the most that are free next to each other. All that is
+    /// free may be in many small places.
     /// </summary>
-    public static readonly string Begin = """
+    static string Alone(string body) => $$"""
+        shared ulong largest_;
         kernel(256) {
-            if (is_idle() || block + tid != 0u) { return; }
-            ulong each = 0ul;
-            for (uint i = 0u; i < arg(0u); i++) { each += (ulong)arg(3u + 3u * i); }
-            var first = max(min((state[4] - state[2]) / 4ul / each, 4096ul), 64ul);
-            for (uint i = 0u; i < arg(0u); i++) { state[arg(2u + 3u * i)] = state[arg(1u + 3u * i)] * 2ul + first; }
+            if (is_idle() || block != 0u) { return; }
+            var places_ = (uint)state[8];
+            var count_ = (uint)state[5];
+            if (tid == 0u) { largest_ = 0ul; }
+            sync();
+            for (uint i = tid; i <= count_; i += 256u) {
+                var start = state[7];
+                if (i > 0u) {
+                    var before = (uint)state[places_ + i - 1u];
+                    start = state[before] + ((state[before + 1u] + 15ul) & ~15ul);
+                }
+                var end = i < count_ ? state[(uint)state[places_ + i]] : state[7] + state[4];
+                atomicMax(&largest_, end - start);
+            }
+            sync();
+            if (tid != 0u) { return; }
+            var left = largest_ / 16ul * 15ul;
+            {{body}}
         }
         """;
 
+    /// <summary>
+    /// How many facts, and for each how many rows others found, for how many it needs room, and how many bytes a row has.
+    /// Small tables become larger so seldom that it matters little how they begin, but if there is not much memory they begin smaller.
+    /// </summary>
+    public static readonly string Begin = Alone("""
+        ulong each = 0ul;
+        for (uint i = 0u; i < arg(0u); i++) { each += (ulong)arg(3u + 3u * i); }
+        var first = max(min(left / 4ul / each, 4096ul), 64ul);
+        for (uint i = 0u; i < arg(0u); i++) { state[arg(2u + 3u * i)] = state[arg(1u + 3u * i)] * 2ul + first; }
+        """);
+
     /// <summary>How many blocks take part, how many the card has, bytes. All of them do, unless there is no memory for what so many could have to put down.</summary>
-    public static readonly string Team = """
-        kernel(256) {
-            if (is_idle() || block + tid != 0u) { return; }
-            state[arg(0u)] = max(min((state[4] - state[2]) / 4ul / (ulong)arg(2u), state[arg(1u)]), 1ul);
-        }
-        """;
+    public static readonly string Team = Alone("state[arg(0u)] = max(min(left / 4ul / (ulong)arg(2u), state[arg(1u)]), 1ul);");
 
     /// <summary>
     /// The column of counters, whether to go on, how many tasks were put down, facts, and for each how many rows its table has room for, how many it has,
@@ -61,39 +81,35 @@ static class CudaFlowing
     /// Tables become much larger while they are small, because nothing is as slow as ending. Large ones double, or take what is left if that is less.
     /// Lists that find rows only ever double, so small tables grow by whole times their size.
     /// </remarks>
-    public static readonly string Mend = $$"""
-        kernel(256) {
-            if (is_idle() || block + tid != 0u) { return; }
-            var counts = words(0u);
-            state[arg(1u)] = (ulong)(counts[{{Stop * Line}}u] & 1u);
-            state[arg(2u)] = (ulong)counts[{{PutDown * Line}}u];
-            counts[{{Stop * Line}}u] = 0u;
-            counts[{{PutDown * Line}}u] = 0u;
-            counts[{{PickedUp * Line}}u] = 0u;
-            var left = (state[4] - state[2]) / 8ul * 7ul;
-            for (uint i = 0u; i < arg(3u); i++) {
-                var made = &counts[{{LineOf(0, Made) * Line}}u + {{Each * Line}}u * i];
-                var fact = 4u + 5u * i;
-                var room = state[arg(fact)];
-                var next = room;
-                if ((ulong)*made > room - room / 4ul) {
-                    var copied = (ulong)arg(fact + 3u);
-                    var renewed = (ulong)arg(fact + 4u);
-                    next = room * (room < 1048576ul ? 8ul : 2ul);
-                    if (next * (copied + renewed) - room * renewed > left) {
-                        next = (left + room * renewed) / (copied + renewed);
-                        if (next >= room * 2ul) { next = next / room * room; }
-                        next = max(next, room + room / 4ul);
-                    }
-                    var needs = next * (copied + renewed) - room * renewed;
-                    left = needs < left ? left - needs : 0ul;
+    public static readonly string Mend = Alone($$"""
+        var counts = words(0u);
+        state[arg(1u)] = (ulong)(counts[{{Stop * Line}}u] & 1u);
+        state[arg(2u)] = (ulong)counts[{{PutDown * Line}}u];
+        counts[{{Stop * Line}}u] = 0u;
+        counts[{{PutDown * Line}}u] = 0u;
+        counts[{{PickedUp * Line}}u] = 0u;
+        for (uint i = 0u; i < arg(3u); i++) {
+            var made = &counts[{{LineOf(0, Made) * Line}}u + {{Each * Line}}u * i];
+            var fact = 4u + 5u * i;
+            var room = state[arg(fact)];
+            var next = room;
+            if ((ulong)*made > room - room / 4ul) {
+                var copied = (ulong)arg(fact + 3u);
+                var renewed = (ulong)arg(fact + 4u);
+                next = room * (room < 1048576ul ? 8ul : 2ul);
+                if (next * (copied + renewed) - room * renewed > left) {
+                    next = (left + room * renewed) / (copied + renewed);
+                    if (next >= room * 2ul) { next = next / room * room; }
+                    next = max(next, room + room / 4ul);
                 }
-                *made = min(*made, (uint)room);
-                state[arg(fact + 1u)] = (ulong)*made;
-                state[arg(fact + 2u)] = next;
+                var needs = next * (copied + renewed) - room * renewed;
+                left = needs < left ? left - needs : 0ul;
             }
+            *made = min(*made, (uint)room);
+            state[arg(fact + 1u)] = (ulong)*made;
+            state[arg(fact + 2u)] = next;
         }
-        """;
+        """);
 
     /// <summary>
     /// Places, old, new, where the state says how many places are old. Makes more lists of rows with the same hash. There are a number of times as many as

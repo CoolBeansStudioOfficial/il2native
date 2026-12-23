@@ -573,8 +573,22 @@ public class RoundTests
             var expected = Agreement.Run(type, input, Device.Scalar);
             foreach (var device in Devices.Parallel)
             {
-                // More than once, because what a card learned of a program changes the next run, and because its threads never do the same twice.
-                for (var i = 0; i < (device is Canopy.Cuda.CudaDevice ? 5 : 1); i++) Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}");
+                if (device is not Canopy.Cuda.CudaDevice card)
+                {
+                    Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}");
+                    continue;
+                }
+
+                // More than once, because what a card learned of a program changes the next run, and because its threads never do the same twice. When a kernel
+                // must end soon, whatever its threads are in the middle of has to go on in the next one.
+                var usual = card.LongestKernel;
+                foreach (var longest in (ulong[])[usual, usual, usual, 100_000, 30_000])
+                {
+                    card.LongestKernel = longest;
+                    Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}, {longest} ns");
+                }
+
+                card.LongestKernel = usual;
             }
         }
     }

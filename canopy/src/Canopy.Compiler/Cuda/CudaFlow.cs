@@ -35,17 +35,6 @@ sealed partial class CudaKernels
     /// <summary>Columns that other threads write while a kernel runs. A thread must not remember what it has read of them.</summary>
     readonly HashSet<int> live = [];
 
-    /// <summary>Puts a fact into its table.</summary>
-    public static void Insert(KernelWriter writer, int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words) => ((CudaWriter)writer).Insert(fact, values, words);
-
-    /// <summary>Ends a part of a rule: the next one is for each of some rows.</summary>
-    public static void Go(KernelWriter writer, (Leaf Start, Leaf Count) range) => ((CudaWriter)writer).Go(range.Start, range.Count);
-
-    /// <summary>The same for rows of which each leads to the next one.</summary>
-    public static void Follow(KernelWriter writer, Leaf first) => ((CudaWriter)writer).Follow(first);
-
-    public static void CountFor(KernelWriter writer, int number) => ((CudaWriter)writer).CountFor(number);
-
     /// <param name="first">What to do with the rows of rules that wait for no fact.</param>
     /// <param name="rules">How many rules count what they make.</param>
     /// <param name="control">The column of counters that <see cref="CudaFlowing"/> describes.</param>
@@ -87,7 +76,7 @@ sealed partial class CudaKernels
         List<(string Rows, IReadOnlyList<IReadOnlyList<FlowStage>> Uses)> sources =
         [
             .. facts.Select(f => ("", (IReadOnlyList<IReadOnlyList<FlowStage>>)f.Uses)),
-            .. facts.Select((f, k) => (CountAt(f.Candidates.Rows), (IReadOnlyList<IReadOnlyList<FlowStage>>)[[new((w, _) => { var (values, words) = f.Candidate(w); Insert(w, k, values, words); }, -1)]])),
+            .. facts.Select((f, k) => (CountAt(f.Candidates.Rows), (IReadOnlyList<IReadOnlyList<FlowStage>>)[[new((w, _) => { var (values, words) = f.Candidate(w); w.Insert(k, values, words); }, -1)]])),
             .. first.Select(f => (CountAt(f.Rows), (IReadOnlyList<IReadOnlyList<FlowStage>>)[f.Stages])),
         ];
         given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];
@@ -234,7 +223,7 @@ sealed partial class CudaKernels
                 find_columns();
                 if (block + tid == 0u) { note(); }
                 {{(rules > 0 ? $"for (uint i = tid; i < {rules}u; i += 256u) {{ made_[i] = 0u; }}" : "")}}
-                var before = (1u << lane) - 1u;
+                var end = clock() + at(5u);
                 var picked = words(0u);
                 var given = (uint)at(1u);
                 var has_given = given != 0u;
@@ -244,7 +233,10 @@ sealed partial class CudaKernels
                 while (true) {
                     // How many rows the uppermost tasks have, and whether to stop.
                     uint flag = 0u;
-                    if (tid == 0u) { flag = read({{Counter(CudaFlowing.Stop)}}); }
+                    if (tid == 0u) {
+                        flag = read({{Counter(CudaFlowing.Stop)}});
+                        if (block == 0u && flag == 0u) { if (clock() > end) { atomicOr({{Counter(CudaFlowing.Stop)}}, 1u); } }
+                    }
                     uint number = 0u;
                     if (tid < size) { number = min(count_[size - 1u - tid], 256u); }
                     var place = before_in_block(number);
@@ -432,7 +424,7 @@ sealed partial class CudaKernels
                 }
 
                 if ((flags & 1u) != 0u) {
-                    // A table is full. What is not done is put down for whoever goes on, with what others put down before.
+                    // A table is full, or this kernel has taken long enough. What is not done is put down for whoever goes on, with what others put down before.
                     var put = words(2u);
                     if (tid == 0u) {
                         told_[1] = atomicAdd({{Counter(CudaFlowing.PutDown)}}, size);

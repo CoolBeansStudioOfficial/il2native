@@ -342,7 +342,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
         }
 
         /// <summary>Keeps a fact in registers, and says into which table it goes.</summary>
-        public void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
+        public override void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
         {
             var kept = kernels.kept[fact];
             for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: kept.Values[i], b: IsWide(kept.Columns[i]));
@@ -350,14 +350,11 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             Do(Act.Put, $"target = {fact}u;\n");
         }
 
-        /// <summary>Says which rows, next to each other, the rest of a rule is for.</summary>
-        public void Go(Leaf start, Leaf count) => Do(Act.Put, $"next_first = (uint){start.Text}; next_count = {count.Text} > 0 ? (uint){count.Text} : 0u;\n");
+        public override void Go(Leaf start, Leaf count) => Do(Act.Put, $"next_first = (uint){start.Text}; next_count = {count.Text} > 0 ? (uint){count.Text} : 0u;\n");
 
-        /// <summary>The same for rows of which each leads to the next one.</summary>
-        public void Follow(Leaf first) => Do(Act.Put, $"next_first = (uint){first.Text}; next_count = {first.Text} >= 0 ? 1u : 0u;\n");
+        public override void Follow(Leaf first) => Do(Act.Put, $"next_first = (uint){first.Text}; next_count = {first.Text} >= 0 ? 1u : 0u;\n");
 
-        /// <summary>Says for which rule this counts.</summary>
-        public void CountFor(int number) => Do(Act.Put, $"made_by = {number}u;\n");
+        public override void CountFor(int number) => Do(Act.Put, $"made_by = {number}u;\n");
 
         void HashOf(IReadOnlyList<Leaf> words)
         {

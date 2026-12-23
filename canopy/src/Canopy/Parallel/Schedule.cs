@@ -354,11 +354,11 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 /// <param name="Made">Where to put how many rows each of some rules has made.</param>
 public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made) : Command;
 
-/// <summary>The table of a fact that a <see cref="Flow"/> makes, and what finds its rows.</summary>
+/// <summary>The table of a fact that a <see cref="Flow"/> or an <see cref="Advance"/> makes, and what finds its rows.</summary>
 /// <param name="Rows">Where the number of rows goes.</param>
 /// <param name="Candidates">How many rows others found.</param>
 /// <param name="Columns">The columns that have an entry for each row.</param>
-/// <param name="Ready">One that says which rows are written.</param>
+/// <param name="Ready">One that says which rows are written, or -1.</param>
 /// <param name="Slots">What finds rows by a hash, or -1.</param>
 /// <param name="Held">The columns that this hash is of.</param>
 /// <param name="IsKeyed">Whether these have so few bits that they are what finds a row themselves.</param>
@@ -373,6 +373,28 @@ public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Read
 {
     internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes, .. Firsts, Sizes];
 }
+
+/// <summary>
+/// Makes all facts of a repeat round by round, with one kernel for each part that rules have, however many rules and facts there are. For a card on which
+/// threads may not wait for each other.
+/// </summary>
+/// <param name="Kernel">The first of the kernels: one for each part of rules, and one that gives new facts their rows.</param>
+/// <param name="Given">The same as for <see cref="Flow"/>.</param>
+/// <param name="Uses">For each fact, and then for all that is there to begin with, what each row is for: how many rules read it.</param>
+/// <param name="Parts">What rules do in each part.</param>
+/// <param name="RecordWords">How many words say all of a fact.</param>
+/// <param name="Words">For each fact: which of these words tell facts apart, and how many follow that must be the same then.</param>
+public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, AdvanceWords[] Words, FlowTable[] Facts, int[] Made) : Command;
+
+/// <summary>What some part of all rules does.</summary>
+/// <param name="HasFacts">Whether it gives facts.</param>
+/// <param name="GoesOn">Whether it gives rows for the next part.</param>
+/// <param name="HasLists">Whether some of those are found one after another.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record AdvancePart(bool HasFacts, bool GoesOn, bool HasLists);
+
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record AdvanceWords(int First, int Count, int Others);
 
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds

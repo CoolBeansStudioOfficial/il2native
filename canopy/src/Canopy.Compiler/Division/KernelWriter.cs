@@ -383,6 +383,20 @@ abstract class KernelWriter(Layouts layouts)
         return Open(row);
     }
 
+    // What a part of a rule ends with, in the kernels for repeats that do everything together.
+
+    /// <summary>Says which rows, next to each other, the next part is for.</summary>
+    public virtual void Go(Leaf start, Leaf count) => throw new NotSupportedException();
+
+    /// <summary>The same for rows of which each leads to the next one.</summary>
+    public virtual void Follow(Leaf first) => throw new NotSupportedException();
+
+    /// <summary>Has a fact put into its table, by its number, the columns of its row, and the words that tell facts apart.</summary>
+    public virtual void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
+
+    /// <summary>Says for which rule what is put there counts.</summary>
+    public virtual void CountFor(int number) => throw new NotSupportedException();
+
     /// <summary>The first row that a chain has for a hash, or a negative number.</summary>
     public virtual Leaf FirstOf(int heads, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
 
