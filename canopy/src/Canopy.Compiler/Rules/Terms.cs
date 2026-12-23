@@ -17,7 +17,8 @@ namespace Canopy.Compiler.Rules;
 [Table] public readonly partial record struct Merged(int Number);
 
 /// <summary>What one rule makes of the rows that meet its condition.</summary>
-[Table] public readonly partial record struct Making(Ref<Merged> In, Ref<Formula> Condition, Ref<Formula> Output);
+/// <param name="Of">The rule, if it is one whose facts may be replaced. Otherwise the condition and the output are given.</param>
+[Table] public readonly partial record struct Making(Ref<Merged> In, Ref<Law>? Of, Ref<Formula>? Condition, Ref<Formula>? Output);
 
 /// <summary>
 /// An expression, or a part of what a rule makes. Each different one is there once. It has no variables that stand for others, so two that
@@ -29,10 +30,40 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What says the same as a term in the simplest way. Its parts are the simplest already.</summary>
 [Fact(Combine.Only)] public readonly partial record struct Simplest(Ref<Term> Term, Ref<Term> Other);
 
-[Fact(Combine.Only)] public readonly partial record struct StandsFor(Ref<Formula> Variable, Ref<Formula> Value);
+/// <summary>What a formula says where it is, in the simplest way.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Says(Ref<Meant> Formula, Ref<Term> Term);
 
-/// <summary>What a formula says, in the simplest way.</summary>
-[Fact(Combine.Only)] public readonly partial record struct Says(Ref<Formula> Formula, Ref<Term> Term);
+/// <summary>That a formula says what its parts say together. A fact that is replaced does not.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsBuilt(Ref<Meant> Formula);
+
+/// <summary>Whether a fact is no longer made, because everyone who reads it computes it.</summary>
+[Fact(Combine.Only)] public readonly partial record struct IsDissolved(Ref<Declared> Fact, bool Is);
+
+/// <summary>That it matters how much a term is.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsWeighed(Ref<Term> Term);
+
+/// <summary>How much a term is, written out.</summary>
+/// <param name="HasMore">Whether it reads more than two different things.</param>
+/// <param name="HasOuter">Whether it uses the outer one of the rows' variables.</param>
+/// <param name="Carries">Whether it uses anything that other rows give.</param>
+public readonly record struct Weight(int Size, bool HasMore, bool HasOuter, bool Carries);
+
+[Fact(Combine.Only)] public readonly partial record struct WeightOf(Ref<Term> Term, Weight Weight);
+
+/// <summary>The first and the second of the different columns and facts that a term reads, or what is absent.</summary>
+[Fact(Combine.Only)] public readonly partial record struct ReadsFirst(Ref<Term> Term, Ref<Term> Read);
+
+[Fact(Combine.Only)] public readonly partial record struct ReadsSecond(Ref<Term> Term, Ref<Term> Read);
+
+/// <summary>That another value is wanted in place of a variable of a term.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsPut(Ref<Term> Term, int Variable, Ref<Term> Value);
+
+/// <summary>The term with that value.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Put(Ref<Term> Term, int Variable, Ref<Term> Value, Ref<Term> Is);
+
+/// <summary>The parts of that term, which may have to be made and may become simpler.</summary>
+[Fact(Combine.Any)] public readonly partial record struct PutParts(
+    Ref<Term> Term, int Variable, Ref<Term> Value, NodeKind Kind, Ref<Typed>? Type, Ref<Declared>? Table, Ref<Name>? Name, int Number, Ref<Term> A, Ref<Term> B, Ref<Term> C);
 
 /// <summary>A term that says the same as another one and may have to be made.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Rewritten(
@@ -61,10 +92,47 @@ public enum Simpler
 }
 
 /// <summary>Turns formulas into terms.</summary>
-[Stage(Reads = [typeof(Formula), typeof(Meaning), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field)], Rules = [typeof(Simplifying)])]
+[Stage(
+    Reads = [
+        typeof(Formula), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Law), typeof(Route), typeof(Removable), typeof(Placeholder), typeof(Meant), typeof(MeantA), typeof(MeantB),
+        typeof(MeantC), typeof(MeantBy), typeof(ReadHow), typeof(IsNeeded), typeof(IsReadElsewhere), typeof(ValueMeant), typeof(AsRemovable), typeof(StandsFor), typeof(HoldsPlaceOf)],
+    Rules = [typeof(Simplifying)])]
 public static class TermMaking
 {
-    [Rule] static Facts<StandsFor> Known(Table<Meaning> meanings) => from one in meanings select new StandsFor(one.Variable, one.Value);
+    /// <summary>From which number on variables are the outer ones of rows that are gone over in the ranges of others.</summary>
+    internal const int OuterVariables = 1 << 28;
+
+    /// <summary>The most that a definition may be to be computed again wherever it is read.</summary>
+    const int Small = 48;
+
+    internal static bool IsSmall(Weight weight) => weight.Size <= Small && !weight.HasMore && !weight.HasOuter && !weight.Carries;
+
+    static bool Reads(NodeKind kind) => kind is NodeKind.ColumnOf or NodeKind.FactOf;
+
+    /// <summary>What a term weighs with its parts. A call stands for a function that no one has looked into.</summary>
+    internal static Weight WeightWith(Ref<Term> term, Weight a, Weight b, Weight c, bool hasMore) => new(
+        Math.Min(1 << 20, a.Size + b.Size + c.Size + (term.Kind <= NodeKind.SetIsUnknown ? 1 : 0) + (term.Kind == NodeKind.Call ? Small : 0)),
+        hasMore || a.HasMore || b.HasMore || c.HasMore,
+        a.HasOuter || b.HasOuter || c.HasOuter || (term.Kind == NodeKind.Local && term.Number >= OuterVariables),
+        a.Carries || b.Carries || c.Carries || term.Kind is NodeKind.CarriedTotal or NodeKind.StateBefore or NodeKind.StateAfter or NodeKind.Climbed);
+
+    static bool Is(Ref<Term> read) => read.Kind != NodeKind.Absent;
+
+    /// <summary>The first thing that is read, of the term itself and of what its parts read.</summary>
+    internal static Ref<Term> FirstOf(Ref<Term> term, Ref<Term> a, Ref<Term> b, Ref<Term> c) => Reads(term.Kind) ? term : Is(a) ? a : Is(b) ? b : c;
+
+    static bool IsNew(Ref<Term> read, Ref<Term> first) => Is(read) && read != first;
+
+    /// <summary>The next one that is different.</summary>
+    internal static Ref<Term> SecondOf(Ref<Term> first, Ref<Term> a, Ref<Term> a2, Ref<Term> b, Ref<Term> b2, Ref<Term> c, Ref<Term> c2) =>
+        IsNew(a, first) ? a : IsNew(a2, first) ? a2 : IsNew(b, first) ? b : IsNew(b2, first) ? b2 : IsNew(c, first) ? c : IsNew(c2, first) ? c2 : c.Kind == NodeKind.Absent ? c : Nothing(c2, first);
+
+    static Ref<Term> Nothing(Ref<Term> one, Ref<Term> other) => one.Kind == NodeKind.Absent ? one : other;
+
+    static bool IsThird(Ref<Term> read, Ref<Term> first, Ref<Term> second) => IsNew(read, first) && read != second;
+
+    internal static bool HasThird(Ref<Term> first, Ref<Term> second, Ref<Term> a, Ref<Term> a2, Ref<Term> b, Ref<Term> b2, Ref<Term> c, Ref<Term> c2) =>
+        IsThird(a, first, second) || IsThird(a2, first, second) || IsThird(b, first, second) || IsThird(b2, first, second) || IsThird(c, first, second) || IsThird(c2, first, second);
 
     static bool IsBool(Ref<Typed>? type) => type is { } known && known.Form == TypeForm.Primitive && known.Primitive == Primitive.Bool;
 
@@ -132,33 +200,152 @@ static class Simplifying
 {
     // Formulas.
 
-    [Rule]
-    static Facts<Term> Nothing(Table<Formula> formulas) =>
-        from f in formulas.Rows where f.Kind == NodeKind.Absent select new Term(f.Kind, null, null, null, 0, null, null, null);
+    [Rule] static Facts<Term> Nothing(Table<Meant> all) => from one in all.Rows where one.Formula.Kind == NodeKind.Absent select new Term(NodeKind.Absent, null, null, null, 0, null, null, null);
 
     [Rule]
-    static Facts<Term> Said(Table<Formula> formulas) =>
-        from f in formulas.Rows
-        where f.StandsFor is null
-        from a in f.A from b in f.B from c in f.C
+    static Facts<Says> SaysNothing(Table<Meant> all, Table<Term> terms) =>
+        from t in terms.Rows where t.Kind == NodeKind.Absent join one in all.Rows on t.Kind equals one.Formula.Kind select new Says(one, t);
+
+    [Rule]
+    static Facts<IsBuilt> Built(Table<Meant> all) =>
+        from one in all.Rows
+        where Weighing.IsMadeOfParts(one.Formula) && one.Formula.Kind != NodeKind.Absent && (one.ReadHow is null || one.ReadHow == WayToFact.Reads)
+        select new IsBuilt(one);
+
+    [Rule]
+    static Facts<Term> Said(Table<Meant> all) =>
+        from one in all.Rows
+        where one.IsBuilt
+        from a in one.MeantA from b in one.MeantB from c in one.MeantC
         from x in a.Says from y in b.Says from z in c.Says
-        select new Term(f.Kind, f.Type, f.Table, f.Name, f.Number, x, y, z);
+        select new Term(one.Formula.Kind, one.Formula.Type, one.Formula.Table, one.Formula.Name, one.Formula.Number, x, y, z);
 
     [Rule]
-    static Facts<Says> SaysNothing(Table<Formula> formulas, Table<Term> terms) =>
-        from t in terms.Rows where t.Kind == NodeKind.Absent join f in formulas.Rows on t.Kind equals f.Kind select new Says(f, t);
-
-    [Rule] static Facts<Says> ByMeaning(Table<Formula> formulas) => from f in formulas.Rows from value in f.StandsFor from term in value.Says select new Says(f, term);
-
-    [Rule]
-    static Facts<Says> ByParts(Table<Formula> formulas, Table<Term> terms) =>
-        from f in formulas.Rows
-        where f.StandsFor is null
-        from a in f.A from b in f.B from c in f.C
+    static Facts<Says> ByParts(Table<Meant> all, Table<Term> terms) =>
+        from one in all.Rows
+        where one.IsBuilt
+        let f = one.Formula
+        from a in one.MeantA from b in one.MeantB from c in one.MeantC
         from x in a.Says from y in b.Says from z in c.Says
         join t in terms.Rows on new { f.Kind, f.Type, f.Table, f.Name, f.Number, A = (Ref<Term>?)x, B = (Ref<Term>?)y, C = (Ref<Term>?)z } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
         from simple in t.Simplest
-        select new Says(f, simple);
+        select new Says(one, simple);
+
+    [Rule] static Facts<Says> ByMeaning(Table<Meant> all) => from one in all.Rows from value in one.MeantBy from term in value.Says select new Says(one, term);
+
+    // Facts that are replaced by what they are made from.
+
+    [Rule]
+    static Facts<Says> OfOwnRow(Table<ReadHow> all) =>
+        from one in all where one.How == WayToFact.IsOwn from fact in one.Read.Formula.Table from value in fact.ValueMeant from term in value.Says select new Says(one.Read, term);
+
+    [Rule] static Facts<IsDissolved> Stays(Table<Removable> all) => from one in all where one.Fact.IsNeeded select new IsDissolved(one.Fact, false);
+
+    [Rule] static Facts<IsDissolved> Goes(Table<Removable> all) => from one in all where !one.Fact.IsNeeded && !one.Fact.IsReadElsewhere select new IsDissolved(one.Fact, true);
+
+    [Rule]
+    static Facts<IsDissolved> GoesIfSmall(Table<Removable> all) =>
+        from one in all
+        where !one.Fact.IsNeeded && one.Fact.IsReadElsewhere
+        from value in one.Fact.ValueMeant from term in value.Says from weight in term.WeightOf
+        select new IsDissolved(one.Fact, TermMaking.IsSmall(weight));
+
+    [Rule]
+    static Facts<IsBuilt> ReadAfterAll(Table<ReadHow> all) =>
+        from one in all where one.How == WayToFact.Elsewhere from fact in one.Read.Formula.Table from isGone in fact.IsDissolved where !isGone select new IsBuilt(one.Read);
+
+    [Rule]
+    static Facts<IsPut> AskElsewhere(Table<ReadHow> all) =>
+        from one in all
+        where one.How == WayToFact.Elsewhere
+        from fact in one.Read.Formula.Table from isGone in fact.IsDissolved
+        where isGone
+        from known in fact.AsRemovable from variable in known.Row
+        from value in fact.ValueMeant from term in value.Says from part in one.Read.MeantA from row in part.Says
+        select new IsPut(term, variable.Number, row);
+
+    [Rule]
+    static Facts<Says> OfOtherRow(Table<ReadHow> all, Table<Put> put) =>
+        from one in all
+        where one.How == WayToFact.Elsewhere
+        from fact in one.Read.Formula.Table from isGone in fact.IsDissolved
+        where isGone
+        from known in fact.AsRemovable from variable in known.Row
+        from value in fact.ValueMeant from term in value.Says from part in one.Read.MeantA from row in part.Says
+        join made in put on new { Term = term, Variable = variable.Number, Value = row } equals new { made.Term, made.Variable, made.Value }
+        select new Says(one.Read, made.Is);
+
+    // How much definitions are.
+
+    [Rule]
+    static Facts<IsWeighed> Weighed(Table<ReadHow> all) =>
+        from one in all where one.How != WayToFact.Reads from fact in one.Read.Formula.Table from value in fact.ValueMeant from term in value.Says select new IsWeighed(term);
+
+    [Rule] static Facts<IsWeighed> WeighedA(Table<IsWeighed> all) => from one in all from part in one.Term.A select new IsWeighed(part);
+
+    [Rule] static Facts<IsWeighed> WeighedB(Table<IsWeighed> all) => from one in all from part in one.Term.B select new IsWeighed(part);
+
+    [Rule] static Facts<IsWeighed> WeighedC(Table<IsWeighed> all) => from one in all from part in one.Term.C select new IsWeighed(part);
+
+    [Rule] static Facts<ReadsFirst> NothingFirst(Table<IsWeighed> all) => from one in all where one.Term.Kind == NodeKind.Absent select new ReadsFirst(one.Term, one.Term);
+
+    [Rule] static Facts<ReadsSecond> NothingSecond(Table<IsWeighed> all) => from one in all where one.Term.Kind == NodeKind.Absent select new ReadsSecond(one.Term, one.Term);
+
+    [Rule] static Facts<WeightOf> NothingWeighs(Table<IsWeighed> all) => from one in all where one.Term.Kind == NodeKind.Absent select new WeightOf(one.Term, new Weight(0, false, false, false));
+
+    [Rule]
+    static Facts<ReadsFirst> FirstRead(Table<IsWeighed> all) =>
+        from one in all from a in one.Term.A from b in one.Term.B from c in one.Term.C
+        from x in a.ReadsFirst from y in b.ReadsFirst from z in c.ReadsFirst
+        select new ReadsFirst(one.Term, TermMaking.FirstOf(one.Term, x, y, z));
+
+    [Rule]
+    static Facts<ReadsSecond> SecondRead(Table<IsWeighed> all) =>
+        from one in all from a in one.Term.A from b in one.Term.B from c in one.Term.C
+        from first in one.Term.ReadsFirst
+        from x in a.ReadsFirst from x2 in a.ReadsSecond from y in b.ReadsFirst from y2 in b.ReadsSecond from z in c.ReadsFirst from z2 in c.ReadsSecond
+        select new ReadsSecond(one.Term, TermMaking.SecondOf(first, x, x2, y, y2, z, z2));
+
+    [Rule]
+    static Facts<WeightOf> Weighs(Table<IsWeighed> all) =>
+        from one in all from a in one.Term.A from b in one.Term.B from c in one.Term.C
+        from first in one.Term.ReadsFirst from second in one.Term.ReadsSecond
+        from x in a.ReadsFirst from x2 in a.ReadsSecond from y in b.ReadsFirst from y2 in b.ReadsSecond from z in c.ReadsFirst from z2 in c.ReadsSecond
+        from u in a.WeightOf from v in b.WeightOf from w in c.WeightOf
+        select new WeightOf(one.Term, TermMaking.WeightWith(one.Term, u, v, w, TermMaking.HasThird(first, second, x, x2, y, y2, z, z2)));
+
+    // Another value in place of a variable.
+
+    static bool IsIt(Ref<Term> term, int variable) => term.Kind == NodeKind.Local && term.Number == variable;
+
+    [Rule] static Facts<Put> PutHere(Table<IsPut> all) => from one in all where IsIt(one.Term, one.Variable) select new Put(one.Term, one.Variable, one.Value, one.Value);
+
+    [Rule] static Facts<Put> PutNowhere(Table<IsPut> all) => from one in all where one.Term.Kind == NodeKind.Absent select new Put(one.Term, one.Variable, one.Value, one.Term);
+
+    [Rule] static Facts<IsPut> PutInA(Table<IsPut> all) => from one in all where !IsIt(one.Term, one.Variable) from part in one.Term.A select new IsPut(part, one.Variable, one.Value);
+
+    [Rule] static Facts<IsPut> PutInB(Table<IsPut> all) => from one in all where !IsIt(one.Term, one.Variable) from part in one.Term.B select new IsPut(part, one.Variable, one.Value);
+
+    [Rule] static Facts<IsPut> PutInC(Table<IsPut> all) => from one in all where !IsIt(one.Term, one.Variable) from part in one.Term.C select new IsPut(part, one.Variable, one.Value);
+
+    [Rule]
+    static Facts<PutParts> PutInAll(Table<IsPut> all, Table<Put> firsts, Table<Put> seconds, Table<Put> thirds) =>
+        from one in all
+        where !IsIt(one.Term, one.Variable)
+        from a in one.Term.A from b in one.Term.B from c in one.Term.C
+        join x in firsts on new { Term = a, one.Variable, one.Value } equals new { x.Term, x.Variable, x.Value }
+        join y in seconds on new { Term = b, one.Variable, one.Value } equals new { y.Term, y.Variable, y.Value }
+        join z in thirds on new { Term = c, one.Variable, one.Value } equals new { z.Term, z.Variable, z.Value }
+        select new PutParts(one.Term, one.Variable, one.Value, one.Term.Kind, one.Term.Type, one.Term.Table, one.Term.Name, one.Term.Number, x.Is, y.Is, z.Is);
+
+    [Rule] static Facts<Term> PutMade(Table<PutParts> all) => from one in all select new Term(one.Kind, one.Type, one.Table, one.Name, one.Number, one.A, one.B, one.C);
+
+    [Rule]
+    static Facts<Put> PutDone(Table<PutParts> all, Table<Term> terms) =>
+        from one in all
+        join t in terms.Rows on new { one.Kind, one.Type, one.Table, one.Name, one.Number, A = (Ref<Term>?)one.A, B = (Ref<Term>?)one.B, C = (Ref<Term>?)one.C } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
+        from simple in t.Simplest
+        select new Put(one.Term, one.Variable, one.Value, simple);
 
     // Terms.
 
@@ -244,6 +431,14 @@ static class Simplifying
         select new Simplest(one.Term, simple);
 }
 
+/// <summary>What a rule asks of its rows, and what it makes of them.</summary>
+[Fact(Combine.Only)] public readonly partial record struct ConditionIs(Ref<Making> Making, Ref<Term> Term);
+
+[Fact(Combine.Only)] public readonly partial record struct OutputIs(Ref<Making> Making, Ref<Term> Term);
+
+/// <summary>That a rule computes a fact, which looks at several columns or facts to do that.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ComputesOften(Ref<Law> Reader, Ref<Declared> Fact);
+
 /// <summary>A term of a pass, and what it is directly inside of. What a rule makes is inside of nothing.</summary>
 /// <param name="Place">Which of its parts, or for what a rule makes twice the rule's number, and one more for the output.</param>
 [Fact(Combine.Any)] public readonly partial record struct UsedIn(Ref<Merged> In, Ref<Term>? Of, int Place, Ref<Term> Part);
@@ -273,9 +468,51 @@ static class Simplifying
 [Fact(Combine.Any)] public readonly partial record struct IsNamed(Ref<Merged> In, Ref<Term> Term);
 
 /// <summary>Finds what the rules of a pass share.</summary>
-[Stage(Reads = [typeof(Formula), typeof(Merged), typeof(Making), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Term), typeof(Says)], Rules = [typeof(Using), typeof(Opening), typeof(Asking), typeof(MakingDirectly)])]
+[Stage(
+    Reads = [
+        typeof(Formula), typeof(Merged), typeof(Making), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Term), typeof(Says), typeof(Law), typeof(Route), typeof(Meant), typeof(GoesThrough),
+        typeof(AsksForFact), typeof(ReadHow), typeof(IsDissolved), typeof(ValueMeant), typeof(ReadsSecond)],
+    Rules = [typeof(Using), typeof(Opening), typeof(Asking), typeof(MakingDirectly)])]
 public static class Sharing
 {
+    [Rule]
+    static Facts<ConditionIs> GivenConditions(Table<Making> makings, Table<Meant> all) =>
+        from making in makings.Rows from formula in making.Condition
+        join one in all.Rows on new { In = (Ref<Law>?)null, IsCarried = false, Formula = formula } equals new { one.In, one.IsCarried, one.Formula }
+        from term in one.Says
+        select new ConditionIs(making, term);
+
+    [Rule]
+    static Facts<OutputIs> GivenOutputs(Table<Making> makings, Table<Meant> all) =>
+        from making in makings.Rows from formula in making.Output
+        join one in all.Rows on new { In = (Ref<Law>?)null, IsCarried = false, Formula = formula } equals new { one.In, one.IsCarried, one.Formula }
+        from term in one.Says
+        select new OutputIs(making, term);
+
+    [Rule]
+    static Facts<ConditionIs> ConditionsOfLaws(Table<Making> makings, Table<Meant> all) =>
+        from making in makings.Rows from law in making.Of from formula in Weighing.InTheEnd(law, law.Condition, law.DirectCondition)
+        join one in all.Rows on new { In = Weighing.InFor(law, formula), IsCarried = false, Formula = formula } equals new { one.In, one.IsCarried, one.Formula }
+        from term in one.Says
+        select new ConditionIs(making, term);
+
+    [Rule]
+    static Facts<OutputIs> OutputsOfLaws(Table<Making> makings, Table<Meant> all) =>
+        from making in makings.Rows from law in making.Of from formula in Weighing.InTheEnd(law, law.Output, law.DirectOutput)
+        join one in all.Rows on new { In = Weighing.InFor(law, formula), IsCarried = false, Formula = formula } equals new { one.In, one.IsCarried, one.Formula }
+        from term in one.Says
+        select new OutputIs(making, term);
+
+    [Rule]
+    static Facts<ComputesOften> Often(Table<ReadHow> all) =>
+        from one in all
+        where one.How != WayToFact.Reads
+        from reader in one.Read.In from fact in one.Read.Formula.Table from isGone in fact.IsDissolved
+        where one.How == WayToFact.IsOwn || isGone
+        from value in fact.ValueMeant from term in value.Says from second in term.ReadsSecond
+        where second.Kind != NodeKind.Absent
+        select new ComputesOften(reader, fact);
+
     // What is made.
 
     [Rule]
@@ -290,7 +527,7 @@ public static class Sharing
     static Facts<UsedIn> OfUsedThird(Table<IsUsed> used) =>
         from one in used from part in one.Term.C where part.Kind != NodeKind.Absent select new UsedIn(one.In, one.Term, 2, part);
 
-    [Rule] static Facts<UsedIn> OfConditions(Table<Making> makings) => from making in makings.Rows from term in making.Condition.Says select new UsedIn(making.In, null, 0, term);
+    [Rule] static Facts<UsedIn> OfConditions(Table<Making> makings) => from making in makings.Rows from term in making.ConditionIs select new UsedIn(making.In, null, 0, term);
 
     [Rule]
     static Facts<Uses> Counted(Table<UsedIn> all) =>
@@ -309,7 +546,7 @@ public static class Sharing
         where ValueIn(one.Term) is not null
         from condition in one.Term.A
         from asked in condition.Asked
-        from own in making.Condition.Says
+        from own in making.ConditionIs
         where !own.Asked.Contains(asked)
         select new MayBeEmpty(making, one.Term);
 
@@ -334,9 +571,9 @@ public static class Sharing
 [Repeat(BoundedBy = "how deep expressions are")]
 static class Using
 {
-    [Rule] static Facts<IsUsed> Conditions(Table<Making> makings) => from making in makings.Rows from term in making.Condition.Says select new IsUsed(making.In, term);
+    [Rule] static Facts<IsUsed> Conditions(Table<Making> makings) => from making in makings.Rows from term in making.ConditionIs select new IsUsed(making.In, term);
 
-    [Rule] static Facts<IsUsed> Outputs(Table<Making> makings) => from making in makings.Rows from term in making.Output.Says select new IsUsed(making.In, term);
+    [Rule] static Facts<IsUsed> Outputs(Table<Making> makings) => from making in makings.Rows from term in making.OutputIs select new IsUsed(making.In, term);
 
     [Rule] static Facts<IsUsed> First(Table<IsUsed> used) => from one in used from part in one.Term.A where part.Kind != NodeKind.Absent select new IsUsed(one.In, part);
 
@@ -381,16 +618,18 @@ static class MakingDirectly
     /// <summary>Whether something is made of what is in it, and not a value.</summary>
     static bool Holds(NodeKind kind) => kind is NodeKind.Emit or NodeKind.Items or NodeKind.WriteBytes or NodeKind.FixedPiece or NodeKind.LebPiece or NodeKind.RangePiece;
 
-    [Rule] static Facts<IsMade> All(Table<Making> makings) => from making in makings.Rows from term in making.Output.Says select new IsMade(making, term);
+    [Rule] static Facts<IsMade> All(Table<Making> makings) => from making in makings.Rows from term in making.OutputIs select new IsMade(making, term);
 
     [Rule] static Facts<IsMade> First(Table<IsMade> made) => from one in made where Holds(one.Term.Kind) from part in one.Term.A select new IsMade(one.Making, part);
 
     [Rule] static Facts<IsMade> Second(Table<IsMade> made) => from one in made where Holds(one.Term.Kind) from part in one.Term.B select new IsMade(one.Making, part);
 }
 
-/// <summary>Puts the rules of each pass together, with what they share once.</summary>
+/// <summary>Puts the rules of each pass together, with what they share once, or lets rules compute the facts that they read.</summary>
 [Pipeline(
-    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Merged), typeof(Making), typeof(byte)],
-    Stages = [typeof(TermMaking), typeof(Sharing)],
-    Outputs = [typeof(Term), typeof(Says), typeof(IsUsed), typeof(IsNamed), typeof(IsIn)])]
+    Inputs = [
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable),
+        typeof(Keeping), typeof(Making), typeof(byte)],
+    Stages = [typeof(Weighing), typeof(TermMaking), typeof(Sharing)],
+    Outputs = [typeof(Term), typeof(ConditionIs), typeof(OutputIs), typeof(IsUsed), typeof(IsNamed), typeof(IsIn), typeof(Along), typeof(IsDissolved), typeof(ComputesOften)])]
 public static partial class RuleMerging;

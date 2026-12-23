@@ -12,15 +12,6 @@ sealed class Solver
     /// <summary>The name of a solution's only stage. C# has no type with such a name.</summary>
     public const string StageName = "(solved)";
 
-    static readonly PrimitiveType Bool = new(Primitive.Bool);
-    static readonly PrimitiveType I64 = new(Primitive.I64);
-
-    /// <summary>The most nodes that a definition may have to be computed again wherever it is read.</summary>
-    const int Small = 48;
-
-    /// <summary>The most columns that a definition may read, if it is read at other rows than its reader's own.</summary>
-    const int FewColumns = 2;
-
     /// <summary>A step of the pipeline: a rule in the general form, or one that cannot have it.</summary>
     sealed class Step(PlanStep plan, General? general)
     {
@@ -40,8 +31,8 @@ sealed class Solver
     /// <summary>Facts that a rule reads although it could compute them itself.</summary>
     readonly HashSet<(string Rule, string Fact)> kept;
 
-    /// <summary>What was put into rules in place of facts, and how often that looks at memory.</summary>
-    readonly Dictionary<(string Rule, string Fact), int> replaced = [];
+    /// <summary>What was put into rules in place of facts and looks at memory more than once.</summary>
+    readonly HashSet<(string Rule, string Fact)> replaced = [];
 
     Solver(Pipeline plan, HashSet<(string, string)> kept)
     {
@@ -58,7 +49,7 @@ sealed class Solver
 
         // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
         // is stored for others anyway, reading it is less.
-        HashSet<(string, string)> stored = [.. solver.replaced.Where(r => r.Value >= FewReads && solver.IsAtHand(r.Key.Rule, r.Key.Fact)).Select(r => r.Key)];
+        HashSet<(string, string)> stored = [.. solver.replaced.Where(r => solver.IsAtHand(r.Rule, r.Fact))];
         if (stored.Count == 0) return solved;
         var reading = Solve(plan, stored).Solved;
         return StepsOf(reading) <= StepsOf(solved) ? reading : solved;
@@ -75,9 +66,6 @@ sealed class Solver
         solver.Share();
         return (solver, solver.Combined());
     }
-
-    /// <summary>From how many looks at memory on a fact is worth reading.</summary>
-    const int FewReads = 2;
 
     /// <summary>Whether a fact is finished before the pass that a rule is in.</summary>
     bool IsAtHand(string rule, string fact) =>
@@ -140,192 +128,31 @@ sealed class Solver
 
     // Elimination.
 
+    /// <summary>Lets rules compute the facts that they read, and leaves out the facts that no one needs then.</summary>
     void Eliminate()
     {
-        // Producers come before their readers, so a definition that is put into a reader needs nothing more itself.
-        foreach (var fact in steps.SelectMany(Produces).Distinct().Select(f => (FactTable)tables[f]).ToList())
-        {
-            var producers = steps.Where(s => Produces(s).Contains(fact.Name)).ToList();
-            if (producers.Any(p => p.General is null)) continue;
-            var definitions = producers.ConvertAll(p => p.General!);
-            foreach (var step in steps)
-                if (step.General is { } general && !producers.Contains(step) && WithoutScan(general, fact, definitions) is { IsClosed: true } direct) step.General = direct;
+        var general = steps.Where(s => s.General is not null).ToList();
+        var others = steps.Where(s => s.General is null).ToList();
+        HashSet<string> madeOtherwise = [.. others.SelectMany(Produces)];
 
-            var isStored = plan.Outputs.Contains(fact.Name) || steps.Any(s => !producers.Contains(s) && !CanReplaceAll(s, fact, definitions));
-            foreach (var step in steps)
-                if (step.General is { } general && !producers.Contains(step)) Replace(general, fact, definitions, isStored);
-            if (!isStored) steps = [.. steps.Except(producers)];
-        }
+        // What functions read is read by whoever calls them.
+        HashSet<string> needed = [.. plan.Outputs, .. others.SelectMany(Reads), .. others.SelectMany(PartsOf).SelectMany(RowsNamedBy),
+            .. general.SelectMany(PartsOf).SelectMany(p => Dependencies.FunctionsCalledBy(p, f => functions[f])).Distinct().SelectMany(f => Dependencies.TablesReadBy(functions[f], g => functions[g], t => tables[t]))];
+        var result = Passes.Eliminate([.. general.Select(s => s.General!)], plan.Contents, Whole, madeOtherwise, needed, kept);
+        replaced.UnionWith(result.Often);
+        for (var i = 0; i < general.Count; i++) general[i].General = result.Rules[i];
+        steps = [.. steps.Where(s => s.General is not null || others.Contains(s))];
     }
 
-    /// <summary>Whether each definition gives at most one fact for each row of the table the fact is about, in that order.</summary>
-    bool IsAboutOwnRow(General definition) =>
-        Whole(definition.Rows) is var (row, _) && definition.Output is Emit { Columns: [var key, ..] } && (key.Equals(row) || (definition.Inline(key)?.Equals(row) ?? false));
-
-    bool CanReplaceAll(Step step, FactTable fact, List<General> definitions)
-    {
-        var parts = PartsOf(step).ToList();
-        if (!parts.SelectMany(p => Dependencies.TablesReadBy(p, f => functions[f], t => tables[t])).Contains(fact.Name) && !RefersTo(parts, fact.Name)) return true;
-        if (step.General is not { } general || RefersTo(parts, fact.Name)) return false;
-        if (parts.SelectMany(p => Dependencies.FunctionsCalledBy(p, f => functions[f])).Any(f => Nodes.All(functions[f]).Any(n => IsRead(n, fact.Name)))) return false;
-        if (Nodes.All(general.Rows).Any(n => IsRead(n, fact.Name))) return false;
-        return ReadsOf(general, fact.Name).All(r => CanReplace(general, r.Read, r.Carrier, fact, definitions, true));
-    }
+    /// <summary>The facts whose rows themselves are used, which must then exist.</summary>
+    static IEnumerable<string> RowsNamedBy(object part) =>
+        Nodes.All(part).OfType<Expr>().Select(e => ((e.Type is OptionalType optional ? optional.Of : e.Type) as RefType)?.Table).OfType<string>().Distinct();
 
     static bool IsRead(object node, string fact) => node is FactOf of ? of.Fact == fact : node is Scan scan && scan.Table == fact;
 
     /// <summary>Whether something refers to a fact's rows themselves, which must then exist.</summary>
     static bool RefersTo(IEnumerable<object> parts, string fact) =>
         parts.SelectMany(Nodes.All).OfType<Expr>().Any(e => (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact);
-
-    /// <summary>Where a rule reads a fact through a row, and the part it does that in.</summary>
-    static IEnumerable<(FactOf Read, Part? Carrier)> ReadsOf(General general, string fact) =>
-        general.Parts.SelectMany(p => Nodes.All(p).OfType<FactOf>().Select(f => (Read: f, Carrier: (Part?)p)))
-            .Concat(new object[] { general.Condition, general.Output }.SelectMany(Nodes.All).OfType<FactOf>().Select(f => (Read: f, Carrier: (Part?)null)))
-            .Where(r => r.Read.Fact == fact);
-
-    bool CanReplace(General reader, FactOf read, Part? carrier, FactTable fact, List<General> definitions, bool endsStorage)
-    {
-        if (fact.Combine == Combining.Union || !definitions.All(IsAboutOwnRow) || kept.Contains((reader.Rule, fact.Name))) return false;
-        if (definitions.Count > 1 && fact.Combine switch
-        {
-            Combining.Only => true,
-            Combining.Min or Combining.Max => fact.Columns[fact.Keys].Type is not PrimitiveType,
-            _ => false,
-        }) return false;
-
-        // A tree reads facts of rows that nothing is computed for yet.
-        if (carrier is Climbed) return false;
-
-        // A state cannot use what is computed from itself before it is there.
-        if (carrier is CarriedState carried && Nodes.All(read.Row).Contains(carried.Before)) return false;
-
-        // What is carried must not depend on a total, so a fact that does can only be used by results.
-        if (definitions.Any(d => d.Output is Emit emit && emit.Columns.Append(d.Condition).Any(c => General.DependsOnTotal(d.Parts, c)))
-            && reader.Parts.Any(p => p switch
-            {
-                CarriedState state => Uses(reader.Parts, state.Next, read),
-                CarriedTotal total => Uses(reader.Parts, total.Amount, read),
-                _ => false,
-            })) return false;
-        var size = definitions.Sum(d => d.Parts.Concat<object>([d.Condition, d.Output]).Sum(p => Nodes.All(p).Count(n => n is Expr) + Nodes.All(p).Count(n => n is Call) * Small));
-        if (IsOwn(reader, read) && definitions.All(d => HaveSameRows(d, reader))) return true;
-
-        // Computed at another row, it can use nothing but that row.
-        return endsStorage && definitions.All(d => d.Rows is Scan || !d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All).Contains(d.RowVariables[0]))
-            && definitions.All(d => !d.Carries) && size <= Small
-            && definitions.SelectMany(d => d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All)).Where(n => n is ColumnOf or FactOf).Distinct().Count() <= FewColumns;
-    }
-
-    /// <summary>Whether an expression reads a fact, itself or through what is named before it.</summary>
-    static bool Uses(IReadOnlyList<Part> parts, Expr expr, FactOf read)
-    {
-        var nodes = Nodes.All(expr).ToList();
-        return nodes.Contains(read)
-            || nodes.OfType<Local>().Any(l => parts.OfType<Named>().FirstOrDefault(n => n.Variable.Id == l.Id) is { } named && Uses(parts, named.Value, read));
-    }
-
-    /// <summary>Whether a rule reads a fact of the row it is at.</summary>
-    bool IsOwn(General reader, FactOf read) => Whole(reader.Rows) is var (row, _) && read.Row.Equals(row);
-
-    /// <summary>Puts a fact's definition wherever a rule reads it through a row.</summary>
-    void Replace(General reader, FactTable fact, List<General> definitions, bool isStored)
-    {
-        if (!ReadsOf(reader, fact.Name).Any()) return;
-        var numbers = new Numbers([reader.Rows, .. reader.Parts, reader.Condition, reader.Output]);
-        var known = new Dictionary<Expr, Expr>();
-        var (before, parts) = (reader.Parts, new List<Part>());
-        foreach (var part in before) parts.Add(In(part, part));
-        reader.Parts = parts;
-        reader.Condition = In(reader.Condition, null);
-        reader.Output = In(reader.Output, null);
-
-        T In<T>(T node, Part? carrier) where T : notnull => Nodes.Rewrite(node, inner =>
-            inner is FactOf read && read.Fact == fact.Name && CanReplace(reader, read, carrier, fact, definitions, !isStored)
-                ? known.TryGetValue(read.Row, out var value) ? value : known[read.Row] = Define(read)
-                : inner);
-
-        Expr Define(FactOf read)
-        {
-            replaced[(reader.Rule, fact.Name)] = definitions.SelectMany(d => d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All)).Where(n => n is ColumnOf or FactOf).Distinct().Count();
-            var row = read.Row as Local ?? Name(read.Row);
-            var isOwn = IsOwn(reader, read);
-            var all = definitions.ConvertAll(d => d.Renamed(numbers, isOwn && HaveSameRows(d, reader) ? [.. reader.RowVariables] : d.Rows is Scan ? [row] : [numbers.New(d.RowVariables[0].Type), row]));
-            foreach (var definition in all) parts.AddRange(definition.Parts);
-            var values = all.ConvertAll(d => (Exists: d.Condition, Value: fact.HasValue ? ((Emit)d.Output).Columns[fact.Keys] : General.True));
-            var type = fact.HasValue ? fact.Columns[fact.Keys].Type : Bool;
-            Expr Not(Expr value) => new Unary(Bool, UnaryKind.Not, value);
-            Expr Both(BinaryKind kind, Expr a, Expr b) => new Binary(a.Type, kind, a, b);
-            return Known(Simplify.All(fact.Combine switch
-            {
-                Combining.Any => values.Select(v => General.And(v.Exists, v.Value)).Aggregate((a, b) => Both(BinaryKind.Or, a, b)),
-                Combining.All => values.Select(v => Both(BinaryKind.Or, Not(v.Exists), v.Value)).Aggregate((a, b) => Both(BinaryKind.And, a, b)),
-                Combining.Sum => new Plan.Convert(type, values.Select(v => (Expr)new Choose(I64, v.Exists, Wide(v.Value), new Const(I64, "0"))).Aggregate((a, b) => Both(BinaryKind.Add, a, b))),
-                _ => values.Select(v => (Expr)new Choose(read.Type, v.Exists, new Some(read.Type, v.Value), new None(read.Type))).Aggregate((a, b) => Either(a, b, type)),
-            }));
-
-            Expr Either(Expr a, Expr b, PlanType of)
-            {
-                var (first, second) = (Name(a), Name(b));
-                Expr Value(Local optional) => new ValueOf(of, optional);
-                return new Choose(
-                    read.Type, new HasValue(Bool, first),
-                    new Choose(read.Type, new HasValue(Bool, second), new Some(read.Type, Both(fact.Combine == Combining.Min ? BinaryKind.Min : BinaryKind.Max, Value(first), Value(second))), first),
-                    second);
-            }
-        }
-
-        // What is certain about a value stays visible to whoever uses it.
-        Expr Known(Expr value) => value is Const or Local or None ? value : value is Some some ? some with { Value = Known(some.Value) } : Name(value);
-
-        static Expr Wide(Expr value) => value.Type.Equals(I64) ? value : new Plan.Convert(I64, value);
-
-        Local Name(Expr value)
-        {
-            var variable = numbers.New(value.Type);
-            parts.Add(new Named(variable, value));
-            return variable;
-        }
-    }
-
-    /// <summary>A rule over a fact's rows as one over the rows that the fact is made from, or null if that is another thing.</summary>
-    General? WithoutScan(General reader, FactTable fact, List<General> definitions)
-    {
-        if (reader.Rows is not Scan scan || scan.Table != fact.Name || definitions is not [var single]) return null;
-        var isUnique = IsAboutOwnRow(single) && fact.Combine != Combining.Union;
-        var isSet = fact.Limit == 0 && (fact.Combine == Combining.Union || !fact.HasValue);
-        var doesNotCount = !reader.Carries && reader.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine != Combining.Sum;
-        if (!isUnique && !(isSet && doesNotCount)) return null;
-
-        // The row itself must not be used, because there will be none.
-        var uses = reader.Parts.Concat<object>([reader.Condition, reader.Output]).ToList();
-        if (uses.SelectMany(Nodes.All).Any(n => n is not ColumnOf && Nodes.Children(n).Any(c => c.Equals(scan.Row))) || uses.Any(u => u.Equals(scan.Row))) return null;
-
-        var numbers = new Numbers([reader.Rows, .. uses]);
-        var from = single.Renamed(numbers);
-        var columns = new Dictionary<string, Local>();
-        var result = new General(from.Rows, t => tables[t]) { Rule = reader.Rule, Parts = from.Parts };
-        for (var i = 0; i < fact.Columns.Count; i++)
-        {
-            var column = numbers.New(fact.Columns[i].Type);
-            columns.Add(fact.Columns[i].Name, column);
-            result.Parts.Add(new Named(column, ((Emit)from.Output).Columns[i]));
-        }
-
-        // A row that gives no fact leaves everything that is carried as it was.
-        foreach (var part in reader.Parts)
-            result.Parts.Add(In(part) switch
-            {
-                CarriedState state => state with { Next = Simplify.All(new Choose(state.Next.Type, from.Condition, state.Next, state.Before)) },
-                CarriedTotal total => total with { Amount = Simplify.All(new Choose(I64, from.Condition, total.Amount, new Const(I64, "0"))) },
-                var other => other,
-            });
-        result.Condition = General.And(from.Condition, In(reader.Condition));
-        result.Output = In(reader.Output);
-        return result;
-
-        T In<T>(T node) where T : notnull => Nodes.Rewrite(node, inner => inner is ColumnOf column && column.Row.Equals(scan.Row) ? columns[column.Name] : inner);
-    }
 
     /// <summary>
     /// Lets repeats go over the rows that facts are made from, and not over the facts, where that leaves the facts without a
@@ -492,18 +319,20 @@ sealed class Solver
         }
     }
 
-    static bool HaveSameRows(General a, General b)
+    static bool HaveSameRows(General a, General b) => AreSameRows(a.Rows, b.Rows);
+
+    /// <summary>Whether two relations have the same rows in the same order.</summary>
+    public static bool AreSameRows(Relation a, Relation b)
     {
-        var (first, second) = (a.RowVariables, b.RowVariables);
-        return first.Count == second.Count && Compared(a).Equals(Compared(b));
+        return Compared(a).Equals(Compared(b));
 
         // Variables numbered by where they are.
-        static Relation Compared(General general)
+        static Relation Compared(Relation rows)
         {
             var map = new Dictionary<int, Expr>();
-            var variables = general.RowVariables;
+            var variables = General.VariablesOf(rows);
             for (var i = 0; i < variables.Count; i++) map[variables[i].Id] = new Local(variables[i].Type, i);
-            return Nodes.Replace(general.Rows, map);
+            return Nodes.Replace(rows, map);
         }
     }
 }

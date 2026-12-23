@@ -57,7 +57,7 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
     /// <summary>The variables of the rows, the outer one first.</summary>
     public IReadOnlyList<Local> RowVariables => VariablesOf(Rows);
 
-    static IReadOnlyList<Local> VariablesOf(Relation rows) => rows switch
+    public static IReadOnlyList<Local> VariablesOf(Relation rows) => rows switch
     {
         Scan scan => [scan.Row],
         Expand expand => [.. VariablesOf(expand.Input), expand.Row],
@@ -193,6 +193,9 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
 
         return true;
     }
+
+    /// <summary>The same rule with other rows and what is computed for them.</summary>
+    public General With(Relation rows, List<Part> parts, Expr condition, Output output) => new(rows, tables) { Rule = Rule, Parts = parts, Condition = condition, Output = output };
 
     /// <summary>
     /// The same rule with every variable numbered anew, and with other expressions in place of the rows' variables.

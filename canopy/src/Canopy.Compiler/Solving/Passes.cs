@@ -4,10 +4,10 @@ using Canopy.Compiler.Rules;
 namespace Canopy.Compiler.Solving;
 
 /// <summary>
-/// Has Canopy's own rules put the rules of each pass together. There every expression is a row, once for each that is different, and a
-/// variable is what it stands for. So what rules share is there once by itself.
+/// Has Canopy's own rules put the rules of each pass together, and let rules compute the facts that they read. There every expression is
+/// a row, once for each that is different, and a variable is what it stands for. So what rules share is there once by itself.
 /// </summary>
-sealed class Passes
+sealed partial class Passes
 {
     /// <summary>The variable that is the state before a row, inside what says the state after it.</summary>
     const int Here = -1;
@@ -19,16 +19,19 @@ sealed class Passes
     readonly List<PlanType> types = [];
     readonly Ref<Formula> absent;
 
-    Passes(Library contents, IEnumerable<object> all)
+    /// <param name="all">Everything that will be asked for.</param>
+    /// <param name="facts">The facts that something will be said of.</param>
+    Passes(Library contents, IEnumerable<object> all, IEnumerable<string> facts)
     {
         var (tableOf, typeOf) = (contents.Tables.ToDictionary(t => t.Name), contents.Types.ToDictionary(t => t.Name));
         tables = new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         foreach (var text in (string[])["true", "false", "0"]) tables.Learn(text);
         foreach (var node in all.SelectMany(Nodes.All)) tables.LearnNode(node, hasTexts: true);
+        foreach (var fact in facts) tables.LearnTable(fact);
         tables.Fill();
         absent = input.Formula.Add(new(NodeKind.Absent, null, null, null, 0, null, null, null));
 
-        // Rules may come to these where no one wrote them.
+        // Rules need these where no one wrote them.
         var isSo = new PrimitiveType(Primitive.Bool);
         Of(new Const(isSo, "true"));
         Of(new Const(isSo, "false"));
@@ -42,23 +45,36 @@ sealed class Passes
         // Rules of a pass have the variables of its rows in common, and all others are different.
         var numbers = new Numbers([.. passes.Select(p => p[0].Rows)]);
         var all = passes.Select(p => p.Select(rule => rule.Renamed(numbers, [.. p[0].RowVariables])).ToList()).ToList();
-        var merging = new Passes(contents, all.SelectMany(p => p).SelectMany(r => new object[] { r.Condition, r.Output }.Concat(r.Parts.SelectMany(q => q is Climbed tree ? tree.Values : Nodes.Children(q)))));
-        var makings = new List<(int Pass, General Rule, Ref<Formula> Condition, Ref<Formula> Output)>();
+        var merging = new Passes(contents, all.SelectMany(p => p).SelectMany(ExpressionsOf), []);
+        var makings = new List<(int Pass, string Rule)>();
         for (var i = 0; i < all.Count; i++)
         {
             var pass = merging.input.Merged.Add(new(i));
             foreach (var rule in all[i])
             {
                 foreach (var part in rule.Parts) merging.Define(part);
-                var (condition, output) = (merging.Of(rule.Condition), merging.Of(rule.Output));
-                merging.input.Making.Add(new(pass, condition, output));
-                makings.Add((i, rule, condition, output));
+                merging.input.Making.Add(new(pass, null, merging.Of(rule.Condition), merging.Of(rule.Output)));
+                makings.Add((i, rule.Rule));
             }
         }
 
-        var result = RuleMerging.Run(merging.input, Device.SingleCore);
-        var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        return [.. passes.Select((pass, i) => merging.Written(i, pass[0].Rows, [.. makings.Index().Where(m => m.Item.Pass == i).Select(m => (m.Index, m.Item.Rule, m.Item.Condition, m.Item.Output))], made, numbers))];
+        var made = merging.Run();
+        return [.. passes.Select((pass, i) =>
+        {
+            var rows = pass[0].Rows;
+            var (parts, results) = merging.Written(i, [.. makings.Index().Where(m => m.Item.Pass == i).Select(m => m.Index)], made, numbers);
+            return new Solved(
+                "rows of " + (rows is Scan scan ? scan.Table : ((Scan)((Plan.Expand)rows).Input).Table), rows, parts.ToSeq(),
+                results.Select(r => new Result(makings[r.Making].Rule, r.Condition, r.Output)).ToSeq());
+        })];
+    }
+
+    static IEnumerable<object> ExpressionsOf(General rule) => [rule.Condition, rule.Output, .. rule.Parts.SelectMany(p => p is Climbed tree ? tree.Values : Nodes.Children(p))];
+
+    RuleMerging.Output Run()
+    {
+        var result = RuleMerging.Run(input, Device.SingleCore);
+        return result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
     }
 
     // From the plan.
@@ -147,11 +163,10 @@ sealed class Passes
     static readonly IReadOnlyDictionary<NodeKind, Type> Kinds = typeof(Nodes).Assembly.GetTypes()
         .Where(t => t.Namespace == typeof(Nodes).Namespace && !t.IsAbstract && Enum.TryParse<NodeKind>(t.Name, out _)).ToDictionary(t => Enum.Parse<NodeKind>(t.Name));
 
-    Solved Written(int pass, Relation rows, IReadOnlyList<(int Number, General Rule, Ref<Formula> Condition, Ref<Formula> Output)> makings, RuleMerging.Output made, Numbers numbers)
+    /// <summary>What is computed for each row of a pass, and what its rules make of that.</summary>
+    (List<Plan.Part> Parts, IReadOnlyList<(int Making, Expr Condition, Output Output)> Results) Written(int pass, IReadOnlyList<int> makings, RuleMerging.Output made, Numbers numbers)
     {
-        var said = made.Says.ToDictionary(s => s.Formula.Index, s => s.Term.Index);
         var named = made.IsNamed.Where(n => n.In.Index == pass).Select(n => n.Term.Index).ToHashSet();
-        var inside = made.IsIn.ToLookup(i => i.Making.Index, i => (Value: i.Value.Index, Optional: i.Optional.Index));
         var (variables, parts) = (new Dictionary<int, Local>(), new List<Plan.Part>());
         var states = new Dictionary<(int, int, int), CarriedState>();
         var trees = new Dictionary<int, Climbed>();
@@ -197,17 +212,17 @@ sealed class Passes
             }
         }
 
-        return new(
-            "rows of " + (rows is Scan scan ? scan.Table : ((Scan)((Plan.Expand)rows).Input).Table), rows, parts.ToSeq(),
-            makings.Select(m =>
-            {
-                var optionals = inside[m.Number].ToDictionary(i => i.Value, i => i.Optional);
-                object Made(int term) =>
-                    optionals.TryGetValue(term, out var optional) ? new ValueOf(TypeOf(made.Term[term]), variables[optional])
-                    : IsHolder(made.Term[term].Kind) ? Written(made.Term[term], Made)
-                    : Any(term);
-                return new Result(m.Rule.Rule, Value(said[m.Condition.Index]), (Output)Made(said[m.Output.Index]));
-            }).ToSeq());
+        return (parts, [.. makings.Select(making =>
+        {
+            var optionals = made.IsIn.Where(i => i.Making.Index == making).ToDictionary(i => i.Value.Index, i => i.Optional.Index);
+            object Made(int term) =>
+                optionals.TryGetValue(term, out var optional) ? new ValueOf(TypeOf(made.Term[term]), variables[optional])
+                : IsHolder(made.Term[term].Kind) ? Written(made.Term[term], Made)
+                : Any(term);
+            var (condition, output) = (made.ConditionIs.Where(c => c.Making.Index == making).ToList(), made.OutputIs.Where(o => o.Making.Index == making).ToList());
+            if (condition.Count == 0 || output.Count == 0) throw new InvalidOperationException($"Canopy's own rules did not say what rule {making} of a pipeline becomes.");
+            return (making, Value(condition[0].Term.Index), (Output)Made(output[0].Term.Index));
+        })]);
 
         Local New(int term) => variables[term] = numbers.New(TypeOf(made.Term[term]));
 
