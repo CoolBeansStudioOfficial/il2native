@@ -151,9 +151,10 @@ public abstract class RandomPrograms
             for (var i = 0; i < 2; i++) late.Add(Writing());
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
 
-            // A fact that is no output may be solved away. Some programs have most of them as outputs, and some few.
+            // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
+            // some none, so that all they give is bytes.
             var share = random.Next(1, 8);
-            var outputs = string.Join(", ", names.Split(", ").Where((_, i) => i == 0 || random.Next(share) == 0));
+            var outputs = string.Join(", ", names.Split(", ").Where((_, i) => share < 7 && (i == 0 || random.Next(share) == 0)));
             return Tables + string.Join("\n", facts) + $$"""
 
                 static class Fn { {{string.Join("\n", functions)}} }
@@ -361,7 +362,7 @@ public abstract class RandomPrograms
         string Writing() => $"""
             [Rule] static Bytes {New("W")}(Table<N> ns) =>
                 (from n in ns.Rows where {Bool(2)} orderby {Int(1)}, n select n).WriteBytes(n =>
-                    Write.Signed({Long(2)}) + ({Bool(1)} ? Write.UInt32((uint){Int(2)}) : Write.Unsigned((ulong){Long(1)})) + Write.UInt64(n.Pair.High) + Write.Byte((byte)n.Color));
+                    Write.Signed({Long(2)}) + ({Bool(1)} ? Write.UInt32((uint){Int(2)}) : Write.Unsigned((ulong){Long(1)})) + Write.UInt64(n.Pair.High) + ({Bool(1)} ? Write.Text("a longer text") + Write.Signed({Int(1)}) : Write.Text("no")) + Write.Byte((byte)n.Color));
             """;
     }
 }
