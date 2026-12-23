@@ -102,6 +102,8 @@ sealed class Layouts(Library contents)
 
     public Description Description(string name) => descriptions[name];
 
+    public RowFunction RowFunction(string name) => functions.TryGetValue(name, out var function) ? function : descriptions[name];
+
     public EnumDeclaration Enumeration(NamedType type) => (EnumDeclaration)types[type.Name];
 
     public StructDeclaration? Structure(PlanType type) => type is NamedType named ? types[named.Name] as StructDeclaration : null;

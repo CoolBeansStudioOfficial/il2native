@@ -269,7 +269,7 @@ class CpuRun
                 var rows = counts[apply.Rows];
                 for (var i = 0; i < apply.Writes.Length; i++) New(apply.Writes[i], Rows((long)rows * apply.ScaleOf(i), 4));
                 var kernel = program.Cpu[apply.Kernel];
-                workers.For(rows, (_, from, to) => kernel(columns, from, to, null!));
+                workers.For(rows, (_, from, to) => Run(kernel, from, to, null!));
                 break;
             }
 
@@ -335,7 +335,7 @@ class CpuRun
             {
                 var (kernel, numbers) = (program.Cpu[count.Kernel], NewNarrow(count.Numbers, count.Results.Length));
                 Array.Clear(numbers);
-                workers.For(counts[count.Rows], (_, from, to) => kernel(columns, from, to, null!));
+                workers.For(counts[count.Rows], (_, from, to) => Run(kernel, from, to, null!));
                 for (var i = 0; i < numbers.Length; i++) counts[count.Results[i]] = numbers[i];
                 break;
             }
@@ -352,7 +352,7 @@ class CpuRun
             case Update update:
                 var changing = program.Cpu[update.Kernel];
                 var isShared = workers.PartsOf(counts[update.Rows]) > 1;
-                workers.For(counts[update.Rows], (_, from, to) => changing(columns, from, to, new("") { IsShared = isShared }));
+                workers.For(counts[update.Rows], (_, from, to) => Run(changing, from, to, new("") { IsShared = isShared }));
                 break;
             case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows], int.MaxValue); break;
             case MustEqual equal:
@@ -363,12 +363,18 @@ class CpuRun
         }
     }
 
+    /// <summary>Runs a kernel. One without rows stays alone, because .NET translates a method when it is first called and that takes longer than most kernels.</summary>
+    void Run(CpuKernel kernel, int from, int to, CpuRows made)
+    {
+        if (from < to) kernel(columns, from, to, made);
+    }
+
     void Execute(Mark mark)
     {
         var rows = counts[mark.Rows];
         var kernel = program.Cpu[mark.Kernel];
         var parts = new CpuSpread[workers.PartsOf(rows)];
-        workers.For(rows, (part, from, to) => kernel(columns, from, to, new("") { Spread = parts[part] = new() { IsShared = parts.Length > 1 } }));
+        workers.For(rows, (part, from, to) => Run(kernel, from, to, new("") { Spread = parts[part] = new() { IsShared = parts.Length > 1 } }));
         columns.Frontier = parts;
     }
 
@@ -571,7 +577,7 @@ class CpuRun
         var parts = new CpuRows[workers.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        workers.For(rows, (part, from, to) => kernel(columns, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet }));
+        workers.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet }));
         arrays.Learn(kernel, 0, rows, parts.Sum(p => (long)p.Count));
         Collect(parts, produce.Made, produce.Writes);
     }
@@ -876,7 +882,7 @@ class CpuRun
             foreach (var column in result.Columns) New(column, counts[result.Every]);
         }
 
-        workers.For(rows, (part, from, to) => kernel(columns, from, to, made[part] = new("")
+        workers.For(rows, (part, from, to) => Run(kernel, from, to, made[part] = new("")
         {
             Carried = starts[part] ?? [],
             IsShared = parts > 1,
@@ -987,7 +993,7 @@ class CpuRun
         var (words, heads, next) = (chain.Words.Select(columns.Narrow).ToArray(), columns.Narrow(chain.Heads), columns.Narrow(chain.Next));
         workers.For(rows - before, (_, from, to) =>
         {
-            kernel(columns, before + from, before + to, null!);
+            Run(kernel, before + from, before + to, null!);
             for (var i = before + from; i < before + to; i++)
             {
                 var hash = 0u;
