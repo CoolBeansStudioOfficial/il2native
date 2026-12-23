@@ -9,7 +9,12 @@ namespace Canopy.Compiler.Cpu;
 sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 {
     readonly IReadOnlyList<char> storage = storage;
-    readonly Dictionary<(string, string), CSharpFunction> functions = [];
+    readonly Dictionary<(string, string, string), CSharpFunction> functions = [];
+
+    /// <summary>The tables that each row function reads, itself or through others.</summary>
+    readonly Dictionary<string, IReadOnlyList<string>> tablesOf = [];
+
+    readonly Dictionary<TableLayout, int> places = new(ReferenceEqualityComparer.Instance);
     readonly List<CodeLine> code = [];
     int count;
 
@@ -361,7 +366,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         return writer.Code.Any(l => l.Operands.Any(o => o.Text == VectorWriter.Rows)) ? [new(Act.VectorRows, 0, "", []), .. writer.Code] : writer.Code;
     }
 
-    /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
+    /// <summary>A row function, written once for each choice of the facts its sets come from, and for each place that the facts it reads are in.</summary>
     CSharpFunction Function(Function function, IReadOnlyList<Value> arguments) =>
         Method(function, arguments, layouts.Leaves(function.Result), (writer, parameters) => writer.Write(function, parameters));
 
@@ -371,7 +376,11 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
     CSharpFunction Method(RowFunction function, IReadOnlyList<Value> arguments, IReadOnlyList<Primitive> results, Action<CSharpWriter, IReadOnlyList<Value>> write)
     {
-        var key = (function.Name, string.Join(",", arguments.Select(a => a.Set)));
+        if (!tablesOf.TryGetValue(function.Name, out var read)) tablesOf.Add(function.Name, read = [.. Checks.Dependencies.TablesReadBy(function, layouts.RowFunction, name => layouts.Tables[name].Table)]);
+
+        // Facts are somewhere else once the repeat that makes them has ended.
+        var from = read.Where(layouts.Tables.ContainsKey).Select(name => layouts.Tables[name]).Select(t => places.TryGetValue(t, out var place) ? place : places[t] = places.Count);
+        var key = (function.Name, string.Join(",", arguments.Select(a => a.Set)), string.Join(",", from));
         if (functions.TryGetValue(key, out var known)) return known;
         var writer = new CSharpWriter(layouts, this);
         var parameters = arguments.Select((a, i) => new Value(

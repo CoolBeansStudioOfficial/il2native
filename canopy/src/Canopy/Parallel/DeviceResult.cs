@@ -62,8 +62,10 @@ public sealed class FinishedTables
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class PipelineRun
 {
+    /// <param name="program">What runs it step by step. It is large, so it is only made if it is needed.</param>
+    /// <param name="solution">The same for its solution, if there is one.</param>
     public static RunResult<O> Execute<O>(
-        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, ParallelProgram program, ParallelProgram? solution,
+        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<ParallelProgram>? solution,
         Func<Results, O> output) where O : class
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -79,14 +81,14 @@ public static class PipelineRun
 
         var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
         // Looking at every table needs the form that has all of them.
-        program = Chosen(device, options, program, solution, columns);
-        var result = device.Run(program, columns, options);
+        var chosen = Chosen(device, options, program, solution, columns);
+        var result = device.Run(chosen, columns, options);
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);
         var store = new Store(run =>
         {
             var tables = new FinishedTables(run, columns, result);
-            program.Tables(tables);
+            chosen.Tables(tables);
             return tables.Tables;
         });
 
@@ -98,14 +100,14 @@ public static class PipelineRun
             Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start), result.Memory),
             Reasons = reasons,
             Computation = result.Computation,
-            FindOperations = () => Limits.Of(device.ScheduleOf(program), device.Backend),
+            FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),
         };
     }
 
-    static ParallelProgram Chosen(Device device, RunOptions options, ParallelProgram program, ParallelProgram? solution, InputColumns input) =>
-        solution is not null && !options.Capture && !options.Unsolved && device.RunsSolutions && device.Has(solution) && solution.Assumes.All(a => a.Holds(input)) ? solution : program;
+    static ParallelProgram Chosen(Device device, RunOptions options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, InputColumns input) =>
+        !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) && solved.Assumes.All(a => a.Holds(input)) ? solved : program();
 
-    public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, ParallelProgram program, ParallelProgram? solution, IEnumerable<RunResult<O>>? past) where O : class
+    public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(device);
