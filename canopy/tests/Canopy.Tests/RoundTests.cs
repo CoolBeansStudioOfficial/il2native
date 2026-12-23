@@ -304,6 +304,7 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(40));
                     var result = Passed.Run(input, device);
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     return result.Output!.Here.Count == 41 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
             }
