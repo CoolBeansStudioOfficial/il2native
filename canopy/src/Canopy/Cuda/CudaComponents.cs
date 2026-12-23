@@ -4,7 +4,8 @@ namespace Canopy.Cuda;
 /// The kernels that find rows which lead to each other. First rows that nothing leads to, or that lead nowhere, are peeled off
 /// until there are none. Then everything that a well connected row leads to and that leads to it is found, which takes out the one
 /// large group that most graphs have (Slota, Rajamanickam and Madduri, "BFS and Coloring-based Parallel Algorithms for Strongly
-/// Connected Components", IPDPS 2014). Neither has rounds, because both go through a queue.
+/// Connected Components", IPDPS 2014). Neither has rounds, because both go through a queue. Along long chains few rows are ready at a
+/// time. Then either stops, and what comes after it does the rest.
 ///
 /// What is left is done after ECL-SCC (Alabandi, Sands, Biros and Burtscher, SC 2023). Every row learns the highest row that leads to it and the highest one it leads to. If both are the same, it is in the
 /// group of that one. A link whose ends learned different things is in no group and is dropped. Then what is left begins
@@ -82,7 +83,7 @@ static class CudaComponents
             if (row < (uint)at(5u)) { if (out_of(row) == 0u || into(row) == 0u) { if (take(row)) { bits = bits | (1u << i); } } }
         }
 
-        """ + CudaLibrary.ListBits, hasFences: false);
+        """ + CudaLibrary.ListBits, hasFences: false, stop: 13);
 
     /// <summary>Rows, group, where links out begin, where links in begin, the best. Finds the row with the most ways through it.</summary>
     public static readonly string Pivot = "own ulong best;\n" + CudaLibrary.ForEach("""
@@ -120,7 +121,7 @@ static class CudaComponents
             }
             count = 2u;
         }
-        """, hasFences: false);
+        """, hasFences: false, stop: 12);
 
     /// <summary>Rows, marks, the best row, group. What leads there and back is in its group.</summary>
     public static readonly string Settle = CudaLibrary.ForEach("if (words(1u)[row] == 3u) { words(3u)[row] = height((uint)wides(2u)[0]); }", Common);

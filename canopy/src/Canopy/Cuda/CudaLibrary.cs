@@ -127,14 +127,14 @@ static class CudaLibrary
     /// was to do before (delta-stepping without rounds, as in Wang, Fussell and Lin, "A Fast Work-Efficient SSSP Algorithm for
     /// GPUs", PPoPP 2021). Until many rows are found again, which they count in <c>agains</c>, there is no limit. <c>key_of(row)</c> gives the key of a row in the queue.
     /// </param>
-    /// <param name="canStop">
-    /// Whether all warps stop where little comes of a whole while, which they then say in the state where the next number of the script
-    /// says. Along long chains there is work for few, and another method is faster. A while is about as long as that takes, so both
-    /// together never take more than about twice as long as the better one. The script goes on with how often that was done
+    /// <param name="stop">
+    /// If all warps may stop where little comes of a whole while: which number of the script says where in the state they say so. Along long chains there is work for few, and another method is faster. A while is about as long as that takes, so both
+    /// together never take more than about twice as long as the better one. The numbers after it are how often a while is doubled, such as for each time that was done
     /// already, how many lists of links there are, and those lists, because each link is looked at then.
     /// </param>
-    public static string Queue(string shares, string seeds, bool hasFences, string before = "", bool isRing = false, bool canStop = false)
+    public static string Queue(string shares, string seeds, bool hasFences, string before = "", bool isRing = false, int stop = -1)
     {
+        var canStop = stop >= 0;
         var fence = hasFences ? "fence();" : "";
         return $$"""
             const uint JOBS = {{MostJobs}}u;
@@ -159,11 +159,11 @@ static class CudaLibrary
                 {{(isRing ? "if (row != none) { write(place, none); }" : "")}}
                 return row;
             }
-            {{(canStop ? """
+            {{(canStop ? $$"""
             ulong while_of() {
                 ulong looks = at(4u);
-                for (uint i = 0u; i < arg(7u); i++) { looks += state[arg(8u + i) + 1u] / 4ul; }
-                return (200000ul + looks) << min((uint)at(6u), 20u);
+                for (uint i = 0u; i < arg({{stop + 2}}u); i++) { looks += state[arg({{stop + 3}}u + i) + 1u] / 4ul; }
+                return (200000ul + looks) << min((uint)at({{stop + 1}}u), 20u);
             }
 
             """ : "")}}
@@ -231,7 +231,7 @@ static class CudaLibrary
                 uint credits = 0u;
                 uint job = 0u;
                 uint phase = 0u;
-                {{(canStop ? "uint turns = 0u; uint idle_ = 0u; uint did_ = 0u;" : "")}}
+                {{(canStop ? "uint turns = 0u; uint did_ = 0u;" : "")}}
                 while (true) {
                     {{(canStop ? "turns += 1u; did_ += count; if (count == 0u || (turns & 15u) == 0u) { if (did_ != 0u && lane == 0u) { atomicAdd(counted(7u), did_); } did_ = 0u; if (any(lane == 0u && read(counted(5u)) != 0u)) { return; } }" : "")}}
                     uint chunk = none;
@@ -317,9 +317,8 @@ static class CudaLibrary
                                     }
                                     """ : "")}}
                                     if (any(is_done)) { return; }
-                                    {{(canStop ? """
-                                    idle_ += 1u;
-                                    if (idle_ > 64u && lane == 0u) {
+                                    {{(canStop ? $$"""
+                                    if (lane == 0u) {
                                         var end_ = read((ulong*)counted(4u));
                                         if (end_ != 0ul && end_ < clock()) {
                                             if (atomicCas((ulong*)counted(4u), end_, clock() + while_of()) == end_) {
@@ -327,7 +326,7 @@ static class CudaLibrary
                                                 var done_ = read(counted(7u));
                                                 var before_ = atomicExchange(counted(6u), done_);
                                                 if (done_ - before_ < (uint)at(4u) / 8u) {
-                                                    state[arg(5u)] = 1ul;
+                                                    state[arg({{stop}}u)] = 1ul;
                                                     write(counted(5u), 1u);
                                                 }
                                             }
@@ -342,7 +341,6 @@ static class CudaLibrary
                                     place_of = none;
                                     row_of_lane = none;
                                 }
-                                {{(canStop ? "idle_ = 0u;" : "")}}
                                 count = popc(mask);
                                 credits = count;
                                 any(true);

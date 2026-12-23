@@ -300,15 +300,23 @@ sealed unsafe class CudaSession : IDisposable
         {
             var table = schedule.Inputs[t];
             var isBytes = schedule.Columns[table.Columns[0]] == 'b';
-            rows[t] = isBytes ? input.Bytes!.Length : input.Tables[position].Rows;
+            rows[t] = isBytes ? input.Bytes?.Length ?? 0 : input.Tables[position].Rows;
+            if (isBytes)
+            {
+                var size = (ulong)schedule.BytesWithTexts(rows[t]);
+                if (size > 0) placed.Add((table.Columns[0], input.Bytes ?? [], used, size));
+                used += Aligned(size);
+                continue;
+            }
+
             for (var i = 0; i < table.Columns.Length && rows[t] > 0; i++)
             {
                 var size = (ulong)rows[t] * (ulong)CudaRecording.SizeOf(schedule.Columns[table.Columns[i]]);
-                placed.Add((table.Columns[i], isBytes ? input.Bytes! : input.Tables[position][i], used, size));
+                placed.Add((table.Columns[i], input.Tables[position][i], used, size));
                 used += Aligned(size);
             }
 
-            if (!isBytes) position++;
+            position++;
         }
 
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
@@ -341,6 +349,19 @@ sealed unsafe class CudaSession : IDisposable
             var (column, values, start, size) = placed[i];
             var slot = recording.Slot(column);
             (initial[slot], initial[slot + 1], initial[recording.PlacesStart + i]) = (heap.Address + start, size, (ulong)slot);
+            if (values is not byte[] bytes || schedule.Columns[column] != 'b')
+            {
+                Copy(values, start, size);
+                continue;
+            }
+
+            Copy(bytes, start, (ulong)bytes.Length);
+            Copy(schedule.Texts, start + (ulong)Schedule.TextsAfter(bytes.Length), (ulong)schedule.Texts.Length);
+        }
+
+        void Copy(Array values, ulong start, ulong size)
+        {
+            if (size == 0) return;
             var handle = GCHandle.Alloc(values, GCHandleType.Pinned);
             try
             {

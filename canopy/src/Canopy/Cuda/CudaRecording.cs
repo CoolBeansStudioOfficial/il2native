@@ -451,7 +451,12 @@ sealed class CudaRecording
         Total(ins, rows, inStart, NewCount());
         foreach (var slot in new[] { outTo, inFrom }) Place(slot, all);
         Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom]);
-        RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group]);
+
+        // What does the rest looks at each link several times, so either may take eight times as long before it stops.
+        var (isLong, isLonger, eight, unknown) = (NewCount(), NewCount(), NewCount(), NewCount());
+        foreach (var zero in new[] { isLong, isLonger }) Add(Step.Subtract, zero, one, one);
+        Add(Step.Scale, eight, one, 3);
+        RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group, isLong, eight, 2, outTo, inFrom]);
 
         // Everything there and back from one row.
         Place(best, one, 8);
@@ -459,7 +464,12 @@ sealed class CudaRecording
         Run(CudaCommands.Fill, [one, best, 0, 8]);
         Run(CudaCommands.Fill, [rows, marks, 0, 4]);
         Run(CudaComponents.Pivot, [rows, group, outStart, inStart, best]);
-        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group]);
+        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group, isLonger, eight, 2, outTo, inFrom]);
+
+        // What was not followed to its end says nothing about who is in the group.
+        Add(Step.If, unknown, rows, isLonger);
+        Run(CudaCommands.Fill, [unknown, marks, 0, 4]);
+        Flush();
         finished.AddRange([outs, ins, outStart, inStart, outTo, inFrom]);
         ReleaseFinished();
         Place(next, all);

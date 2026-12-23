@@ -77,6 +77,7 @@ static class ScheduleWriter
             List("Facts", divided.Facts.Select(t => Place(t, plan.Outputs.Contains(t.Table.Name))));
             List("Rules", divided.Rules.Select(r => $"new(\"{r.Name}\", {r.Rows}, {r.Bytes}, {r.Rounds}, {About(r.Name)})"));
             List("Commands", divided.Commands);
+            if (divided.Texts.Length > 0) code.Line($"Texts = {Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(divided.Texts, true)}u8.ToArray(),");
             code.Close(divided == cuda ? "}" : "},");
         }
 

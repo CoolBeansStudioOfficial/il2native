@@ -31,6 +31,18 @@ public sealed class Schedule
     public required IReadOnlyList<RulePlace> Rules { get; init; }
 
     public required IReadOnlyList<Command> Commands { get; init; }
+
+    /// <summary>
+    /// The constant texts that rows write. On graphics cards they are after the input's bytes, from the next whole word on, and what
+    /// writes them finds them there.
+    /// </summary>
+    public byte[] Texts { get; init; } = [];
+
+    /// <summary>Where <see cref="Texts"/> begin after so many bytes of input.</summary>
+    internal static int TextsAfter(int bytes) => (bytes + 3) / 4 * 4;
+
+    /// <summary>How many bytes the input's column of bytes has with the texts.</summary>
+    internal int BytesWithTexts(int bytes) => Texts.Length == 0 ? bytes : checked(TextsAfter(bytes) + Texts.Length);
 }
 
 /// <summary>Where a table is: its row count and its columns.</summary>

@@ -390,7 +390,9 @@ sealed unsafe partial class GpuSession : IDisposable
         {
             if (schedule.Columns[table.Columns[0]] == 'b')
             {
-                WriteBytes(state[recording.Slot(table.Columns[0])], input.Bytes!);
+                var (start, bytes) = ((long)state[recording.Slot(table.Columns[0])], input.Bytes ?? []);
+                WriteBytes(start, bytes);
+                WriteBytes(start + Schedule.TextsAfter(bytes.Length) / 4, schedule.Texts);
                 continue;
             }
 

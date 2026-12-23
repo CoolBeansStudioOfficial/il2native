@@ -7,10 +7,10 @@ namespace Canopy.Compiler.Division;
 
 /// <summary>A pipeline divided into commands for one back end, with its kernels.</summary>
 /// <param name="Commands">Each command as C#.</param>
-/// <param name="Reads">How many tables of the input are not bytes.</param>
+/// <param name="Texts">All constant texts that rows write, one after another. They are only there for graphics cards.</param>
 sealed record DividedPipeline(
     string Columns, int Counts, IReadOnlyList<TableLayout> Inputs, IReadOnlyList<TableLayout> Facts,
-    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, string Cpu, IReadOnlyList<string> Card);
+    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, string Cpu, IReadOnlyList<string> Card, string Texts);
 
 /// <summary>
 /// Divides a plan the unmerged way: one step, one kernel. What a step gives the next is stored in columns, and only
@@ -48,6 +48,7 @@ sealed partial class Divider
     Divider(Pipeline plan, Target target, bool isMerged)
     {
         (this.plan, isGpu, this.isMerged) = (plan, target != Target.Cpu, isMerged);
+        inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
         cpu = new(layouts, storage);
         cuda = target == Target.Cuda ? new(layouts, storage) : null;
@@ -58,6 +59,9 @@ sealed partial class Divider
     }
 
     public static DividedPipeline Divide(Pipeline plan, Target target, bool isMerged) => new Divider(plan, target, isMerged).Divide();
+
+    /// <summary>The tables that the host supplies.</summary>
+    readonly List<string> inputs;
 
     DividedPipeline Divide()
     {
@@ -119,8 +123,34 @@ sealed partial class Divider
         }
 
         return new(
-            new string([.. storage]), counts, [.. plan.Inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, cpu.Text, card.Finish(counts));
+            new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
+            rules, commands, kernels, cpu.Text, card.Finish(counts), texts.ToString());
+    }
+
+    readonly System.Text.StringBuilder texts = new();
+    readonly Dictionary<string, int> textAt = [];
+    int textSize;
+
+    /// <summary>
+    /// Where the bytes of a constant text are among those of the input. All texts are after the input's own bytes, from the next whole word
+    /// on, so a row copies a text of any length like it does a range.
+    /// </summary>
+    Leaf PlaceOf(KernelWriter w, string text)
+    {
+        if (!layouts.Tables.TryGetValue(Reading.Model.Bytes.Name, out var bytes))
+        {
+            layouts.Tables.Add(Reading.Model.Bytes.Name, bytes = new(Reading.Model.Bytes, Count(), ColumnsFor(Reading.Model.Bytes)));
+            inputs.Add(Reading.Model.Bytes.Name);
+        }
+
+        if (!textAt.TryGetValue(text, out var at))
+        {
+            textAt.Add(text, at = textSize);
+            texts.Append(text);
+            textSize += System.Text.Encoding.UTF8.GetByteCount(text);
+        }
+
+        return w.Op(BinaryKind.Add, w.Op(BinaryKind.And, w.Op(BinaryKind.Add, w.RowCount(bytes.Rows), w.Int(3)), w.Int(-4)), w.Int(at));
     }
 
     /// <summary>What a plan needs that this back end does not have yet.</summary>
@@ -295,7 +325,7 @@ sealed partial class Divider
     /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
     sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
     {
-        public bool HasRange => Piece is RangePiece || IfTrue?.HasRange == true || IfFalse?.HasRange == true;
+        public bool HasRange => Piece is RangePiece or TextPiece || IfTrue?.HasRange == true || IfFalse?.HasRange == true;
     }
 
     /// <summary>
@@ -319,12 +349,6 @@ sealed partial class Divider
                     continue;
                 }
 
-                if (piece is TextPiece text)
-                {
-                    slots.AddRange(Numbers(System.Text.Encoding.UTF8.GetBytes(text.Text)).Select(n => new Slot(n)));
-                    continue;
-                }
-
                 if (piece is not ChoosePiece choose)
                 {
                     slots.Add(new(piece));
@@ -337,22 +361,12 @@ sealed partial class Divider
 
             return slots;
         }
-
-        // A text as numbers, each as long as can be.
-        static IEnumerable<Piece> Numbers(byte[] bytes)
-        {
-            for (var at = 0; at < bytes.Length; at += 8)
-            {
-                var (number, size) = (0UL, Math.Min(8, bytes.Length - at));
-                for (var i = 0; i < size; i++) number |= (ulong)bytes[at + i] << (8 * i);
-                yield return new FixedPiece(new Const(new PrimitiveType(Primitive.U64), number.ToString(System.Globalization.CultureInfo.InvariantCulture)), size);
-            }
-        }
     }
 
     /// <summary>A piece's length and its three words. One that is not written has no length, and its words do not matter.</summary>
-    static IReadOnlyList<Leaf> LeavesOf(KernelWriter w, Slot? slot)
+    IReadOnlyList<Leaf> LeavesOf(KernelWriter w, Slot? slot)
     {
+        if (slot?.Piece is TextPiece text) return [w.Int(System.Text.Encoding.UTF8.GetByteCount(text.Text)), PlaceOf(w, text.Text), w.Int(0), w.Int(-1)];
         if (slot?.Condition is not { } condition) return slot?.Piece is { } piece ? w.Piece(piece) : [w.Int(0), w.Int(0), w.Int(0), w.Int(0)];
         var holds = w.Evaluate(condition).Only;
         var (first, second) = (LeavesOf(w, slot.IfTrue), LeavesOf(w, slot.IfFalse));

@@ -177,11 +177,11 @@ sealed unsafe partial class GpuSession
         foreach (var table in schedule.Inputs)
         {
             var isBytes = schedule.Columns[table.Columns[0]] == 'b';
-            var rows = isBytes ? input.Bytes!.Length : input.Tables[position++].Rows;
+            var rows = isBytes ? input.Bytes?.Length ?? 0 : input.Tables[position++].Rows;
             state[GpuRecording.Rows(table.Rows)] = (uint)rows;
             foreach (var column in table.Columns)
             {
-                var size = isBytes || schedule.Columns[column] == 's' ? (rows + 3L) / 4 : schedule.Columns[column] == 'w' ? 2L * rows : rows;
+                var size = isBytes ? (schedule.BytesWithTexts(rows) + 3L) / 4 : schedule.Columns[column] == 's' ? (rows + 3L) / 4 : schedule.Columns[column] == 'w' ? 2L * rows : rows;
                 if (size == 0) continue;
                 state[recording.Slot(column)] = (uint)next;
                 state[recording.Slot(column) + 1] = (uint)size;
@@ -195,7 +195,7 @@ sealed unsafe partial class GpuSession
     }
 
     static long WordsOf(Schedule schedule, InputColumns input) =>
-        input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows)) + ((input.Bytes?.Length ?? 0) + 3L) / 4;
+        input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows)) + (schedule.BytesWithTexts(input.Bytes?.Length ?? 0) + 3L) / 4;
 
     /// <summary>The columns of the outputs, which follow one another.</summary>
     static Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, byte* bytes)
