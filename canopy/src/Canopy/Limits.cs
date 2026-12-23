@@ -77,6 +77,10 @@ static class Limits
             Rise => Proven(EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),
             Ascend => Proven(EachRow, "each row is solved once, after its children"),
             Walk => Proven(EachRow, "each row is marked once, by whichever core comes first"),
+            Collapse { IsEitherWay: true } => BestKnown(
+                "look at each row and each link once",
+                "every row knows one before it that is in its group. Each link brings two of these together, and whoever looks for the first of a group halves the way there, so a look takes a few steps however long the chains are",
+                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards"),
             Collapse when on == Backend.Cpu => BestKnown(
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. Slota, Rajamanickam and Madduri, IPDPS 2014, for several. " + FewerRounds + LocalSearch),
