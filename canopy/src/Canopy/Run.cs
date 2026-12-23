@@ -162,7 +162,10 @@ public sealed class RunResult<O> where O : class
     /// The operations the run was made of, and how close each is to the least work that could do it. Empty for scalar, which
     /// runs the rules as they are written.
     /// </summary>
-    public IReadOnlyList<Operation> Operations { get; internal init; } = [];
+    public IReadOnlyList<Operation> Operations => field ??= FindOperations?.Invoke() ?? [];
+
+    /// <summary>Finds the operations if anyone asks for them.</summary>
+    internal Func<IReadOnlyList<Operation>>? FindOperations { get; init; }
 
     /// <summary>The rows of any table of the run. Needs <see cref="RunOptions.Capture"/>.</summary>
     public IReadOnlyList<T> Table<T>() where T : struct =>

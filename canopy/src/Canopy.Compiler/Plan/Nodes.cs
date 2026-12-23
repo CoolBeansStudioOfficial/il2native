@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Reflection;
 
 namespace Canopy.Compiler.Plan;
@@ -5,33 +6,61 @@ namespace Canopy.Compiler.Plan;
 /// <summary>Visits plans without knowing their node types.</summary>
 public static class Nodes
 {
+    /// <summary>What a kind of node is made of.</summary>
+    /// <param name="Parts">What gets each part that is a node, or a list of them.</param>
+    /// <param name="Values">What gets each value that a node is made from, and whether that is a part.</param>
+    sealed record Shape(IReadOnlyList<MethodInvoker> Parts, IReadOnlyList<(MethodInvoker Get, bool IsPart)> Values, ConstructorInvoker? New);
+
+    static readonly FrozenDictionary<Type, Shape> Shapes = typeof(Nodes).Assembly.GetTypes()
+        .Where(t => IsPart(t) && !t.IsAbstract && !t.IsGenericType && !t.IsNested && t.GetConstructors().Length > 0).ToFrozenDictionary(t => t, ShapeOf);
+
+    static Shape ShapeOf(Type type)
+    {
+        var constructor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
+        var values = constructor.GetParameters().Select(p => type.GetProperty(p.Name!)).ToList();
+        return new(
+            [.. type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Where(p => p.GetIndexParameters().Length == 0 && IsPart(p.PropertyType)).Select(p => MethodInvoker.Create(p.GetMethod!))],
+            [.. values.OfType<PropertyInfo>().Select(p => (MethodInvoker.Create(p.GetMethod!), IsPart(p.PropertyType)))],
+            values.Contains(null) ? null : ConstructorInvoker.Create(constructor));
+    }
+
     /// <summary>The expressions, statements, relations, pieces and variables directly inside a node.</summary>
     public static IEnumerable<object> Children(object node)
     {
-        foreach (var property in node.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        var children = new List<object>();
+        AddChildren(node, children);
+        return children;
+    }
+
+    static void AddChildren(object node, List<object> to)
+    {
+        if (node is ISeq own)
         {
-            if (property.GetIndexParameters().Length > 0 || !IsPart(property.PropertyType)) continue;
-            switch (property.GetValue(node))
+            to.AddRange(own.Items);
+            return;
+        }
+
+        foreach (var get in Shapes[node.GetType()].Parts)
+            switch (get.Invoke(node))
             {
                 case null: break;
-                case System.Collections.IEnumerable list:
-                    foreach (var item in list) yield return item;
-                    break;
-                case var part: yield return part; break;
+                case ISeq list: to.AddRange(list.Items); break;
+                case var part: to.Add(part); break;
             }
-        }
     }
 
     /// <summary>A node and everything inside it.</summary>
     public static IEnumerable<object> All(object root)
     {
-        var waiting = new Stack<object>();
-        waiting.Push(root);
+        var waiting = new List<object> { root };
         while (waiting.Count > 0)
         {
-            var node = waiting.Pop();
+            var node = waiting[^1];
+            waiting.RemoveAt(waiting.Count - 1);
             yield return node;
-            foreach (var child in Children(node).Reverse()) waiting.Push(child);
+            var before = waiting.Count;
+            AddChildren(node, waiting);
+            waiting.Reverse(before, waiting.Count - before);
         }
     }
 
@@ -42,33 +71,18 @@ public static class Nodes
     /// <summary>The same node with every part replaced by what a function gives for it, the innermost first.</summary>
     public static T Rewrite<T>(T node, Func<object, object> change) where T : notnull
     {
-        var type = node.GetType();
-        if (type.IsGenericType)
-        {
-            var items = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(type.GetGenericArguments()[0]))!;
-            var isSame = true;
-            foreach (var item in (System.Collections.IEnumerable)node)
-            {
-                var next = IsPart(item.GetType()) ? Rewrite(item, change) : item;
-                isSame &= ReferenceEquals(next, item);
-                items.Add(next);
-            }
-
-            return isSame ? node : (T)Activator.CreateInstance(type, items)!;
-        }
-
-        var constructor = type.GetConstructors().OrderByDescending(c => c.GetParameters().Length).First();
-        var parameters = constructor.GetParameters();
-        var values = new object?[parameters.Length];
+        if (node is ISeq list) return (T)list.Each(item => IsPart(item.GetType()) ? Rewrite(item, change) : item);
+        var shape = Shapes[node.GetType()];
+        var values = new object?[shape.Values.Count];
         var isKept = true;
         for (var i = 0; i < values.Length; i++)
         {
-            var value = type.GetProperty(parameters[i].Name!)!.GetValue(node);
-            values[i] = value is not null && IsPart(value.GetType()) ? Rewrite(value, change) : value;
-            isKept &= ReferenceEquals(values[i], value) || !IsPart(parameters[i].ParameterType);
+            var value = shape.Values[i].Get.Invoke(node);
+            values[i] = shape.Values[i].IsPart && value is not null ? Rewrite(value, change) : value;
+            isKept &= ReferenceEquals(values[i], value) || !shape.Values[i].IsPart;
         }
 
-        return (T)change(isKept ? node : constructor.Invoke(values));
+        return (T)change(isKept ? node : shape.New!.Invoke(values.AsSpan()));
     }
 
     internal static bool IsPart(Type type) =>

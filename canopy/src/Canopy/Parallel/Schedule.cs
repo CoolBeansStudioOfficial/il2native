@@ -38,6 +38,9 @@ public sealed class Schedule
     /// </summary>
     public byte[] Texts { get; init; } = [];
 
+    /// <summary>Where each column is used last, if only outputs are wanted at the end. Every run needs the same.</summary>
+    internal Liveness Ends => field ??= new(this, keepsFacts: false, Commands);
+
     /// <summary>Where <see cref="Texts"/> begin after so many bytes of input.</summary>
     internal static int TextsAfter(int bytes) => (bytes + 3) / 4 * 4;
 
@@ -366,6 +369,9 @@ public sealed record Loop(int Limit, Rounds Rounds, Command[] Body) : Command
     /// <summary>The columns that are written anew in each round.</summary>
     internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Update or Push or Cover or Chain or Scatter { Rest: null }))
         .SelectMany(c => c is Merge merge ? [merge.New, merge.Changed] : Liveness.WrittenBy(c)).Where(c => c >= 0).ToHashSet();
+
+    /// <summary>What the CPU knows of each round. Every run needs the same.</summary>
+    internal Cpu.CpuRound Round => field ??= new(this);
 }
 
 /// <summary>Ends a loop at once if all these row counts are zero.</summary>

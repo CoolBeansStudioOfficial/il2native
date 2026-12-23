@@ -139,23 +139,27 @@ sealed class CudaText
     static readonly string[] Pairs = ["<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "++", "--", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^="];
 
     readonly List<string> tokens = [];
-    readonly Dictionary<string, CudaType> types = new(Numbers);
+    readonly Dictionary<string, CudaType> types;
     int next;
 
-    public Dictionary<string, CudaFunction> Functions { get; } = [];
+    public Dictionary<string, CudaFunction> Functions { get; }
 
-    public Dictionary<string, CudaExpr> Constants { get; } = [];
+    public Dictionary<string, CudaExpr> Constants { get; }
 
-    public Dictionary<string, CudaType> Own { get; } = [];
+    public Dictionary<string, CudaType> Own { get; }
 
-    public Dictionary<string, CudaType> Shared { get; } = [];
+    public Dictionary<string, CudaType> Shared { get; }
 
     public int Threads { get; private set; }
 
     public CudaStatement.Block Main { get; private set; } = new([]);
 
-    public CudaText(string text)
+    /// <param name="library">What was read before, which the text can use.</param>
+    public CudaText(string text, CudaText? library = null)
     {
+        types = new(library?.types ?? Numbers);
+        (Functions, Constants) = (new(library?.Functions ?? []), new(library?.Constants ?? []));
+        (Own, Shared) = (new(library?.Own ?? []), new(library?.Shared ?? []));
         Divide(text);
         tokens.Add("");
         while (tokens[next] != "") ReadDeclaration();

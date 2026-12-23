@@ -30,7 +30,7 @@ class CpuRun
         counts = new int[schedule.Counts];
         columns = new(schedule.Columns.Length, counts);
         counts[Schedule.One] = 1;
-        liveness = new(schedule, options.Capture, schedule.Commands);
+        liveness = options.Capture ? new(schedule, true, schedule.Commands) : schedule.Ends;
         ticks = new long[schedule.Rules.Count];
     }
 
@@ -69,10 +69,17 @@ class CpuRun
     }
 
     /// <summary>Runs commands in order. The answer is false if one of them ended the loop they are in.</summary>
-    bool Execute(IReadOnlyList<Command> commands, Liveness ends)
+    bool Execute(IReadOnlyList<Command> commands, Liveness ends, CpuRound? round = null)
     {
         for (var i = 0; i < commands.Count; i++)
         {
+            if (round is not null && round.From(i) is var idle && AreNone(idle.Rows))
+            {
+                LeaveOut(idle);
+                i = idle.End - 1;
+                continue;
+            }
+
             var command = commands[i];
             if (command is Break ending && ending.Counts.All(c => counts[c] == 0)) return false;
             var start = Stopwatch.GetTimestamp();
@@ -85,11 +92,31 @@ class CpuRun
         return true;
     }
 
+    bool AreNone(int[] rows)
+    {
+        foreach (var count in rows)
+            if (counts[count] != 0)
+                return false;
+        return true;
+    }
+
+    void LeaveOut(CpuRound.Idle idle)
+    {
+        foreach (var made in idle.Made) counts[made] = 0;
+        foreach (var column in idle.Empty)
+        {
+            Release(column);
+            columns[column] = schedule.Columns[column] == 'w' ? Array.Empty<long>() : Array.Empty<int>();
+        }
+
+        foreach (var column in idle.Ends) Release(column);
+    }
+
     void Execute(Loop loop)
     {
-        var ends = new Liveness(loop, loop.Body);
-        for (var round = 0; loop.Limit == 0 || round < loop.Limit; round++)
-            if (!Execute(loop.Body, ends))
+        var round = loop.Round;
+        for (var i = 0; loop.Limit == 0 || i < loop.Limit; i++)
+            if (!Execute(loop.Body, round.Ends, round))
                 break;
         foreach (var column in loop.Own) Release(column);
         columns.Grown.Clear();

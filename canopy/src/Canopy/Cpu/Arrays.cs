@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Canopy.Cpu;
 
@@ -18,18 +19,32 @@ sealed class Arrays
     Dictionary<(int, bool), Stack<Array>> old = [];
 
     /// <summary>How many rows each kernel made for each one it went over, in the run before. Room for so many saves copying them.</summary>
-    readonly Dictionary<(CpuKernel, int), double> made = [];
+    readonly Dictionary<Made, double> made = [];
+
+    /// <summary>One result of a kernel. Kernels are the same if they are one object: delegates to static methods all have the same hash code.</summary>
+    readonly struct Made(CpuKernel kernel, int result) : IEquatable<Made>
+    {
+        readonly CpuKernel kernel = kernel;
+        readonly int result = result;
+
+        public bool Equals(Made other) => ReferenceEquals(kernel, other.kernel) && result == other.result;
+
+        public override bool Equals(object? other) => other is Made made && Equals(made);
+
+        public override int GetHashCode() => 31 * RuntimeHelpers.GetHashCode(kernel) + result;
+    }
 
     /// <summary>For how many rows there should be room, if a kernel does about what it did before.</summary>
     public int RoomFor(CpuKernel kernel, int result, long rows)
     {
-        lock (made) return made.TryGetValue((kernel, result), out var each) ? (int)Math.Min(1.05 * each * rows + 16, Array.MaxLength / 2) : 0;
+        if (rows == 0) return 0;
+        lock (made) return made.TryGetValue(new(kernel, result), out var each) ? (int)Math.Min(1.05 * each * rows + 16, Array.MaxLength / 2) : 0;
     }
 
     public void Learn(CpuKernel kernel, int result, long rows, long count)
     {
         if (rows == 0) return;
-        lock (made) made[(kernel, result)] = (double)count / rows;
+        lock (made) made[new(kernel, result)] = (double)count / rows;
     }
 
     /// <summary>Ends a run. Only what it used is kept for the next one.</summary>

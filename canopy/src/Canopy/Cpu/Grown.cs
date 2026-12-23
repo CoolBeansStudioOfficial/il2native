@@ -73,6 +73,15 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         merge = now;
         round++;
         var (candidates, before) = (counts[merge.Rows], counts[merge.KnownRows]);
+        if (candidates == 0 && round > 1)
+        {
+            // The table is there, and others may have added rows that its facts can be about.
+            Cover();
+            counts[merge.NewRows] = 0;
+            if (isDirect) counts[merge.ChangedRows] = 0;
+            return;
+        }
+
         given = [.. merge.Words.Select(columns.Narrow)];
         keys = isDirect ? columns.Narrow(merge.From[0]) : [];
         CheckNesting(candidates);

@@ -2,8 +2,17 @@ using System.Collections;
 
 namespace Canopy.Compiler.Plan;
 
+/// <summary>A list, for those who do not know of what.</summary>
+interface ISeq
+{
+    IEnumerable<object> Items { get; }
+
+    /// <summary>The same list with what a function gives for each item, or the list itself if that is the same.</summary>
+    object Each(Func<object, object> change);
+}
+
 /// <summary>A list that is equal to another with equal items.</summary>
-public sealed class Seq<T>(IEnumerable<T> items) : IReadOnlyList<T>, IEquatable<Seq<T>>
+public sealed class Seq<T>(IEnumerable<T> items) : IReadOnlyList<T>, IEquatable<Seq<T>>, ISeq
 {
     readonly List<T> items = [.. items];
 
@@ -25,6 +34,22 @@ public sealed class Seq<T>(IEnumerable<T> items) : IReadOnlyList<T>, IEquatable<
     public IEnumerator<T> GetEnumerator() => items.GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    IEnumerable<object> ISeq.Items => items.Cast<object>();
+
+    object ISeq.Each(Func<object, object> change)
+    {
+        List<T>? changed = null;
+        for (var i = 0; i < items.Count; i++)
+        {
+            var next = change(items[i]!);
+            if (changed is null && ReferenceEquals(next, items[i])) continue;
+            changed ??= [.. items[..i]];
+            changed.Add((T)next);
+        }
+
+        return changed is null ? this : new Seq<T>(changed);
+    }
 }
 
 static class Seq

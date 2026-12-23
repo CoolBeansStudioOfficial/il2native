@@ -64,10 +64,12 @@ sealed class PtxWriter
     /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name.</summary>
     const string Threads = "// threads: ", Entry = ".visible .entry kernel(";
 
+    static readonly CudaText Library = new(CudaLibrary.Text);
+
     /// <summary>Writes a kernel, which may use everything in <see cref="CudaLibrary"/>.</summary>
     public static string Write(string text)
     {
-        var kernel = new CudaText(CudaLibrary.Text + text);
+        var kernel = new CudaText(text, Library);
         return $"{Threads}{kernel.Threads}\n{new PtxWriter(kernel).Write()}";
     }
 
