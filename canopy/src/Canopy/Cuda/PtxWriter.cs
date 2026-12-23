@@ -741,6 +741,18 @@ sealed class PtxWriter
                 return Operate(binary.Operator, left, Evaluate(binary.Right, scope));
             }
 
+            // One number of memory or a constant, as for a row that may be missing. An instruction can be left out by itself, without a way around it.
+            case CudaExpr.Choice { IfTrue: CudaExpr.Index { Of: CudaExpr.Name column } entry, IfFalse: CudaExpr.Literal other } choice when !CanWait(entry.At) && !CanWait(choice.Condition) && IsNumbers(column.Text, scope):
+            {
+                var condition = Condition(choice.Condition, scope);
+                var memory = (Place.Memory)PlaceOf(entry, scope);
+                var (type, stored) = (Widened(memory.Type), KindOf(memory.Type));
+                var result = Register(KindOf(type));
+                Move(result, Convert(Evaluate(other, scope), type).Only, KindOf(type));
+                Line($"@{condition} {Access("ld", memory.Space)}.{(stored is 'c' or 'h' or 's' or 't' ? Name(stored) : Bits(stored))} {result}, {Address(memory, 0)}");
+                return new(type, [result]);
+            }
+
             case CudaExpr.Choice choice when CanWait(choice.IfTrue) || CanWait(choice.IfFalse):
             {
                 // Which kind the result has is known only from both sides, so each side is written apart first.
@@ -783,6 +795,10 @@ sealed class PtxWriter
             default: throw new NotSupportedException(expr.GetType().Name);
         }
     }
+
+    /// <summary>Whether a name is a pointer to numbers.</summary>
+    bool IsNumbers(string name, Scope scope) =>
+        (scope.Find(name)?.Type ?? (kernel.Constants.TryGetValue(name, out var constant) && constant is CudaExpr.Cast cast ? cast.Type : null)) is CudaType.Pointer { Of: CudaType.Number of } && of != CudaType.Truth;
 
     /// <summary>Whether an expression is better not computed unless it is needed.</summary>
     static bool CanWait(CudaExpr expr) => expr switch

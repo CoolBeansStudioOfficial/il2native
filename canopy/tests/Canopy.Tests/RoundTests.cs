@@ -703,6 +703,8 @@ public class RoundTests
         var type = program.GetType("Shared")!;
         var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, null)!;
         var expected = Agreement.Run(type, input, Device.Scalar);
-        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+
+        // Only CUDA has calls. WebGPU's drivers take minutes for so many numbers of 64 bits, which are functions there.
+        foreach (var device in Devices.Parallel.Where(d => d is not GpuDevice)) Agreement.SameSolved(type, input, expected, device, device.Name);
     }
 }

@@ -1,6 +1,7 @@
 using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 using Canopy.Cuda;
 
 namespace Canopy.Compiler.Cuda;
@@ -98,18 +99,42 @@ sealed partial class CudaKernels
         string All(int count, Func<int, string> text) => CudaLibrary.Each(count, text);
         var members = All(most, m => $", uint m{m}");
         var inserts = string.Concat(facts.Select((f, k) => InsertInto(f, k, control, Writes)));
-        var bodies = new StringBuilder();
-        for (var p = 0; p < parts.Count; p++)
+        // Parts are often the same but for a column or two, because the rows that they are for were found in different ways. Those are there once, and are told the columns.
+        var codes = parts.ConvertAll(p => Writes(w => p.Stage.Body(w, [.. Enumerable.Range(0, p.Number).Select(m => new Leaf($"g{m}", Primitive.I32))])).Code);
+        var (bodies, calls, shared, told) = (new StringBuilder(), new string[parts.Count], new StringBuilder(), new SortedDictionary<int, string>());
+        foreach (var group in GroupsOf(parts, codes))
         {
+            var (stage, number, next) = parts[group[0]];
+            var columnsTold = Shared(group.ConvertAll(p => codes[p]), out var code);
+            var after = group.Any(p => parts[p].Stage.Next != stage.Next) ? "told_after" : $"c{stage.Next}";
+            var what = next < 0 || group.Count == 1 ? $"{next}u" : "told_what";
+
             // The rows met before the one that this part is for, and that one.
-            var (stage, number, next) = parts[p];
-            var met = Enumerable.Range(0, number).Select(m => new Leaf($"g{m}", Primitive.I32)).ToList();
-            bodies.Append($"void run{p}(uint row{members}, uint one) {{\n    var i = (int){(number == 0 ? "one" : "row")};\n{All(number, m => $"    var g{m} = (int){(m == number - 1 ? "one" : $"m{m}")};\n")}");
-            if (stage.Next >= 0) bodies.Append($"    after = read(&c{stage.Next}[one]);\n");
-            bodies.Append($"{Lines(Writes(w => stage.Body(w, met)))}");
-            if (next >= 0) bodies.Append($"    next_what = {next}u;\n    next_row = {(number == 0 ? "one" : "row")};\n{All(number, m => m < most ? $"    next_m{m} = {(m == number - 1 ? "one" : $"m{m}")};\n" : "")}");
+            bodies.Append($"void run{group[0]}(uint row{members}, uint one) {{\n    var i = (int){(number == 0 ? "one" : "row")};\n{All(number, m => $"    var g{m} = (int){(m == number - 1 ? "one" : $"m{m}")};\n")}");
+            if (stage.Next >= 0) bodies.Append($"    after = read(&{after}[one]);\n");
+            bodies.Append(Piece([.. code.Select(l => l with { Depth = l.Depth + 1 })]));
+            if (next >= 0) bodies.Append($"    next_what = {what};\n    next_row = {(number == 0 ? "one" : "row")};\n{All(number, m => m < most ? $"    next_m{m} = {(m == number - 1 ? "one" : $"m{m}")};\n" : "")}");
             bodies.Append("}\n");
+            var call = $"run{group[0]}(row{All(most, m => $", m{m}")}, one);";
+            if (group.Count == 1)
+            {
+                calls[group[0]] = call;
+                continue;
+            }
+
+            shared.Append($"    if (which == {group[0] + 1}u) {{ {call} }}\n");
+            for (var i = 0; i < group.Count; i++)
+            {
+                var columns = string.Concat(columnsTold.Select(g => $"c{g.Name} = c{g.Columns[i]}; "));
+                var ends = string.Concat(columnsTold.Where(g => g.IsChecked).Select(g => $"n{g.Name} = n{g.Columns[i]}; "));
+                calls[group[i]] = $"{columns}{ends}{(after == "told_after" ? $"told_after = c{parts[group[i]].Stage.Next}; " : "")}{(what == "told_what" ? $"told_what = {parts[group[i]].Next}u; " : "")}which = {group[0] + 1}u;";
+            }
+
+            foreach (var g in columnsTold) told[g.Name] = PointerOf(g.Columns[0]);
         }
+
+        foreach (var column in told) registers.Append($"own {column.Value} c{column.Key};\nown uint n{column.Key};\n");
+        registers.Append("own live uint* told_after;\nown uint told_what;\n");
 
         // One of many by a number, in as few steps as that takes.
         string Choose(string by, int from, int count, Func<int, string> text) =>
@@ -173,7 +198,9 @@ sealed partial class CudaKernels
 
             {{inserts}}{{bodies}}
             void run(uint what, uint row{{members}}, uint one) {
-                {{Choose("what", 0, parts.Count, p => $"run{p}(row{All(most, m => $", m{m}")}, one);")}}
+                uint which = 0u;
+                {{Choose("what", 0, parts.Count, p => calls[p])}}
+            {{shared}}
             }
 
             // A row can be taken a little before all of it is written.
@@ -457,6 +484,55 @@ sealed partial class CudaKernels
             """);
         live.Clear();
         return ReadsOf(writers, [.. given]);
+    }
+
+    /// <summary>Where parts that are otherwise the same have different columns: what that is called in the one that is left, and which it is in each.</summary>
+    readonly record struct Told(int Name, IReadOnlyList<int> Columns, bool IsChecked);
+
+    /// <summary>From how many lines on it is worth it that parts are there only once, and the first name for a column that they are told.</summary>
+    const int WorthSharing = 20, FirstTold = 1_000_000;
+
+    /// <summary>Puts parts together that differ only in the columns that they load.</summary>
+    List<List<int>> GroupsOf(IReadOnlyList<(FlowStage Stage, int Number, int Next)> parts, IReadOnlyList<IReadOnlyList<CodeLine>> codes)
+    {
+        var groups = new List<List<int>>();
+        for (var p = 0; p < parts.Count; p++)
+        {
+            var one = p;
+            var same = codes[p].Count < WorthSharing ? null : groups.Find(g => parts[g[0]].Number == parts[one].Number && parts[g[0]].Next < 0 == parts[one].Next < 0
+                && parts[g[0]].Stage.Next < 0 == parts[one].Stage.Next < 0 && codes[g[0]].Count == codes[one].Count && codes[g[0]].Zip(codes[one], AreAlike).All(a => a));
+            if (same is null) groups.Add([p]);
+            else same.Add(p);
+        }
+
+        return groups;
+
+        bool AreAlike(CodeLine a, CodeLine b) =>
+            a.Do == b.Do && a.Depth == b.Depth && a.Result == b.Result && a.Kind == b.Kind && a.From == b.From && a.B == b.B && a.Operands.SequenceEqual(b.Operands)
+            && (a.A == b.A || (a.Do == Act.Load && storage[a.A] == storage[b.A] && live.Contains(a.A) == live.Contains(b.A)));
+    }
+
+    /// <summary>The code that stands for several, and the columns that it must be told.</summary>
+    List<Told> Shared(List<IReadOnlyList<CodeLine>> codes, out IReadOnlyList<CodeLine> code)
+    {
+        var told = new List<Told>();
+        code = [.. codes[0].Select((line, l) =>
+        {
+            List<int> columns = codes.ConvertAll(c => c[l].A);
+            if (columns.TrueForAll(c => c == line.A)) return line;
+            var at = told.FindIndex(t => t.Columns.SequenceEqual(columns));
+            if (at < 0)
+            {
+                // Columns of one kind have names of their own, because a register has a type.
+                var kind = (live.Contains(line.A) ? 1 : 0) + (storage[line.A] switch { 'w' => 2, 'b' or 's' => 4, _ => 0 });
+                at = told.Count;
+                told.Add(new(FirstTold + (1000 * kind) + told.Count(t => (t.Name - FirstTold) / 1000 == kind), columns, false));
+            }
+
+            if (line.B == 1) told[at] = told[at] with { IsChecked = true };
+            return line with { A = told[at].Name };
+        })];
+        return told;
     }
 
     /// <summary>
