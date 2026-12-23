@@ -69,22 +69,80 @@ public enum Parameter
     MustEqualExpected = 32 * (int)CommandKind.MustEqual, MustEqualActual, MustEqualProblem,
     WriteBytesRows = 32 * (int)CommandKind.WriteBytes, WriteBytesPieces, WriteBytesLength, WriteBytesFirst, WriteBytesSecond, WriteBytesThird, WriteBytesInput,
     WriteBytesSize, WriteBytesOutput,
+
+    // What there is that no command makes, or that is known by something else than the command that does. After these a label has the number of
+    // a table, or 0.
+
+    /// <summary>The count that is always one, and the one that is always zero.</summary>
+    One = 32 * 1000, Never,
+
+    /// <summary>In place of a column: the number of the row itself.</summary>
+    RowNumber,
+
+    /// <summary>The count of a table's rows.</summary>
+    TableRows,
+
+    /// <summary>A column of a table. The part is <see cref="Labels.PartOf"/> the number of the column.</summary>
+    TableColumn,
+
+    /// <summary>For facts read through the row that they are about: the place of the row's fact, or -1.</summary>
+    TableIndex,
+
+    /// <summary>The same for those that come in lists: where the facts about the row begin, and how many there are, or -1 for a set that is unknown.</summary>
+    TableFirst, TableCount,
+
+    /// <summary>For facts that state a nesting: how deep each is nested.</summary>
+    TableNesting,
+
+    /// <summary>For sets with a limit: how many are unknown, and the columns of their keys.</summary>
+    TableUnknownRows, TableUnknown,
+
+    /// <summary>For facts that have a place for each row that they could be about: whether it has one, and the value or the word that orders it.</summary>
+    PlaceIsThere, PlaceValue,
+}
+
+/// <summary>
+/// What a column or a row count is called. Mostly that is the command that makes it, and which of its arguments it is. A rule that knows what a
+/// node of the plan needs so knows the names of all that is made for it.
+/// </summary>
+/// <param name="As">The parameter that it is given to in order to be made.</param>
+/// <param name="Of">For what a command makes: its place, which is <see cref="Time.At"/>, or <see cref="Time.Inside"/> if it is in a loop.</param>
+/// <param name="Part">Which of several it is. They need not follow each other.</param>
+public readonly record struct Label(Parameter As, int Of, int Part);
+
+static class Labels
+{
+    public static Label One() => new(Parameter.One, 0, 0);
+
+    public static Label Never() => new(Parameter.Never, 0, 0);
+
+    public static Label RowNumber() => new(Parameter.RowNumber, 0, 0);
+
+    /// <summary>A part of one of several things that each may have some, such as the variables of rows with the leaves of their types.</summary>
+    public static int PartOf(int number, int leaf) => number * 64 + leaf;
 }
 
 /// <summary>When something happens in a run. What is less in the first of these that differs comes first.</summary>
 /// <param name="Step">The step of the plan: 2 n + 1 for what the rules of step n need, and 2 n + 2 for the facts that it is the last to make. 0 is before all.</param>
-/// <param name="At">Its place there. For rules that is <see cref="Times.Of"/> a node of the plan, because what a node needs has lower numbers than it.</param>
-/// <param name="Inside">0, or for what is in a loop its place there. The loop itself has the same time but for this.</param>
+/// <param name="At">
+/// Its place there, or that of the loop that it is in. No two commands of a plan have the same one. It is <see cref="Times.Of"/> a node of the
+/// plan, where what a node needs has lower numbers than it, or <see cref="Times.OfTable"/>.
+/// </param>
+/// <param name="Inside">0, or for what is in a loop its own place, which is like <paramref name="At"/> for others.</param>
 public readonly record struct Time(int Step, int At, int Inside);
 
 static class Times
 {
     /// <summary>No node of a plan has as many commands.</summary>
-    const int Most = 256;
+    const int Most = 1024;
 
     /// <summary>The place of one of the commands for a node of the plan.</summary>
     /// <param name="node">The number of the node.</param>
     public static int Of(int node, int number) => node * Most + number;
+
+    /// <summary>The place of one of the commands that finish a table. They come in the order of their numbers, for all tables of a step together.</summary>
+    /// <param name="table">The number of the table.</param>
+    public static int OfTable(int table, int number) => (1 << 30) + number * (1 << 20) + table;
 
     /// <summary>The place of something, or after it the end of the loop that it begins.</summary>
     public static long Turn(Time time) => ((long)time.At << 32) + time.Inside;
