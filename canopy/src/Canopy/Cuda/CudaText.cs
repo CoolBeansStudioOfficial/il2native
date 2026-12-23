@@ -134,8 +134,9 @@ sealed record CudaFunction(string Name, IReadOnlyList<(string Name, CudaType Typ
 /// <summary>
 /// Reads what the CUDA back end's kernels are written in: C with NVIDIA's operations on warps, 64-bit numbers and pointers.
 /// <c>shared</c> declares what a block shares, <c>own</c> what each thread keeps, <c>stack</c> an array in memory of the thread's
-/// own, whose content is not known at first, and <c>kernel(n)</c> is where blocks of n threads begin. What is behind a <c>live</c> pointer is
-/// read again each time, because other threads change it.
+/// own, whose content is not known at first, and <c>kernel(n)</c> is where blocks of n threads begin. A second number is how many
+/// registers each thread may have, which decides how many blocks a processor can work on at a time.
+/// What is behind a <c>live</c> pointer is read again each time, because other threads change it.
 /// </summary>
 sealed class CudaText
 {
@@ -161,6 +162,9 @@ sealed class CudaText
     public Dictionary<string, CudaType> Shared { get; }
 
     public int Threads { get; private set; }
+
+    /// <summary>The most registers of a thread, or zero for as many as the driver likes.</summary>
+    public int Registers { get; private set; }
 
     public CudaStatement.Block Main { get; private set; } = new([]);
 
@@ -301,6 +305,7 @@ sealed class CudaText
         {
             Expect("(");
             Threads = int.Parse(Take(), CultureInfo.InvariantCulture);
+            if (Is(",")) Registers = int.Parse(Take(), CultureInfo.InvariantCulture);
             Expect(")");
             Main = ReadBlock();
             return;

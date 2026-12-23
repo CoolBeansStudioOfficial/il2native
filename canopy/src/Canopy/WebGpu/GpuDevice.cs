@@ -154,10 +154,16 @@ sealed unsafe partial class GpuSession : IDisposable
             // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
             var name = unchecked_;
             var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = 1, On = &name };
-            description.Next = library.IsChecked ? null : &switches;
+            var cache = library.Cache?.Descriptor ?? default;
+            void* kept = library.Cache is null ? null : &cache;
+            switches.Chain.Next = kept;
+            description.Next = library.IsChecked ? kept : &switches;
             library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
-            description.Next = null;
-            if (completions[0].Status != Native.Success && !library.IsChecked) library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
+            if (completions[0].Status != Native.Success && description.Next != null)
+            {
+                description.Next = null;
+                library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
+            }
         }
 
         opened.Free();

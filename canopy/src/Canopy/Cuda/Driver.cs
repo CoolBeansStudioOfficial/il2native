@@ -38,6 +38,12 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuInit")]
     public static partial int Init(uint flags);
 
+    [LibraryImport(Name, EntryPoint = "cuDriverGetVersion")]
+    public static partial int GetVersion(int* version);
+
+    /// <summary>The first version in which a kernel can say which others of its graph are launched.</summary>
+    public const int LeavesOut = 12040;
+
     [LibraryImport(Name, EntryPoint = "cuDeviceGetCount")]
     public static partial int DeviceGetCount(int* count);
 
@@ -109,6 +115,16 @@ static unsafe partial class Driver
 
     [LibraryImport(Name, EntryPoint = "cuGraphAddKernelNode_v2")]
     public static partial int GraphAddKernel(nint* node, nint graph, nint* after, nuint count, KernelNode* what);
+
+    /// <summary>What <see cref="GraphSetAttribute"/> sets so that a kernel can say whether this one is launched.</summary>
+    public const int Updatable = 13;
+
+    /// <summary>For <see cref="Updatable"/> there are eight numbers of 64 bits. The first is 1, and the second becomes what kernels call the node.</summary>
+    [LibraryImport(Name, EntryPoint = "cuGraphKernelNodeSetAttribute")]
+    public static partial int GraphSetAttribute(nint node, int attribute, ulong* value);
+
+    [LibraryImport(Name, EntryPoint = "cuGraphUpload")]
+    public static partial int GraphUpload(nint run, nint stream);
 
     [LibraryImport(Name, EntryPoint = LoopEntry)]
     public static partial int GraphAddLoop(nint* node, nint graph, nint* after, nuint count, LoopNode* what);

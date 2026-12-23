@@ -26,8 +26,13 @@ sealed unsafe class CudaSession : IDisposable
     }
 
     /// <summary>A program for the card. Its graph holds addresses, so it is made again when memory moves.</summary>
-    sealed class Prepared(CudaRecording recording, int steps, ulong script)
+    /// <param name="nodes">Where the card has the list of kernels that may be left out: for each what kernels call it, the most blocks and how many it has now.</param>
+    sealed class Prepared(CudaRecording recording, int steps, ulong script, ulong nodes)
     {
+        public const int NumbersOfNode = 3;
+
+        public ulong Nodes => nodes;
+
         public CudaRecording Recording => recording;
 
         public int Steps => steps;
@@ -42,6 +47,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly nint context;
     readonly int processors;
     readonly ulong mostRoom;
+    readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
     readonly Dictionary<(ParallelProgram Program, bool Capture), Prepared> programs = [];
@@ -62,8 +68,12 @@ sealed unsafe class CudaSession : IDisposable
         Check(Driver.DeviceGetAttribute(&count, Driver.SmCount, device));
         Check(Driver.DeviceTotalMemory(&memory, device));
         (processors, mostRoom) = (count, memory);
-        (var translated, own) = Translate([.. CudaCommands.All.AsParallel().AsOrdered().Select(PtxWriter.Write)]);
-        foreach (var (text, kernel) in CudaCommands.All.Zip(translated)) commands.Add(text, kernel);
+        int version;
+        Check(Driver.GetVersion(&version));
+        leavesOut = version >= Driver.LeavesOut;
+        IReadOnlyList<string> all = [.. CudaPreparing.All(leavesOut), .. CudaCommands.All];
+        (var translated, own) = Translate([.. all.AsParallel().AsOrdered().Select(PtxWriter.Write)]);
+        foreach (var (text, kernel) in all.Zip(translated)) commands.Add(text, kernel);
     }
 
     static void Check(int result, [CallerArgumentExpression(nameof(result))] string call = "")
@@ -202,6 +212,7 @@ sealed unsafe class CudaSession : IDisposable
             programs.Remove(key);
             Disconnect(oldest);
             Check(Driver.Free(oldest.Script));
+            Check(Driver.Free(oldest.Nodes));
             if (ReferenceEquals(key.Program, program) || programs.ContainsKey((key.Program, !key.Capture))) continue;
 
             // Nothing of that program is left, so its kernels go too, and what was learned of it.
@@ -211,15 +222,29 @@ sealed unsafe class CudaSession : IDisposable
         }
 
         if (!kernels.ContainsKey(program)) kernels.Add(program, Translate([.. program.Cuda]));
-        ulong script;
+        ulong script, nodes;
         Check(Driver.Allocate(&script, (nuint)recording.Script.Length * 4));
         Write<uint>(script, recording.Script);
-        return programs[(program, capture)] = new(recording, steps, script) { LastUse = uses };
+        Check(Driver.Allocate(&nodes, (nuint)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8));
+        return programs[(program, capture)] = new(recording, steps, script, nodes) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
     }
 
-    /// <summary>Makes the graph of a program. Each step has as many blocks as the card runs at a time, however much there is to do.</summary>
+    /// <summary>How many chains with tiles may run beside one that sorts, and how many times as many statuses that one has.</summary>
+    public const int ChainsAside = 4, MoreInFirst = 8;
+
+    /// <summary>
+    /// How many statuses there are for so much room. A sort has the most tiles: 256 statuses for each of its own, of rows that have at least three
+    /// columns of 4 bytes. Those of others have at least 256 rows, with one such column.
+    /// </summary>
+    static ulong TilesFor(ulong room) =>
+        Math.Max((room / 12 / CudaSorting.RowsInBlock * 256 + 4096 + MoreInFirst - 1) / MoreInFirst, room / 4 / 256 + 4096) * (MoreInFirst + ChainsAside);
+
+    /// <summary>
+    /// Makes the graph of a program. The steps between two preparations are in chains that need nothing from each other. If the driver lets
+    /// preparations say so, they are launched with as many blocks as their rows need. Otherwise each has as many as the card runs at a time.
+    /// </summary>
     void Connect(Prepared prepared, ParallelProgram program)
     {
         var memory = (state.Address, counters.Address, status.Address);
@@ -231,49 +256,73 @@ sealed unsafe class CudaSession : IDisposable
         var values = stackalloc ulong[6];
         var parameters = stackalloc void*[7];
         var given = stackalloc uint[PtxWriter.NumbersGiven];
+        var updatable = stackalloc ulong[8];
         for (var i = 0; i < 6; i++) parameters[i] = &values[i];
         parameters[6] = given;
         var (script, own) = (prepared.Recording.Script, kernels[program].Kernels);
         var nobody = program.CudaSchedule.Rules.Count;
-        const uint Notes = 1u << 31;
+        var prepare = commands[CudaPreparing.For(prepared.Recording.MostPlaces, leavesOut)];
+        var leftOut = new ulong[prepared.Recording.NodesLeftOut * Prepared.NumbersOfNode];
         Add(graph, prepared.Recording.Nodes, 0);
         Check(Driver.GraphInstantiate(&run, graph, 0));
         (prepared.Run, prepared.Memory) = (run, memory);
+        if (!leavesOut || leftOut.Length == 0) return;
+        Write<ulong>(prepared.Nodes, leftOut);
+        Check(Driver.GraphUpload(run, 0));
 
         void Add(nint into, IReadOnlyList<CudaNode> nodes, ulong handle)
         {
-            nint before = 0, node;
-            int? rule = null;
+            // What came before all chains, and the last kernel of each chain.
+            nint[] before = [];
+            var ends = new SortedDictionary<int, nint>();
             ulong condition = 0;
             for (var n = 0; n < nodes.Count; n++)
             {
                 var one = nodes[n];
+                var step = one as CudaStep;
+                nint[] after = step is { Chain: >= 0 } ? ends.TryGetValue(step.Chain, out var last) ? [last] : before : ends.Count > 0 ? [.. ends.Values] : before;
+                nint node;
                 if (one is CudaLoop loop)
                 {
                     // The condition begins as true, and the last step of each round decides it.
                     if (!loop.IsDecidedBefore) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
                     var what = new Driver.LoopNode { Kind = Driver.Conditional, Handle = condition, Condition = Driver.While, Bodies = 1, Context = context };
-                    Check(Driver.GraphAddLoop(&node, into, &before, before == 0 ? 0u : 1, &what));
+                    fixed (nint* waits = after) Check(Driver.GraphAddLoop(&node, into, waits, (nuint)after.Length, &what));
                     Add(what.Made[0], loop.Body, condition);
-                    (before, rule) = (node, null);
+                }
+                else
+                {
+                    var decides = n + 1 < nodes.Count && nodes[n + 1] is CudaLoop { IsDecidedBefore: true };
+                    if (decides) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
+                    var (function, threads) = step!.Kernel >= 0 ? own[step.Kernel] : step.Command is { } command ? commands[command] : prepare;
+
+                    // The first chain has most of the statuses, and each of the others with tiles some behind those.
+                    var tiles = step.Chain is > 0 and <= ChainsAside ? status.Size / 8 / (MoreInFirst + ChainsAside) * (ulong)(MoreInFirst + step.Chain - 1) : 0;
+                    (values[0], values[1], values[2]) = (state.Address, prepared.Script + (ulong)step.Script * 4, status.Address + tiles * 8);
+                    (values[3], values[4], values[5]) = (counters.Address + (ulong)step.Counter * 4, decides ? condition : handle, (uint)(step.Rule < 0 ? nobody : step.Rule));
+                    for (var i = 0; i < PtxWriter.NumbersGiven; i++) given[i] = step.Script + i < script.Length ? script[step.Script + i] : 0;
+                    var kernel = new Driver.KernelNode
+                    {
+                        Function = function, ThreadsX = (uint)threads, ThreadsY = 1, ThreadsZ = 1,
+                        BlocksX = step.IsAlone ? 1 : (uint)(processors * Math.Min(BlocksEach, ThreadsEach / threads)), BlocksY = 1, BlocksZ = 1, Parameters = parameters,
+                    };
+                    fixed (nint* waits = after) Check(Driver.GraphAddKernel(&node, into, waits, (nuint)after.Length, &kernel));
+                    if (leavesOut && step.Node >= 0)
+                    {
+                        for (var i = 0; i < 8; i++) updatable[i] = i == 0 ? 1u : 0;
+                        Check(Driver.GraphSetAttribute(node, Driver.Updatable, updatable));
+                        (leftOut[Prepared.NumbersOfNode * step.Node], leftOut[Prepared.NumbersOfNode * step.Node + 1], leftOut[Prepared.NumbersOfNode * step.Node + 2]) = (updatable[1], kernel.BlocksX, kernel.BlocksX);
+                    }
+                }
+
+                if (step is { Chain: >= 0 })
+                {
+                    ends[step.Chain] = node;
                     continue;
                 }
 
-                var step = (CudaStep)one;
-                var decides = n + 1 < nodes.Count && nodes[n + 1] is CudaLoop { IsDecidedBefore: true };
-                if (decides) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
-                var (function, threads) = step.Command is { } command ? commands[command] : own[step.Kernel];
-                (values[0], values[1], values[2]) = (state.Address, prepared.Script + (ulong)step.Script * 4, status.Address);
-                (values[3], values[4], values[5]) = (counters.Address + (ulong)step.Counter * 4, decides ? condition : handle, (uint)(step.Rule < 0 ? nobody : step.Rule) | (rule == step.Rule && !ReferenceEquals(one, nodes[^1]) ? 0 : Notes));
-                rule = step.Rule;
-                for (var i = 0; i < PtxWriter.NumbersGiven; i++) given[i] = step.Script + i < script.Length ? script[step.Script + i] : 0;
-                var kernel = new Driver.KernelNode
-                {
-                    Function = function, ThreadsX = (uint)threads, ThreadsY = 1, ThreadsZ = 1,
-                    BlocksX = step.IsAlone ? 1 : (uint)(processors * Math.Min(BlocksEach, ThreadsEach / threads)), BlocksY = 1, BlocksZ = 1, Parameters = parameters,
-                };
-                Check(Driver.GraphAddKernel(&node, into, &before, before == 0 ? 0u : 1, &kernel));
-                before = node;
+                before = [node];
+                ends.Clear();
             }
         }
     }
@@ -326,10 +375,9 @@ sealed unsafe class CudaSession : IDisposable
         var prepared = Prepare(program, options.Capture);
         var recording = prepared.Recording;
 
-        // A sort has the most tiles: 256 statuses for each of its own, of rows that have at least three columns of 4 bytes.
-        var tiles = room / 12 / CudaCommands.RowsInSort * 256 + 4096;
+        var tiles = TilesFor(room);
         Reserve(heap, room);
-        Reserve(state, (ulong)recording.StateSize * 8);
+        Reserve(state, (ulong)(recording.PlacesStart + CudaPreparing.NumbersOfPlace * Math.Max(recording.MostPlaces + 1, CudaPreparing.PlacesAtOnce)) * 8);
         Reserve(counters, (ulong)recording.Counters * 4 + 4);
         if (Reserve(status, tiles * 8) || epoch > CudaState.MostEpochs / 2)
         {
@@ -338,10 +386,10 @@ sealed unsafe class CudaSession : IDisposable
         }
 
         Connect(prepared, program);
-        var initial = new ulong[recording.StateSize];
+        var (initial, places) = (new ulong[recording.PlacesStart], new ulong[placed.Count * CudaPreparing.NumbersOfPlace]);
+        initial[recording.NodesAt] = prepared.Nodes;
         (initial[CudaState.Used], initial[CudaState.Most], initial[CudaState.Room]) = (used, used, room);
-        (initial[CudaState.Placed], initial[CudaState.Places], initial[CudaState.Heap]) = ((ulong)placed.Count, (ulong)recording.PlacesStart, heap.Address);
-        (initial[CudaState.LastRule], initial[CudaState.Times]) = ((ulong)schedule.Rules.Count, (ulong)recording.TimesStart);
+        (initial[CudaState.Placed], initial[CudaState.Heap], initial[CudaState.LastRule]) = ((ulong)placed.Count, heap.Address, (ulong)schedule.Rules.Count);
         (initial[CudaState.Epoch], initial[CudaState.Tiles]) = (epoch, status.Size / 8);
         initial[CudaRecording.Rows(Schedule.One)] = 1;
         initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
@@ -351,7 +399,8 @@ sealed unsafe class CudaSession : IDisposable
         {
             var (column, values, start, size) = placed[i];
             var slot = recording.Slot(column);
-            (initial[slot], initial[slot + 1], initial[recording.PlacesStart + i]) = (heap.Address + start, size, (ulong)slot);
+            (initial[slot], initial[slot + 1]) = (heap.Address + start, size);
+            (places[i * CudaPreparing.NumbersOfPlace], places[i * CudaPreparing.NumbersOfPlace + 1], places[i * CudaPreparing.NumbersOfPlace + 2]) = ((ulong)slot, heap.Address + start, size);
             if (values is not byte[] bytes || schedule.Columns[column] != 'b')
             {
                 Copy(values, start, size);
@@ -377,8 +426,9 @@ sealed unsafe class CudaSession : IDisposable
         }
 
         Write<ulong>(state.Address, initial);
+        Write<ulong>(state.Address + (ulong)initial.Length * 8, places);
         Check(Driver.GraphLaunch(prepared.Run, 0));
-        var final = Read<ulong>(state.Address, recording.StateSize);
+        var final = Read<ulong>(state.Address, initial.Length);
         epoch = (final[CudaState.Epoch] & (CudaState.MostEpochs - 1)) + final[CudaState.Epochs];
 
         var most = (long)final[CudaState.Most];
@@ -424,6 +474,7 @@ sealed unsafe class CudaSession : IDisposable
             Driver.GraphRunDestroy(prepared.Run);
             Driver.GraphDestroy(prepared.Graph);
             Driver.Free(prepared.Script);
+            Driver.Free(prepared.Nodes);
         }
 
         foreach (var module in kernels.Values.SelectMany(p => p.Modules).Concat(own)) Driver.ModuleUnload(module);

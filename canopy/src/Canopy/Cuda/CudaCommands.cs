@@ -11,249 +11,6 @@ namespace Canopy.Cuda;
 /// </remarks>
 static class CudaCommands
 {
-    /// <summary>
-    /// Carries out the small steps between commands: frees and places columns, and works with row counts. One thread computes with
-    /// counts. Whatever goes over the list of places is done by all threads of the block together, so its length hardly matters.
-    /// After a failure, and in what is left of a loop's last round, nothing is done, by this kernel or any other.
-    /// </summary>
-    public static readonly string Prepare = """
-        shared uint found[2];
-        ulong taken(ulong size) { return (size + 15ul) & ~15ul; }
-
-        // All threads: where two slots are in the list of places.
-        void locate(uint a, uint b) {
-            var places_ = (uint)state[8];
-            var count = (uint)state[5];
-            if (tid < 2u) { found[tid] = none; }
-            sync();
-            for (uint i = tid; i < count; i += 256u) {
-                var slot = (uint)state[places_ + i];
-                if (slot == a) { found[0] = i; }
-                if (slot == b) { found[1] = i; }
-            }
-            sync();
-        }
-
-        // All threads: takes an entry out of the list, or makes room for one.
-        void take_out(uint at_) {
-            var places_ = (uint)state[8];
-            var count = (uint)state[5];
-            for (uint first = at_; first + 1u < count; first += 256u) {
-                ulong next = 0ul;
-                if (first + tid + 1u < count) { next = state[places_ + first + tid + 1u]; }
-                sync();
-                if (first + tid + 1u < count) { state[places_ + first + tid] = next; }
-                sync();
-            }
-            sync();
-            if (tid == 0u) { state[5] = count - 1u; }
-        }
-        void make_room(uint at_) {
-            var places_ = (uint)state[8];
-            var count = (uint)state[5];
-            for (uint left = count - at_; left > 0u; left = left > 256u ? left - 256u : 0u) {
-                ulong mine = 0ul;
-                if (tid < left) { mine = state[places_ + at_ + left - 1u - tid]; }
-                sync();
-                if (tid < left) { state[places_ + at_ + left - tid] = mine; }
-                sync();
-            }
-            sync();
-            if (tid == 0u) { state[5] = count + 1u; }
-        }
-
-        void release_column(uint slot) {
-            var size = state[slot + 1u];
-            if (size == 0ul) { return; }
-            locate(slot, slot);
-            take_out(found[0]);
-            if (tid == 0u) {
-                state[2] -= taken(size);
-                state[slot + 1u] = 0ul;
-            }
-            sync();
-        }
-
-        // Gives a slot what another one has.
-        void hand(uint to, uint from) {
-            release_column(to);
-            locate(from, from);
-            if (tid == 0u) {
-                state[to] = state[from];
-                state[to + 1u] = state[from + 1u];
-                if (found[0] != none) { state[(uint)state[8] + found[0]] = to; }
-                state[from + 1u] = 0ul;
-            }
-            sync();
-        }
-
-        void exchange(uint a, uint b) {
-            locate(a, b);
-            if (tid == 0u) {
-                if (found[0] != none) { state[(uint)state[8] + found[0]] = b; }
-                if (found[1] != none) { state[(uint)state[8] + found[1]] = a; }
-                var start = state[a];
-                var size = state[a + 1u];
-                state[a] = state[b];
-                state[a + 1u] = state[b + 1u];
-                state[b] = start;
-                state[b + 1u] = size;
-            }
-            sync();
-        }
-
-        // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
-        void place_column(uint slot, ulong size) {
-            var places_ = (uint)state[8];
-            var count = (uint)state[5];
-            var needs = taken(size);
-            if (tid == 0u) { found[0] = none; }
-            sync();
-            for (uint i = tid; i <= count && size != 0ul; i += 256u) {
-                var start = state[7];
-                if (i > 0u) {
-                    var before = (uint)state[places_ + i - 1u];
-                    start = state[before] + taken(state[before + 1u]);
-                }
-                var end = i < count ? state[(uint)state[places_ + i]] : state[7] + state[4];
-                if (end - start >= needs) { atomicMin(&found[0], i); }
-            }
-            sync();
-            var at_ = found[0];
-            var used = state[2];
-            ulong start = state[7];
-            if (at_ != none && at_ > 0u) {
-                var before = (uint)state[places_ + at_ - 1u];
-                start = state[before] + taken(state[before + 1u]);
-            }
-            sync();
-            if (at_ != none) { make_room(at_); }
-            if (tid == 0u) {
-                state[slot] = start;
-                state[slot + 1u] = at_ == none ? 0ul : size;
-                if (size != 0ul) {
-                    state[3] = max(state[3], used + needs);
-                    if (at_ == none) {
-                        state[0] = 1ul;
-                        state[6] = used + needs <= state[4] ? state[4] + needs : used + needs;
-                    } else {
-                        state[places_ + at_] = slot;
-                        state[2] = used + needs;
-                    }
-                }
-            }
-            sync();
-        }
-
-        // What one thread computes.
-        void count_step(uint step, uint a, uint b, uint c, uint d, uint e) {
-            if (step == 1u) {
-                // The kernels that follow begin with their first tile, in an epoch of their own.
-                for (uint i = 0u; i < b * c; i++) { counter[a + i] = 0u; }
-                var epoch = (state[11] & 0x3ffffful) + state[14];
-                state[14] = b;
-                if (epoch + b > 0x3ffffful) {
-                    for (ulong i = 0ul; i < state[12]; i++) { status[i] = 0ul; }
-                    epoch = 1ul;
-                }
-                state[11] = epoch;
-            }
-            else if (step == 3u) { state[a] = state[b] * c + d; }
-            else if (step == 4u) { state[a] = state[b] + state[c]; }
-            else if (step == 5u) { state[a] = (state[b] + c - 1ul) / c; }
-            else if (step == 6u) {
-                var from = (uint*)state[b];
-                state[a] = from[c];
-                from[c] = 0u;
-            }
-            else if (step == 9u) {
-                if (state[a] != state[b]) {
-                    state[0] = 2ul;
-                    state[6] = c;
-                }
-            }
-            else if (step == 11u) { state[1] = state[a] == 0ul ? 1ul : 0ul; }
-            else if (step == 17u) { state[a] = state[b] - state[c]; }
-            else if (step == 18u) { state[a] = state[c] != 0ul ? state[b] : d != 0u ? state[d] : 0ul; }
-            else if (step == 19u) { state[a] = state[c] == 0ul ? state[b] : 0ul; }
-            else if (step == 20u) { state[a] = state[b] > (ulong)c || state[d] == 0ul ? 1ul : 0ul; }
-            else if (step == 12u) {
-                // Whether there is another round.
-                var goes = !is_idle();
-                state[b] += 1ul;
-                if (a != 0u && state[b] >= (ulong)a) { goes = false; }
-                if (!goes) { state[b] = 0ul; }
-                state[1] = 0ul;
-                goes_on(goes);
-            }
-        }
-
-        kernel(256) {
-            if (tid == 0u) { note(); }
-            for (uint next = 0u; ; next += 6u) {
-                var step = arg(next);
-                if (step == 0u) { break; }
-                var a = arg(next + 1u);
-                var b = arg(next + 2u);
-                var c = arg(next + 3u);
-                var d = arg(next + 4u);
-                var e = arg(next + 5u);
-                if (step != 2u && step != 7u && step != 8u && step != 10u && step != 13u && step != 14u && step != 15u && step != 16u && step != 21u && step != 22u) {
-                    if (tid == 0u) { if (step == 12u || !is_idle()) { count_step(step, a, b, c, d, e); } }
-                    continue;
-                }
-                sync();
-                var is_over = is_idle();
-                var first = state[b];
-                var third = state[c];
-                var had = state[(step == 14u || step == 15u || step == 21u ? b : a) + 1u];
-                sync();
-                if (is_over) { continue; }
-                if (step == 2u) { release_column(a); }
-                else if (step == 7u) { place_column(a, first * c + d); }
-                else if (step == 8u) {
-                    // Gives back what a column has beyond so many rows.
-                    var size = first * c + d;
-                    if (size == 0ul) { release_column(a); }
-                    else if (size < had && tid == 0u) {
-                        state[2] -= taken(had) - taken(size);
-                        state[a + 1u] = size;
-                    }
-                }
-                else if (step == 10u) { hand(a, b); }
-                else if (step == 13u) { if (third != 0ul) { exchange(a, b); } }
-                else if (step == 14u || step == 21u) {
-                    // Gives a column that is too short for so many rows a larger place, and says how many rows that has and how
-                    // many it had. What was there is still in the old one. A new column has room for some rows, and a larger one for
-                    // twice as many, unless it is said to be exact.
-                    var old = had / d;
-                    var is_short = old == 0ul || third > old;
-                    var rows = max(max(third, step == 14u ? old * 2ul : 0ul), 64ul);
-                    if (is_short) { place_column(a, rows * d); }
-                    if (tid == 0u) {
-                        state[e] = is_short ? rows : 0ul;
-                        state[e + 1u] = old;
-                    }
-                }
-                else if (step == 15u) { if (had != 0ul) { hand(a, b); } }
-                else if (step == 16u || step == 22u) {
-                    // The same for one whose content is made again, which starts a count over.
-                    var old = had / c;
-                    var is_short = old == 0ul || first > old;
-                    var rows = max(max(first, step == 16u ? old * 2ul : 0ul), 64ul);
-                    if (is_short) {
-                        release_column(a);
-                        place_column(a, rows * c);
-                    }
-                    if (tid == 0u) {
-                        state[d] = is_short ? rows : 0ul;
-                        if (is_short && e != 0u) { state[e] = 0ul; }
-                    }
-                }
-            }
-        }
-        """;
-
     /// <summary>Its part of an epoch, rows, input, order or 0, result, where the total goes or 0, whether it goes after the last row too.</summary>
     public static readonly string Total = CudaLibrary.Chain(
         "at(1u)",
@@ -347,126 +104,6 @@ static class CudaCommands
         }
         """,
         "state[arg(4u)] = total;", each: 4);
-
-    // Sorting by 8 bits at a time, from the last word to the first (Adinets and Merrill, "Onesweep", 2022). One pass over the
-    // keys finds how often each value of all four digits occurs, and one pass for each digit puts the rows in order.
-
-    /// <summary>Rows, word, order, keys, how often each digit occurs, whether rows are in their first order yet.</summary>
-    public static readonly string SortLoad = "shared uint digits[1024];\n" + """
-        void each(uint row) {
-            var from = row;
-            if (arg(5u) != 0u) { words(2u)[row] = row; } else { from = words(2u)[row]; }
-            var key = words(1u)[from];
-            words(3u)[row] = key;
-            atomicAdd(&digits[key & 255u], 1u);
-            atomicAdd(&digits[256u + ((key >> 8) & 255u)], 1u);
-            atomicAdd(&digits[512u + ((key >> 16) & 255u)], 1u);
-            atomicAdd(&digits[768u + (key >> 24)], 1u);
-        }
-        """ + CudaLibrary.RowsOf("at(0u)", """
-            sync();
-            for (uint i = tid; i < 1024u; i += 256u) { if (digits[i] != 0u) { atomicAdd(&words(4u)[i], digits[i]); } }
-            """).Replace("while (true) {", "for (uint i = tid; i < 1024u; i += 256u) { digits[i] = 0u; }\n    sync();\n    while (true) {");
-
-    /// <summary>
-    /// Rows, how often each digit occurs, plan. Finds where the rows of each digit begin. A digit that all rows have in common
-    /// needs no pass. The plan says for each digit whether it has one and in which columns the rows are before it, and after
-    /// all of them whether rows ended in the others.
-    /// </summary>
-    public static readonly string SortPlan = """
-        kernel(256) {
-            if (is_idle() || block != 0u) { return; }
-            note();
-            uint moved = 0u;
-            for (uint digit = 0u; digit < 4u; digit++) {
-                sync();
-                var number = words(1u)[digit * 256u + tid];
-                var isSame = any(number == (uint)at(0u));
-                var sum = warp_sum(number);
-                sum = sum - number + warps_before(shuffle(sum, 31u));
-                sync();
-                if (lane == 0u) { warp_sums[warp] = isSame ? 1u : 0u; }
-                sync();
-                var isNeeded = true;
-                for (uint i = 0u; i < 8u; i++) { if (warp_sums[i] != 0u) { isNeeded = false; } }
-                words(1u)[digit * 256u + tid] = sum;
-                if (tid == 0u) { state[arg(2u) + digit] = isNeeded ? 2ul + moved : 0ul; }
-                if (isNeeded) { moved = moved ^ 1u; }
-            }
-            if (tid == 0u) { state[arg(2u) + 4u] = moved; }
-        }
-        """;
-
-    /// <summary>How many rows one tile of a sort has.</summary>
-    public const int RowsInSort = 256 * SortEach;
-
-    const int SortEach = 12;
-
-    /// <summary>Its part of an epoch, rows, keys, other keys, order, other order, where digits begin, plan, which digit this is.</summary>
-    public static readonly string SortPass = $$"""
-        shared uint counts[2048];
-        shared uint items[{{RowsInSort}}];
-        shared uint starts[256];
-        kernel(256) {
-            if (is_idle()) { return; }
-            var plan = (uint)state[arg(7u) + arg(8u)];
-            if (plan == 0u) { return; }
-            var rows = (uint)at(1u);
-            var keys = plan == 2u ? words(2u) : words(3u);
-            var nextKeys = plan == 2u ? words(3u) : words(2u);
-            var order = plan == 2u ? words(4u) : words(5u);
-            var nextOrder = plan == 2u ? words(5u) : words(4u);
-            var firsts = words(6u) + arg(8u) * 256u;
-            var shift = arg(8u) * 8u;
-            var epoch = epoch_of(arg(0u));
-            while (true) {
-                var tile = next_tile(rows, {{RowsInSort}}u);
-                if (tile == none) { break; }
-                var first = tile * {{RowsInSort}}u;
-                for (uint i = tid; i < 2048u; i += 256u) { counts[i] = 0u; }
-                sync();
-
-                // What is missing in the last tile gets the highest key. It comes last then, and is not written.
-                var row = first + warp * {{32 * SortEach}}u + lane;
-                var before = (1u << lane) - 1u;
-                {{CudaLibrary.Each(SortEach, j => $$"""
-                    uint k{{j}} = none;
-                    if (row + {{32 * j}}u < rows) { k{{j}} = keys[row + {{32 * j}}u]; }
-                    var d{{j}} = warp * 256u + ((k{{j}} >> shift) & 255u);
-                    var same{{j}} = match(d{{j}});
-                    var last{{j}} = 31u - clz(same{{j}});
-                    uint r{{j}} = 0u;
-                    if (lane == last{{j}}) { r{{j}} = atomicAdd(&counts[d{{j}}], popc(same{{j}})); }
-                    r{{j}} = shuffle(r{{j}}, last{{j}}) + popc(same{{j}} & before);
-
-                    """)}}
-                sync();
-
-                // Each thread has one digit now: how many rows of each warp have it, and where they go in the tile and among all.
-                uint mine = 0u;
-                for (uint i = tid; i < 2048u; i += 256u) {
-                    var number = counts[i];
-                    counts[i] = mine;
-                    mine += number;
-                }
-                sync();
-                var sum = warp_sum(mine);
-                var place = sum - mine + warps_before(shuffle(sum, 31u));
-                for (uint i = tid; i < 2048u; i += 256u) { counts[i] += place; }
-                if (tid == 255u && first + {{RowsInSort}}u > rows) { mine -= first + {{RowsInSort}}u - rows; }
-                starts[tid] = firsts[tid] + (uint)chained(status + tid, epoch, tile, (ulong)mine, 256u) - place;
-                sync();
-                {{CudaLibrary.Each(SortEach, j => $"r{j} += counts[d{j}]; items[r{j}] = k{j};\n")}}
-                sync();
-                var count = min(rows - first, {{RowsInSort}}u);
-                {{CudaLibrary.Each(SortEach, j => $"uint g{j} = 0u; if (tid + {256 * j}u < count) {{ var key = items[tid + {256 * j}u]; g{j} = starts[(key >> shift) & 255u] + tid + {256 * j}u; nextKeys[g{j}] = key; }}\n")}}
-                sync();
-                {{CudaLibrary.Each(SortEach, j => $"if (row + {32 * j}u < rows) {{ items[r{j}] = order[row + {32 * j}u]; }}\n")}}
-                sync();
-                {{CudaLibrary.Each(SortEach, j => $"if (tid + {256 * j}u < count) {{ nextOrder[g{j}] = items[tid + {256 * j}u]; }}\n")}}
-            }
-        }
-        """;
 
     /// <summary>How many steps one thread takes along the merged rows. More than any logarithm of a row count, so that finding where to begin costs less than going on.</summary>
     public const int StepsInShare = 32;
@@ -641,27 +278,46 @@ static class CudaCommands
     /// <summary>Groups, running totals, starts, result.</summary>
     public static readonly string GroupTotal = CudaLibrary.ForEach("wides(3u)[row] = wides(1u)[words(2u)[row + 1u]] - wides(1u)[words(2u)[row]];");
 
-    /// <summary>Copies one row of a column, whose bytes the script says after both places.</summary>
-    const string Copy = """
-        void copy_row(uint from, uint number, uint source, uint target) {
-            var size = arg(number + 2u);
-            if (size == 4u) { words(number + 1u)[target] = words(from)[source]; }
-            else if (size == 8u) { wides(number + 1u)[target] = wides(from)[source]; }
-            else { bytes(number + 1u)[target] = bytes(from)[source]; }
-        }
+    /// <summary>How many columns one kernel copies. What it needs to know of so many comes with its launch.</summary>
+    public const int ColumnsInCopy = 14;
 
+    /// <summary>
+    /// Copies rows of several columns. The numbers after the second say how many columns there are, and for each where it is, where it goes and
+    /// the bytes of a row. A block finds all columns at the same time and has them near by. Registers for so many would leave room for fewer threads.
+    /// </summary>
+    static string Copy(string source, string target) => $$"""
+        shared ulong found_columns[{{2 * ColumnsInCopy}}];
+        void copy_row(ulong from, ulong to, uint size, uint source, uint target) {
+            if (size == 4u) { ((uint*)to)[target] = ((uint*)from)[source]; }
+            else if (size == 8u) { ((ulong*)to)[target] = ((ulong*)from)[source]; }
+            else { ((byte*)to)[target] = ((byte*)from)[source]; }
+        }
+        void each(uint row) {
+            var source = {{source}};
+            var target = {{target}};
+            {{CudaLibrary.Each(ColumnsInCopy, i => $"if (arg(2u) > {i}u) {{ copy_row(found_columns[{2 * i}], found_columns[{2 * i + 1}], arg({3 * i + 5}u), source, target);\n")}}{{new string('}', ColumnsInCopy)}}
+        }
+        {{CudaLibrary.RowsOf("at(0u)", before: "if (tid < 2u * arg(2u)) { found_columns[tid] = state[given_at(3u + tid / 2u * 3u + (tid & 1u))]; }\nsecond_ = at(1u);\nsync();")}}
         """;
 
     /// <summary>Rows, index, columns, then for each: from, to, bytes of a row.</summary>
-    public static readonly string Take = CudaLibrary.ForEach("""
-        var source = words(1u)[row];
-        for (uint i = 0u; i < arg(2u); i++) { copy_row(3u + 3u * i, 3u + 3u * i, source, row); }
-        """, Copy);
+    public static readonly string Take = "own ulong second_;\n" + Copy("((uint*)second_)[row]", "row");
 
     /// <summary>Rows, rows before, columns, then for each: from, to, bytes of a row.</summary>
-    public static readonly string Append = CudaLibrary.ForEach("""
-        for (uint i = 0u; i < arg(2u); i++) { copy_row(3u + 3u * i, 3u + 3u * i, row, (uint)at(1u) + row); }
-        """, Copy);
+    public static readonly string Append = "own ulong second_;\n" + Copy("row", "(uint)second_ + row");
+
+    /// <summary>Rows, index or 0, rows before, columns, then for each: from, to, bytes of a row. The same as either for few rows, which a preparation copies itself.</summary>
+    public static readonly string CopyFew = CudaLibrary.ForEach("""
+        var source = row;
+        var target = row;
+        if (arg(1u) != 0u) { source = words(1u)[row]; } else { target = (uint)at(2u) + row; }
+        for (uint i = 0u; i < arg(3u); i++) {
+            var size = arg(6u + 3u * i);
+            if (size == 4u) { words(5u + 3u * i)[target] = words(4u + 3u * i)[source]; }
+            else if (size == 8u) { wides(5u + 3u * i)[target] = wides(4u + 3u * i)[source]; }
+            else { bytes(5u + 3u * i)[target] = bytes(4u + 3u * i)[source]; }
+        }
+        """);
 
     /// <summary>Places, result, value, bytes of a row.</summary>
     public static readonly string Fill = CudaLibrary.ForEach("""
@@ -689,34 +345,141 @@ static class CudaCommands
         words(6u)[place] = arg(5u) != 0u ? words(5u)[row] : row;
         """);
 
-    /// <summary>Words, pieces, places, first, second, third, input, output, bytes. Each word gathers its four bytes.</summary>
-    public static readonly string WriteBytes = CudaLibrary.ForEach("""
-        var places = words(2u);
-        uint low = 0u;
-        var high = (uint)at(1u);
-        while (low < high) {
-            var middle = (low + high) / 2u;
-            if (places[middle] <= 4u * row) { low = middle + 1u; } else { high = middle; }
+    /// <summary>The most steps along pieces and bytes that a warp takes at a time, and from how many bytes on all of a warp copy a range together.</summary>
+    const int StepsInWrite = 2048, LargeRange = 32;
+
+    /// <summary>
+    /// Pieces, places, first, second, third, input, output, bytes. Pieces and the bytes they write are merged like the rows of
+    /// <see cref="Expand"/>, so each warp has as much to do as any other, whether pieces are empty or as long as everything together.
+    /// A warp puts its bytes together near by, and then writes whole words.
+    /// </summary>
+    public static readonly string WriteBytes = $$"""
+        shared byte gathered[{{8 * (StepsInWrite + 8)}}];
+
+        // Eight bytes from any place on, of which some are needed. Nothing is read beyond those but the rest of their words.
+        ulong wide_from(ulong from, uint size) {
+            var near = (ulong*)(from & ~7ul);
+            var by = 8u * ((uint)from & 7u);
+            var word = near[0] >> by;
+            if (by + 8u * size > 64u) { word = word | (near[1] << (64u - by)); }
+            return word;
         }
-        var piece = low - 1u;
-        uint word = 0u;
-        for (uint i = 0u; i < 4u; i++) {
-            var number = 4u * row + i;
-            if (number >= (uint)at(8u)) { break; }
-            while (places[piece + 1u] <= number) { piece++; }
-            var place = number - places[piece];
-            uint value = 0u;
-            if (words(5u)[piece] == none) { value = bytes(6u)[words(3u)[piece] + place]; }
-            else { value = (words(3u + place / 4u)[piece] >> (8u * (place & 3u))) & 255u; }
-            word = word | (value << (8u * i));
+
+        // The whole warp copies a long range.
+        void copy_together(ulong from, uint to, uint size) {
+            var before = (0u - to) & 7u;
+            if (lane < before) { gathered[to + lane] = ((byte*)from)[lane]; }
+            var wide = (size - before) / 8u;
+            var target = (shared ulong*)&gathered[to + before];
+            for (uint i = lane; i < wide; i += 32u) { target[i] = wide_from(from + before + 8u * i, 8u); }
+            var rest = before + 8u * wide + lane;
+            if (rest < size) { gathered[to + rest] = ((byte*)from)[rest]; }
         }
-        words(7u)[row] = word;
-        """);
+
+        kernel(256) {
+            if (is_idle()) { return; }
+            var pieces = (uint)at(0u);
+            var places = words(1u);
+            var firsts = words(2u);
+            var seconds = words(3u);
+            var thirds = words(4u);
+            var input = at(5u);
+            var output = at(6u);
+            var steps = at(7u) + pieces;
+            var each_ = min(max(steps / (blocks * 4u), 128ul), {{StepsInWrite}}ul);
+            var shares_ = (steps + each_ - 1ul) / each_;
+            var own_ = warp * {{StepsInWrite + 8}}u;
+            while (true) {
+                var share = next_share(shares_);
+                if (share >= shares_) { break; }
+                var first = share * each_;
+                var end = min(first + each_, steps);
+
+                // The first piece that does not end before the share. The lanes of a warp look at 32 of them at a time.
+                uint low = 0u;
+                var high = (uint)min((ulong)pieces, first);
+                while (low < high) {
+                    var apart = (high - low + 31u) / 32u;
+                    var middle = (ulong)low + lane * apart;
+                    var isBefore = false;
+                    if (middle < high) { isBefore = places[middle + 1ul] + middle < first; }
+                    var number = (uint)popc(ballot(isBefore));
+                    if (number == 0u) { break; }
+                    high = (uint)min((ulong)low + number * apart, (ulong)high);
+                    low += (number - 1u) * apart + 1u;
+                }
+
+                // Bytes are near by as far from a whole word as where they go.
+                var begin = first - low;
+                var shift = (uint)(output + begin) & 7u;
+                uint written = 0u;
+                for (ulong piece = (ulong)low + lane; ; piece += 32ul) {
+                    var isHere = false;
+                    ulong from = 0ul;
+                    uint to = 0u;
+                    uint size = 0u;
+                    if (piece < pieces) {
+                        ulong place = places[piece];
+                        if (place + piece < end) {
+                            isHere = true;
+                            var start = max(place, first > piece ? first - piece : 0ul);
+                            var stop = min((ulong)places[piece + 1ul], end - piece);
+                            if (start < stop) {
+                                size = (uint)(stop - start);
+                                written += size;
+                                to = own_ + shift + (uint)(start - begin);
+                                var skipped = (uint)(start - place);
+                                var third = thirds[piece];
+                                ulong low_ = firsts[piece];
+                                if (third == none) { from = input + low_ + skipped; }
+                                if (third != none || size < {{LargeRange}}u) {
+                                    if (third != none && skipped + size > 4u) { low_ = low_ | ((ulong)seconds[piece] << 32); }
+                                    for (uint i = 0u; i < size; i += 8u) {
+                                        var number = min(size - i, 8u);
+                                        ulong word = 0ul;
+                                        if (third == none) { word = wide_from(from + i, number); }
+                                        else {
+                                            var by = 8u * (skipped + i);
+                                            word = low_ >> by;
+                                            if (by >= 64u) { word = third >> (by - 64u); } else { if (by != 0u) { word = word | ((ulong)third << (64u - by)); } }
+                                        }
+                                        for (uint k = 0u; k < number; k++) { gathered[to + i + k] = (uint)(word >> (8u * k)); }
+                                    }
+                                    size = 0u;
+                                }
+                            }
+                        }
+                    }
+
+                    var large = ballot(size != 0u);
+                    while (large != 0u) {
+                        var whose = (uint)ctz(large);
+                        copy_together(shuffle(from, whose), shuffle(to, whose), shuffle(size, whose));
+                        large = large & (large - 1u);
+                    }
+                    if (!all(isHere)) { break; }
+                }
+
+                // Only what is in no other share's word is written as a word.
+                written = shift + shuffle(warp_sum(written), 31u);
+                any(true);
+                var target = output + begin - shift;
+                var whole = written / 8u;
+                var from_ = (shared ulong*)&gathered[own_];
+                for (uint i = lane; i < whole; i += 32u) { if (i != 0u || shift == 0u) { ((ulong*)target)[i] = from_[i]; } }
+                if (lane < 8u) {
+                    if (shift != 0u && lane >= shift && lane < written) { ((byte*)target)[lane] = gathered[own_ + lane]; }
+                    var last = 8u * whole + lane;
+                    if (last < written && (whole != 0u || shift == 0u)) { ((byte*)target)[last] = gathered[own_ + last]; }
+                }
+            }
+        }
+        """;
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Prepare, Total, TotalWide, Keep, Groups, Unpack, SortLoad, SortPlan, SortPass, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
-        .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All,
+        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
+        CudaSorting.Sort, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All,
     ];
 }
