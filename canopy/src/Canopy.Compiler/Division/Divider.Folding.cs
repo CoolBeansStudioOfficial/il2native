@@ -144,7 +144,7 @@ sealed partial class Divider
         if (states.Count == 0 && totals.Count == 0)
         {
             // Nothing is carried, so each row is only looked at.
-            Apply(rows, writes, w => Along(w, w.Int(0), []));
+            Apply(rows, writes, w => Along(w, w.Int(0), []), 1, [.. made.SelectMany(m => m.Columns.Select(_ => m.Scale)), .. made.Where(m => m.Flags >= 0).Select(_ => 1)]);
             foreach (var finish in after) finish();
             return;
         }

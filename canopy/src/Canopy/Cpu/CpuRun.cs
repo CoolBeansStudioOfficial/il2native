@@ -239,8 +239,7 @@ class CpuRun
             case Apply apply:
             {
                 var rows = counts[apply.Rows];
-                var entries = Rows((long)rows * apply.Scale, 4);
-                foreach (var column in apply.Writes) New(column, entries);
+                for (var i = 0; i < apply.Writes.Length; i++) New(apply.Writes[i], Rows((long)rows * apply.ScaleOf(i), 4));
                 var kernel = program.Cpu[apply.Kernel];
                 workers.For(rows, (_, from, to) => kernel(columns, from, to, null!));
                 break;

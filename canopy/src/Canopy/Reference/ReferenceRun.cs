@@ -15,7 +15,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
         switch (command)
         {
             case Apply apply:
-                foreach (var column in apply.Writes) New(column, Rows((long)Counts[apply.Rows] * apply.Scale, 4));
+                for (var i = 0; i < apply.Writes.Length; i++) New(apply.Writes[i], Rows((long)Counts[apply.Rows] * apply.ScaleOf(i), 4));
                 Each(apply.Kernel, Counts[apply.Rows], null);
                 break;
             case Update update: Each(update.Kernel, Counts[update.Rows], _ => new("")); break;

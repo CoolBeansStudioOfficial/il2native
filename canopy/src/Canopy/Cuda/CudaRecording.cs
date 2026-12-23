@@ -570,8 +570,8 @@ sealed class CudaRecording
         {
             case Apply apply:
             {
-                var entries = apply.Scale == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), apply.Scale);
-                foreach (var column in apply.Writes) PlaceColumn(column, entries);
+                var entries = Enumerable.Range(0, apply.Writes.Length).Select(apply.ScaleOf).Distinct().ToDictionary(s => s, s => s == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), s));
+                for (var i = 0; i < apply.Writes.Length; i++) PlaceColumn(apply.Writes[i], entries[apply.ScaleOf(i)]);
                 Run(null, [], apply.Kernel);
                 break;
             }

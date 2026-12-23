@@ -75,7 +75,7 @@ static class Agreement
         foreach (var property in left.GetType().GetProperties())
         {
             var (a, b) = (property.GetValue(left)!, property.GetValue(right)!);
-            if (a is ReadOnlyMemory<byte> bytes) Assert.True(bytes.Span.SequenceEqual(((ReadOnlyMemory<byte>)b).Span), $"{where}: the bytes of {property.Name} differ.");
+            if (a is ReadOnlyMemory<byte> bytes) Assert.True(bytes.Span.SequenceEqual(((ReadOnlyMemory<byte>)b).Span), $"{where}: the bytes of {property.Name} differ.{Difference(bytes.Span, ((ReadOnlyMemory<byte>)b).Span)}");
             else Assert.True(Unknown(a).SequenceEqual(Unknown(b)), $"{where}: the unknown sets of {property.Name} differ.");
         }
 
@@ -83,6 +83,13 @@ static class Agreement
         static IEnumerable<Cells> Unknown(object table) =>
             ((System.Collections.IEnumerable)table.GetType().GetProperty("Unknown")!.GetValue(table)!)
             .Cast<object>().Select(Cell).Cast<Cells>().Select(c => new Cells(c.Items[..^1]));
+    }
+
+    /// <summary>Where two runs of bytes begin to differ, and what follows in each.</summary>
+    static string Difference(ReadOnlySpan<byte> expected, ReadOnlySpan<byte> actual)
+    {
+        var at = expected.CommonPrefixLength(actual);
+        return $"\nfrom byte {at} of {expected.Length} and {actual.Length}\nexpected: {System.Convert.ToHexString(expected[at..][..Math.Min(40, expected.Length - at)])}\nactual:   {System.Convert.ToHexString(actual[at..][..Math.Min(40, actual.Length - at)])}";
     }
 
     /// <summary>
@@ -106,7 +113,7 @@ static class Agreement
             var (a, b) = (property.GetValue(left)!, property.GetValue(right)!);
             if (a is ReadOnlyMemory<byte> bytes)
             {
-                Assert.True(bytes.Span.SequenceEqual(((ReadOnlyMemory<byte>)b).Span), $"{where}, solved: the bytes of {property.Name} differ.");
+                Assert.True(bytes.Span.SequenceEqual(((ReadOnlyMemory<byte>)b).Span), $"{where}, solved: the bytes of {property.Name} differ.{Difference(bytes.Span, ((ReadOnlyMemory<byte>)b).Span)}");
                 continue;
             }
 

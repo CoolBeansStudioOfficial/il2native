@@ -188,7 +188,7 @@ sealed partial class Divider
         _ => part.ToString()!,
     };
 
-    void Apply(Frame rows, IReadOnlyList<int> writes, Action<KernelWriter> body, int scale = 1)
+    void Apply(Frame rows, IReadOnlyList<int> writes, Action<KernelWriter> body, int scale = 1, IReadOnlyList<int>? scales = null)
     {
         void Bound(KernelWriter writer)
         {
@@ -197,7 +197,8 @@ sealed partial class Divider
         }
 
         var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes).AsReads();
-        Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes);
+        if (scales?.Any(s => s != scale) == true) Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes, scales);
+        else Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes);
     }
 
     static readonly Dictionary<int, Source> NoVariables = [];

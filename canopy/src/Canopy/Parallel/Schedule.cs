@@ -82,7 +82,11 @@ public sealed record Unsupported(string What) : Command;
 /// <summary>Computes columns row by row.</summary>
 /// <param name="Scale">How many entries each row has in every column it writes.</param>
 /// <param name="Counts">The row counts it looks at, besides its own.</param>
-public sealed record Apply(int Kernel, int Rows, int Scale, int[] Reads, int[] Counts, int[] Writes) : Command;
+/// <param name="Scales">The same for each column it writes, if they differ.</param>
+public sealed record Apply(int Kernel, int Rows, int Scale, int[] Reads, int[] Counts, int[] Writes, int[]? Scales = null) : Command
+{
+    internal int ScaleOf(int write) => Scales is null ? Scale : Scales[write];
+}
 
 /// <summary>Finds the rows whose flag is one, in order.</summary>
 public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
