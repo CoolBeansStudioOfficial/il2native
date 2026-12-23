@@ -109,4 +109,7 @@ public sealed record Continue : Statement;
 public sealed record Return(Expr Value) : Statement;
 
 /// <summary>A row function. Every path through it returns.</summary>
-public sealed record Function(string Name, Seq<Local> Parameters, PlanType Result, Seq<Statement> Body);
+public sealed record Function(string Name, Seq<Local> Parameters, PlanType Result, Seq<Statement> Body) : RowFunction(Name, Parameters);
+
+/// <summary>What rules may call for a row.</summary>
+public abstract record RowFunction(string Name, Seq<Local> Parameters);

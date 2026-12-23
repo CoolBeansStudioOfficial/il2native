@@ -90,7 +90,7 @@ sealed class ProgramReader
         var groups = known.GroupBy(r => IsRepeat(r.Type) ? r.Type : null, SymbolEqualityComparer.Default)
             .Select(g => ((IReadOnlyList<Rule>)[.. g.Select(r => rules[r.Method]!)], g.Key is not null)).ToList();
         var orders = known.SelectMany(r => r.Orders.Select(o => (r.Method, o.Order, o.Fault))).ToList();
-        var found = Findings.Of(groups, [.. orders.Select(o => o.Order)], model.Function, model.Table, name => model.Declaration(new(name)));
+        var found = Findings.Of(groups, [.. orders.Select(o => o.Order)], model.RowFunction, model.Table, name => model.Declaration(new(name)));
         var faultOf = new Dictionary<Rule, string>();
         foreach (var (_, method, _) in known)
         {

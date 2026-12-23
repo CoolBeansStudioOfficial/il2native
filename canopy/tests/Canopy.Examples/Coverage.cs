@@ -195,6 +195,23 @@ public static class Results
          select new { size = body.Size, body })
         .WriteBytes(row => Write.Unsigned((ulong)row.size) + row.body);
 
+    // Too large to be put wherever it is called.
+    static Write Report(Ref<Node> node, bool isShort)
+    {
+        var distance = node.Distance is { } known ? Write.Text(" at ") + Write.Signed(known) : Write.Text(" out of reach");
+        return node.Kind switch
+        {
+            Kind.Leaf => Write.Text("leaf ") + Write.Bytes(node.Name) + distance,
+            Kind.Barrier when isShort => Write.Text("|"),
+            Kind.Barrier => Write.Text("a barrier that nothing passes, ") + Body(node, 3) + distance,
+            _ => (isShort ? Write.Nothing : Write.Text("other ")) + Body(node, node.Weight) + (node.Weight < 0 ? Write.Text("\"below\"\n") : distance),
+        };
+    }
+
+    [Rule] static Bytes Reports(Table<Node> nodes) =>
+        (from node in nodes.Rows orderby node.Rank ?? 0, node select node)
+        .WriteBytes(node => Write.Unsigned((ulong)Report(node, false).Size) + Report(node, false) + (node.Weight > 9 ? Report(node, true) : Write.Text(";")));
+
     [Rule] static Bytes Listing(Table<ReachedFrom> reached) =>
         (from row in reached
          let distance = row.Node.Distance ?? -1

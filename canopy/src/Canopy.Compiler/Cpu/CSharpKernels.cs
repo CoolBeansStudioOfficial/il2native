@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
@@ -438,19 +437,28 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
     CSharpFunction Function(Function function, IReadOnlyList<Value> arguments)
     {
+        var result = layouts.Leaves(function.Result);
+        var type = result.Count == 1 ? CSharpWriter.Type(result[0]) : $"({string.Join(", ", result.Select(CSharpWriter.Type))})";
+        return Method(function, arguments, type, "", (writer, parameters) => writer.Write(function, parameters));
+    }
+
+    /// <summary>A row function that writes the bytes it describes.</summary>
+    CSharpFunction Written(Description description, IReadOnlyList<Value> arguments) =>
+        Method(description, arguments, "void", ", global::Canopy.Cpu.CpuBytes w0", (writer, parameters) => writer.Write(description, parameters));
+
+    CSharpFunction Method(RowFunction function, IReadOnlyList<Value> arguments, string type, string also, Action<CSharpWriter, IReadOnlyList<Value>> write)
+    {
         var key = (function.Name, string.Join(",", arguments.Select(a => a.Set)));
         if (functions.TryGetValue(key, out var known)) return known;
         var writer = new CSharpWriter(layouts, this);
         var parameters = arguments.Select((a, i) => new Value(
             function.Parameters[i].Type,
             [.. layouts.Leaves(function.Parameters[i].Type).Select((kind, j) => new Leaf($"p{i}_{j}", kind))], a.Set)).ToList();
-        writer.Write(function, parameters);
+        write(writer, parameters);
         var name = $"F{functions.Count}";
         functions.Add(key, known = new(name, writer.Reads));
-        var result = layouts.Leaves(function.Result);
-        var type = result.Count == 1 ? CSharpWriter.Type(result[0]) : $"({string.Join(", ", result.Select(CSharpWriter.Type))})";
         var list = string.Concat(parameters.SelectMany(p => p.Leaves).Select(l => $", {CSharpWriter.Type(l.Kind)} {l.Text}"));
-        text.Append($"static {type} {name}({Columns} c{list})\n{{\n    unchecked\n    {{\n");
+        text.Append($"static {type} {name}({Columns} c{also}{list})\n{{\n    unchecked\n    {{\n");
         foreach (var line in writer.Body) text.Append("        ").Append(line).Append('\n');
         text.Append("    }\n}\n");
         return known;
@@ -557,6 +565,13 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         {
             inFunction = true;
             WriteFunction(function, parameters);
+        }
+
+        public void Write(Description description, IReadOnlyList<Value> parameters)
+        {
+            inFunction = true;
+            for (var i = 0; i < parameters.Count; i++) Define(description.Parameters[i].Id, parameters[i]);
+            Write(0, description.Pieces);
         }
 
         public static string Type(Primitive kind) => kind switch
@@ -669,19 +684,16 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         /// <summary>Writes pieces of bytes to one result of the general form.</summary>
         public void Write(int result, IEnumerable<Piece> pieces)
         {
-            var constant = new List<byte>();
             foreach (var piece in pieces)
-            {
-                if (piece is FixedPiece { Value: Const { Type: PrimitiveType { Kind: not Primitive.Bool } } known, Size: var size })
-                {
-                    var number = known.Value.StartsWith('-') ? (ulong)long.Parse(known.Value, CultureInfo.InvariantCulture) : ulong.Parse(known.Value, CultureInfo.InvariantCulture);
-                    for (var i = 0; i < size; i++) constant.Add((byte)(number >> (8 * i)));
-                    continue;
-                }
-
-                End();
                 switch (piece)
                 {
+                    case TextPiece text: Line($"w{result}.Constant({Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(text.Text, true)}u8);"); break;
+                    case CallPiece call:
+                        var arguments = call.Arguments.Select(Evaluate).ToList();
+                        var called = kernels.Written(Layouts.Description(call.Description), arguments);
+                        Reads.UnionWith(called.Reads);
+                        Line($"{called.Name}(c, w{result}{string.Concat(arguments.SelectMany(a => a.Leaves).Select(l => $", {l.Text}"))});");
+                        break;
                     case FixedPiece number: Line($"w{result}.Fixed((ulong){Evaluate(number.Value).Only.Text}, {number.Size});"); break;
                     case LebPiece { Signed: true } leb: Line($"w{result}.Signed({Evaluate(leb.Value).Only.Text});"); break;
                     case LebPiece leb: Line($"w{result}.Unsigned({Evaluate(leb.Value).Only.Text});"); break;
@@ -689,21 +701,11 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
                         var (bytes, input) = (Evaluate(range.Bytes), Layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0]);
                         Reads.Add(input);
                         OwnReads.Add(input);
-                        Line($"w{result}.Range(c{input}, {bytes.Leaves[0].Text}, {bytes.Leaves[1].Text});");
+                        Line($"w{result}.Range({(inFunction ? $"c.Bytes({input})" : $"c{input}")}, {bytes.Leaves[0].Text}, {bytes.Leaves[1].Text});");
                         break;
                     case ChoosePiece choose: When(Evaluate(choose.Condition).Only, () => Write(result, choose.IfTrue), () => Write(result, choose.IfFalse)); break;
                     default: throw new NotSupportedException(piece.GetType().Name);
                 }
-            }
-
-            End();
-
-            // What follows each other and is always the same is copied at once.
-            void End()
-            {
-                if (constant.Count > 0) Line($"w{result}.Constant([{string.Join(", ", constant)}]);");
-                constant.Clear();
-            }
         }
 
         public void Make(IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)

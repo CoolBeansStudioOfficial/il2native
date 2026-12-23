@@ -1,0 +1,106 @@
+using System.Text;
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+using Canopy.Compiler.Reading;
+
+namespace Canopy.Compiler.Rules;
+
+/// <summary>Puts names, types and tables of a plan into the tables that Canopy's own rules read. All are learned before they are filled in.</summary>
+sealed class FlatTables(
+    TableBuilder<byte> bytes, TableBuilder<Name> names, TableBuilder<Typed> types, TableBuilder<Field> fields, TableBuilder<Declared> declared,
+    Func<string, TableDeclaration> tableOf, Func<string, TypeDeclaration?> declarationOf)
+{
+    readonly SortedSet<string> texts = new(StringComparer.Ordinal);
+    readonly SortedSet<string> tables = new(StringComparer.Ordinal);
+    readonly HashSet<string> named = [];
+    readonly Dictionary<string, Ref<Name>> nameOf = new(StringComparer.Ordinal);
+    readonly Dictionary<string, Ref<Declared>> placeOf = new(StringComparer.Ordinal);
+    readonly Dictionary<PlanType, Ref<Typed>> typeOf = [];
+
+    /// <summary>The tables, by their numbers.</summary>
+    public IReadOnlyList<TableDeclaration> Tables { get; private set; } = [];
+
+    public void Learn(string text) => texts.Add(text);
+
+    public void LearnTable(string name)
+    {
+        if (!tables.Add(name)) return;
+        texts.Add(name);
+        foreach (var column in tableOf(name).Columns)
+        {
+            texts.Add(column.Name);
+            LearnType(column.Type);
+        }
+    }
+
+    public void LearnType(PlanType type)
+    {
+        switch (type)
+        {
+            case RefType row: LearnTable(row.Table); break;
+            case RangeType range: LearnTable(range.Table); break;
+            case OptionalType optional: LearnType(optional.Of); break;
+            case SetType set: LearnType(set.Of); break;
+            case NamedType { Name: var name } when named.Add(name):
+                texts.Add(name);
+                if (declarationOf(name) is StructDeclaration structure)
+                    foreach (var field in structure.Fields)
+                    {
+                        texts.Add(field.Name);
+                        LearnType(field.Type);
+                    }
+
+                break;
+        }
+    }
+
+    /// <summary>Adds everything that was learned, names and tables in order.</summary>
+    public void Fill()
+    {
+        Tables = [.. tables.Select(tableOf)];
+        foreach (var text in texts) nameOf.Add(text, names.Add(new(Bytes(text))));
+        var places = declared.Reserve(Tables.Count);
+        for (var i = 0; i < Tables.Count; i++) placeOf.Add(Tables[i].Name, places[i]);
+        for (var i = 0; i < Tables.Count; i++)
+        {
+            var columns = Fields(Tables[i].Columns);
+            declared[places[i]] = Tables[i] is FactTable fact
+                ? new(nameOf[fact.Name], columns, true, fact.Combine, fact.Keys, fact.Limit, fact.Nesting, false)
+                : new(nameOf[Tables[i].Name], columns, false, default, Tables[i].Columns.Count, 0, 0, Tables[i].Name == Model.Bytes.Name);
+        }
+    }
+
+    public Range<byte> Bytes(string text) => bytes.AddRange(Encoding.UTF8.GetBytes(text));
+
+    public Ref<Name> NameOf(string text) => nameOf[text];
+
+    public Ref<Declared> TableOf(string name) => placeOf[name];
+
+    public Ref<Typed> TypeOf(PlanType type)
+    {
+        if (typeOf.TryGetValue(type, out var known)) return known;
+        var none = Range<Field>.Empty;
+        return typeOf[type] = types.Add(type switch
+        {
+            PrimitiveType primitive => new(TypeForm.Primitive, primitive.Kind, null, null, none, null, Layouts.IsSmall(primitive.Kind, null)),
+            RefType row => new(TypeForm.Ref, default, placeOf[row.Table], null, none, null, false),
+            RangeType range => new(TypeForm.Range, default, placeOf[range.Table], null, none, null, false),
+            OptionalType optional => new(TypeForm.Optional, default, null, TypeOf(optional.Of), none, null, false),
+            SetType set => new(TypeForm.Set, default, null, TypeOf(set.Of), none, null, false),
+            NamedType named => declarationOf(named.Name) switch
+            {
+                StructDeclaration structure => new(TypeForm.Named, default, null, null, Fields(structure.Fields), nameOf[named.Name], false),
+                EnumDeclaration numbers => new(TypeForm.Named, numbers.Underlying, null, null, none, nameOf[named.Name], Layouts.IsSmall(numbers.Underlying, numbers)),
+                _ => new(TypeForm.Named, default, null, null, none, nameOf[named.Name], false),
+            },
+            _ => throw new NotSupportedException(type.GetType().Name),
+        });
+    }
+
+    // The types come first, because a struct among them has fields of its own, and these must follow each other.
+    Range<Field> Fields(Seq<Column> columns)
+    {
+        var known = columns.Select(c => new Field(nameOf[c.Name], TypeOf(c.Type))).ToList();
+        return fields.AddRange([.. known]);
+    }
+}

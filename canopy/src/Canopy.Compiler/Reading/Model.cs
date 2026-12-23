@@ -196,16 +196,14 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
             {
                 var read = new RuleReader(this, method).ReadDescription(name);
                 ownDescriptions.Add(name);
-                descriptions[name] = read;
-                return read;
+                return Add(read);
             }
 
             var given = Library(method.ContainingAssembly)?.Descriptions.FirstOrDefault(d => d.Name == name)
                 ?? throw new Rejected(
                     Canopy.Compiler.Problems.SideEffect, place, $"Canopy cannot see what {method.ToDisplayString()} describes. A library carries the descriptions that its own rules use.");
             Import(given, method.ContainingAssembly);
-            descriptions[name] = given;
-            return given;
+            return Add(given);
         }
         catch
         {
@@ -216,6 +214,16 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
 
     /// <summary>A function that was already read.</summary>
     public Function Function(string name) => functions[name]!;
+
+    public RowFunction RowFunction(string name) => functions.TryGetValue(name, out var function) ? function! : descriptions[name]!;
+
+    /// <summary>Makes a description known, with the function that says how many bytes it is.</summary>
+    Description Add(Description description)
+    {
+        descriptions[description.Name] = description;
+        functions[description.SizeName] = new(description.SizeName, description.Parameters, new PrimitiveType(Primitive.I32), Seq.Of<Statement>(new Return(RuleReader.SizeOf(description.Pieces))));
+        return description;
+    }
 
     /// <summary>The plan a referenced assembly carries, or null if it has none.</summary>
     public Library? Library(IAssemblySymbol assembly)
@@ -230,6 +238,14 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     public void Import(object part, IAssemblySymbol assembly)
     {
         if (Library(assembly) is not { } library || SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly)) return;
+        foreach (var call in Nodes.All(part).OfType<CallPiece>())
+        {
+            if (descriptions.ContainsKey(call.Description)) continue;
+            var description = library.Descriptions.First(d => d.Name == call.Description);
+            Add(description);
+            Import(description, assembly);
+        }
+
         foreach (var call in Nodes.All(part).OfType<Call>())
         {
             if (functions.ContainsKey(call.Function)) continue;
@@ -253,13 +269,15 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         var neededTables = new SortedSet<string>(StringComparer.Ordinal);
         var neededTypes = new SortedSet<string>(StringComparer.Ordinal);
         var neededFunctions = new SortedSet<string>(StringComparer.Ordinal);
+        var neededDescriptions = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var table in alsoTables.Concat(stages.SelectMany(s => s.Reads.Concat(s.Produces)))) NeedTable(table);
         foreach (var rule in stages.SelectMany(RulesOf)) Need(rule);
-        var described = isLibrary ? ownDescriptions.Select(d => descriptions[d]!).ToSeq() : Seq<Description>.Empty;
-        foreach (var description in described) Need(description);
+        if (isLibrary)
+            foreach (var description in ownDescriptions)
+                NeedDescription(description);
         return new(
             neededTypes.Select(t => types[t]).ToSeq(), neededTables.Select(Table).ToSeq(),
-            neededFunctions.Select(Function).ToSeq(), described, stages.ToSeq());
+            neededFunctions.Select(Function).ToSeq(), neededDescriptions.Select(d => descriptions[d]!).ToSeq(), stages.ToSeq());
 
         void Need(object part)
         {
@@ -268,7 +286,13 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
                 if (node is Expr expr) NeedType(expr.Type);
                 if (node is Scan scan) NeedTable(scan.Table);
                 if (node is Call call && neededFunctions.Add(call.Function)) Need(Function(call.Function));
+                if (node is CallPiece piece) NeedDescription(piece.Description);
             }
+        }
+
+        void NeedDescription(string name)
+        {
+            if (neededDescriptions.Add(name)) Need(descriptions[name]!);
         }
 
         void NeedTable(string name)

@@ -415,6 +415,12 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
             case ChoosePiece choose:
                 foreach (var part in (bool)Eval(choose.Condition, row)! ? choose.IfTrue : choose.IfFalse) Write(part, row, bytes);
                 break;
+            case TextPiece text: bytes.AddRange(System.Text.Encoding.UTF8.GetBytes(text.Text)); break;
+            case CallPiece call:
+                var called = plan.Contents.Descriptions.First(d => d.Name == call.Description);
+                var parameters = called.Parameters.Select((p, i) => (p.Id, Value: Eval(call.Arguments[i], row))).ToDictionary(p => p.Id, p => p.Value);
+                foreach (var part in called.Pieces) Write(part, parameters, bytes);
+                break;
             case LebPiece leb:
                 var value = (long)Eval(leb.Value, row)!;
                 while (true)

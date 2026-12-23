@@ -17,6 +17,7 @@ static class GeneratedNames
     /// <summary>The class through which pipelines reach a table or the rules of a class, in any assembly.</summary>
     public static string Access(string name) => Names.Mangle(name);
 
-    static string Local(ITypeSymbol type) =>
+    /// <summary>The name of a type after those that it is in.</summary>
+    public static string Local(ITypeSymbol type) =>
         type.ContainingType is null ? type.Name : $"{Local(type.ContainingType)}_{type.Name}";
 }

@@ -20,12 +20,23 @@ public sealed record LebPiece(Expr Value, bool Signed) : Piece;
 
 public sealed record RangePiece(Expr Bytes) : Piece;
 
+/// <summary>The same text in every row, in UTF-8.</summary>
+public sealed record TextPiece(string Text) : Piece;
+
+/// <summary>What a row function describes. Small ones are in its place, and only large ones are called.</summary>
+public sealed record CallPiece(string Description, Seq<Expr> Arguments) : Piece;
+
 public sealed record ChoosePiece(Expr Condition, Seq<Piece> IfTrue, Seq<Piece> IfFalse) : Piece;
 
 /// <summary>
-/// A row function that describes bytes. Rules hold the pieces themselves. This is for rules in other projects.
+/// A row function that describes bytes. The function with <see cref="SizeName"/> says how many they are.
 /// </summary>
-public sealed record Description(string Name, Seq<Local> Parameters, Seq<Piece> Pieces);
+public sealed record Description(string Name, Seq<Local> Parameters, Seq<Piece> Pieces) : RowFunction(Name, Parameters)
+{
+    public string SizeName => SizeOf(Name);
+
+    public static string SizeOf(string description) => description + ".Size";
+}
 
 /// <param name="Reads">Every table whose rows the rule looks at.</param>
 public sealed record Rule(string Name, Relation Rows, Output Output, Seq<string> Reads);

@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Text;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -7,32 +6,23 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Puts rules, row functions and tables of a plan into the tables that Canopy's own rules read.</summary>
 sealed class Flat
 {
-    readonly TableBuilder<Name> names;
-    readonly TableBuilder<Typed> types;
-    readonly TableBuilder<Field> fields;
-    readonly TableBuilder<Declared> declared;
     readonly TableBuilder<Node> nodes;
     readonly TableBuilder<Inside> insides;
-    readonly TableBuilder<Together> groups;
     readonly TableBuilder<Owner> owners;
-    readonly Func<string, TypeDeclaration?> declarationOf;
-    readonly Dictionary<string, Ref<Name>> nameOf = new(StringComparer.Ordinal);
-    readonly Dictionary<PlanType, Ref<Typed>> typeOf = [];
-    readonly Dictionary<string, Ref<Declared>> tableOf = new(StringComparer.Ordinal);
+    readonly FlatTables tables;
 
-    /// <summary>The names of the tables, by their numbers.</summary>
-    public IReadOnlyList<TableDeclaration> Tables { get; }
+    /// <summary>The tables, by their numbers.</summary>
+    public IReadOnlyList<TableDeclaration> Tables => tables.Tables;
 
     /// <summary>The rules, functions and orders, by their numbers.</summary>
     public IReadOnlyList<object> Owners { get; }
 
     public Flat(
-        TableBuilder<byte> bytes, (TableBuilder<Name>, TableBuilder<Typed>, TableBuilder<Field>, TableBuilder<Declared>, TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
-        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders,
-        Func<string, Function> functionOf, Func<string, TableDeclaration> tableOf, Func<string, TypeDeclaration?> declarationOf)
+        FlatTables tables, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
+        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction> functionOf)
     {
-        (names, types, fields, declared, nodes, insides, groups, owners) = into;
-        this.declarationOf = declarationOf;
+        this.tables = tables;
+        (nodes, insides, var groups, owners) = into;
         var all = new List<(object Owner, int Group)>();
         for (var i = 0; i < given.Count; i++)
         {
@@ -42,21 +32,8 @@ sealed class Flat
 
         all.AddRange(orders.Select(order => ((object)order, given.Count)));
         Owners = [.. all.Select(o => o.Owner)];
-
-        // Everything that is named anywhere comes first, and in order.
-        var (texts, named, structs) = (new SortedSet<string>(StringComparer.Ordinal), new SortedSet<string>(StringComparer.Ordinal), new HashSet<string>());
         foreach (var node in Owners.SelectMany(Nodes.All)) Learn(node);
-        Tables = [.. named.Select(tableOf)];
-        foreach (var text in texts) nameOf.Add(text, names.Add(new(bytes.AddRange(Encoding.UTF8.GetBytes(text)))));
-        var places = declared.Reserve(Tables.Count);
-        for (var i = 0; i < Tables.Count; i++) this.tableOf.Add(Tables[i].Name, places[i]);
-        for (var i = 0; i < Tables.Count; i++)
-        {
-            var columns = fields.AddRange([.. Tables[i].Columns.Select(c => new Field(nameOf[c.Name], TypeOf(c.Type)))]);
-            declared[places[i]] = Tables[i] is FactTable fact
-                ? new(nameOf[fact.Name], columns, true, fact.Combine, fact.Keys, fact.Limit, fact.Nesting)
-                : new(nameOf[Tables[i].Name], columns, false, default, Tables[i].Columns.Count, 0, 0);
-        }
+        tables.Fill();
 
         var together = groups.AddRange([.. given.Select(g => new Together(g.IsRepeat)), new(false)]);
         var ownerPlaces = owners.Reserve(all.Count);
@@ -64,62 +41,16 @@ sealed class Flat
 
         void Learn(object node)
         {
-            if (node is Plan.RangePiece) LearnTable(Canopy.Compiler.Reading.Model.Bytes.Name);
+            if (node is Plan.RangePiece) tables.LearnTable(Canopy.Compiler.Reading.Model.Bytes.Name);
             foreach (var property in Shape.Of(node.GetType()).Others)
                 switch (property.GetValue(node))
                 {
-                    case string text when Shape.IsTable(property): LearnTable(text); break;
-                    case string text: texts.Add(text); break;
-                    case PlanType type: LearnType(type); break;
+                    case string when node is Plan.TextPiece: break;
+                    case string text when Shape.IsTable(property): tables.LearnTable(text); break;
+                    case string text: tables.Learn(text); break;
+                    case PlanType type: tables.LearnType(type); break;
                 }
         }
-
-        void LearnTable(string name)
-        {
-            if (!named.Add(name)) return;
-            texts.Add(name);
-            foreach (var column in tableOf(name).Columns)
-            {
-                texts.Add(column.Name);
-                LearnType(column.Type);
-            }
-        }
-
-        void LearnType(PlanType type)
-        {
-            switch (type)
-            {
-                case RefType row: LearnTable(row.Table); break;
-                case RangeType range: LearnTable(range.Table); break;
-                case OptionalType optional: LearnType(optional.Of); break;
-                case SetType set: LearnType(set.Of); break;
-                case NamedType named when structs.Add(named.Name) && declarationOf(named.Name) is StructDeclaration structure:
-                    foreach (var field in structure.Fields)
-                    {
-                        texts.Add(field.Name);
-                        LearnType(field.Type);
-                    }
-
-                    break;
-            }
-        }
-    }
-
-    Ref<Typed> TypeOf(PlanType type)
-    {
-        if (typeOf.TryGetValue(type, out var known)) return known;
-        var none = Range<Field>.Empty;
-        return typeOf[type] = types.Add(type switch
-        {
-            PrimitiveType primitive => new(TypeForm.Primitive, primitive.Kind, null, null, none),
-            RefType row => new(TypeForm.Ref, default, tableOf[row.Table], null, none),
-            RangeType range => new(TypeForm.Range, default, tableOf[range.Table], null, none),
-            OptionalType optional => new(TypeForm.Optional, default, null, TypeOf(optional.Of), none),
-            SetType set => new(TypeForm.Set, default, null, TypeOf(set.Of), none),
-            NamedType named when declarationOf(named.Name) is StructDeclaration structure =>
-                new(TypeForm.Named, default, null, null, fields.AddRange([.. structure.Fields.Select(f => (nameOf[f.Name], TypeOf(f.Type))).ToList().Select(f => new Field(f.Item1, f.Item2))])),
-            _ => new(TypeForm.Named, default, null, null, none),
-        });
     }
 
     /// <summary>Adds a rule, a function or an order. Its parts come before what they are in.</summary>
@@ -157,6 +88,7 @@ sealed class Flat
                 switch (property.GetValue(node))
                 {
                     case PlanType of: type = of; break;
+                    case string when node is Plan.TextPiece: break;
                     case string text when Shape.IsTable(property): table ??= text; break;
                     case string text: name ??= text; break;
                     case Enum of: number = System.Convert.ToInt32(of, null); break;
@@ -164,13 +96,13 @@ sealed class Flat
                     case int of when number == 0: number = of; break;
                 }
 
-            nodes[known[node]] = new(shape.Kind, at, type is null ? null : TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tableOf[table], name is null ? null : nameOf[name], number);
+            nodes[known[node]] = new(shape.Kind, at, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number);
         }
 
         owners[at] = owner switch
         {
-            Plan.Rule rule => new(OwnerKind.Rule, nameOf[rule.Name], group, places, known[owner]),
-            Function function => new(OwnerKind.Function, nameOf[function.Name], group, places, known[owner]),
+            Plan.Rule rule => new(OwnerKind.Rule, tables.NameOf(rule.Name), group, places, known[owner]),
+            RowFunction function => new(OwnerKind.Function, tables.NameOf(function.Name), group, places, known[owner]),
             _ => new(OwnerKind.Order, null, group, places, known[owner]),
         };
 

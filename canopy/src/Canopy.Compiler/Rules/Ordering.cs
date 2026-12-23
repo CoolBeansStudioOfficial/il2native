@@ -216,7 +216,7 @@ static class ReadingOn
         from reading in readings
         where reading.Owner.Kind == OwnerKind.Function
         join node in nodes.Rows on new { reading.Owner.Name, reading.Owner.In } equals new { node.Name, node.Owner.In }
-        where node.Kind == NodeKind.Call
+        where node.Kind is NodeKind.Call or NodeKind.CallPiece
         select new Reading(node.Owner, reading.Declared);
 }
 

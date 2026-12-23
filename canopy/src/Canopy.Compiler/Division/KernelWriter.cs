@@ -273,6 +273,12 @@ abstract class KernelWriter(Layouts layouts)
             return;
         }
 
+        if (condition.Text == "false")
+        {
+            otherwise?.Invoke();
+            return;
+        }
+
         Line($"if ({condition.Text})");
         Block(then);
         if (otherwise is null) return;

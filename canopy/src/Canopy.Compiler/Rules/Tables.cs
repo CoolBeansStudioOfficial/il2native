@@ -22,7 +22,7 @@ public enum NodeKind
     Total, SortKey, Transition,
 
     // Outputs, and whole rules and functions.
-    Emit, WriteBytes, FixedPiece, LebPiece, RangePiece, ChoosePiece, Rule, Function,
+    Emit, WriteBytes, FixedPiece, LebPiece, RangePiece, ChoosePiece, TextPiece, CallPiece, Rule, Function, Description,
 }
 
 public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
@@ -34,12 +34,17 @@ public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
 /// <param name="Declared">For a reference or a range: the table.</param>
 /// <param name="Of">For an optional or a set: what is in it.</param>
 /// <param name="Fields">For a struct: its fields.</param>
-[Table] public readonly partial record struct Typed(TypeForm Form, Primitive Primitive, Ref<Declared>? Declared, Ref<Typed>? Of, Range<Field> Fields);
+/// <param name="Primitive">For an enum: that of its numbers.</param>
+/// <param name="Name">For an enum or a struct.</param>
+/// <param name="FitsByte">Whether a byte without a sign holds every value that it has.</param>
+[Table] public readonly partial record struct Typed(
+    TypeForm Form, Primitive Primitive, Ref<Declared>? Declared, Ref<Typed>? Of, Range<Field> Fields, Ref<Name>? Name, bool FitsByte);
 
 [Table] public readonly partial record struct Field(Ref<Name> Name, Ref<Typed> Type);
 
 /// <summary>A table of the program. They are in the order of their names.</summary>
-[Table] public readonly partial record struct Declared(Ref<Name> Name, Range<Field> Columns, bool IsFact, Combining Combine, int Keys, int Limit, int Nesting);
+/// <param name="IsBytes">Whether it is the bytes that text is in.</param>
+[Table] public readonly partial record struct Declared(Ref<Name> Name, Range<Field> Columns, bool IsFact, Combining Combine, int Keys, int Limit, int Nesting, bool IsBytes);
 
 /// <summary>
 /// An expression, a relation or anything else that a rule or a row function is made of. Equal ones in the same rule are one row, so a

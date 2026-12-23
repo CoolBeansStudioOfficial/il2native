@@ -33,7 +33,7 @@ sealed class Solver
 
     readonly Pipeline plan;
     readonly Dictionary<string, TableDeclaration> tables;
-    readonly Dictionary<string, Function> functions;
+    readonly Dictionary<string, RowFunction> functions;
     readonly List<Tiling> assumed = [];
     List<Step> steps;
 
@@ -47,7 +47,7 @@ sealed class Solver
     {
         (this.plan, this.kept) = (plan, kept);
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
-        functions = plan.Contents.Functions.ToDictionary(f => f.Name);
+        functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
         var shortest = new Shortest(t => tables[t], plan.Outputs).Of(plan.Contents.Stages.SelectMany(s => s.Steps));
         steps = [.. shortest.Select(s => new Step(s, s is RunRule run ? General.From(run.Rule, t => tables[t]) : null))];
     }

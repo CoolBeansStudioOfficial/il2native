@@ -9,7 +9,19 @@ static class Simplify
     static readonly Const True = new(Bool, "true");
     static readonly Const False = new(Bool, "false");
 
-    public static T All<T>(T node) where T : notnull => Nodes.Rewrite(node, inner => inner is Expr expr ? One(expr) : inner);
+    public static T All<T>(T node) where T : notnull => Nodes.Rewrite(node, inner => inner switch
+    {
+        Expr expr => One(expr),
+        ChoosePiece choose => choose with { IfTrue = Pieces(choose.IfTrue), IfFalse = Pieces(choose.IfFalse) },
+        WriteBytes write => write with { Pieces = Pieces(write.Pieces) },
+        _ => inner,
+    });
+
+    /// <summary>What a row writes, without choices that are none.</summary>
+    public static Seq<Piece> Pieces(Seq<Piece> pieces) => pieces.Any(IsNone)
+        ? pieces.SelectMany(p => p is ChoosePiece choose && IsNone(choose) ? Pieces(choose.Condition.Equals(False) ? choose.IfFalse : choose.IfTrue) : Seq.Of(p)).ToSeq() : pieces;
+
+    static bool IsNone(Piece piece) => piece is ChoosePiece choose && (choose.Condition is Const || choose.IfTrue.Equals(choose.IfFalse));
 
     /// <summary>One expression whose parts are simple already.</summary>
     static Expr One(Expr expr) => expr switch

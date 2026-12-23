@@ -13,10 +13,11 @@ sealed record Findings(IReadOnlyDictionary<Plan.Rule, string> Faults, IReadOnlyD
     /// <param name="orders">Everything that is put in an order.</param>
     public static Findings Of(
         IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> groups, IReadOnlyList<Number> orders,
-        Func<string, Function> functions, Func<string, TableDeclaration> tables, Func<string, TypeDeclaration?> types)
+        Func<string, RowFunction> functions, Func<string, TableDeclaration> tables, Func<string, TypeDeclaration?> types)
     {
         var input = new ProgramCheck.Input();
-        var flat = new Flat(input.Bytes, (input.Name, input.Typed, input.Field, input.Declared, input.Node, input.Inside, input.Together, input.Owner), groups, orders, functions, tables, types);
+        var flat = new Flat(
+            new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, tables, types), (input.Node, input.Inside, input.Together, input.Owner), groups, orders, functions);
         var result = ProgramCheck.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var needed = output.NeededAll.GroupBy(n => n.Rule).ToDictionary(g => g.Key, g => g.First().Declared);

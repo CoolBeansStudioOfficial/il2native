@@ -92,7 +92,11 @@ sealed class Layouts(Library contents)
 
     public Dictionary<string, TableLayout> Tables { get; } = [];
 
+    readonly Dictionary<string, Description> descriptions = contents.Descriptions.ToDictionary(d => d.Name);
+
     public Function Function(string name) => functions[name];
+
+    public Description Description(string name) => descriptions[name];
 
     public EnumDeclaration Enumeration(NamedType type) => (EnumDeclaration)types[type.Name];
 

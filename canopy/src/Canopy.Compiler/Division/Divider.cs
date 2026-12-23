@@ -302,16 +302,29 @@ sealed partial class Divider
     /// The places for the pieces that a row writes, at least one. Pieces that exclude each other share one, so there are as many as the
     /// longest row needs.
     /// </summary>
-    static IReadOnlyList<Slot> PiecesOf(WriteBytes write)
+    IReadOnlyList<Slot> PiecesOf(WriteBytes write)
     {
         var all = Of(write.Pieces);
         return all.Count > 0 ? all : [new(null)];
 
-        static List<Slot> Of(Seq<Piece> pieces)
+        List<Slot> Of(Seq<Piece> pieces)
         {
             var slots = new List<Slot>();
             foreach (var piece in pieces)
             {
+                if (piece is CallPiece call)
+                {
+                    var called = layouts.Description(call.Description);
+                    slots.AddRange(Of(Nodes.Replace(called.Pieces, called.Parameters.Select((p, i) => (p.Id, Value: call.Arguments[i])).ToDictionary(p => p.Id, p => p.Value))));
+                    continue;
+                }
+
+                if (piece is TextPiece text)
+                {
+                    slots.AddRange(Numbers(System.Text.Encoding.UTF8.GetBytes(text.Text)).Select(n => new Slot(n)));
+                    continue;
+                }
+
                 if (piece is not ChoosePiece choose)
                 {
                     slots.Add(new(piece));
@@ -323,6 +336,17 @@ sealed partial class Divider
             }
 
             return slots;
+        }
+
+        // A text as numbers, each as long as can be.
+        static IEnumerable<Piece> Numbers(byte[] bytes)
+        {
+            for (var at = 0; at < bytes.Length; at += 8)
+            {
+                var (number, size) = (0UL, Math.Min(8, bytes.Length - at));
+                for (var i = 0; i < size; i++) number |= (ulong)bytes[at + i] << (8 * i);
+                yield return new FixedPiece(new Const(new PrimitiveType(Primitive.U64), number.ToString(System.Globalization.CultureInfo.InvariantCulture)), size);
+            }
         }
     }
 

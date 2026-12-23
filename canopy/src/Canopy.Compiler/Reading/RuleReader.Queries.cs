@@ -382,7 +382,7 @@ sealed partial class RuleReader
             case IPropertyReferenceOperation { Property: { Name: "Nothing", ContainingType: var type } } when type.Is("Write"):
                 return Seq<Piece>.Empty;
             case IInvocationOperation { TargetMethod: { Name: "Text", ContainingType: var type } } call when type.Is("Write"):
-                return call.Arguments[0].Value.ConstantValue is { HasValue: true, Value: string text } ? Constant(text)
+                return call.Arguments[0].Value.ConstantValue is { HasValue: true, Value: string text } ? text == "" ? Seq<Piece>.Empty : Seq.Of<Piece>(new TextPiece(text))
                     : throw Unsupported(call, "Write.Text takes a constant text. Text of a table is Write.Bytes.");
             case IInvocationOperation { TargetMethod: { ContainingType: var type } target } call when type.Is("Write"):
                 var value = ReadExpr(call.Arguments[0].Value);
@@ -401,7 +401,8 @@ sealed partial class RuleReader
                 var described = model.Description(call.TargetMethod, call.Syntax.GetLocation());
                 var arguments = call.Arguments.OrderBy(a => a.Parameter!.Ordinal)
                     .Select(a => ReadAs(model.Type(a.Parameter!.Type, a.Syntax.GetLocation()), a.Value)).ToList();
-                return Nodes.Replace(described.Pieces, described.Parameters.Select((p, i) => (p.Id, Value: arguments[i])).ToDictionary(p => p.Id, p => p.Value));
+                if (Nodes.All(described).Count() > Small) return Seq.Of<Piece>(new CallPiece(described.Name, arguments.ToSeq()));
+                return Settled(Nodes.Replace(described.Pieces, described.Parameters.Select((p, i) => (p.Id, Value: arguments[i])).ToDictionary(p => p.Id, p => p.Value)));
             case ISwitchExpressionOperation choice: return ((Written)ReadSwitch(choice)).Pieces;
             case ILocalReferenceOperation local when Lookup(local.Local, operation) is Written known: return known.Pieces;
             case IParameterReferenceOperation parameter when Lookup(parameter.Parameter, operation) is Written known: return known.Pieces;
@@ -413,26 +414,14 @@ sealed partial class RuleReader
         throw Unsupported(operation, "Describe a row's bytes with Write, + and conditions, or with a row function that does.");
     }
 
-    /// <summary>A constant text as numbers, each as long as can be, so it takes the fewest writes.</summary>
-    static Seq<Piece> Constant(string text)
-    {
-        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-        var pieces = new List<Piece>();
-        for (var at = 0; at < bytes.Length;)
-        {
-            var size = (bytes.Length - at) switch { >= 8 => 8, >= 4 => 4, >= 2 => 2, _ => 1 };
-            var number = 0UL;
-            for (var i = 0; i < size; i++) number |= (ulong)bytes[at + i] << (8 * i);
-            var kind = size switch { 8 => Primitive.U64, 4 => Primitive.U32, 2 => Primitive.U16, _ => Primitive.U8 };
-            pieces.Add(new FixedPiece(new Const(new PrimitiveType(kind), number.ToString(System.Globalization.CultureInfo.InvariantCulture)), size));
-            at += size;
-        }
+    /// <summary>How many nodes a description may have to be put where it is called, so that what it reads can be solved with the rest.</summary>
+    const int Small = 32;
 
-        return pieces.ToSeq();
-    }
+    /// <summary>The pieces of a function for these arguments, some of which may decide a choice.</summary>
+    static Seq<Piece> Settled(Seq<Piece> pieces) => Solving.Simplify.Pieces(Solving.Simplify.All(pieces));
 
     /// <summary>How many bytes a description is.</summary>
-    static Expr SizeOf(Seq<Piece> pieces)
+    internal static Expr SizeOf(Seq<Piece> pieces)
     {
         static Expr Of(BinaryKind kind, Expr left, Expr right) => new Binary(I32, kind, left, right);
         static Const Number(int value) => new(I32, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -449,11 +438,12 @@ sealed partial class RuleReader
                 : Of(BinaryKind.Max, Of(BinaryKind.Divide, Of(BinaryKind.Add, used, Number(6)), Number(7)), Number(1));
         }
 
-        var constant = pieces.OfType<FixedPiece>().Sum(p => p.Size);
-        var sizes = pieces.Where(p => p is not FixedPiece).Select(piece => piece switch
+        var constant = pieces.Sum(p => p is FixedPiece number ? number.Size : p is TextPiece text ? System.Text.Encoding.UTF8.GetByteCount(text.Text) : 0);
+        var sizes = pieces.Where(p => p is not (FixedPiece or TextPiece)).Select(piece => piece switch
         {
             LebPiece leb => Leb(leb),
             RangePiece range => new RangeCount(I32, range.Bytes),
+            CallPiece call => new Call(I32, Description.SizeOf(call.Description), call.Arguments),
             ChoosePiece choose => new Choose(I32, choose.Condition, SizeOf(choose.IfTrue), SizeOf(choose.IfFalse)),
             _ => throw new NotSupportedException(piece.GetType().Name),
         }).ToList();

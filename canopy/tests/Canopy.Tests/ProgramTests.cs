@@ -21,6 +21,15 @@ public class ProgramTests
             [Rule] static Facts<Big> Large(Table<Node> nodes) => from node in nodes.Rows where Twice(node.Size) > 9 select new Big(node);
             static int Twice(int size) => size * 2;
             public static Write Entry(Ref<Node> node, int extra) => Write.Byte((byte)Twice(node.Size)) + (extra > 1 ? Write.Unsigned((ulong)extra) : Write.Nothing);
+            public static Write Story(Ref<Node> node, int part) => part switch
+            {
+                0 => Write.Text("nothing"),
+                1 => Write.Text("one ") + Entry(node, part + node.Size),
+                2 => (node.Big ? Write.Text("big ") : Write.Text("small ")) + Tail(node, part, part * node.Size),
+                _ => Tail(node, node.Size, 7) + Write.Text(" and more"),
+            };
+            static Write Tail(Ref<Node> node, int a, int b) => (a > 1 ? Write.Signed(a - b) : a > b ? Write.Unsigned((ulong)(uint)a) : Write.Byte(1)) + (b > 9 ? Write.UInt32((uint)(a * b)) : b > 7 ? Write.Byte(2) : Write.Byte((byte)Twice(node.Size)));
+            [Rule] static Bytes Told(Table<Node> nodes) => (from node in nodes.Rows orderby node select node).WriteBytes(node => Story(node, 1));
             [Rule] static Bytes All(Table<Node> nodes) => (from node in nodes.Rows orderby node select node).WriteBytes(node => Entry(node, 300));
             [Rule] static Facts<Seen> After(Table<Leaf> leaves) =>
                 from step in leaves.SolveSequence(false, (Leaf leaf, bool was) => was || leaf.Marked) where step.Before select new Seen(step.Row);
@@ -34,6 +43,7 @@ public class ProgramTests
         public static class Tally
         {
             [Rule] static Bytes Entries(Table<Seen> seen) => (from s in seen orderby s.Leaf select s.Leaf.Owner).WriteBytes(node => Write.Byte((byte)Find.Entry(node, 1).Size) + Find.Entry(node, 1));
+            [Rule] static Bytes Stories(Table<Node> nodes) => (from node in nodes.Rows orderby node select node).WriteBytes(node => Write.Byte((byte)Find.Story(node, 2).Size) + Find.Story(node, 2));
             [Rule] static Facts<Count> Counts(Table<Seen> seen) => from s in seen where s.Leaf.Owner.Big select new Count(s.Leaf.Owner, 1);
         }
         [Pipeline(Inputs = [typeof(Node), typeof(Leaf)], Stages = [typeof(Find), typeof(Tally)], Outputs = [typeof(Count)])]
@@ -72,6 +82,7 @@ public class ProgramTests
         var counts = ((System.Collections.IEnumerable)result.Output.Count).Cast<object>().Select(c => c.ToString());
         Assert.Equal([14, 0xAC, 2, 2, 0xAC, 2, 18, 0xAC, 2], ((ReadOnlyMemory<byte>)result.Output.All).ToArray());
         Assert.Equal([1, 14, 1, 14, 1, 2, 1, 2, 1, 18, 1, 18], ((ReadOnlyMemory<byte>)result.Output.Entries).ToArray());
+        Assert.Equal([9, .. "big "u8, 0x74, 28, 0, 0, 0, 8, .. "small "u8, 0, 2, 9, .. "big "u8, 0x70, 36, 0, 0, 0], ((ReadOnlyMemory<byte>)result.Output.Stories).ToArray());
         Assert.Equal(["Count { Node = Node#0, Leaves = 2 }", "Count { Node = Node#2, Leaves = 2 }"], counts);
     }
 

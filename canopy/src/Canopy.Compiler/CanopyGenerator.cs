@@ -22,10 +22,10 @@ public sealed class CanopyGenerator : IIncrementalGenerator
         var tables = ProgramReader.ReadTables(compilation, output.CancellationToken);
         var trees = new List<SyntaxTree>();
         var options = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
-        foreach (var (symbol, table) in tables.Tables)
+        foreach (var (table, code) in tables.Tables.Zip(TableWriter.Write(tables.Tables, tables.Model)))
         {
-            var text = SourceText.From(TableWriter.Write(symbol, table, tables.Model), Encoding.UTF8);
-            output.AddSource($"{table.Name}.g.cs", text);
+            var text = SourceText.From(code, code.Length, Encoding.UTF8);
+            output.AddSource($"{table.Table.Name}.g.cs", text);
             trees.Add(CSharpSyntaxTree.ParseText(text, options, cancellationToken: output.CancellationToken));
         }
 
