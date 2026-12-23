@@ -96,7 +96,7 @@ static class Limits
                 "Karlin, Manasse, Rudolph and Sleator 1988 for when to begin, and Hirschberg 1976 for doubling. " + FewerRounds),
             Push => Proven("look at each row once for each fact it waits for", "exactly that, over all rounds together"),
             Loop { Rounds: not Rounds.Waits } => Proven(EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),
-            Loop => BestKnown("as many rounds as facts must wait for each other", "one round for each step of the longest wait, in which a thread follows chains to their end", FewerRounds + LocalSearch),
+            Loop => BestKnown("as many rounds as facts must wait for each other", "rounds in which each thread goes on with what it finds for several steps, up to as many as leave no other waiting long", FewerRounds + LocalSearch),
             _ => null,
         };
 

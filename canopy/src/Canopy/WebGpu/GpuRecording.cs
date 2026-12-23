@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap, Meet }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -514,8 +514,6 @@ sealed class GpuRecording
     /// </summary>
     void Leap(Push push)
     {
-        var met = NewCount();
-        Add(Step.Meet, met, Rows(push.News));
         while (preparation.Count > 0) Flush();
         var start = steps.Count;
         var (picks, rows, power, before) = (NewSlot(), NewCount(), NewCount(), NewCount());
@@ -529,7 +527,7 @@ sealed class GpuRecording
         }
 
         Add(Step.If, before, before, Rows(push.News));
-        Add(Step.Leap, rows, power, before, met, Rows(push.Rounds));
+        Add(Step.Leap, rows, power, before, Rows(push.Rounds));
         Place(picks, rows);
         for (var i = 0; i < first.Length; i++)
             if (push.Spreads[i].New >= 0)

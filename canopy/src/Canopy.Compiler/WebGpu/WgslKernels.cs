@@ -212,25 +212,29 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         AddSweep(parts, [], isCount: false, text => Marks(text.Fill("const phase = 1u;\n"), facts, changed));
 
     /// <summary>
+    /// How many rows a thread goes on with by itself in one round. Over a road graph of a million rows 32 to 64 took 10 ms, 128 took 14
+    /// and 256 took 21, because others then wait for whoever has the most.
+    /// </summary>
+    const int StepsAlone = 64;
+
+    /// <summary>
     /// Adds a kernel in which each workgroup takes 512 rows of a fact, counts what waits for those that are new, and
-    /// shares that out evenly among its members. Where only one row waits for what a thread just found, the thread goes on
-    /// with that one at once, so a chain does not need a round for each of its steps.
+    /// shares that out evenly among its members. A thread then goes on with what it finds for a while, so that a round gets many
+    /// steps ahead and not one. Rows that many wait for, and what a thread does not get to, are left to the next round.
     /// </summary>
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed)
     {
         var text = Begin(isShared: true);
-        CardText alone = new(Atomic), bodies = new(Atomic), degrees = new(Atomic);
+        CardText bodies = new(Atomic), degrees = new(Atomic);
         var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(given.Select(f => f.Rows)));
         var facts = given.Where(f => f.Uses.Count > 0).ToList();
         List<Spreading> all = [.. facts, .. given.Except(facts)];
-        alone.Fill("fn only(part: u32, row: u32) -> vec2<u32> {\n    switch (part) {\n");
         degrees.Fill("fn waiting(part: u32, row: u32) -> u32 {\n    switch (part) {\n");
         bodies.Fill("fn spread(part: u32, row: u32, first: u32) {\n    var left = first;\n    switch (part) {\n");
         for (var i = 0; i < facts.Count; i++)
         {
             degrees.Fill("        case §n0§u: {\n            if (row >= §r1§) { return 0u; }\n            return 0u", i, facts[i].Rows);
             bodies.Fill("        case §n0§u: {\n", i);
-            alone.Fill("        case §n0§u: {\n", i);
             foreach (var use in facts[i].Uses)
             {
                 reads.UnionWith(new[] { use.Start, use.Members }.Where(c => c >= 0));
@@ -245,13 +249,9 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 {
                     var target = all.FindIndex(f => f.Known == use.Target);
                     bodies.Fill($"                    chase(§n0§u, {value});\n", target, use.Members);
-                    alone.Fill(use.Start < 0
-                        ? $"            {{ let place = row; return vec2<u32>(§n0§u, {value}); }}\n"
-                        : $"            {{ let place = heap[§p2§ + row]; if (heap[§p2§ + row + 1u] != place) {{ return vec2<u32>(§n0§u, {value}); }} }}\n", target, use.Members, use.Start);
                 }
                 else
                 {
-                    alone.Fill(use.Start < 0 ? "            return vec2<u32>(none, 0u);\n" : "            if (heap[§p0§ + row + 1u] != heap[§p0§ + row]) { return vec2<u32>(none, 0u); }\n", use.Start);
                     var writer = new WgslWriter(layouts, this);
                     use.Body!(writer);
                     reads.UnionWith(writer.Reads);
@@ -265,13 +265,11 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
             degrees.Fill(";\n        }\n");
             bodies.Fill("        }\n");
-            alone.Fill("        }\n");
         }
 
         degrees.Fill("        default: { return 0u; }\n    }\n}\n");
         bodies.Fill("        default: { }\n    }\n}\n");
-        alone.Fill("        default: { }\n    }\n    return vec2<u32>(none, 0u);\n}\n");
-        bodies.Add(alone).Fill("const none = 0xffffffffu;\nfn fresh(part: u32, row: u32) -> bool {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
+        bodies.Fill("fn fresh(part: u32, row: u32) -> bool {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
         for (var i = 0; i < all.Count; i++)
             bodies.Fill("""
                         case §n0§u: {
@@ -285,27 +283,33 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         for (var i = 0; i < facts.Count; i++)
             bodies.Fill("        case §n0§u: { atomicOr(&heap[select(§p1§, §p2§, phase == 0u) + word], bit); }\n", i, facts[i].Next[0], facts[i].Next[1]);
         bodies.Fill("        default: { }\n    }\n    atomicOr(&heap[§p0§], 1u);\n}\n", changed).Fill("""
-            fn chase(first_part: u32, first_row: u32) {
-                var part = first_part;
-                var row = first_row;
-                for (var step = 0u; ; step++) {
-                    if (!fresh(part, row)) { return; }
-                    let count = waiting(part, row);
-                    if (count == 0u) { return; }
-                    if (step == §n0§u) {
-                        atomicOr(&heap[§p1§], 2u);
-                        break;
-                    }
-                    if (count > 1u) { break; }
-                    let next = only(part, row);
-                    if (next.x == none) { break; }
-                    part = next.x;
-                    row = next.y;
+            var<private> kept: array<vec2<u32>, 32>;
+            var<private> held: u32;
+            fn chase(part: u32, row: u32) {
+                if (!fresh(part, row)) { return; }
+                let count = waiting(part, row);
+                if (count == 0u) { return; }
+                if (count <= 16u && held < 32u) {
+                    kept[held] = vec2<u32>(part, row);
+                    held++;
+                    return;
                 }
                 enlist(part, row);
             }
+            fn go_on() {
+                for (var step = 0u; held > 0u; step++) {
+                    held--;
+                    let next = kept[held];
+                    if (step >= §n0§u) {
+                        enlist(next.x, next.y);
+                        continue;
+                    }
+                    let count = waiting(next.x, next.y);
+                    for (var i = 0u; i < count; i++) { spread(next.x, next.y, i); }
+                }
+            }
 
-            """, Spreading.LinksOf(given).Count > 0 ? 255 : 4095, changed);
+            """, StepsAlone);
         text.Fill(Shared + Script + "var<private> phase: u32;\n");
         Marks(text, all, changed);
         text.Add(called).Add(degrees).Add(bodies).Fill("""
@@ -374,6 +378,7 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                     if (bit > 0u) { left -= before[low * 8u + bit - 1u]; }
                     spread(part, (number * 16u + low / 4u) * 32u + (low & 3u) * 8u + bit, left);
                 }
+                go_on();
             }
 
             """);
