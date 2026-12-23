@@ -362,6 +362,83 @@ public class CommandTests
             [[expected.ToArray()], [firsts, lasts]], devices: Devices.On(library)));
     }
 
+    public static TheoryData<int, GrownCombine, int, bool> Growths
+    {
+        get
+        {
+            var data = new TheoryData<int, GrownCombine, int, bool>();
+            foreach (var size in (int[])[0, 1, 3, 63, 64, 65, 500, 1025, 5000, 100_000, 700_000])
+                foreach (var (combine, keys, isAboutRow) in ((GrownCombine, int, bool)[])[
+                    (GrownCombine.None, 1, false), (GrownCombine.None, 2, false), (GrownCombine.None, 3, false), (GrownCombine.Smallest, 1, false), (GrownCombine.Largest, 2, false),
+                    (GrownCombine.Smallest, 1, true), (GrownCombine.Union, 1, true)])
+                    data.Add(size, combine, keys, isAboutRow);
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// A fact that gets longer in several rounds, some with many candidates that are there twice and some with few. Whatever finds its rows
+    /// must grow with it. Only processors: a graphics card has a table of its own shape.
+    /// </summary>
+    [Theory, MemberData(nameof(Growths))]
+    public void Grows(int size, GrownCombine combine, int keys, bool isAboutRow)
+    {
+        const int Round = 4;
+        var random = new Random(size + keys);
+        var (bench, places, values) = (new Bench(), Math.Max(size, 1), combine is GrownCombine.None ? 0 : 1);
+        var (about, _) = bench.Input(new int[places]);
+        int known = bench.Count(), added = bench.Count(), changed = bench.Count(), listed = bench.Count();
+        int[] table = [.. Enumerable.Range(0, keys + values).Select(_ => bench.Column())];
+        int If(bool isNeeded) => isNeeded ? bench.Column() : -1;
+        var isSet = combine == GrownCombine.Union;
+        int index = If(isAboutRow && !isSet), first = If(isAboutRow && isSet), count = If(isAboutRow && isSet), next = If(isAboutRow && isSet);
+        int isNew = bench.Column(), isChanged = If(isAboutRow);
+        var (commands, facts, last) = (new List<Command>(), new Dictionary<(int, int, int), uint>(), new HashSet<(int, int, int)>());
+        for (var round = 0; round < Round; round++)
+        {
+            // Rounds with few candidates come after those with many. A key has zeros where it has fewer words.
+            var rows = round % 2 == 0 ? size : Math.Min(size, 40);
+            int[][] words = [.. Enumerable.Range(0, keys).Select(w => Numbers(random, rows, isAboutRow ? 0 : -places / 2, isAboutRow ? places : w == 0 ? places / 2 + 1 : 3)), .. values == 0 ? [] : new[] { Numbers(random, rows, isSet ? 0 : int.MinValue, isSet ? 3 : int.MaxValue) }];
+            last.Clear();
+            var given = Enumerable.Range(0, rows).GroupBy(i => (words[0][i], isSet || keys > 1 ? words[1][i] : 0, keys > 2 ? words[2][i] : 0), i => values == 0 || isSet ? 0u : (uint)words[keys][i]);
+            foreach (var group in given)
+            {
+                var best = combine == GrownCombine.Largest ? group.Max() : group.Min();
+                if (facts.TryGetValue(group.Key, out var held) && (combine == GrownCombine.Largest ? best <= held : best >= held)) continue;
+                facts[group.Key] = best;
+                last.Add(group.Key);
+            }
+
+            var (candidates, from) = bench.Input(words);
+            commands.Add(new Merge(
+                0, keys, values, combine, 0, 0, isAboutRow ? about : -1, candidates, from, from, known, table, index, first, count, next, added, isNew, isAboutRow ? changed : 0, isChanged, "two values", "", -1, [], -1));
+        }
+
+        // Which place a fact has means nothing, so they are compared in order.
+        int[] Sorts(int rows, int[] of)
+        {
+            var (order, to) = (bench.Column(), of.Select(_ => bench.Column()).ToArray());
+            commands.AddRange([new Sort(of, rows, order), new Take(order, rows, of, to)]);
+            return to;
+        }
+
+        var ofNew = table.Select(_ => bench.Column()).ToArray();
+        commands.Add(new Take(isNew, added, table, ofNew));
+        bench.Output(known, Sorts(known, table));
+        bench.Output(added, Sorts(added, ofNew));
+        Array[] Expected(IEnumerable<(int, int, int)> of)
+        {
+            var all = of.Select(key => (int[])[.. ((int[])[key.Item1, key.Item2, key.Item3])[..(isSet ? 2 : keys)], .. values == 0 || isSet ? [] : new[] { (int)facts[key] }]).ToArray();
+            int[][] words = [.. Enumerable.Range(0, keys + values).Select(w => all.Select(row => row[w]).ToArray())];
+            var order = Sorted(all.Length, words);
+            return [.. words.Select(w => order.Select(i => w[i]).ToArray())];
+        }
+
+        bench.Check(
+            [.. commands], [Expected(facts.Keys), Expected(last)],
+            devices: [.. size < 1000 ? Devices.References : [], Device.SingleCore, Device.Cores, new Canopy.Cpu.CpuDevice(new(4, Grain: 3))]);
+    }
+
     /// <summary>
     /// So many rows that their totals need one more level. One column of them takes half of what every graphics card
     /// provides, so this is the only test that asks for more than that.
