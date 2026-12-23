@@ -59,6 +59,13 @@ public class CommandTests
 
         public void Writes(int size, int column) => written.Add(new("bytes", size, column));
 
+        public DeviceResult Run(Schedule schedule, Device device)
+        {
+            var result = device.Run(new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule), given, new());
+            Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
+            return result;
+        }
+
         public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null)
         {
             var schedule = Schedule(commands);
@@ -136,21 +143,88 @@ public class CommandTests
         foreach (var size in ((IEnumerable<object[]>)Sizes).Select(s => (int)s[0]).Append(300_000)) SortOn(size, Devices.On(library));
     });
 
-    [Theory, MemberData(nameof(Sizes))]
+    [Theory, MemberData(nameof(Sizes)), InlineData(3), InlineData(256), InlineData(300), InlineData(3071), InlineData(3072), InlineData(3073), InlineData(5000), InlineData(1_000_000)]
     public void Sort(int size) => SortOn(size, null);
 
     static void SortOn(int size, IEnumerable<Device>? devices)
     {
         var random = new Random(size);
-        int[][] shapes = [[int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue], [0, 3, int.MinValue, int.MaxValue, int.MinValue, int.MaxValue]];
-        foreach (var shape in shapes)
+        // Each pair is what a word is between. Together they need less than 32 bits, exactly so many, or more, and some words none at all.
+        int[][] shapes =
+        [
+            [int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue], [0, 3, int.MinValue, int.MaxValue, int.MinValue, int.MaxValue],
+            [100_000, 101_000, 7, 8, -500, 500, 0, 1000], [0, 1 << 16, -5, (1 << 16) - 5], [0, 1 << 20, 0, 1 << 20, 0, 1 << 20, 3, 4],
+        ];
+        foreach (var (shape, isSorted) in shapes.Select(s => (s, false)).Append((shapes[1], true)).Append((shapes[4], true)))
         {
             var bench = new Bench();
             int[][] words = [.. shape.Chunk(2).Select(r => Numbers(random, size, r[0], r[1]))];
+            if (isSorted && Sorted(size, words) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
             var (rows, table) = bench.Input(words);
             var order = bench.Column();
             bench.Output(rows, order);
             bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]], devices: devices);
+        }
+    }
+
+    /// <summary>Several sorts that need nothing from each other, of few rows and of many, in every round of a loop, and by more words than a key has bits.</summary>
+    [Theory, InlineData(3), InlineData(100), InlineData(4000)]
+    public void Sorts_in_a_loop(int size)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        int[][] few = [Numbers(random, size, -9, 9), Numbers(random, size, 0, 1 << 30)], many = [Numbers(random, 3 * size, 0, 70), Numbers(random, 3 * size, -9, 9)];
+        int[][] wide = [.. Enumerable.Range(0, 70).Select(i => Numbers(random, size, 0, i < 60 ? 2 : 100))];
+        var ((rows, one), (more, other), (last, all)) = (bench.Input(few), bench.Input(many), bench.Input(wide));
+        int[] orders = [bench.Column(), bench.Column(), bench.Column()], kept = [bench.Column(), bench.Column(), bench.Column()];
+        bench.Output(rows, kept[0]);
+        bench.Output(more, kept[1]);
+        bench.Output(last, kept[2]);
+        bench.Check(
+            [
+                .. kept.Zip((int[])[rows, more, last], (k, r) => new Scatter(Schedule.RowNumber, Schedule.RowNumber, r, r, k, 0)),
+                new Loop(3, Rounds.Waits, [new Sort(one, rows, orders[0]), new Sort(other, more, orders[1]), new Sort(all, last, orders[2]), new Carry(orders, kept, [], [])]),
+            ],
+            [[Sorted(size, few)], [Sorted(3 * size, many)], [Sorted(size, wide)]]);
+    }
+
+    /// <summary>
+    /// More rows than the caches of the processor hold, for which it sorts in other ways: numbers that are spread evenly, some of which
+    /// nearly all begin with the same bits, few different ones, and so many bits that the row does not fit beside them.
+    /// </summary>
+    [Theory, InlineData("even"), InlineData("two words"), InlineData("uneven"), InlineData("few"), InlineData("long")]
+    public void Sort_beyond_the_caches(string shape)
+    {
+        var size = 1 << 20;
+        while (!Canopy.Cpu.Sorting.IsFar(size)) size += size / 2;
+        var random = new Random(size);
+        int[][] words = shape switch
+        {
+            "even" => [Numbers(random, size, int.MinValue, int.MaxValue)],
+            "two words" => [Numbers(random, size, 0, 200), Numbers(random, size, int.MinValue, int.MaxValue)],
+            "uneven" => [[.. Numbers(random, size, 0, 1 << 20).Select((n, i) => i % 1000 == 0 ? n << 11 : n)]],
+            "few" => [Numbers(random, size, 5, 90_000)],
+            _ => [Numbers(random, size, int.MinValue, int.MaxValue), Numbers(random, size, int.MinValue, int.MaxValue)],
+        };
+        var bench = new Bench();
+        var (rows, table) = bench.Input(words);
+        var order = bench.Column();
+        bench.Output(rows, order);
+        var schedule = bench.Schedule(new Sort(table, rows, order));
+        foreach (var device in (Device[])[Device.SingleCore, Device.Cores])
+        {
+            var sorted = (int[])bench.Run(schedule, device).Facts[0]![0];
+            Assert.Equal(size, sorted.Length);
+
+            // If each row comes after the one before it, all rows are there.
+            for (var i = 1; i < size; i++)
+            {
+                var (a, b, before) = (sorted[i - 1], sorted[i], 0);
+                foreach (var word in words)
+                    if (before == 0)
+                        before = ((uint)word[a]).CompareTo((uint)word[b]);
+                if (before > 0 || (before == 0 && a >= b)) Assert.Fail($"{device.Name}: row {b} comes after row {a}");
+            }
         }
     }
 
@@ -213,6 +287,50 @@ public class CommandTests
                     [sums],
                 ]);
         }
+    }
+
+    /// <summary>What a key is in tables of different shapes: all the same, few, many, and one that most rows have.</summary>
+    static IEnumerable<int[]> Keys(Random random, int size) =>
+        [new int[size], Numbers(random, size, 0, 3), Numbers(random, size, 0, Math.Max(size / 2, 1)), [.. Numbers(random, size, 0, Math.Max(size / 50, 2)).Select(k => random.Next(10) == 0 ? k : 1)]];
+
+    /// <summary>The best rows of groups by one word or several, where few values make many rows equal, or none are.</summary>
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    public void Best_of_groups(int size)
+    {
+        var random = new Random(size);
+        foreach (var word in Keys(random, size))
+            foreach (var isSorted in (bool[])[false, true])
+            {
+                var bench = new Bench();
+                int[][] values = [Numbers(random, size, int.MinValue, int.MaxValue), Numbers(random, size, -1, 2), Numbers(random, size, 0, 3), Numbers(random, size, 5, 7)];
+                var key = isSorted ? word.Order().ToArray() : word;
+                var order = Sorted(size, key);
+                var (rows, table) = bench.Input([key, order, .. values]);
+                var (groups, start) = (bench.Count(), bench.Column());
+                var starts = Enumerable.Range(0, size).Where(i => i == 0 || key[order[i]] != key[order[i - 1]]).Append(size).ToArray();
+                var by = isSorted ? Schedule.RowNumber : table[1];
+                var (commands, results) = (new List<Command> { new Divide([table[0]], by, rows, groups, start) }, new List<int[]>());
+                foreach (var words in (int[][])[[0], [1], [1, 0], [1, 2, 3], [1, 2, 3, 0]])
+                    foreach (var last in (bool[])[false, true])
+                    {
+                        commands.Add(new PickBest([.. words.Select(w => table[2 + w])], by, rows, start, groups, last, bench.Column()));
+                        var best = new int[starts.Length - 1];
+                        for (var group = 0; group < best.Length; group++)
+                        {
+                            best[group] = order[starts[group]];
+                            for (var i = starts[group] + 1; i < starts[group + 1]; i++)
+                                if (Compare(words, order[i], best[group]) is var sign && (last ? sign > 0 : sign < 0))
+                                    best[group] = order[i];
+                        }
+
+                        results.Add(best);
+                    }
+
+                bench.Output(groups, [.. commands.OfType<PickBest>().Select(c => c.Row)]);
+                bench.Check([.. commands], [[.. results]]);
+
+                int Compare(int[] words, int a, int b) => words.Select(w => ((uint)values[w][a]).CompareTo((uint)values[w][b])).FirstOrDefault(c => c != 0, a.CompareTo(b));
+            }
     }
 
     [Theory, MemberData(nameof(Sizes))]
@@ -329,6 +447,41 @@ public class CommandTests
         bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
     }
 
+    /// <summary>
+    /// Pieces of very different lengths: thousands without bytes between two that have some, ranges longer than what one warp or
+    /// workgroup writes, and all of that together, from and to any place in a word.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 70_001)]
+    [InlineData(3000, 2999, 3)]
+    [InlineData(20_000, 1500, 9)]
+    [InlineData(500, 3, 5000)]
+    [InlineData(9000, 40, 700)]
+    [InlineData(70_000, 0, 3)]
+    public void WriteBytes_of_any_length(int size, int empty, int most)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var input = new byte[most + 1000];
+        random.NextBytes(input);
+        int[] lengths = new int[size], first = new int[size], second = new int[size], third = new int[size];
+        var expected = new List<byte>();
+        for (var i = 0; i < size; i++)
+        {
+            var isEmpty = i % (empty + 1) != 0;
+            var isRange = random.Next(2) == 0;
+            (first[i], second[i], third[i]) = (isRange ? random.Next(1000) : random.Next(), random.Next(), isRange ? -1 : random.Next());
+            lengths[i] = isEmpty ? 0 : isRange ? size == 1 ? most : random.Next(most + 1) : random.Next(13);
+            expected.AddRange(isRange ? input.AsSpan(first[i], lengths[i]) : ((int[])[first[i], second[i], third[i]]).SelectMany(BitConverter.GetBytes).Take(lengths[i]).ToArray());
+        }
+
+        var (rows, table) = bench.Input(lengths, first, second, third);
+        var bytes = bench.Bytes(input);
+        var (length, output) = (bench.Count(), bench.Column('b'));
+        bench.Writes(length, output);
+        bench.Check([new WriteBytes(rows, 1, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
+    }
+
     /// <summary>More rows than one dimension of workgroups holds, which is 2,097,152, and than two levels of totals hold.</summary>
     [Theory]
     [InlineData(2_097_151)]
@@ -360,6 +513,83 @@ public class CommandTests
                 new Pick(order, start, groups, false, first), new Pick(order, start, groups, true, last),
             ],
             [[expected.ToArray()], [firsts, lasts]], devices: Devices.On(library)));
+    }
+
+    public static TheoryData<int, GrownCombine, int, bool> Growths
+    {
+        get
+        {
+            var data = new TheoryData<int, GrownCombine, int, bool>();
+            foreach (var size in (int[])[0, 1, 3, 63, 64, 65, 500, 1025, 5000, 100_000, 700_000])
+                foreach (var (combine, keys, isAboutRow) in ((GrownCombine, int, bool)[])[
+                    (GrownCombine.None, 1, false), (GrownCombine.None, 2, false), (GrownCombine.None, 3, false), (GrownCombine.Smallest, 1, false), (GrownCombine.Largest, 2, false),
+                    (GrownCombine.Smallest, 1, true), (GrownCombine.Union, 1, true)])
+                    data.Add(size, combine, keys, isAboutRow);
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// A fact that gets longer in several rounds, some with many candidates that are there twice and some with few. Whatever finds its rows
+    /// must grow with it. Only processors: a graphics card has a table of its own shape.
+    /// </summary>
+    [Theory, MemberData(nameof(Growths))]
+    public void Grows(int size, GrownCombine combine, int keys, bool isAboutRow)
+    {
+        const int Round = 4;
+        var random = new Random(size + keys);
+        var (bench, places, values) = (new Bench(), Math.Max(size, 1), combine is GrownCombine.None ? 0 : 1);
+        var (about, _) = bench.Input(new int[places]);
+        int known = bench.Count(), added = bench.Count(), changed = bench.Count(), listed = bench.Count();
+        int[] table = [.. Enumerable.Range(0, keys + values).Select(_ => bench.Column())];
+        int If(bool isNeeded) => isNeeded ? bench.Column() : -1;
+        var isSet = combine == GrownCombine.Union;
+        int index = If(isAboutRow && !isSet), first = If(isAboutRow && isSet), count = If(isAboutRow && isSet), next = If(isAboutRow && isSet);
+        int isNew = bench.Column(), isChanged = If(isAboutRow);
+        var (commands, facts, last) = (new List<Command>(), new Dictionary<(int, int, int), uint>(), new HashSet<(int, int, int)>());
+        for (var round = 0; round < Round; round++)
+        {
+            // Rounds with few candidates come after those with many. A key has zeros where it has fewer words.
+            var rows = round % 2 == 0 ? size : Math.Min(size, 40);
+            int[][] words = [.. Enumerable.Range(0, keys).Select(w => Numbers(random, rows, isAboutRow ? 0 : -places / 2, isAboutRow ? places : w == 0 ? places / 2 + 1 : 3)), .. values == 0 ? [] : new[] { Numbers(random, rows, isSet ? 0 : int.MinValue, isSet ? 3 : int.MaxValue) }];
+            last.Clear();
+            var given = Enumerable.Range(0, rows).GroupBy(i => (words[0][i], isSet || keys > 1 ? words[1][i] : 0, keys > 2 ? words[2][i] : 0), i => values == 0 || isSet ? 0u : (uint)words[keys][i]);
+            foreach (var group in given)
+            {
+                var best = combine == GrownCombine.Largest ? group.Max() : group.Min();
+                if (facts.TryGetValue(group.Key, out var held) && (combine == GrownCombine.Largest ? best <= held : best >= held)) continue;
+                facts[group.Key] = best;
+                last.Add(group.Key);
+            }
+
+            var (candidates, from) = bench.Input(words);
+            commands.Add(new Merge(
+                0, keys, values, combine, 0, 0, isAboutRow ? about : -1, candidates, from, from, known, table, index, first, count, next, added, isNew, isAboutRow ? changed : 0, isChanged, "two values", "", -1, [], -1));
+        }
+
+        // Which place a fact has means nothing, so they are compared in order.
+        int[] Sorts(int rows, int[] of)
+        {
+            var (order, to) = (bench.Column(), of.Select(_ => bench.Column()).ToArray());
+            commands.AddRange([new Sort(of, rows, order), new Take(order, rows, of, to)]);
+            return to;
+        }
+
+        var ofNew = table.Select(_ => bench.Column()).ToArray();
+        commands.Add(new Take(isNew, added, table, ofNew));
+        bench.Output(known, Sorts(known, table));
+        bench.Output(added, Sorts(added, ofNew));
+        Array[] Expected(IEnumerable<(int, int, int)> of)
+        {
+            var all = of.Select(key => (int[])[.. ((int[])[key.Item1, key.Item2, key.Item3])[..(isSet ? 2 : keys)], .. values == 0 || isSet ? [] : new[] { (int)facts[key] }]).ToArray();
+            int[][] words = [.. Enumerable.Range(0, keys + values).Select(w => all.Select(row => row[w]).ToArray())];
+            var order = Sorted(all.Length, words);
+            return [.. words.Select(w => order.Select(i => w[i]).ToArray())];
+        }
+
+        bench.Check(
+            [.. commands], [Expected(facts.Keys), Expected(last)],
+            devices: [.. size < 1000 ? Devices.References : [], Device.SingleCore, Device.Cores, new Canopy.Cpu.CpuDevice(new(4, Grain: 3))]);
     }
 
     /// <summary>

@@ -57,9 +57,9 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
 
     /// <summary>
     /// Each rule that is not in a repeat in the general form, or null if it needs more than one pass over rows in their order. And the columns
-    /// of ranges that rules had better go through tables along. See <see cref="Generalizing"/>.
+    /// of ranges that rules had better go through tables along, and the repeats that find values. See <see cref="Generalizing"/>.
     /// </summary>
-    public static (IReadOnlyList<General?> Rules, IReadOnlyList<Tiling> Tilings) Of(IReadOnlyList<Rule> rules, IEnumerable<Repeat> repeats, Library contents)
+    public static (IReadOnlyList<General?> Rules, IReadOnlyList<Tiling> Tilings, HashSet<Repeat> WithValues) Of(IReadOnlyList<Rule> rules, IReadOnlyList<Repeat> repeats, Library contents)
     {
         var (tables, types) = (contents.Tables.ToDictionary(t => t.Name), contents.Types.ToDictionary(t => t.Name));
         var functions = contents.Functions.Concat<RowFunction>(contents.Descriptions).ToDictionary(f => f.Name);
@@ -73,7 +73,8 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         var others = made.IsNotGeneral.Select(n => n.Rule.Index).ToHashSet();
         return (
             [.. rules.Select((rule, i) => others.Contains(i) ? null : From(rule, name => tables[name]))],
-            [.. made.TiledBy.Select(t => new Tiling(names.Tables[t.Owner.Index].Name, names.Names[t.Column.Index], names.Tables[t.Table.Index].Name))]);
+            [.. made.TiledBy.Select(t => new Tiling(names.Tables[t.Owner.Index].Name, names.Names[t.Column.Index], names.Tables[t.Table.Index].Name))],
+            new(made.FindsValues.Select(f => repeats[f.Repeat.Index - 1]), ReferenceEqualityComparer.Instance));
     }
 
     static General From(Rule rule, Func<string, TableDeclaration> tables)

@@ -17,6 +17,9 @@ sealed class Flat
     /// <summary>The rules, functions and orders, by their numbers.</summary>
     public IReadOnlyList<object> Owners { get; }
 
+    /// <summary>The rules that belong together, in the order given.</summary>
+    public IReadOnlyList<Ref<Together>> Groups { get; }
+
     public Flat(
         FlatTables tables, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
         IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction> functionOf, out Range<Owner> places)
@@ -36,6 +39,7 @@ sealed class Flat
         tables.Fill();
 
         var together = groups.AddRange([.. given.Select(g => new Together(g.IsRepeat)), new(false)]);
+        Groups = [.. given.Select((_, i) => together[i])];
         var ownerPlaces = places = owners.Reserve(all.Count);
         for (var i = 0; i < all.Count; i++) Add(all[i].Owner, ownerPlaces[i], together[all[i].Group]);
     }

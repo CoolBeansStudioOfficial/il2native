@@ -264,6 +264,17 @@ sealed unsafe class Native : IDisposable
         public byte** Off;
     }
 
+    /// <summary>What Dawn calls to keep what it made of kernels, and to find it again. Another library does not know it, and ignores it.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CacheDescriptor
+    {
+        public const int Type = 0x00050007;
+
+        public Chain Chain;
+        public StringView Isolation;
+        public ErrorCallbackInfo Load, Store;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct DeviceDescriptor
     {

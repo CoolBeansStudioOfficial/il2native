@@ -24,7 +24,68 @@ static class CudaComponents
 
         """;
 
+    const string FirstOf = """
+        uint first_of(uint* group, uint start) {
+            var row = start;
+            var before = read(group + row);
+            while (before != row) {
+                var further = read(group + before);
+                if (further != before) { write(group + row, further); }
+                row = before;
+                before = further;
+            }
+            return row;
+        }
+
+        """;
+
     static string ForEach(string body) => CudaLibrary.ForEach(body, Common);
+
+    /// <summary>Puts two rows and all that are with them in one group.</summary>
+    public const string UniteRows = FirstOf + """
+        void unite(uint* group, uint one, uint other) {
+            var a = one;
+            var b = other;
+            while (true) {
+                a = first_of(group, a);
+                b = first_of(group, b);
+                if (a == b) { return; }
+                var high = max(a, b);
+                if (atomicCas(group + high, high, min(a, b)) == high) { return; }
+            }
+        }
+
+        """;
+
+    /// <summary>
+    /// Links, from, to, rows, group. Where each link leads both ways: every row knows one before it that is in its group, or that it is the first. Each link has
+    /// the first of one end come after that of the other, and whoever looks for the first of a row halves the way there (Jaiganesh and Burtscher, "A High-Performance Connected
+    /// Components Implementation for GPUs", HPDC 2018). No thread waits for another.
+    /// </summary>
+    public static readonly string Unite = CudaLibrary.ForEach("""
+        var a = words(1u)[row];
+        var b = words(2u)[row];
+        var rows = (uint)at(3u);
+        if (a < rows && b < rows) { unite(words(4u), a, b); }
+        """, UniteRows);
+
+    /// <summary>Rows, group. Brings each row near the first, so that a long way is not gone again by every row behind it.</summary>
+    public static readonly string Shorten = CudaLibrary.ForEach("write(words(1u) + row, first_of(words(1u), row));", FirstOf);
+
+    /// <summary>Rows, group. Then each row only has to look for the first. It changes no other, because that one may have found its first already.</summary>
+    public static readonly string United = CudaLibrary.ForEach("""
+        var group = words(1u);
+        var first = read(group + row);
+        while (true) {
+            var before = read(group + first);
+            if (before == first) { break; }
+            first = before;
+        }
+        write(group + row, first);
+        """);
+
+    /// <summary>Rows, group.</summary>
+    public static readonly string Alone = CudaLibrary.ForEach("words(1u)[row] = row;");
 
     /// <summary>Its part of an epoch, links, from, to, rows, links left, how many. Lists the links between different rows.</summary>
     public static readonly string Exists = CudaLibrary.Chain(
@@ -257,5 +318,5 @@ static class CudaComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("words(1u)[row] = words(2u)[row_of(words(1u)[row])];");
 
-    public static IReadOnlyList<string> All { get; } = [Exists, CountEnds, PlaceEnds, Peel, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
 }

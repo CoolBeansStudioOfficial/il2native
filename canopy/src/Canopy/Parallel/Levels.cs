@@ -53,6 +53,7 @@ static class Levels
         Sort c => ([c.Rows], []),
         Divide c => ([c.Rows], [c.Groups]),
         Pick c => ([c.Groups], []),
+        PickBest c => ([c.Rows, c.Groups], []),
         GroupTotal c => ([c.Rows, c.Groups], []),
         RunningTotal c => ([c.Rows], []),
         Take c => ([c.Rows], []),

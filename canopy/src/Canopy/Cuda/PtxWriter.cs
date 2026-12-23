@@ -159,7 +159,7 @@ sealed class PtxWriter
         Write(kernel.Main, global);
         At(end);
         Line("ret");
-        var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}])\n{{\n");
+        var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}]){(kernel.Registers > 0 ? $" .maxnreg {kernel.Registers}" : "")}\n{{\n");
         text.Append($"    .reg .b32 %r<{words + 1}>;\n    .reg .pred %p<{truths + 1}>;\n    .reg .b64 %d<{longs + 1}>;\n");
         return text.Append(memory).Append(code).Append("}\n").ToString();
 

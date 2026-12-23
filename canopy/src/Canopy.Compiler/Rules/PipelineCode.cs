@@ -208,9 +208,10 @@ public static class PipelineCode
         PipeLineKind.StartOutputs => Write.Text("\n") + Texts.Indent(Inside(pipe) + 1) + Write.Text("internal Output(global::Canopy.Scalar.Results results)") + Texts.Begin(Inside(pipe) + 1),
         PipeLineKind.Plan => Plan(pipe),
         PipeLineKind.EndOfSteps => Texts.End(Inside(pipe)),
-        PipeLineKind.NameProgram => Write.Text("\n") + Texts.Indent(Inside(pipe)) + Write.Text("static global::Canopy.Parallel.ParallelProgram Program => ParallelParts.Program;\n"),
+        PipeLineKind.NameProgram => Write.Text("\n") + Texts.Indent(Inside(pipe)) + Write.Text("static global::System.Func<global::Canopy.Parallel.ParallelProgram> Program { get; } = static () => ParallelParts.Program;\n"),
         _ => Write.Text("\n") + Texts.Indent(Inside(pipe)) + (pipe.Solution is not null
-                ? Write.Text("static global::Canopy.Parallel.ParallelProgram? Solution => SolvedParts.Program;\n") : Write.Text("static global::Canopy.Parallel.ParallelProgram? Solution => null;\n"))
+                ? Write.Text("static global::System.Func<global::Canopy.Parallel.ParallelProgram>? Solution { get; } = static () => SolvedParts.Program;\n")
+                : Write.Text("static global::System.Func<global::Canopy.Parallel.ParallelProgram>? Solution => null;\n"))
             + Texts.End(Inside(pipe) - 1) + (pipe.Namespace.Count > 0 ? Write.Text("}\n") : Write.Nothing),
     };
 

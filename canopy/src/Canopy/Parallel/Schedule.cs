@@ -109,6 +109,12 @@ public sealed record Divide(int[] Words, int Order, int Rows, int Groups, int St
 /// <summary>The row at the beginning, or the end, of each group.</summary>
 public sealed record Pick(int Order, int Start, int Groups, bool Last, int Row) : Command;
 
+/// <summary>
+/// The row of each group whose words come first, or last, in the order that <see cref="Sort"/> would give them. Of rows that are
+/// equal it is the one with the lowest number, or the highest.
+/// </summary>
+public sealed record PickBest(int[] Words, int Order, int Rows, int Start, int Groups, bool Last, int Row) : Command;
+
 /// <summary>The 64-bit total of each group. It wraps.</summary>
 public sealed record GroupTotal(int Value, int Order, int Rows, int Start, int Groups, int Total) : Command;
 
@@ -129,7 +135,8 @@ public sealed record Scatter(int At, int Value, int Rows, int Places, int Result
 /// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
-public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
+/// <param name="IsEitherWay">Whether each link leads both ways.</param>
+public sealed record Collapse(int From, int To, int Links, int Rows, int Group, bool IsEitherWay = false) : Command;
 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
