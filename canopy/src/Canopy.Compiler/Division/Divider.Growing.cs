@@ -14,12 +14,15 @@ sealed partial class Divider
     /// <summary>For finished facts that state a nesting: the column of how deep each row is.</summary>
     readonly Dictionary<string, int> nestings = [];
 
-    void Grow(Repeat repeat)
+    void Grow(Repeat given)
     {
+        var repeat = Separated(given);
+        foreach (var helper in repeat.Grows.Where(helpers.ContainsKey)) produced.Add(helper, []);
+
         // Repeats have no other form, so without merging only everything else is a kernel for each step.
         var wasMerged = isMerged;
         isMerged = true;
-        var growing = repeating = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
+        var growing = repeating = repeat.Grows.ToDictionary(f => f, f => new Growing(Fact(f)));
 
         // What does not depend on the repeat is computed once.
         var leaves = new Dictionary<Rule, List<Relation>>();
@@ -48,8 +51,9 @@ sealed partial class Divider
         var numbers = new Dictionary<Rule, int>();
         foreach (var step in repeat.Rules)
         {
-            numbers.Add(step, rule = rules.Count);
-            rules.Add((step.Name, Count(), RowNumber, Count()));
+            // What a helper costs is no cost of a rule that anyone wrote.
+            numbers.Add(step, rule = helpers.ContainsKey(((Emit)step.Output).Fact) ? -1 : rules.Count);
+            if (rule >= 0) rules.Add((step.Name, Count(), RowNumber, Count()));
             if (!NeedsFacts(step, growing)) Produce(step, growing);
             rule = -1;
         }
@@ -74,7 +78,7 @@ sealed partial class Divider
             foreach (var step in repeat.Rules)
             {
                 rule = numbers[step];
-                if (drives[step].Count > 0) Command("Tally", rules[rule].Rounds, One);
+                if (drives[step].Count > 0 && rule >= 0) Command("Tally", rules[rule].Rounds, One);
                 foreach (var begin in drives[step])
                 {
                     drive = begin.Leaf is null ? null : begin;
@@ -99,6 +103,12 @@ sealed partial class Divider
             Command("Carry", from, to, countsFrom, countsTo);
         });
         foreach (var leaf in leaves.Values.SelectMany(l => l)) ready.Remove(leaf);
+        foreach (var helper in growing.Keys.Where(helpers.ContainsKey).ToList())
+        {
+            growing.Remove(helper);
+            layouts.Tables.Remove(helper);
+            produced.Remove(helper);
+        }
 
         if (growing.Values.Any(f => f.Fact.Nesting > 0))
         {

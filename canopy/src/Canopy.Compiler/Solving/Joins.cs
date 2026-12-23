@@ -62,7 +62,7 @@ static class Joins
         [.. parts.SelectMany(p => p as IEnumerable<object> ?? [p]).SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id)];
 
     /// <summary>The variables that rows have. Rows that were only asked about give none.</summary>
-    static HashSet<int> GivenBy(Relation rows) => rows switch
+    public static HashSet<int> GivenBy(Relation rows) => rows switch
     {
         Exists exists => GivenBy(exists.Input),
         Fewer fewer => GivenBy(fewer.Input),

@@ -45,6 +45,9 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
     readonly Dictionary<string, TypeDeclaration> types = plan.Contents.Types.ToDictionary(t => t.Name);
     readonly Dictionary<string, Function> functions = plan.Contents.Functions.ToDictionary(f => f.Name);
     readonly Dictionary<string, FactStore> facts = [];
+
+    /// <summary>For nested facts of the last repeat: their rows in their final order.</summary>
+    readonly Dictionary<string, List<Cells>> settled = [];
     readonly Dictionary<Const, object> constants = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<(string, string), int> columns = [];
 
@@ -75,7 +78,7 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
                 Apply(((RunRule)steps[i]).Rule);
             foreach (var (name, store) in facts)
                 if (store.Finished is null && !steps.Skip(i + 1).SelectMany(RulesOf).Any(r => r.Output is Emit e && e.Fact == name))
-                    store.Finished = [.. store.Rows().Order(ByColumns(name))];
+                    store.Finished = settled.TryGetValue(name, out var known) && known.Count == store.Rows().Count ? known : [.. store.Rows().Order(ByColumns(name))];
         }
     }
 
@@ -85,14 +88,17 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
     /// </summary>
     void Settle(Repeat repeat)
     {
+        settled.Clear();
         var nested = repeat.Grows.Where(f => ((FactTable)tables[f]).Nesting > 0).ToList();
         if (nested.Count == 0) return;
         var places = nested.ToDictionary(f => f, _ => new Dictionary<Cells, long>());
         var rows = nested.ToDictionary(f => f, f => facts[f].Rows());
+        // Rows that are equally deep are in the order of their columns. How deep others are cannot be asked by places that are not all known.
         for (var depth = 0; nested.Any(f => places[f].Count < rows[f].Count); depth++)
             foreach (var fact in nested)
-                foreach (var row in rows[fact].Where(r => NestingOf(fact, r) == depth).Select(r => (Row: r, Final: Final(fact, r))).Order(Comparer<(Cells Row, Cells Final)>.Create((a, b) => ByColumns(fact).Compare(a.Final, b.Final))))
+                foreach (var row in rows[fact].Where(r => NestingOf(fact, r) == depth).Select(r => (Row: r, Final: Final(fact, r))).Order(Comparer<(Cells Row, Cells Final)>.Create((a, b) => Compare(a.Final, b.Final, tables[fact].Columns))))
                     places[fact].Add(row.Row, places[fact].Count);
+        foreach (var fact in nested) settled.Add(fact, [.. places[fact].OrderBy(p => p.Value).Select(p => Final(fact, p.Key))]);
         foreach (var fact in repeat.Grows)
         {
             var (store, keys) = (facts[fact], ((FactTable)tables[fact]).Keys);

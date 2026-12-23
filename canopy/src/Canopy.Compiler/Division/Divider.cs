@@ -391,7 +391,7 @@ sealed partial class Divider
     /// <summary>The facts a rule produces, before they are combined.</summary>
     (int Rows, IReadOnlyList<int> Columns) Emitted(Rule step, Emit emit)
     {
-        var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
+        var fact = Fact(emit.Fact);
         // In a round, a rule goes over what is new alone, even if it only passes that on.
         if (isMerged && (drive is not null || IsRoute(step.Rows)))
         {

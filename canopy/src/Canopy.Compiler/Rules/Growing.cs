@@ -77,6 +77,10 @@ public static class Growing
         column.Declared is { } table && table.Combine != Combining.Union && table.Keys < table.Columns.Count
         && table.Columns.At(table.Keys) is { } value && value.Name == column.Name;
 
+    /// <summary>Whether something is said of a row that never changes once the row is there: its key, its only value, or how deep it is nested.</summary>
+    internal static bool IsLasting(Ref<Node> node) =>
+        node.Kind == NodeKind.NestingOf || (node.Kind == NodeKind.ColumnOf && (!IsValue(node) || (node.Declared is { } table && table.Combine == Combining.Only)));
+
     // Where changes come from.
 
     /// <summary>What asks for a fact, and gets the way that its value moves.</summary>
@@ -329,7 +333,7 @@ static class Looking
     [Rule]
     static Facts<Looks> Itself(Table<Node> nodes) =>
         from node in nodes.Rows
-        where LooksAtRows(node.Kind)
+        where LooksAtRows(node.Kind) && !Growing.IsLasting(node)
         from table in node.Declared
         where Growing.IsUnfinishedIn(node, table)
         select new Looks(node, table);

@@ -85,7 +85,7 @@ sealed partial class Divider
     {
         var part = Emitted(step, (Emit)step.Output);
         growing[((Emit)step.Output).Fact].Parts.Add(part);
-        Command("Tally", rules[rule].Rows, part.Rows);
+        if (rule >= 0) Command("Tally", rules[rule].Rows, part.Rows);
     }
 
     static bool Reads(object part, Dictionary<string, Growing> growing) => Nodes.All(part).Any(n => n switch
