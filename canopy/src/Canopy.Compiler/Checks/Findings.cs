@@ -3,19 +3,31 @@ using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Checks;
 
-/// <summary>Asks Canopy's own rules whether the facts of a repeat only grow, and puts what they find into words.</summary>
-static class Growth
+/// <summary>What Canopy's own rules find out about the rules of a project.</summary>
+/// <param name="Faults">What is wrong with rules of repeats, whose facts must only grow.</param>
+/// <param name="Reads">The tables whose rows each rule looks at, in order of name.</param>
+/// <param name="CanTie">For each order, whether two different rows could be equal in it.</param>
+sealed record Findings(IReadOnlyDictionary<Plan.Rule, string> Faults, IReadOnlyDictionary<Plan.Rule, Seq<string>> Reads, IReadOnlyList<bool> CanTie)
 {
-    /// <summary>What is wrong with each rule of a repeat, for those with which something is.</summary>
-    public static IReadOnlyDictionary<Plan.Rule, string> FaultsOf(IReadOnlyList<Plan.Rule> rules, Func<string, Function> functions, Func<string, TableDeclaration> tables)
+    /// <param name="groups">The rules of each repeat, and those that are in none.</param>
+    /// <param name="orders">Everything that is put in an order.</param>
+    public static Findings Of(
+        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> groups, IReadOnlyList<Number> orders,
+        Func<string, Function> functions, Func<string, TableDeclaration> tables, Func<string, TypeDeclaration?> types)
     {
-        var input = new GrowthCheck.Input();
-        var flat = new Flat(input.Bytes, (input.Name, input.Typed, input.Field, input.Declared, input.Node, input.Inside, input.Owner), rules, functions, tables);
-        var result = GrowthCheck.Run(input, Device.SingleCore);
+        var input = new ProgramCheck.Input();
+        var flat = new Flat(input.Bytes, (input.Name, input.Typed, input.Field, input.Declared, input.Node, input.Inside, input.Together, input.Owner), groups, orders, functions, tables, types);
+        var result = ProgramCheck.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var needed = output.NeededAll.GroupBy(n => n.Rule).ToDictionary(g => g.Key, g => g.First().Declared);
         var columns = output.ChangingColumn.ToDictionary(c => c.Rule, c => c.Column);
-        return output.GrowthFault.ToDictionary(f => (Plan.Rule)flat.Owners[f.Rule.Index], f => Text(f.Problem, (Plan.Rule)flat.Owners[f.Rule.Index], f.Rule));
+        var ties = output.CanTie.Select(t => t.Order.Index).ToHashSet();
+        return new(
+            output.GrowthFault.ToDictionary(f => RuleOf(f.Rule), f => Text(f.Problem, RuleOf(f.Rule), f.Rule)),
+            output.Reading.Where(r => flat.Owners[r.Owner.Index] is Plan.Rule).GroupBy(r => r.Owner).ToDictionary(g => RuleOf(g.Key), g => g.Select(r => flat.Tables[r.Declared.Index].Name).ToSeq()),
+            [.. flat.Owners.Select((owner, i) => (owner, i)).Where(o => o.owner is Number).Select(o => ties.Contains(o.i))]);
+
+        Plan.Rule RuleOf(Ref<Owner> owner) => (Plan.Rule)flat.Owners[owner.Index];
 
         string Text(GrowthProblem problem, Plan.Rule rule, Ref<Owner> owner) => problem switch
         {

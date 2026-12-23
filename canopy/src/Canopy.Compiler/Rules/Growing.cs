@@ -8,8 +8,8 @@ public enum GrowthProblem
     RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSetOfUnfinished, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange,
 }
 
-/// <summary>A table that the repeat still adds to.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Unfinished(Ref<Declared> Declared);
+/// <summary>The tables that a repeat still adds to.</summary>
+[Fact(Combine.Union)] public readonly partial record struct Unfinished(Ref<Together> In, Ref<Declared> Declared);
 
 /// <summary>How a value follows one that it is computed from, as that one changes.</summary>
 public enum Passing { Same, Reversed, Unclear }
@@ -41,19 +41,23 @@ public enum Passing { Same, Reversed, Unclear }
 /// Checks that the facts of a repeat only grow. As the facts it reads grow, each value stays as it is, only rises, only falls, or does
 /// either. Which of these can happen follows what each value is computed from.
 /// </summary>
-[Stage(Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner)], Rules = [typeof(Moving), typeof(Looking), typeof(Entering)])]
+[Stage(Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together)], Rules = [typeof(Moving), typeof(Looking), typeof(Entering)])]
 public static class Growing
 {
     [Rule]
     static Facts<Unfinished> Grown(Table<Owner> owners) =>
         from rule in owners.Rows
-        where rule.IsRule
+        where IsChecked(rule)
         from output in rule.Root.Second
         where output.Kind == NodeKind.Emit
         from fact in output.Declared
-        select new Unfinished(fact);
+        select new Unfinished(rule.In, fact);
 
-    static bool IsUnfinished(Ref<Node> node) => node.Declared is { } table && table.Unfinished;
+    internal static bool IsChecked(Ref<Owner> owner) => owner.Kind == OwnerKind.Rule && owner.In.IsRepeat;
+
+    internal static bool IsUnfinishedIn(Ref<Node> node, Ref<Declared> table) => node.Owner.In.Unfinished.Contains(table);
+
+    static bool IsUnfinished(Ref<Node> node) => node.Declared is { } table && IsUnfinishedIn(node, table);
 
     static bool RisesWith(Combining combine) => combine is Combining.Any or Combining.Max or Combining.Union;
 
@@ -185,17 +189,17 @@ public static class Growing
     [Rule]
     static Facts<GrowthFault> WithoutPlace(Table<Owner> owners, Table<Inside> parts) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from node in owner.Nodes.Rows
         join part in parts.Rows on node equals part.Of
         where node.Kind != NodeKind.ColumnOf && node.Kind != NodeKind.Scan && part.Part.Kind == NodeKind.Local
-            && part.Part.Type is { } type && type.Form == TypeForm.Ref && type.Declared is { } table && table.Unfinished && table.Nesting == 0
+            && part.Part.Type is { } type && type.Form == TypeForm.Ref && type.Declared is { } table && table.Nesting == 0 && IsUnfinishedIn(node, table)
         select new GrowthFault(owner, GrowthProblem.RowWithoutPlace);
 
     [Rule]
     static Facts<GrowthFault> Conditions(Table<Owner> owners) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from node in owner.Nodes.Rows
         where node.IsFollowed && node.Kind == NodeKind.Filter && node.Second is { } condition && condition.Falls
         select new GrowthFault(owner, GrowthProblem.ConditionMayStop);
@@ -203,7 +207,7 @@ public static class Growing
     [Rule]
     static Facts<GrowthFault> Keys(Table<Owner> owners) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from node in owner.Nodes.Rows
         where node.IsFollowed && node.Second is { } asked
             && ((node.Kind == NodeKind.Expand && Moves(asked)) || (node.Kind == NodeKind.Members && asked.Falls) || (node.Kind == NodeKind.Present && IsUnclear(asked)))
@@ -220,7 +224,7 @@ public static class Growing
     [Rule]
     static Facts<GrowthFault> KeysOfJoins(Table<Owner> owners, Table<Inside> parts) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from node in owner.Nodes.Rows
         where node.IsFollowed && node.Kind == NodeKind.Join
         join part in parts.Rows on node equals part.Of
@@ -230,18 +234,18 @@ public static class Growing
     [Rule]
     static Facts<GrowthFault> UnknownSets(Table<Owner> owners) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from node in owner.Nodes.Rows
         where node.IsFollowed && node.Kind == NodeKind.Members
             && node.Second is { } set && set.Kind == NodeKind.FactOf && set.Declared is { } sets && sets.Limit > 0
-            && node.Third is { } member && RowOf(member.Type) is { } table && table.Unfinished
+            && node.Third is { } member && RowOf(member.Type) is { } table && IsUnfinishedIn(node, table)
         select new GrowthFault(owner, GrowthProblem.UnknownSetOfUnfinished);
 
     // Groups, numbers and trees need all of their input.
     [Rule]
     static Facts<NeededAll> WaitForAll(Table<Owner> owners, Table<Looks> looks) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from node in owner.Nodes.Rows
         where node.IsFollowed && !PassesRows(node.Kind)
         join look in looks on node equals look.Node
@@ -255,22 +259,22 @@ public static class Growing
     [Rule]
     static Facts<GrowthFault> Outputs(Table<Owner> owners) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from output in owner.Root.Second
-        where output.Kind == NodeKind.WriteBytes || (output.Declared is { } fact && (fact.Combine == Combining.Sum || ComparesPlaces(fact)))
+        where output.Kind == NodeKind.WriteBytes || (output.Declared is { } fact && (fact.Combine == Combining.Sum || ComparesPlaces(output, fact)))
         select new GrowthFault(
             owner,
             output.Kind == NodeKind.WriteBytes ? GrowthProblem.WritesBytes
             : output.Declared is { } made && made.Combine == Combining.Sum ? GrowthProblem.IsTotal
             : GrowthProblem.ComparesPlaces);
 
-    static bool ComparesPlaces(Ref<Declared> fact) =>
-        fact.Combine is Combining.Min or Combining.Max && fact.Columns.At(fact.Keys) is { } value && RowOf(value.Type) is { } table && table.Unfinished;
+    static bool ComparesPlaces(Ref<Node> output, Ref<Declared> fact) =>
+        fact.Combine is Combining.Min or Combining.Max && fact.Columns.At(fact.Keys) is { } value && RowOf(value.Type) is { } table && IsUnfinishedIn(output, table);
 
     [Rule]
     static Facts<ChangingColumn> Columns(Table<Owner> owners, Table<Inside> parts) =>
         from owner in owners.Rows
-        where owner.IsRule
+        where IsChecked(owner)
         from output in owner.Root.Second
         where output.Kind == NodeKind.Emit
         from fact in output.Declared
@@ -290,16 +294,16 @@ public static class Growing
     static Facts<Rises> BeginInFunction(Table<Node> nodes, Table<Owner> owners) =>
         from node in nodes.Rows
         where node.Kind == NodeKind.Call
-        join function in owners.Rows on node.Name equals function.Name
-        where !function.IsRule && function.Root.LooksAtUnfinished
+        join function in owners.Rows on new { node.Name, node.Owner.In } equals new { function.Name, function.In }
+        where function.Kind == OwnerKind.Function && function.Root.LooksAtUnfinished
         select new Rises(node);
 
     [Rule]
     static Facts<Falls> BeginDownInFunction(Table<Node> nodes, Table<Owner> owners) =>
         from node in nodes.Rows
         where node.Kind == NodeKind.Call
-        join function in owners.Rows on node.Name equals function.Name
-        where !function.IsRule && function.Root.LooksAtUnfinished
+        join function in owners.Rows on new { node.Name, node.Owner.In } equals new { function.Name, function.In }
+        where function.Kind == OwnerKind.Function && function.Root.LooksAtUnfinished
         select new Falls(node);
 }
 
@@ -325,22 +329,29 @@ static class Looking
     [Rule]
     static Facts<Looks> Itself(Table<Node> nodes) =>
         from node in nodes.Rows
-        where node.Kind is NodeKind.Scan or NodeKind.ColumnOf or NodeKind.FactOf or NodeKind.NestingOf or NodeKind.SolveDown or NodeKind.SolveUp or NodeKind.Follow or NodeKind.Collapse or NodeKind.Visit
+        where LooksAtRows(node.Kind)
         from table in node.Declared
-        where table.Unfinished
+        where Growing.IsUnfinishedIn(node, table)
         select new Looks(node, table);
 
-    // Some go over the rows of a table that only their variable names.
+    /// <summary>Whether a node looks at rows of the table it names.</summary>
+    internal static bool LooksAtRows(NodeKind kind) =>
+        kind is NodeKind.Scan or NodeKind.ColumnOf or NodeKind.FactOf or NodeKind.NestingOf or NodeKind.SolveDown or NodeKind.SolveUp or NodeKind.Follow or NodeKind.Collapse or NodeKind.Visit;
+
+    /// <summary>Whether a part of a node is the variable that goes over the rows of a table, which nothing else names.</summary>
+    internal static bool GoesOver(Ref<Inside> part) =>
+        (part.Of.Kind == NodeKind.SolveSequence && part.Role == 4 && part.Of.Second is null)
+        || (part.Of.Kind == NodeKind.Collapse && part.Role == 3)
+        || (part.Of.Kind == NodeKind.Members && part.Role == 2 && part.Of.Second is { } set && set.Declared is { } sets && set.Kind == NodeKind.FactOf && sets.Limit > 0);
+
     [Rule]
     static Facts<Looks> ByVariable(Table<Inside> parts) =>
         from part in parts.Rows
-        where (part.Of.Kind == NodeKind.SolveSequence && part.Role == 4 && part.Of.Second is null)
-            || (part.Of.Kind == NodeKind.Collapse && part.Role == 3)
-            || (part.Of.Kind == NodeKind.Members && part.Role == 2 && part.Of.Second is { } set && set.Declared is { } sets && set.Kind == NodeKind.FactOf && sets.Limit > 0)
+        where GoesOver(part)
         from type in part.Part.Type
         where type.Form == TypeForm.Ref
         from table in type.Declared
-        where table.Unfinished
+        where Growing.IsUnfinishedIn(part.Of, table)
         select new Looks(part.Of, table);
 
     [Rule]
@@ -353,8 +364,8 @@ static class Looking
     static Facts<Looks> OfFunction(Table<Node> nodes, Table<Owner> owners, Table<Looks> looks) =>
         from look in looks
         join function in owners.Rows on look.Node equals function.Root
-        where !function.IsRule
-        join node in nodes.Rows on function.Name equals node.Name
+        where function.Kind == OwnerKind.Function
+        join node in nodes.Rows on new { function.Name, function.In } equals new { node.Name, node.Owner.In }
         where node.Kind == NodeKind.Call
         select new Looks(node, look.Declared);
 }
@@ -364,7 +375,7 @@ static class Entering
 {
     [Rule]
     static Facts<IsFollowed> Rows(Table<Owner> owners) =>
-        from owner in owners.Rows where owner.IsRule from rows in owner.Root.First select new IsFollowed(rows);
+        from owner in owners.Rows where Growing.IsChecked(owner) from rows in owner.Root.First select new IsFollowed(rows);
 
     [Rule]
     static Facts<IsFollowed> Inputs(Table<Node> nodes) =>
@@ -380,9 +391,3 @@ static class Entering
         from other in node.Second
         select new IsFollowed(other);
 }
-
-[Pipeline(
-    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Owner), typeof(byte)],
-    Stages = [typeof(Growing)],
-    Outputs = [typeof(GrowthFault), typeof(NeededAll), typeof(ChangingColumn)])]
-public static partial class GrowthCheck;

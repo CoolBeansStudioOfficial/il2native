@@ -11,6 +11,10 @@ sealed partial class RuleReader
     /// <summary>The most values a tree's state may have.</summary>
     const int StateLimit = 64;
 
+    /// <summary>Everything that the rule puts in an order, and what to say if two rows could tie in it.</summary>
+    public List<(Number Order, Rejected Fault)> Orders { get; } = [];
+
+    /// <summary>Reads the rule. Which tables it reads and whether its orders are complete is found out later, for all rules together.</summary>
     public Rule ReadRule()
     {
         var place = method.Place();
@@ -48,7 +52,7 @@ sealed partial class RuleReader
                 : new Rejected(Problems.Declaration, place, "A rule returns Facts<T> or Bytes.");
         }
 
-        return rule with { Reads = Dependencies.TablesReadBy(rule, model).ToSeq() };
+        return rule;
     }
 
     Seq<Expr> ColumnsOf(Value row, TableDeclaration table, IOperation place) => row switch
@@ -523,12 +527,10 @@ sealed partial class RuleReader
         }
     }
 
-    void CheckOrder(Relation relation, Seq<SortKey> order, IOperation place)
-    {
-        if (Ties.CanOccur(relation, order, model))
-            throw Refuse(
-                Problems.Tie, place,
-                "Two rows could tie in this order. End the orderby with something that identifies a row, such as a reference to it "
-                + "(from row in table.Rows ... orderby ..., row).");
-    }
+    void CheckOrder(Relation relation, Seq<SortKey> order, IOperation place) => Orders.Add((
+        new(relation, order, new(I32, -1)),
+        Refuse(
+            Problems.Tie, place,
+            "Two rows could tie in this order. End the orderby with something that identifies a row, such as a reference to it "
+            + "(from row in table.Rows ... orderby ..., row).")));
 }

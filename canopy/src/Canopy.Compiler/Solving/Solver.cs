@@ -396,7 +396,7 @@ sealed class Solver
                 if (steps[j].Plan is not Repeat second || !IsPlain(second) || !IsReachedOnlyThrough(steps[i], steps[j])) continue;
                 var rules = first.Rules.Concat(second.Rules).ToSeq();
                 var grows = first.Grows.Concat(second.Grows).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToSeq();
-                if (Growth.FaultsOf(rules, f => functions[f], t => tables[t]).Count > 0) continue;
+                if (Findings.Of([(rules, true)], [], f => functions[f], t => tables[t], n => plan.Contents.Types.FirstOrDefault(t => t.Name == n)).Faults.Count > 0) continue;
                 first = new Repeat(first.Name + " with " + second.Name, first.BoundedBy + "; " + second.BoundedBy, grows, rules);
                 steps[i].Plan = first;
                 steps.RemoveAt(j);

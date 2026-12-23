@@ -46,6 +46,8 @@ sealed class ProgramReader
     {
         var reader = ReadTables(compilation, cancel);
         var types = Model.TypesIn(compilation.Assembly.GlobalNamespace).ToList();
+        foreach (var type in types) reader.ReadRules(type);
+        reader.Check();
         foreach (var type in types) reader.StepsOf(type);
         reader.Rules = [.. reader.rules.Where(r => r.Value is not null).Select(r => (r.Key, r.Value!))];
 
@@ -58,24 +60,58 @@ sealed class ProgramReader
         return reader;
     }
 
+    /// <summary>The rules of each class that has some, in their order, and what each puts in an order.</summary>
+    readonly List<(INamedTypeSymbol Type, IMethodSymbol Method, List<(Number Order, Rejected Fault)> Orders)> read = [];
+
+    /// <summary>What is wrong with rules of repeats.</summary>
+    IReadOnlyDictionary<Rule, string> faults = new Dictionary<Rule, string>();
+
+    /// <summary>Reads the rules a class holds itself.</summary>
+    void ReadRules(INamedTypeSymbol type)
+    {
+        foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(m => m.Attribute("RuleAttribute") is not null))
+        {
+            var name = Names.Of(method, isRule: true);
+            var reader = new RuleReader(model, method);
+            rules[method] = model.Try(() => methods.ContainsKey(name)
+                ? throw new Rejected(Canopy.Compiler.Problems.Declaration, method.Place(), $"{type.Name} has two rules named {method.Name}.")
+                : reader.ReadRule());
+            methods[name] = method;
+            read.Add((type, method, reader.Orders));
+        }
+    }
+
+    /// <summary>Has Canopy's own rules look at all rules together.</summary>
+    void Check()
+    {
+        var known = read.Where(r => rules[r.Method] is not null).ToList();
+        if (known.Count == 0) return;
+        bool IsRepeat(INamedTypeSymbol type) => type.Attribute("RepeatAttribute") is not null;
+        var groups = known.GroupBy(r => IsRepeat(r.Type) ? r.Type : null, SymbolEqualityComparer.Default)
+            .Select(g => ((IReadOnlyList<Rule>)[.. g.Select(r => rules[r.Method]!)], g.Key is not null)).ToList();
+        var orders = known.SelectMany(r => r.Orders.Select(o => (r.Method, o.Order, o.Fault))).ToList();
+        var found = Findings.Of(groups, [.. orders.Select(o => o.Order)], model.Function, model.Table, name => model.Declaration(new(name)));
+        var faultOf = new Dictionary<Rule, string>();
+        foreach (var (_, method, _) in known)
+        {
+            var rule = rules[method]!;
+            var complete = rule with { Reads = found.Reads.TryGetValue(rule, out var tables) ? tables : Seq<string>.Empty };
+            if (found.Faults.TryGetValue(rule, out var fault)) faultOf.Add(complete, fault);
+            rules[method] = complete;
+        }
+
+        faults = faultOf;
+        for (var i = 0; i < orders.Count; i++)
+            if (found.CanTie[i]) rules[orders[i].Method] = model.Try<Rule>(() => throw orders[i].Fault);
+    }
+
     /// <summary>The rules a class holds itself, as one repeat or as separate steps. Null if any is wrong.</summary>
     IReadOnlyList<PlanStep>? StepsOf(INamedTypeSymbol type)
     {
         if (steps.TryGetValue(type, out var known)) return known;
-        var found = new List<Rule>();
-        var complete = true;
-        foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(m => m.Attribute("RuleAttribute") is not null))
-        {
-            var name = Names.Of(method, isRule: true);
-            var rule = model.Try(() => methods.ContainsKey(name)
-                ? throw new Rejected(Canopy.Compiler.Problems.Declaration, method.Place(), $"{type.Name} has two rules named {method.Name}.")
-                : new RuleReader(model, method).ReadRule());
-            methods[name] = method;
-            rules[method] = rule;
-            if (rule is null) complete = false;
-            else found.Add(rule);
-        }
-
+        var own = read.Where(r => SymbolEqualityComparer.Default.Equals(r.Type, type)).Select(r => rules[r.Method]).ToList();
+        var complete = own.All(r => r is not null);
+        List<Rule> found = [.. own.OfType<Rule>()];
         if (!complete) return steps[type] = null;
         if (type.Attribute("RepeatAttribute") is not { } attribute) return steps[type] = [.. found.Select(r => new RunRule(r))];
 
@@ -93,8 +129,8 @@ sealed class ProgramReader
             return new Repeat(Names.Of(type), bound!, grows.ToSeq(), found.ToSeq());
         });
         if (repeat is null) return steps[type] = null;
-        foreach (var (rule, fault) in Growth.FaultsOf(found, model.Function, model.Table).OrderBy(f => found.IndexOf(f.Key)))
-            complete &= model.Try<object>(() => throw new Rejected(Canopy.Compiler.Problems.Withdrawal, methods[rule.Name].Place(), fault)) is not null;
+        foreach (var rule in found.Where(faults.ContainsKey))
+            complete &= model.Try<object>(() => throw new Rejected(Canopy.Compiler.Problems.Withdrawal, methods[rule.Name].Place(), faults[rule])) is not null;
         return steps[type] = complete ? [repeat] : null;
     }
 
