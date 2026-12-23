@@ -15,7 +15,7 @@ static class CudaLeaping
     /// <summary>How far one row follows others before it gives up, which only a circle takes.</summary>
     const int MostSteps = 1 << 12;
 
-    const string Picks = """
+    public const string Picks = """
         uint pick_of(uint row, uint salt) { return (row + 1u) * 0x9E3779B1u + salt; }
         uint row_of(uint pick, uint salt) { return (pick - salt) * 0xE8B2F51u - 1u; }
 

@@ -118,7 +118,7 @@ static class CudaComponents
 
     /// <summary>
     /// After what every queue has: rows, where the links out of each row begin and where they lead, the same for those that lead
-    /// in, how many of each are gone, which is zero at first, and the group. A row without links in or out is a group of its own.
+    /// in, how many of each are gone, and the group. A row without other links in or out is a group of its own.
     /// </summary>
     public static readonly string Peel = Common + """
         uint out_of(uint row) { return words(6u)[row + 1u] - words(6u)[row]; }
@@ -141,10 +141,62 @@ static class CudaComponents
         uint bits = 0u;
         for (uint i = 0u; i < 8u; i++) {
             var row = share * 256u + lane * 8u + i;
-            if (row < (uint)at(5u)) { if (out_of(row) == 0u || into(row) == 0u) { if (take(row)) { bits = bits | (1u << i); } } }
+            if (row < (uint)at(5u)) { if (out_of(row) == read(&words(10u)[row]) || into(row) == read(&words(11u)[row])) { if (take(row)) { bits = bits | (1u << i); } } }
         }
 
-        """ + CudaLibrary.ListBits, hasFences: false, stop: 13);
+        """ + CudaLibrary.ListBits, hasFences: false, stop: 13, chains: "bool has_chains() { return true; }");
+
+    // Along long chains few rows are ready at a time. But a row that only one link leads to is in no circle if where that comes from is in none, and the same is so of
+    // the links that lead away. So each such row picks the other end, and they all follow what they picked at once, as facts that spread do.
+
+    /// <summary>Links, links left, from, to, group, rows, for each row how many links lead to it from rows that are left, and then how many lead away, and one of the rows at their other ends, salt.</summary>
+    public static readonly string PickEnds = CudaLibrary.ForEach("""
+        var link = words(1u)[row];
+        var a = words(2u)[link];
+        var b = words(3u)[link];
+        var group = words(4u);
+        if (group[a] != 0u || group[b] != 0u) { return; }
+        var rows = (uint)at(5u);
+        var counts = words(6u);
+        var picks = words(7u);
+        atomicAdd(counts + b, 1u);
+        atomicAdd(counts + rows + a, 1u);
+        picks[b] = a;
+        picks[rows + a] = rows + b;
+        """);
+
+    /// <summary>Twice the rows, rows, group, the same counts, one of the rows, salt. A row that is peeled or has no such links is known.</summary>
+    public static readonly string Pick = CudaLibrary.ForEach("""
+        var rows = (uint)at(1u);
+        var picks = words(4u);
+        var count = words(3u)[row];
+        var pick = pick_of(picks[row], (uint)at(5u) * 0x85EBCA6Bu);
+        picks[row] = words(2u)[row < rows ? row : row - rows] != 0u || count == 0u ? 0u : count == 1u && pick != 0u ? pick : none;
+        """, CudaLeaping.Picks);
+
+    /// <summary>Rows, group, picks, how many are left and how many were peeled.</summary>
+    public static readonly string PeelPicked = "own uint left; own uint gone;\n" + CudaLibrary.ForEach("""
+        if (words(1u)[row] != 0u) { return; }
+        var picks = words(2u);
+        if (picks[row] == 0u || picks[(uint)at(0u) + row] == 0u) {
+            words(1u)[row] = height(row);
+            gone += 1u;
+        } else { left += 1u; }
+        """, Common, after: """
+        left = shuffle(warp_sum(left), 31u);
+        gone = shuffle(warp_sum(gone), 31u);
+        if (lane == 0u && left != 0u) { atomicAdd(&state[arg(3u)], (ulong)left); }
+        if (lane == 0u && gone != 0u) { atomicAdd(&state[arg(4u)], (ulong)gone); }
+        """);
+
+    /// <summary>Links, links left, from, to, group, how many links out of each row are gone, and how many into it.</summary>
+    public static readonly string CountGone = CudaLibrary.ForEach("""
+        var link = words(1u)[row];
+        var a = words(2u)[link];
+        var b = words(3u)[link];
+        if (words(4u)[b] != 0u) { atomicAdd(words(5u) + a, 1u); }
+        if (words(4u)[a] != 0u) { atomicAdd(words(6u) + b, 1u); }
+        """);
 
     /// <summary>Rows, group, where links out begin, where links in begin, the best. Finds the row with the most ways through it.</summary>
     public static readonly string Pivot = "own ulong best;\n" + CudaLibrary.ForEach("""
@@ -182,7 +234,7 @@ static class CudaComponents
             }
             count = 2u;
         }
-        """, hasFences: false, stop: 12);
+        """, hasFences: false, stop: 12, chains: "bool has_chains() { return true; }");
 
     /// <summary>Rows, marks, the best row, group. What leads there and back is in its group.</summary>
     public static readonly string Settle = CudaLibrary.ForEach("if (words(1u)[row] == 3u) { words(3u)[row] = height((uint)wides(2u)[0]); }", Common);
@@ -200,41 +252,81 @@ static class CudaComponents
         return words(6u)[a] == 0u && words(6u)[b] == 0u && words(5u)[a] == words(5u)[b] ? 1u : 0u;
         """, "if (value != 0u) { words(7u)[place] = words(2u)[row]; }", "state[arg(8u)] = total;", isFlag: true);
 
-    /// <summary>Rows, learned, group. Rows that have no group yet know only themselves.</summary>
-    public static readonly string Begin = ForEach("if (words(2u)[row] == 0u) { wides(1u)[row] = (ulong)height(row) * 0x100000001ul; }");
+    /// <summary>Rows, learned, group, mates. Rows that have no group yet know only themselves.</summary>
+    public static readonly string Begin = ForEach("if (words(2u)[row] == 0u) { wides(1u)[row] = (ulong)height(row) * 0x100000001ul; words(3u)[row] = row; }");
 
     /// <summary>
     /// Lets both ends of a link learn from each other, and then from the row that they learned of: what leads to a row that leads
-    /// here leads here. Says whether that changed anything.
+    /// here leads here. Says whether that changed anything. A row that finds that one row leads here and is led to from here remembers it, because both
+    /// are in one group whatever else is learned, and tells it everything that is learned later. So where links go both ways groups join each other as
+    /// whole trees (Shiloach and Vishkin, 1982), and nothing has to go through them step by step.
     /// </summary>
     const string Learn = """
-        bool learn(uint* learned, uint row, uint side, uint better) {
+        bool learn(uint* learned, uint* mates, uint row, uint side, uint better) {
             var place = learned + 2u * row + side;
-            var changed = false;
-            if (read(place) < better) { changed = atomicMax(place, better) < better; }
-            var further = read(learned + 2u * row_of(max(better, read(place))) + side);
-            if (further > read(place)) { if (atomicMax(place, further) < further) { changed = true; } }
-            return changed;
+            var mine = read(place);
+            var further = read(learned + 2u * row_of(max(better, mine)) + side);
+            better = max(better, further);
+            if (better <= mine) { return false; }
+            if (atomicMax(place, better) >= better) { return false; }
+            var mate = read(mates + row);
+            if (mate != row) { if (read(learned + 2u * mate + side) < better) { atomicMax(learned + 2u * mate + side, better); } }
+            if (read(learned + 2u * row + (1u - side)) == better) { write(mates + row, row_of(better)); }
+            return true;
         }
-        bool learn_from(uint* learned, uint a, uint b) {
-            var above = learn(learned, b, 0u, read(learned + 2u * a));
-            var below = learn(learned, a, 1u, read(learned + 2u * b + 1));
+        bool learn_from(uint* learned, uint* mates, uint a, uint b) {
+            var above = learn(learned, mates, b, 0u, read(learned + 2u * a));
+            var below = learn(learned, mates, a, 1u, read(learned + 2u * b + 1));
             return above || below;
         }
 
         """;
 
-    /// <summary>Links, links left, from, to, learned, changed.</summary>
-    public static readonly string Spread = CudaLibrary.ForEach("""
-        var link = words(1u)[row];
-        if (learn_from(words(4u), words(2u)[link], words(3u)[link])) { write(words(5u), 1u); }
-        """, Common + Learn);
+    /// <summary>How many links a thread goes over, and how many times a block does so again as long as that changes something.</summary>
+    const int LinksEach = 8, Repeats = 16;
+
+    /// <summary>
+    /// Links, links left, from, to, learned, changed, mates. A block goes over its links again and again before all others are waited for, which saves most of the
+    /// rounds where links that follow each other are near each other.
+    /// </summary>
+    public static readonly string Spread = Common + Learn + $$"""
+        shared uint news;
+        kernel(256) {
+            if (is_idle()) { return; }
+            var count = (uint)at(0u);
+            stack uint from[{{LinksEach}}];
+            stack uint to[{{LinksEach}}];
+            while (true) {
+                var tile = next_tile(count, {{256 * LinksEach}}u);
+                if (tile == none) { break; }
+                var first = tile * {{256 * LinksEach}}u + tid;
+                uint own_ = 0u;
+                for (; own_ < {{LinksEach}}u && first + own_ * 256u < count; own_++) {
+                    var link = words(1u)[first + own_ * 256u];
+                    from[own_] = words(2u)[link];
+                    to[own_] = words(3u)[link];
+                }
+                if (tid == 0u) { news = 0u; }
+                sync();
+                for (uint i = 1u; i <= {{Repeats}}u; i++) {
+                    var changed = false;
+                    for (uint j = 0u; j < own_; j++) { if (learn_from(words(4u), words(6u), from[j], to[j])) { changed = true; } }
+                    if (changed) { news = i; }
+                    sync();
+                    var goes = news == i;
+                    sync();
+                    if (!goes) { break; }
+                }
+                if (tid == 0u && news != 0u) { write(words(5u), 1u); }
+            }
+        }
+        """;
 
     /// <summary>With so many links or fewer, one block is faster than the whole card.</summary>
     public const int Few = 1 << 11;
 
     /// <summary>
-    /// Links, links left, from, to, learned, spare for links, group. Does all phases that are left, if there are few links. The
+    /// Links, links left, from, to, learned, spare for links, group, mates. Does all phases that are left, if there are few links. The
     /// threads of one block wait for each other without the end of a kernel between.
     /// </summary>
     public static readonly string Finish = Common + Learn + """
@@ -249,19 +341,22 @@ static class CudaComponents
             var to = words(3u);
             var learned = words(4u);
             var group = words(6u);
+            var mates = words(7u);
             while (count > 0u) {
                 for (uint i = tid; i < count; i += 256u) {
                     var a = from[links[i]];
                     var b = to[links[i]];
                     ((ulong*)learned)[a] = (ulong)height(a) * 0x100000001ul;
                     ((ulong*)learned)[b] = (ulong)height(b) * 0x100000001ul;
+                    mates[a] = a;
+                    mates[b] = b;
                 }
                 var is_new = true;
                 while (is_new) {
                     sync();
                     if (tid == 0u) { flag = 0u; }
                     sync();
-                    for (uint i = tid; i < count; i += 256u) { if (learn_from(learned, from[links[i]], to[links[i]])) { flag = 1u; } }
+                    for (uint i = tid; i < count; i += 256u) { if (learn_from(learned, mates, from[links[i]], to[links[i]])) { flag = 1u; } }
                     sync();
                     is_new = flag != 0u;
                 }
@@ -318,5 +413,5 @@ static class CudaComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("words(1u)[row] = words(2u)[row_of(words(1u)[row])];");
 
-    public static IReadOnlyList<string> All { get; } = [Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
 }
