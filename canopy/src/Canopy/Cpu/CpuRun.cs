@@ -119,6 +119,7 @@ class CpuRun
             if (!Execute(loop.Body, round.Ends, round))
                 break;
         foreach (var column in loop.Own) Release(column);
+        foreach (var table in columns.Grown.Values) (table as Grown)?.Release();
         columns.Grown.Clear();
         columns.Choice = null;
         columns.Chained.Clear();
