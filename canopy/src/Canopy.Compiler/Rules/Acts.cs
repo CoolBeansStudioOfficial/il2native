@@ -9,9 +9,6 @@ public enum Act
     /// <summary>An empty line.</summary>
     Blank,
 
-    /// <summary>A line that is text already.</summary>
-    Text,
-
     // Statements.
 
     /// <summary>Begins a loop that something inside ends.</summary>
@@ -222,6 +219,12 @@ public enum Act
     NamePlace, NameSize,
 
     // Values that only graphics cards need.
+
+    /// <summary>A result of a function that gives several. A is its number.</summary>
+    ReturnField,
+
+    /// <summary>Keeps a column of what a row makes in a register. A is its number, and B is 1 if it has 64 bits.</summary>
+    KeepMade,
 
     /// <summary>The low bits of a number with 64 bits.</summary>
     Narrow,

@@ -21,7 +21,6 @@ public static class CpuCode
 
     static Write Code(Ref<Instruction> line) =>
         line.Do == Act.Blank ? Write.Text("\n")
-        : line.Do == Act.Text ? Texts.Indent(line.Depth) + Of(line, 0) + Write.Text("\n")
         : IsStatement(line.Do) ? Texts.Indent(line.Depth) + Statement(line) + Write.Text("\n")
         : IsValue(line.Do) ? Let(line) + Value(line) + Write.Text(";\n")
         : IsVector(line.Do) ? Vector(line)

@@ -565,8 +565,6 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             return name;
         }
 
-        public override Leaf LoadArray(string array, Leaf place) => Compute(Act.LoadArray, Primitive.I32, [array, place]);
-
         public override void StopRow() => Do(Act.StopRow);
 
         public override Leaf Await(int column, Leaf row)

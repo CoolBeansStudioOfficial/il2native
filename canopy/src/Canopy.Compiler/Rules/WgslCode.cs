@@ -42,9 +42,7 @@ public static class WgslCode
     static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or >= Act.Put and <= Act.EndOfLine;
 
     static Write Code(Ref<Instruction> line, bool isShared) =>
-        line.Do == Act.Blank ? Write.Text("\n")
-        : line.Do == Act.Text ? Texts.Indent(line.Depth) + Of(line, 0) + Write.Text("\n")
-        : IsStatement(line.Do) ? Texts.Indent(line.Depth) + Statement(line) + Write.Text("\n")
+        IsStatement(line.Do) ? Texts.Indent(line.Depth) + Statement(line) + Write.Text("\n")
         : IsValue(line.Do) ? Texts.Indent(line.Depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line, isShared) + Write.Text(";\n")
         : IsPiece(line.Do) ? Piece(line, isShared)
         : line.Do == Act.Store ? Store(line, isShared)

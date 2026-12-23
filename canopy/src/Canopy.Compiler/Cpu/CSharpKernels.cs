@@ -423,8 +423,6 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             return name;
         }
 
-        public override Leaf LoadArray(string array, Leaf place) => Compute(Act.LoadArray, Primitive.I32, [array, place.Text]);
-
         // Reading what is there first keeps cores from taking a place from each other for nothing.
 
         public override void Mark(int column, Leaf row) => Do(Act.Mark, [row.Text], a: column);

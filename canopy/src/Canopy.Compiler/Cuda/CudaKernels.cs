@@ -1,6 +1,7 @@
 using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 using Canopy.Cuda;
 
 namespace Canopy.Compiler.Cuda;
@@ -35,7 +36,21 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     static string CountAt(int rows) => $"state[{FirstCount + rows}u]";
 
-    static string Lines(KernelWriter writer) => string.Concat(((CudaWriter)writer).Body.Select(l => "    " + l + "\n"));
+    /// <summary>What writers wrote and other pieces that are no text yet, by the numbers that stand for them in a kernel.</summary>
+    readonly List<IReadOnlyList<CodeLine>> pieces = [];
+
+    /// <summary>Puts what a writer wrote into a kernel's text.</summary>
+    string Lines(KernelWriter writer) => Piece([.. writer.Code.Select(l => l with { Depth = l.Depth + 1 })]);
+
+    string Piece(params CodeLine[] lines)
+    {
+        pieces.Add(lines);
+        return $"§{pieces.Count - 1}§";
+    }
+
+    /// <summary>A kernel's text, with its pieces where their numbers are.</summary>
+    IReadOnlyList<CodeLine> Whole(string text) =>
+        [.. text.Split('§').SelectMany((part, i) => i % 2 == 1 ? pieces[int.Parse(part, System.Globalization.CultureInfo.InvariantCulture)] : part.Length == 0 ? [] : (CodeLine[])[new(Act.Put, 0, "", [part])])];
 
     CudaWriter Written(Action<KernelWriter> body)
     {
@@ -194,7 +209,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
         return ReadsOf(writers, [.. parts.Select(p => p.Rows)]);
     }
 
-    public override IReadOnlyList<string> Finish(int counts) => [.. kernels.Select(k => PtxWriter.Write($"const uint slots = {FirstCount + counts}u;\n{k}"))];
+    public override IReadOnlyList<string> Finish(int counts) => [.. Generation.CudaWriter.Write([.. kernels.Select(k => Whole($"const uint slots = {FirstCount + counts}u;\n{k}"))]).Select(PtxWriter.Write)];
 
     /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
     CudaFunction Function(Function function, IReadOnlyList<Value> arguments)
@@ -206,15 +221,16 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             [.. layouts.Leaves(function.Parameters[i].Type).Select((kind, j) => new Leaf($"p{i}_{j}", kind))], a.Set)).ToList();
         var result = layouts.Leaves(function.Result);
         var number = names++;
-        var type = result.Count == 1 ? CudaWriter.Type(result[0]) : $"R{number}";
         var writer = new CudaWriter(layouts, this);
-        writer.Write(function, parameters, type);
-        functions.Add(key, known = new($"F{number}", type, writer.Reads));
-        if (result.Count > 1) called.Append($"struct R{number} {{ {string.Concat(result.Select((kind, i) => $"{CudaWriter.Type(kind)} v{i}; "))}}};\n");
-        var list = string.Join(", ", parameters.SelectMany(p => p.Leaves).Select(l => $"{CudaWriter.Type(l.Kind)} {l.Text}"));
-        called.Append($"{type} F{number}({list}) {{\n{Lines(writer)}}}\n");
+        writer.Write(function, parameters, number);
+        functions.Add(key, known = new(number, writer.Reads));
+        if (result.Count > 1) called.Append($"struct R{number} {{ {string.Concat(result.Select((kind, i) => $"{TypeOf(kind)} v{i}; "))}}};\n");
+        var list = string.Join(", ", parameters.SelectMany(p => p.Leaves).Select(l => $"{TypeOf(l.Kind)} {l.Text}"));
+        called.Append($"{(result.Count == 1 ? TypeOf(result[0]) : $"R{number}")} F{number}({list}) {{\n{Lines(writer)}}}\n");
         return known;
     }
+
+    string TypeOf(Primitive kind) => Piece(new CodeLine(Act.PutType, 0, "", [], kind));
 
     /// <summary>The function that says whether a growing set has a member. A place holds the whole hash of what it is for, and the row.</summary>
     void AddHas(TableLayout layout)
@@ -245,34 +261,20 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             """);
     }
 
-    sealed record CudaFunction(string Name, string Type, IReadOnlyCollection<int> Reads);
+    sealed record CudaFunction(int Number, IReadOnlyCollection<int> Reads);
 
     sealed class CudaWriter(Layouts layouts, CudaKernels kernels) : KernelWriter(layouts)
     {
-        string? resultType;
-
-        public IReadOnlyList<string> Body => Lines;
+        /// <summary>The number of the function that this is, or -1 in a kernel.</summary>
+        int function = -1;
 
         protected override Leaf Row => new("i", Primitive.I32);
 
-        public void Write(Function function, IReadOnlyList<Value> parameters, string result)
+        public void Write(Function function, IReadOnlyList<Value> parameters, int number)
         {
-            resultType = result;
+            this.function = number;
             WriteFunction(function, parameters);
         }
-
-        public static string Type(Primitive kind) => kind switch
-        {
-            Primitive.Bool => "bool",
-            Primitive.I8 or Primitive.I16 or Primitive.I32 => "int",
-            Primitive.I64 => "long",
-            Primitive.U64 => "ulong",
-            Primitive.F32 => "float",
-            Primitive.F64 => "double",
-            _ => "uint",
-        };
-
-        static bool IsSigned(Primitive kind) => kind is Primitive.I8 or Primitive.I16 or Primitive.I32 or Primitive.I64;
 
         /// <summary>A number. One with a fraction is given as its bits.</summary>
         protected override Leaf Literal(Primitive kind, string value) => new(kind switch
@@ -286,116 +288,111 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             _ => $"{value}u",
         }, kind);
 
-        string Place(int column)
+        // What a kernel needs to know of a column.
+
+        int Place(int column)
         {
             kernels.pointers.Add(column);
-            return $"c{column}";
+            return column;
         }
 
-        string Size(int column)
+        int Size(int column)
         {
             kernels.sizes.Add(column);
-            return $"n{column}";
+            return Place(column);
         }
+
+        int IsWide(int column) => kernels.storage[column] == 'w' ? 1 : 0;
 
         protected override Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing)
         {
             var stored = kernels.storage[column];
-            var value = $"{Place(column)}[{row}]";
-            if (mayBeMissing || (stored is 'b' or 's' && resultType is not null) || stored == 'b') value = $"((uint){row} < {Size(column)} ? {value} : {(stored == 'w' ? "0ul" : "0u")})";
-            if (stored == 'w' && !Layouts.IsWide(kind)) return Fitted($"(uint){value}", kind);
-            return new(kind switch
-            {
-                Primitive.Bool => $"({value} != 0u)",
-                Primitive.F32 => $"as_float({value})",
-                Primitive.F64 => $"as_double({value})",
-                _ => $"({Type(kind)}){value}",
-            }, kind);
+            var isChecked = mayBeMissing || stored == 'b' || (stored == 's' && function >= 0);
+            return Compute(Act.Load, kind, [row], stored switch { 'w' => Primitive.I64, 'b' or 's' => Primitive.U8, _ => Primitive.I32 }, isChecked ? Size(column) : Place(column), isChecked ? 1 : 0);
         }
 
-        /// <summary>The low bits of a number as a small one.</summary>
-        static Leaf Fitted(string value, Primitive kind) => new(kind switch
-        {
-            Primitive.Bool => $"({value} != 0u)",
-            Primitive.I8 => $"(sbyte)({value})",
-            Primitive.U8 => $"(byte)({value})",
-            Primitive.I16 => $"(short)({value})",
-            Primitive.U16 => $"(ushort)({value})",
-            _ => $"({Type(kind)})({value})",
-        }, kind);
+        protected override Leaf LoadRowCount(int rows) => Compute(Act.RowCount, Primitive.I32, [], a: rows);
 
-        protected override Leaf LoadRowCount(int rows) => new($"(int){CountAt(rows)}", Primitive.I32);
-
-        protected override void StoreColumn(int column, string place, Leaf value) =>
-            Line($"{Place(column)}[{place}] = {Stored(column, value)};");
-
-        string Stored(int column, Leaf value) => kernels.storage[column] == 'w' ? WideOf(value) : WordOf(value);
+        protected override void StoreColumn(int column, string place, Leaf value) => Do(Act.Store, [place, value], a: Place(column), b: IsWide(column));
 
         /// <summary>Stores the words of a key, and gives their hash.</summary>
         public string Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
         {
             for (var i = 0; i < words.Count; i++) Store(columns[i], words[i]);
-            return Let(HashOf(words), Primitive.U32);
+            var name = NewName();
+            Add(new(Act.HashedKey, 0, name, [], Primitive.U32));
+            HashOf(words);
+            Do(Act.EndOfLine);
+            return name;
         }
 
         /// <summary>Keeps what a row makes for later.</summary>
         public void Keep(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values)
         {
-            for (var i = 0; i < values.Count; i++) Line($"x{i} = {Stored(columns[i], values[i])};");
+            for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, [values[i]], a: i, b: IsWide(columns[i]));
             CountMade();
         }
 
-        static string HashOf(IReadOnlyList<Leaf> words) => words.Aggregate("0u", (hash, word) => $"hash_word({hash}, {WordOf(word)})");
+        void HashOf(IReadOnlyList<Leaf> words)
+        {
+            foreach (var _ in words) Do(Act.Hash);
+            Do(Act.NoHash);
+            foreach (var word in words) Do(Act.Hashed, word);
+        }
 
-        protected override string HeadOf(int heads, IReadOnlyList<Leaf> words) => $"(int){Place(heads)}[{HashOf(words)} % {Size(heads)}]";
+        protected override void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words)
+        {
+            Add(new(Act.OverChain, 0, row, [], A: Size(heads)));
+            HashOf(words);
+            Add(new(Act.EndOfChain, 0, row, [], A: heads, B: Place(next)));
+        }
 
-        protected override string NextOf(int next, string row) => $"(int){Place(next)}[{row}]";
-
-        protected override string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything) =>
-            $"({isUnknown.Text} ? ({row} + 1 < {everything.Text} ? {row} + 1 : -1) : (int){Place(next)}[{row}])";
-
-        protected override string LoopText => "while (true) {";
+        protected override void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything) => Add(new(Act.OverSet, 0, row, [start, isUnknown, everything], A: Place(next)));
 
         public override string NewArray(int count)
         {
             var name = NewName();
-            Line($"int {name}[{count}];");
+            Add(new(Act.NewArray, 0, name, [], A: count));
             return name;
         }
 
-        public override void StopRow() => Line("return;");
+        public override void StopRow() => Do(Act.StopRow);
 
         public override Leaf Await(int column, Leaf row)
         {
             Reads.Add(column);
             var name = Variable("-1", Primitive.I32);
-            Line($"for (uint i_ = 0u; i_ < 65536u && {row.Text} >= 0 && {name} < 0; i_++) {{ {name} = (int)read(&{Place(column)}[{row.Text}]); }}");
+            Do(Act.AwaitRow, [name, row], a: Place(column));
             return new(name, Primitive.I32);
         }
 
         public override Leaf TakeOne(int column, Leaf row)
         {
             Reads.Add(column);
-            return new(Let($"(int)atomicAdd(&{Place(column)}[{row.Text}], none)", Primitive.I32), Primitive.I32);
+            return Compute(Act.TakeOne, Primitive.I32, [row], a: Place(column));
         }
 
-        public override void Mark(int column, Leaf row) => Line($"{Place(column)}[{row.Text}] = 1u;");
+        public override void Mark(int column, Leaf row) => Do(Act.Mark, [row], a: Place(column));
 
-        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest) =>
-            Line($"{(isSmallest ? "atomicMin" : "atomicMax")}(&{Place(column)}[{row.Text}], {WordOf(word)});");
+        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest) => Do(isSmallest ? Act.Lower : Act.Raise, [row, word], a: Place(column));
 
-        public override void AddTo(int column, Leaf row, Leaf amount) => Line($"atomicAdd(&{Place(column)}[{row.Text}], {WideOf(amount)});");
+        public override void AddTo(int column, Leaf row, Leaf amount) => Do(Act.AddTo, [row, amount], a: Place(column));
 
-        public override Leaf IsSampled(Leaf row) => new(Let($"is_sampled({row.Text})", Primitive.Bool), Primitive.Bool);
+        public override Leaf IsSampled(Leaf row) => Compute(Act.IsSampled, Primitive.Bool, [row]);
 
-        public override void CountMade() => Line("made += 1u;");
+        public override void CountMade() => Do(Act.CountMade);
 
         public override void StoreMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values) => StoreAt(columns, values, new("made", Primitive.U32));
 
         protected override string SkipText(bool isInLoop) => isInLoop ? "continue;" : "return;";
 
-        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) =>
-            new(Let($"(int)({HashOf(words)} % max((uint){buckets.Text}, 1u))", Primitive.I32), Primitive.I32);
+        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets)
+        {
+            var result = Compute(Act.Bucket, Primitive.I32, []);
+            HashOf(words);
+            Do(Act.EndOfBucket, buckets);
+            return result;
+        }
 
         protected override Leaf Has(int grown, IReadOnlyList<Leaf> words)
         {
@@ -403,140 +400,42 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             Reads.Add(layout.Slots);
             Reads.UnionWith(layout.Held);
             kernels.AddHas(layout);
-            return new($"has{grown}({string.Join(", ", words.Select(WordOf))})", Primitive.Bool);
+            var result = Compute(Act.Has, Primitive.Bool, [], a: grown);
+            for (var i = 0; i < words.Count; i++) Do(i == 0 ? Act.FirstWord : Act.NextWord, words[i]);
+            Do(Act.EndOfCall);
+            return result;
         }
 
-        protected override Leaf LoadBit(int column, Leaf row) =>
-            new($"((uint){row.Text} / 32u < {Size(column)} ? (({Place(column)}[(uint){row.Text} >> 5] >> ((uint){row.Text} & 31u)) & 1u) != 0u : false)", Primitive.Bool);
+        protected override Leaf LoadBit(int column, Leaf row) => Compute(Act.HasBit, Primitive.Bool, [row], a: Size(column));
 
-        public override void SetBit(Leaf condition, int column, Leaf row) => Line($"if ({condition.Text}) {{ mark{column}((uint){row.Text}); }}");
+        public override void SetBit(Leaf condition, int column, Leaf row) => Do(Act.Reach, [condition, row], a: column);
 
         public override Leaf Member => new("(int)place", Primitive.I32);
 
-        public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) =>
-            Line($"if ({condition.Text}) {{ mark{bits}((uint){row.Text}, {WordOf(word)}); }}");
+        public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) => Do(Act.SpreadLower, [condition, row, word], a: bits);
 
-        public override void CountRow(Leaf condition, int column, int part) => Line($"if ({condition.Text}) {{ number{part} += 1u; }}");
+        public override void CountRow(Leaf condition, int column, int part) => Do(Act.CountRow, [condition], a: column, b: part);
 
-        /// <summary>The low 32 bits of a number.</summary>
-        static string WordOf(Leaf value) => value.Kind switch
-        {
-            Primitive.F32 => $"as_uint({value.Text})",
-            Primitive.F64 => $"(uint)as_ulong({value.Text})",
-            Primitive.U8 or Primitive.U16 or Primitive.U32 => value.Text,
-            _ => $"(uint){value.Text}",
-        };
+        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Compute(Act.Choose, ifTrue.Kind, [condition, ifTrue, ifFalse]);
 
-        static string WideOf(Leaf value) => value.Kind switch
-        {
-            Primitive.F64 => $"as_ulong({value.Text})",
-            Primitive.F32 => $"(ulong)as_uint({value.Text})",
-            Primitive.U64 => value.Text,
-            _ => IsSigned(value.Kind) ? $"(ulong)(long){value.Text}" : $"(ulong){value.Text}",
-        };
+        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) => Compute(Act.Unary, result, [value], a: (int)kind);
 
-        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) => new($"({condition.Text} ? {ifTrue.Text} : {ifFalse.Text})", ifTrue.Kind);
-
-        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result)
-        {
-            var text = value.Text;
-            var isWide = Layouts.IsWide(value.Kind);
-            return kind switch
-            {
-                UnaryKind.Not => new($"!{text}", result),
-                UnaryKind.Negate when result is Primitive.F32 or Primitive.F64 => new($"-{text}", result),
-                UnaryKind.Negate => Fitted($"-{text}", result),
-                UnaryKind.Complement => Fitted($"~{text}", result),
-                _ => new($"{kind switch { UnaryKind.PopCount => "popc", UnaryKind.LeadingZeros => "clz", _ => "ctz" }}({(isWide ? text : WordOf(value))})", result),
-            };
-        }
-
-        protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result)
-        {
-            var (a, b, type) = (left.Text, right.Text, left.Kind);
-            var compared = kind switch
-            {
-                BinaryKind.Equal => "==", BinaryKind.NotEqual => "!=", BinaryKind.Less => "<", BinaryKind.LessOrEqual => "<=", BinaryKind.Greater => ">",
-                BinaryKind.GreaterOrEqual => ">=", _ => null,
-            };
-            if (compared is not null) return new($"({a} {compared} {b})", result);
-            if (type == Primitive.Bool) return new($"({a} {kind switch { BinaryKind.And => "&&", BinaryKind.Or => "||", BinaryKind.Xor => "!=", _ => throw new NotSupportedException(kind.ToString()) }} {b})", result);
-            var suffix = type switch { Primitive.I64 => "i64", Primitive.U64 => "u64", Primitive.F32 => "f32", Primitive.F64 => "f64", _ => IsSigned(type) ? "i32" : "u32" };
-            if (type is Primitive.F32 or Primitive.F64)
-                return new($"{kind switch { BinaryKind.Add => "add", BinaryKind.Subtract => "sub", BinaryKind.Multiply => "mul", BinaryKind.Divide => "div", _ => throw new NotSupportedException(kind.ToString()) }}_{suffix}({a}, {b})", result);
-
-            var isWide = Layouts.IsWide(type);
-            var by = $"({WordOf(right)} & {(isWide ? 63 : 31)}u)";
-            var bits = isWide ? $"(ulong){a}" : $"(uint){a}";
-            var text = kind switch
-            {
-                BinaryKind.And => $"{a} & {b}",
-                BinaryKind.Or => $"{a} | {b}",
-                BinaryKind.Xor => $"{a} ^ {b}",
-                BinaryKind.Add => $"{a} + {b}",
-                BinaryKind.Subtract => $"{a} - {b}",
-                BinaryKind.Multiply => $"{a} * {b}",
-                BinaryKind.Divide => $"{a} / {b}",
-                BinaryKind.Remainder => $"{a} % {b}",
-                BinaryKind.Min => $"min({a}, {b})",
-                BinaryKind.Max => $"max({a}, {b})",
-                BinaryKind.AddSaturating or BinaryKind.SubtractSaturating when type is Primitive.I32 or Primitive.U32 || isWide => $"{(kind == BinaryKind.AddSaturating ? "add" : "sub")}_sat_{suffix}({a}, {b})",
-                BinaryKind.AddSaturating or BinaryKind.SubtractSaturating => Clamped(),
-                BinaryKind.ShiftLeft => $"{a} << {by}",
-                BinaryKind.ShiftRight => $"{a} >> {by}",
-                BinaryKind.ShiftRightUnsigned => $"{bits} >> {by}",
-                BinaryKind.RotateLeft => $"rotl{(isWide ? 64 : 32)}({bits}, {WordOf(right)})",
-                BinaryKind.RotateRight => $"rotl{(isWide ? 64 : 32)}({bits}, 0u - {WordOf(right)})",
-                _ => throw new NotSupportedException(kind.ToString()),
-            };
-            return Fitted(text, result);
-
-            string Clamped()
-            {
-                var (least, most) = type switch { Primitive.I8 => (-128, 127), Primitive.U8 => (0, 255), Primitive.I16 => (-32768, 32767), _ => (0, 65535) };
-                return $"min(max((int){a} {(kind == BinaryKind.AddSaturating ? "+" : "-")} (int){b}, {least}), {most})";
-            }
-        }
+        protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result) => Compute(Act.Binary, result, [left, right], a: (int)kind);
 
         protected override Leaf Convert(Leaf value, Primitive to)
         {
-            var (from, text) = (value.Kind, value.Text);
-            if (from == to) return value;
-            if (from == Primitive.F32)
-            {
-                var wide = new Leaf(Let($"f64_from_f32({text})", Primitive.F64), Primitive.F64);
-                return to == Primitive.F64 ? wide : Convert(wide, to);
-            }
-
-            if (from == Primitive.F64)
-                return to switch
-                {
-                    Primitive.F32 => new($"f32_from_f64({text})", to),
-                    Primitive.I64 => new($"i64_from_f64({text})", to),
-                    Primitive.U64 => new($"u64_from_f64({text})", to),
-                    Primitive.U32 => new($"u32_from_f64({text})", to),
-                    _ => Fitted($"i32_from_f64({text})", to),
-                };
-            return to is Primitive.F32 or Primitive.F64 ? new($"({Type(to)}){text}", to) : Fitted(text, to);
+            if (value.Kind == to) return value;
+            if (value.Kind != Primitive.F32) return Compute(Act.Convert, to, [value]);
+            var wide = Compute(Act.Convert, Primitive.F64, [value]);
+            return to == Primitive.F64 ? wide : Convert(wide, to);
         }
 
-        protected override IReadOnlyList<Leaf> WordsOf(Leaf value)
-        {
-            var wide = value.Kind == Primitive.F64 ? $"as_ulong({value.Text})" : $"(ulong){value.Text}";
-            IReadOnlyList<string> words = value.Kind switch
-            {
-                Primitive.U64 => [$"(uint)({wide} >> 32)", $"(uint){wide}"],
-                Primitive.I64 or Primitive.F64 => [$"(uint)({wide} >> 32) ^ 0x80000000u", $"(uint){wide}"],
-                Primitive.F32 or Primitive.I8 or Primitive.I16 or Primitive.I32 => [$"{WordOf(value)} ^ 0x80000000u"],
-                _ => [WordOf(value)],
-            };
-            return [.. words.Select(w => new Leaf(Let(w, Primitive.U32), Primitive.U32))];
-        }
+        protected override IReadOnlyList<Leaf> WordsOf(Leaf value) =>
+            [.. (Layouts.IsWide(value.Kind) ? (int[])[1, 2] : [0]).Select(which => Compute(Act.Word, Primitive.U32, [value], a: which))];
 
         protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned)
         {
-            var name = NewName();
-            Line($"var {name} = leb_of({WideOf(value)}, {(isSigned ? "true" : "false")});");
+            var name = Compute(Act.Leb, Primitive.I32, [value], a: isSigned ? 1 : 0).Text;
             return
             [
                 new($"{name}.size", Primitive.I32), new($"{name}.first", Primitive.U32), new($"{name}.second", Primitive.U32),
@@ -544,28 +443,33 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
             ];
         }
 
-        protected override string Let(string value, Primitive kind) => Variable(value, kind);
+        protected override string Let(string value, Primitive kind) => Compute(Act.Copy, kind, [value]).Text;
 
-        protected override string Variable(string? value, Primitive kind)
-        {
-            var name = NewName();
-            Line(value is null ? $"{Type(kind)} {name};" : $"{Type(kind)} {name} = {value};");
-            return name;
-        }
-
-        protected override string For(string counter, string count) => $"for (int {counter} = 0; {counter} < {count}; {counter}++) {{";
+        protected override string Variable(string? value, Primitive kind) => Compute(value is null ? Act.Declare : Act.Vary, kind, value is null ? [] : [value]).Text;
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {
             var called = kernels.Function(function, arguments);
             foreach (var column in called.Reads) Reads.Add(column);
             var result = Layouts.Leaves(function.Result);
-            var name = NewName();
-            Line($"{called.Type} {name} = {called.Name}({string.Join(", ", arguments.SelectMany(a => a.Leaves).Select(l => l.Text))});");
+            var name = Compute(Act.Call, result[0], [], a: called.Number, b: result.Count == 1 ? 0 : 1).Text;
+            var leaves = arguments.SelectMany(a => a.Leaves).ToList();
+            for (var i = 0; i < leaves.Count; i++) Do(i == 0 ? Act.FirstOperand : Act.NextOperand, leaves[i]);
+            Do(Act.EndOfCall);
             return new(function.Result, [.. result.Select((kind, i) => new Leaf(result.Count == 1 ? name : $"{name}.v{i}", kind))]);
         }
 
-        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves) =>
-            Line(leaves.Count == 1 ? $"return {leaves[0].Text};" : $"{{ {resultType} result_; {string.Concat(leaves.Select((l, i) => $"result_.v{i} = {l.Text}; "))}return result_; }}");
+        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves)
+        {
+            if (leaves.Count == 1)
+            {
+                Do(Act.Return, leaves[0]);
+                return;
+            }
+
+            Do(Act.ReturnAll, [], a: function);
+            for (var i = 0; i < leaves.Count; i++) Do(Act.ReturnField, [leaves[i]], a: i);
+            Do(Act.EndOfLine, [], a: 1);
+        }
     }
 }

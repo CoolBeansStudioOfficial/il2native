@@ -26,33 +26,6 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>What the kernel does.</summary>
     public IReadOnlyList<CodeLine> Code => lines;
 
-    /// <summary>The same where every line is text already.</summary>
-    protected IReadOnlyList<string> Lines => [.. lines.Select(l => new string(' ', 4 * l.Depth) + (l.Do == Act.Text ? l.Operands[0].Text : TextOf(l.Do, [.. l.Operands.Select(o => o.Text)])))];
-
-    /// <summary>What a statement is in the languages of graphics cards.</summary>
-    protected virtual string TextOf(Act act, IReadOnlyList<string> of) => act switch
-    {
-        Act.Forever => LoopText,
-        Act.BreakUnless => $"if (!({of[0]})) {{ break; }}",
-        Act.SkipUnless => $"if (!({of[0]})) {{ {of[1]} }}",
-        Act.SetArray => $"{of[0]}[{of[1]}] = {of[2]};",
-        Act.Set => $"{of[0]} = {of[1]};",
-        Act.If => $"if ({of[0]})",
-        Act.Else => "else",
-        Act.Begin => "{",
-        Act.End => "}",
-        Act.IfBegin => $"if ({of[0]}) {{",
-        Act.ElseBegin => "} else {",
-        Act.Halve => $"if ({of[0]}) {{ {of[1]} = {of[2]}; }} else {{ {of[3]} = {of[4]}; }}",
-        Act.OverRows => $"for (var {of[0]} = {of[1]}; {of[0]} < {of[2]}; {of[0]}++)",
-        Act.OverNext => $"for (var {of[0]} = {of[1]}; {of[0]} >= 0; {of[0]} = {of[2]})",
-        Act.OverCount => For(of[0], of[1]),
-        Act.While => $"while ({of[0]}) {{",
-        Act.Break => "break;",
-        Act.Continue => "continue;",
-        _ => throw new NotSupportedException(act.ToString()),
-    };
-
     /// <summary>Adds a line where the kernel is.</summary>
     protected void Add(CodeLine line) => lines.Add(line with { Depth = line.Depth + depth });
 
@@ -254,12 +227,10 @@ abstract class KernelWriter(Layouts layouts)
         foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
     }
 
-    protected virtual string LoopText => throw new NotSupportedException();
-
     /// <summary>A place for so many numbers that only this row uses.</summary>
     public virtual string NewArray(int count) => throw new NotSupportedException();
 
-    public virtual Leaf LoadArray(string array, Leaf place) => Keep(new($"{array}[{place.Text}]", Primitive.I32));
+    public Leaf LoadArray(string array, Leaf place) => Compute(Act.LoadArray, Primitive.I32, [array, place]);
 
     public void StoreArray(string array, Leaf place, Leaf value) => Do(Act.SetArray, array, place.Text, value.Text);
 
@@ -375,8 +346,6 @@ abstract class KernelWriter(Layouts layouts)
         return Open(row);
     }
 
-    protected virtual string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything) => throw new NotSupportedException();
-
     /// <summary>Begins a loop over consecutive rows, which <see cref="CloseLoops"/> ends.</summary>
     public Leaf Over(Leaf start, Leaf count)
     {
@@ -395,19 +364,16 @@ abstract class KernelWriter(Layouts layouts)
         return Open(row);
     }
 
-    protected virtual void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words) => Do(Act.OverNext, row, HeadOf(heads, words), NextOf(next, row));
+    /// <summary>Begins a loop over the rows that have a hash.</summary>
+    protected virtual void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
 
-    protected virtual void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything) => Do(Act.OverNext, row, start.Text, NextOfSet(next, row, isUnknown, everything));
+    protected virtual void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything) => throw new NotSupportedException();
 
     /// <summary>The bucket of a key by the hash of its words.</summary>
     public virtual Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => throw new NotSupportedException();
 
     /// <summary>The bucket of a key among those that some starts belong to.</summary>
     public virtual Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => Bucket(words, buckets);
-
-    protected virtual string HeadOf(int heads, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
-
-    protected virtual string NextOf(int next, string row) => throw new NotSupportedException();
 
     int loops;
 
@@ -843,8 +809,6 @@ abstract class KernelWriter(Layouts layouts)
 
     protected string NewName() => $"{Prefix}{names++}";
 
-    protected void Line(string line) => lines.Add(CodeLine.Of(depth, line));
-
     static bool IsComparison(BinaryKind kind) => kind is BinaryKind.Equal or BinaryKind.NotEqual or BinaryKind.Less
         or BinaryKind.LessOrEqual or BinaryKind.Greater or BinaryKind.GreaterOrEqual;
 
@@ -910,7 +874,7 @@ abstract class KernelWriter(Layouts layouts)
                     variables[loop.Variable.Id] = new(loop.Variable.Type, [new Leaf(values, kind)]);
                     Do(Act.OverCount, counter, loop.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     depth++;
-                    var step = Binary(BinaryKind.Multiply, As(Primitive.I64, new Leaf(CounterAsInt(counter), Primitive.I32)), Literal(Primitive.I64, Text(loop.Step)), Primitive.I64);
+                    var step = Binary(BinaryKind.Multiply, As(Primitive.I64, new Leaf(counter, Primitive.I32)), Literal(Primitive.I64, Text(loop.Step)), Primitive.I64);
                     var at = Binary(BinaryKind.Add, Literal(Primitive.I64, Text(loop.Start)), Named(step), Primitive.I64);
                     Do(Act.Set, values, As(kind, Named(at)).Text);
                     Write(loop.Body);
@@ -922,10 +886,6 @@ abstract class KernelWriter(Layouts layouts)
 
         static string Text(long number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
-
-    protected virtual string For(string counter, string count) => throw new NotSupportedException();
-
-    protected virtual string CounterAsInt(string counter) => counter;
 
     /// <summary>Whether nothing after a statement is reached.</summary>
     protected static bool Ends(Statement statement) => statement switch
