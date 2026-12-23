@@ -93,7 +93,7 @@ readonly struct ByNumbers(KeyIndex index, int[]? left, int[] first, int[] second
     }
 }
 
-/// <summary>Rows that are found by the hash of one word, which is kept beside the row.</summary>
+/// <summary>Rows that are found by the hash of one word, which is kept before the row.</summary>
 readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
 {
     public int Size => 2;
@@ -102,12 +102,12 @@ readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
 
     public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(words[row]) : -1;
 
-    public int ListOf(int[] carried, int at) => index.Place(carried[at + 1]);
+    public int ListOf(int[] carried, int at) => index.Place(carried[at]);
 
     public void Keep(int row, int[] to, int at)
     {
-        to[at + 1] = words[row];
-        to[at] = row;
+        to[at + 1] = row;
+        to[at] = words[row];
     }
 
     public void Keep(int[] carried, int from, int[] to, int at)
@@ -122,24 +122,24 @@ readonly struct ByWord(KeyIndex index, int[]? left, int[] words) : IListed
 /// <summary>The same for two words.</summary>
 readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] second) : IListed
 {
-    public int Size => 3;
+    public int Size => 4;
 
-    public int Carried => 3;
+    public int Carried => 4;
 
     public int ListOf(int row) => left is null || left[row] >= 0 ? index.Place(first[row], second[row]) : -1;
 
-    public int ListOf(int[] carried, int at) => index.Place(carried[at + 1], carried[at + 2]);
+    public int ListOf(int[] carried, int at) => index.Place(carried[at], carried[at + 1]);
 
     public void Keep(int row, int[] to, int at)
     {
-        to[at + 2] = second[row];
-        to[at + 1] = first[row];
-        to[at] = row;
+        to[at + 3] = row;
+        to[at + 1] = second[row];
+        to[at] = first[row];
     }
 
     public void Keep(int[] carried, int from, int[] to, int at)
     {
-        to[at + 2] = carried[from + 2];
+        to[at + 3] = carried[from + 3];
         to[at + 1] = carried[from + 1];
         to[at] = carried[from];
     }
@@ -150,9 +150,9 @@ readonly struct ByTwoWords(KeyIndex index, int[]? left, int[] first, int[] secon
 /// <summary>The same for any number of words.</summary>
 readonly struct ByWords(KeyIndex index, int[]? left, int[][] words) : IListed
 {
-    public int Size => words.Length + 1;
+    public int Size { get; } = 1 << KeyIndex.ShiftFor(words.Length);
 
-    public int Carried => words.Length + 1;
+    public int Carried => Size;
 
     public int ListOf(int row)
     {
@@ -162,12 +162,12 @@ readonly struct ByWords(KeyIndex index, int[]? left, int[][] words) : IListed
         return index.PlaceOf(hash);
     }
 
-    public int ListOf(int[] carried, int at) => index.Place(carried.AsSpan(at + 1, words.Length));
+    public int ListOf(int[] carried, int at) => index.Place(carried.AsSpan(at, words.Length));
 
     public void Keep(int row, int[] to, int at)
     {
-        to[at++] = row;
-        foreach (var word in words) to[at++] = word[row];
+        for (var i = 0; i < words.Length; i++) to[at + i] = words[i][row];
+        to[at + Size - 1] = row;
     }
 
     public void Keep(int[] carried, int from, int[] to, int at) => carried.AsSpan(from, Size).CopyTo(to.AsSpan(at));
@@ -184,7 +184,7 @@ static class Lists
     public static int[] Make<T>(T listed, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers, Arrays arrays) where T : struct, IListed
     {
         var parts = Math.Min(workers.PartsOf(rows), workers.Count);
-        if ((parts > 1 && (long)places * parts > rows) || IsFar(places)) return MakeInRanges(listed, rows, places, starts, makeMembers, workers, arrays);
+        if ((parts > 1 && (long)places * parts > rows) || IsFar(places, (long)listed.Size * rows)) return MakeInRanges(listed, rows, places, starts, makeMembers, workers, arrays);
         if (parts > 1)
         {
             var own = Count(new Rows<T>(listed), rows, places, parts, workers, arrays);
@@ -211,8 +211,11 @@ static class Lists
         return members;
     }
 
-    /// <summary>Whether so many lists are more than the caches hold, so that even one core is faster if it first brings those together that are near each other.</summary>
-    static bool IsFar(int places) => places > 1 << 20;
+    /// <summary>
+    /// Whether the starts and the members are more than the last cache holds, so that even one core is faster if it first brings the rows
+    /// together whose lists are near each other.
+    /// </summary>
+    static bool IsFar(int places, long members) => sizeof(int) * (places + members) > Sorting.LastCache;
 
     /// <summary>Some rows, counted from the first of them.</summary>
     interface ISome

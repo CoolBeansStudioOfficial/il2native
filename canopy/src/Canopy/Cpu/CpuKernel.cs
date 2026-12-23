@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Canopy.Parallel;
 
@@ -279,25 +280,29 @@ public sealed class CpuColumns
 /// <param name="leastSecond">The smallest second one.</param>
 /// <param name="seconds">How many numbers there are from that to the largest.</param>
 /// <param name="places">How many places there are.</param>
-/// <param name="size">
-/// How many numbers there are for each row. One if each key has a place of its own: the row. Otherwise keys are found by their hash, and
-/// the words of the row's key come after it, so that other keys at the same place are passed over without looking anywhere else.
+/// <param name="shift">
+/// How many numbers there are for each row, as a power of two. The last one is the row. If each key has a place of its own, there is no
+/// other. Otherwise keys are found by their hash, and the words of the row's key come first, so that other keys at the same place are
+/// passed over without looking anywhere else.
 /// </param>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int places, int size)
+public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int places, int shift)
 {
+    /// <summary>The shift for keys of so many words that are found by their hash.</summary>
+    internal static int ShiftFor(int words) => 32 - BitOperations.LeadingZeroCount((uint)words);
+
     /// <summary>The place of a hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int PlaceOf(uint hash) => (int)((ulong)hash * (uint)places >> 32);
 
     /// <summary>The place of a key. If each has its own, one that no row has gets the place after all, which has no rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => size > 1 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
+    public int Place(int word) => shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word, int second)
     {
-        if (size > 1) return PlaceOf(CpuColumns.Hash(CpuColumns.Hash(0, word), second));
+        if (shift > 0) return PlaceOf(CpuColumns.Hash(CpuColumns.Hash(0, word), second));
         var last = (uint)second - leastSecond;
         return last < seconds ? (int)Math.Min((ulong)((uint)word - least) * seconds + last, (ulong)places) : places;
     }
@@ -312,19 +317,31 @@ public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int 
         return PlaceOf(hash);
     }
 
-    /// <summary>The row that is somewhere among the rows of all places.</summary>
+    // Where a row is among the members comes from the starts, so it is always one of them.
+
+    /// <summary>The numbers of the row that is somewhere among the rows of all places.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Row(int[] members, int at) => members[at * size];
+    ref int At(int[] members, int at) => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(members), (nint)(uint)at << shift);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int[] members, int at) => Unsafe.Add(ref At(members, at), (1 << shift) - 1);
+
+    /// <summary>Two numbers that are next to each other, read at once.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Pair(ref int first) => Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref first));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Pair(int first, int second) => BitConverter.IsLittleEndian ? (uint)first | (ulong)(uint)second << 32 : (uint)second | (ulong)(uint)first << 32;
 
     /// <summary>Whether the row there has a key, if it is at the place of that key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word) => size == 1 || members[at * size + 1] == word;
+    public bool Has(int[] members, int at, int word) => shift == 0 || At(members, at) == word;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word, int second) => size == 1 || (members[at * size + 1] == word && members[at * size + 2] == second);
+    public bool Has(int[] members, int at, int word, int second) => shift == 0 || Pair(ref At(members, at)) == Pair(word, second);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word, int second, int third) => members[at * size + 1] == word && members[at * size + 2] == second && members[at * size + 3] == third;
+    public bool Has(int[] members, int at, int word, int second, int third) => Pair(ref At(members, at)) == Pair(word, second) && Unsafe.Add(ref At(members, at), 2) == third;
 
-    public bool Has(int[] members, int at, params ReadOnlySpan<int> words) => members.AsSpan(at * size + 1, words.Length).SequenceEqual(words);
+    public bool Has(int[] members, int at, params ReadOnlySpan<int> words) => members.AsSpan(at << shift, words.Length).SequenceEqual(words);
 }

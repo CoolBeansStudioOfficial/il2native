@@ -151,7 +151,7 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 /// <summary>
 /// On the CPU, puts rows with equal keys together, in their order, so that they can be found by the words of a key. The command chooses the
 /// places. One or two numbers are places themselves if there are not many more in their range than rows. Otherwise the hash of a key says
-/// its place, and its words are kept beside each row.
+/// its place, and its words are kept with each row.
 /// </summary>
 /// <param name="Left">A column that is below zero for each row that is left out, or -1 if none is.</param>
 /// <param name="Start">Where the rows of each place begin, and after the last where they end.</param>

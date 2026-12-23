@@ -401,7 +401,7 @@ public class CommandTests
             var words = Numbers(random, size, int.MinValue, int.MaxValue);
             if (isUneven) words = [.. words.Select(w => w % 4 == 0 ? w : 7)];
             var left = Numbers(random, size, -1, 9);
-            var index = new KeyIndex(0, 0, 0, size, 2);
+            var index = new KeyIndex(0, 0, 0, size, KeyIndex.ShiftFor(1));
             var expected = Enumerable.Range(0, size).Where(i => left[i] >= 0).OrderBy(i => index.Place(words[i])).ToArray();
             foreach (var workers in (Workers[])[new(1, int.MaxValue), new(4, 1 << 12)])
             {

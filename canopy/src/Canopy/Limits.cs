@@ -69,6 +69,10 @@ static class Limits
             Gather { Words: not null } => Proven(
                 EachRow, "a count for each key, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves, and others get one from a hash",
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for such numbers, and still did well where only one of 20 was there"),
+            Lookup => Proven(
+                EachRow, "a count for each place, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves. Otherwise a hash gives the place, and the words of the key are kept with the row, "
+                + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together",
+                "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
             Gather => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place"),
             Settle => Proven(EachRow, "one look at each fact if they are in order. Otherwise each goes to the place of its row, and those places are gone over once"),
             Prefer => BestKnown(

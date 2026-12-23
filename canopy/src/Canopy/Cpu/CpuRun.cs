@@ -1019,23 +1019,23 @@ class CpuRun
         var rows = counts[lookup.Rows];
         var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
-        var (index, places, size) = IndexOf(lookup);
+        var (index, places, shift) = IndexOf(lookup);
         var starts = NewNarrow(lookup.Start, places + 1);
         switch (words)
         {
-            case [var word] when size == 1: Make(new ByNumber(index, left, word)); break;
-            case [var first, var second] when size == 1: Make(new ByNumbers(index, left, first, second)); break;
+            case [var word] when shift == 0: Make(new ByNumber(index, left, word)); break;
+            case [var first, var second] when shift == 0: Make(new ByNumbers(index, left, first, second)); break;
             case [var word]: Make(new ByWord(index, left, word)); break;
             case [var first, var second]: Make(new ByTwoWords(index, left, first, second)); break;
             default: Make(new ByWords(index, left, words)); break;
         }
 
-        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)size * total, 4)), workers, arrays);
+        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)total << shift, 4)), workers, arrays);
     }
 
     /// <summary>Chooses how rows are found by their keys.</summary>
-    /// <returns>How many places there are to look in, even if one is always empty, and how many numbers there are for each row.</returns>
-    protected (KeyIndex Index, int Places, int Size) IndexOf(Lookup lookup)
+    /// <returns>How many places there are to look in, even if one is always empty, and how many numbers there are for each row, as a power of two.</returns>
+    protected (KeyIndex Index, int Places, int Shift) IndexOf(Lookup lookup)
     {
         const int Apart = 4;
         var (rows, left) = (counts[lookup.Rows], lookup.Left < 0 ? null : columns.Narrow(lookup.Left));
@@ -1044,12 +1044,12 @@ class CpuRun
         var two = lookup.Words.Length > 1 ? RangeOf(columns.Narrow(lookup.Words[1])) : (0, 0);
         var numbers = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
         if (numbers > Math.Min((long)Apart * rows, Array.MaxLength - 2)) return Hashed();
-        return (columns.Indexes[lookup.Start] = new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 1), (int)numbers + 1, 1);
+        return (columns.Indexes[lookup.Start] = new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 0), (int)numbers + 1, 0);
 
         (KeyIndex, int, int) Hashed()
         {
-            var (places, size) = (Math.Max(rows, 1), lookup.Words.Length + 1);
-            return (columns.Indexes[lookup.Start] = new(0, 0, 0, places, size), places, size);
+            var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(lookup.Words.Length));
+            return (columns.Indexes[lookup.Start] = new(0, 0, 0, places, shift), places, shift);
         }
 
         (uint Least, uint Most) RangeOf(int[] words)
@@ -1086,7 +1086,7 @@ class CpuRun
         var places = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
         var isHashed = places > Math.Min((long)Apart * rows, Array.MaxLength - 2);
         if (isHashed) places = rows;
-        var index = columns.Indexes[gather.Start] = new(one.Least, two.Least, second is null || isHashed ? 1 : two.Most - two.Least + 1, (int)places, isHashed ? 2 : 1);
+        var index = columns.Indexes[gather.Start] = new(one.Least, two.Least, second is null || isHashed ? 1 : two.Most - two.Least + 1, (int)places, isHashed ? 1 : 0);
         workers.For(rows, (_, from, to) =>
         {
             for (var i = from; i < to; i++)
