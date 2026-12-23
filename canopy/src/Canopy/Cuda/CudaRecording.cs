@@ -545,7 +545,7 @@ sealed class CudaRecording
         }
         else
         {
-            Leap(push, room);
+            Leap(push, room, starts);
         }
 
         Go();
@@ -567,25 +567,51 @@ sealed class CudaRecording
     }
 
     /// <summary>Lets every row learn from one that may be far away.</summary>
-    void Leap(Push push, int room)
+    /// <param name="groups">Gets the group of each row, if one leap was not enough.</param>
+    void Leap(Push push, int room, int groups)
     {
-        var picks = NewSlot();
+        var (picks, one, isSecond, those) = (NewSlot(), Rows(Schedule.One), NewCount(), NewCount());
+
+        // The kernel in which facts spread needs its queue again after this. So the places that it just had are kept for it.
+        int[] queue = [NewSlot(), NewSlot(), NewSlot()];
+        PlaceQueue(queue[0], queue[1], queue[2], room);
         Place(picks, room);
+        Run(CudaCommands.Fill, [room, picks, -1, 4]);
         var (first, before) = (new int[push.Spreads.Length], NewCount());
         Add(Step.Subtract, before, room, room);
+
+        // There has been one round before the first leap.
+        Add(Step.Subtract, isSecond, Rows(push.Rounds), one);
+        Add(Step.IfNot, isSecond, isSecond, groups + 1);
+        Add(Step.If, those, room, isSecond);
+        Add(Step.PlaceIfAllowed, groups, those, 4, 0, Allowed);
+        Add(Step.If, those, those, groups + 1);
+        Run(CudaComponents.Alone, [those, groups]);
         for (var i = 0; i < first.Length; i++)
         {
             if (push.Spreads[i].New < 0) continue;
             first[i] = before;
             Add(Step.Add, before = NewCount(), first[i], Rows(push.Spreads[i].Rows));
-            Run(CudaLeaping.Begin, [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks]);
         }
 
         Flush();
         foreach (var link in push.Links)
+            foreach (var back in push.Links.Where(b => b.From == link.To && b.To == link.From))
+                Run(CudaLeaping.Unite, [
+                    Rows(push.Spreads[link.From].Rows), link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], Rows(push.Spreads[link.To].Rows),
+                    back.Start < 0 ? 0 : Slot(back.Start), Slot(back.Members), first[link.To], those, groups]);
+        Flush();
+        Run(CudaComponents.Shorten, [those, groups]);
+        Flush();
+        Run(CudaComponents.United, [those, groups]);
+        Flush();
+        for (var i = 0; i < first.Length; i++)
+            if (push.Spreads[i].New >= 0) Run(CudaLeaping.Begin, [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks, groups]);
+        Flush();
+        foreach (var link in push.Links)
         {
             var (from, to) = (Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows));
-            Run(CudaLeaping.Offer, [from, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, picks, Rows(push.Rounds)]);
+            Run(CudaLeaping.Offer, [from, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, picks, Rows(push.Rounds), groups]);
         }
 
         Run(CudaLeaping.Follow, [room, picks, Rows(push.Rounds)]);
@@ -594,11 +620,13 @@ sealed class CudaRecording
             if (push.Spreads[i].New < 0) continue;
             var words = NewCount();
             Add(Step.Divide, words, Rows(push.Spreads[i].Rows), 32);
-            Run(CudaLeaping.End, [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks]);
+            Run(CudaLeaping.End, [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks, groups]);
         }
 
         finished.Add(picks);
         Flush();
+        finished.AddRange(queue);
+        ReleaseFinished();
     }
 
     /// <summary>

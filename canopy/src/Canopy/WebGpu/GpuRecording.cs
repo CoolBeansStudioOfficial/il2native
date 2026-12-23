@@ -459,8 +459,9 @@ sealed class GpuRecording
         rule = -1;
         Repeat(first, count, loop.Limit == 0 ? times : 0);
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
+        if (leapGroups.Slot > 0) finished.Add(leapGroups.Slot);
         if (shortcuts.Firsts is not null) finished.AddRange([.. shortcutPlaces, shortcuts.Starts, shortcuts.All]);
-        (shortcuts, shortcutPlaces) = (default, []);
+        (shortcuts, shortcutPlaces, leapGroups) = (default, [], default);
         ReleaseFinished();
     }
 
@@ -486,6 +487,9 @@ sealed class GpuRecording
 
     /// <summary>For the shortcuts of the loop being recorded: how many there are, where those of each row begin, all of them, and the numbers of the facts' first rows.</summary>
     (int Made, int Starts, int All, int[] Firsts) shortcuts;
+
+    /// <summary>For the leaps of the loop being recorded: where the group of each row is, and how many leaps there were.</summary>
+    (int Slot, int Leaps) leapGroups;
 
     /// <summary>What they need until the loop is over.</summary>
     int[] shortcutPlaces = [];
@@ -832,16 +836,41 @@ sealed class GpuRecording
         Add(Step.If, before, before, Rows(push.News));
         Add(Step.Leap, rows, power, before, Rows(push.Rounds));
         Place(picks, rows);
+        Run(GpuCommands.Fill, rows, [rows, picks, -1]);
+
+        // The second leap puts rows in groups, which stay.
+        var (one, those) = (Rows(Schedule.One), NewCount());
+        if (leapGroups.Slot == 0) leapGroups = (NewSlot(), NewCount());
+        var groups = leapGroups.Slot;
+        Add(Step.IfNot, those, leapGroups.Leaps, groups + 1);
+        Add(Step.If, those, rows, those);
+        Add(Step.PlaceIfAllowed, groups, those, 1, Scaled(one, 1 << 12), Allowed);
+        Add(Step.If, those, those, groups + 1);
+        Add(Step.Add, leapGroups.Leaps, leapGroups.Leaps, OfLeap(one));
+        Run(GpuCommands.Number, those, [those, groups]);
+        foreach (var link in push.Links)
+            foreach (var back in push.Links.Where(b => b.From == link.To && b.To == link.From))
+            {
+                var (from, links) = (Rows(push.Spreads[link.From].Rows), NewCount());
+                if (link.Start < 0) Add(Step.Scale, links, from, 1);
+                else Add(Step.Read, links, Slot(link.Start), from);
+                Add(Step.If, links, links, those);
+                Run(GpuLeaping.Unite, links, [links, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], Rows(push.Spreads[link.To].Rows),
+                    back.Start < 0 ? 0 : Slot(back.Start), Slot(back.Members), first[link.To], from, groups]);
+            }
+
+        Run(GpuComponents.Shorten, those, [those, groups]);
+        Run(GpuComponents.United, those, [those, groups]);
         for (var i = 0; i < first.Length; i++)
             if (push.Spreads[i].New >= 0)
-                Run(GpuLeaping.Begin, OfLeap(Rows(push.Spreads[i].Rows)), [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks]);
+                Run(GpuLeaping.Begin, OfLeap(Rows(push.Spreads[i].Rows)), [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks, groups]);
         Flush();
         foreach (var link in push.Links)
         {
             var (from, to, links) = (Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows), NewCount());
             if (link.Start < 0) Add(Step.Scale, links, from, 1);
             else Add(Step.Read, links, Slot(link.Start), from);
-            Run(GpuLeaping.Offer, OfLeap(links), [links, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, from, picks, Rows(push.Rounds)]);
+            Run(GpuLeaping.Offer, OfLeap(links), [links, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, from, picks, Rows(push.Rounds), groups]);
         }
 
         Run(GpuLeaping.Follow, power, [power, picks, Rows(push.Rounds), rows]);
@@ -850,7 +879,7 @@ sealed class GpuRecording
             if (push.Spreads[i].New < 0) continue;
             var words = NewCount();
             Add(Step.Divide, words, Rows(push.Spreads[i].Rows), 32);
-            Run(GpuLeaping.End, OfLeap(words), [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks]);
+            Run(GpuLeaping.End, OfLeap(words), [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks, groups]);
         }
 
         finished.Add(picks);
