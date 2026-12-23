@@ -3,7 +3,11 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Division;
 
 /// <summary>One number, bool or reference inside a kernel.</summary>
-readonly record struct Leaf(string Text, Primitive Kind);
+readonly record struct Leaf(string Text, Primitive Kind)
+{
+    /// <summary>Something whose kind does not matter.</summary>
+    public static implicit operator Leaf(string text) => new(text, default);
+}
 
 /// <summary>A value inside a kernel, as the leaves of its type.</summary>
 /// <param name="Set">For a set, the fact that holds its members.</param>

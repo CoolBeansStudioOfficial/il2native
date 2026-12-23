@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Canopy.Compiler.WebGpu;
@@ -12,31 +11,24 @@ static class WgslLibrary
     static readonly Regex Name = new(@"\bfn (\w+)|\bstruct (\w+)");
     static readonly Regex Word = new(@"\b[a-z]\w+\b", RegexOptions.IgnoreCase);
 
-    static readonly IReadOnlyList<(string Name, string Text)> Parts =
-        [.. Source.Replace("\r", "").Split(["\n\n"], StringSplitOptions.RemoveEmptyEntries).Select(part =>
+    /// <summary>Each part with the numbers of those that it calls.</summary>
+    public static IReadOnlyList<(string Name, string Text, IReadOnlyList<int> Needs)> Parts { get; } = Read();
+
+    static IReadOnlyList<(string, string, IReadOnlyList<int>)> Read()
+    {
+        var parts = Source.Replace("\r", "").Split(["\n\n"], StringSplitOptions.RemoveEmptyEntries).Select(part =>
         {
             var match = Name.Match(part);
-            return (match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value, part.Trim('\n'));
-        })];
-
-    /// <summary>The library's functions that a text uses, and those that they use.</summary>
-    public static string For(string text)
-    {
-        var used = new HashSet<string>();
-        var waiting = new Stack<string>([text]);
-        while (waiting.Count > 0)
-        {
-            var words = new HashSet<string>(Word.Matches(waiting.Pop()).Cast<Match>().Select(m => m.Value));
-            foreach (var part in Parts)
-                if (words.Contains(part.Name) && used.Add(part.Name))
-                    waiting.Push(part.Text);
-        }
-
-        var result = new StringBuilder();
-        foreach (var part in Parts)
-            if (used.Contains(part.Name))
-                result.Append(part.Text).Append('\n');
-        return result.ToString();
+            return (Name: match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value, Text: part.Trim('\n') + "\n");
+        }).ToList();
+        return
+        [
+            .. parts.Select(part =>
+            {
+                var words = Word.Matches(part.Text).Select(m => m.Value).ToHashSet();
+                return (part.Name, part.Text, (IReadOnlyList<int>)[.. Enumerable.Range(0, parts.Count).Where(i => parts[i].Name != part.Name && words.Contains(parts[i].Name))]);
+            }),
+        ];
     }
 
     // Functions are separated by empty lines.

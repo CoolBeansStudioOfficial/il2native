@@ -200,4 +200,75 @@ public enum Act
     RiseUp,
 
     EndOfRise,
+
+    // Graphics cards. The frames of their kernels are texts with holes. Each text between two holes is a piece, and so is what fills one.
+
+    /// <summary>An operand as it is, or the word that stands for it.</summary>
+    Put, PutWord,
+
+    /// <summary>A as a number.</summary>
+    PutNumber,
+
+    /// <summary>The type of Kind.</summary>
+    PutType,
+
+    /// <summary>Where the column that is A begins, how large it is, and how many rows the count that is A says.</summary>
+    PutPlace, PutSize, PutRows,
+
+    /// <summary>Names the hash that follows.</summary>
+    HashedKey, EndOfLine,
+
+    /// <summary>A column's place and size as names of their own.</summary>
+    NamePlace, NameSize,
+
+    // Values that only graphics cards need.
+
+    /// <summary>The low bits of a number with 64 bits.</summary>
+    Narrow,
+
+    /// <summary>A variable that begins as its operand.</summary>
+    Vary,
+
+    /// <summary>Waits until the variable that is the first operand is not below zero. The second is the row, and A the column.</summary>
+    AwaitRow,
+
+    /// <summary>Where a number with 64 bits is. A is the column.</summary>
+    WidePlace,
+
+    /// <summary>Adds the low word of the second operand at the place that is the first, and gives what was there.</summary>
+    AddLow,
+
+    /// <summary>Adds the high word, and what the low ones carry. The third operand is what the low word was.</summary>
+    AddHigh,
+
+    // Folds. A is the number of a total, or -1 for the state. B is the number of a state, or -1 for the one that a loop is at.
+
+    /// <summary>A field of the map that is the operand.</summary>
+    MapFieldOf,
+
+    /// <summary>What has several fields declares each. Those with few states have one for each state, and otherwise B is how many there are.</summary>
+    DeclareField, DeclareArray, DeclareTotal,
+
+    /// <summary>One of a map's fields by a state that is only known when it runs: opened once for each state but the first.</summary>
+    PickOpen, PickNext, PickPlace,
+
+    /// <summary>Two totals together, one on each side.</summary>
+    SumOpen, SumBetween, SumClose,
+
+    /// <summary>A total at the place that is the operand. B is how many words are before it.</summary>
+    LoadTotal,
+
+    /// <summary>Stores the value that is the second operand.</summary>
+    StoreTotal,
 }
+
+/// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>
+/// <param name="Kind">What kind of value it computes or stores.</param>
+/// <param name="From">What kind its first operand is, or how its column is stored.</param>
+/// <param name="Depth">How many blocks it is in.</param>
+/// <param name="Result">What the value that it computes is called.</param>
+[Table] public readonly partial record struct Instruction(
+    Act Do, Plan.Primitive Kind, Plan.Primitive From, int Depth, Range<byte> Result, Range<Operand> Operands, int A, int B);
+
+/// <param name="Text">What it is called, or what it is if it is a number.</param>
+[Table] public readonly partial record struct Operand(Range<byte> Text, Plan.Primitive Kind);

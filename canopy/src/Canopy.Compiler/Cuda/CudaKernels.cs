@@ -274,8 +274,6 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
         static bool IsSigned(Primitive kind) => kind is Primitive.I8 or Primitive.I16 or Primitive.I32 or Primitive.I64;
 
-        protected override string TypeName(Primitive kind) => Type(kind);
-
         /// <summary>A number. One with a fraction is given as its bits.</summary>
         protected override Leaf Literal(Primitive kind, string value) => new(kind switch
         {

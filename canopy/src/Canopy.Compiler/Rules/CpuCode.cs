@@ -4,17 +4,6 @@ namespace Canopy.Compiler.Rules;
 
 // The kernels of the CPU back end, as C#.
 
-/// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>
-/// <param name="Kind">What kind of value it computes or stores.</param>
-/// <param name="From">What kind its first operand is, or how its column is stored.</param>
-/// <param name="Depth">How many blocks it is in.</param>
-/// <param name="Result">What the value that it computes is called.</param>
-[Table] public readonly partial record struct Instruction(
-    Act Do, Primitive Kind, Primitive From, int Depth, Range<byte> Result, Range<Operand> Operands, int A, int B);
-
-/// <param name="Text">What it is called, or what it is if it is a number.</param>
-[Table] public readonly partial record struct Operand(Range<byte> Text);
-
 [Stage(Reads = [typeof(Instruction), typeof(Operand), typeof(byte)])]
 public static class CpuCode
 {
@@ -50,7 +39,7 @@ public static class CpuCode
 
     static Write Let(Ref<Instruction> line) => Texts.Indent(line.Depth) + Texts.Keyword(line.Kind) + Write.Text(" ") + Name(line) + Write.Text(" = ");
 
-    static Write Statement(Ref<Instruction> line) => line.Do switch
+    internal static Write Statement(Ref<Instruction> line) => line.Do switch
     {
         Act.Forever => Write.Text("while (true) {"),
         Act.BreakUnless => Write.Text("if (!(") + Of(line, 0) + Write.Text(")) { break; }"),
@@ -163,7 +152,7 @@ public static class CpuCode
         _ => Write.Nothing,
     };
 
-    static Write Between(BinaryKind kind, Primitive type) => kind switch
+    internal static Write Between(BinaryKind kind, Primitive type) => kind switch
     {
         BinaryKind.Equal => Write.Text(" == "),
         BinaryKind.NotEqual => Write.Text(" != "),

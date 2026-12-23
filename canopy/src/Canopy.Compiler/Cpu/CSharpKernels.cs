@@ -16,7 +16,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     /// <summary>The methods, named K0, K1 and so on.</summary>
     public IReadOnlyList<CodeLine> Code => code;
 
-    void Do(int depth, Act act, int a = 0, int b = 0, Primitive kind = default, Primitive from = default, params string[] operands) =>
+    void Do(int depth, Act act, int a = 0, int b = 0, Primitive kind = default, Primitive from = default, params Leaf[] operands) =>
         code.Add(new(act, depth, "", operands, kind, from, a, b));
 
     /// <summary>Adds what a writer wrote, inside so many blocks.</summary>
@@ -358,7 +358,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         }
 
         // Rows that are written from their own number need it as a vector.
-        return writer.Code.Any(l => l.Operands.Contains(VectorWriter.Rows)) ? [new(Act.VectorRows, 0, "", []), .. writer.Code] : writer.Code;
+        return writer.Code.Any(l => l.Operands.Any(o => o.Text == VectorWriter.Rows)) ? [new(Act.VectorRows, 0, "", []), .. writer.Code] : writer.Code;
     }
 
     /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
@@ -415,8 +415,6 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
         /// <summary>Whether the kernel can leave a row from within a loop.</summary>
         public bool CanStop { get; private set; }
-
-        protected override string LoopText => throw new NotSupportedException();
 
         public override string NewArray(int count)
         {
@@ -504,8 +502,6 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             for (var i = 0; i < parameters.Count; i++) Define(description.Parameters[i].Id, parameters[i]);
             Write(0, description.Pieces);
         }
-
-        protected override string TypeName(Primitive kind) => throw new NotSupportedException();
 
         protected override Leaf Literal(Primitive kind, string value)
         {
@@ -639,7 +635,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             BeginLoop(Act.OverSet, row, [start.Text, isUnknown.Text, everything.Text], next, isUnknown.Text == "false" ? 0 : 1);
         }
 
-        void BeginLoop(Act act, string row, IReadOnlyList<string>? operands = null, int a = 0, int b = 0) => Add(new(act, 0, row, operands ?? [], A: a, B: b));
+        void BeginLoop(Act act, string row, IReadOnlyList<Leaf>? operands = null, int a = 0, int b = 0) => Add(new(act, 0, row, operands ?? [], A: a, B: b));
 
         public override void CountRow(Leaf condition, int column, int part) => Do(Act.CountRow, condition.Text);
 
@@ -667,8 +663,6 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         protected override string Let(string value, Primitive kind) => Compute(Act.Copy, kind, [value]).Text;
 
         protected override string Variable(string? value, Primitive kind) => Compute(value is null ? Act.Declare : Act.Copy, kind, value is null ? [] : [value]).Text;
-
-        protected override string For(string counter, string count) => throw new NotSupportedException();
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {

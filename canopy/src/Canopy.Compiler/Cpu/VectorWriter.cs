@@ -22,8 +22,6 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     protected override Leaf Row => new(Rows, Primitive.I32);
 
-    protected override string TypeName(Primitive kind) => Ints;
-
     static Primitive Held(Primitive kind) => Layouts.IsWide(kind) || kind == Primitive.F32 ? throw new NoVectorForm() : kind;
 
     protected override Leaf Literal(Primitive kind, string value) => new(Held(kind) switch
@@ -86,8 +84,6 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
     protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned) => throw new NoVectorForm();
 
     protected override string Variable(string? value, Primitive kind) => throw new NoVectorForm();
-
-    protected override string For(string counter, string count) => throw new NoVectorForm();
 
     protected override Value Call(Function function, IReadOnlyList<Value> arguments) => throw new NoVectorForm();
 

@@ -27,7 +27,7 @@ abstract class KernelWriter(Layouts layouts)
     public IReadOnlyList<CodeLine> Code => lines;
 
     /// <summary>The same where every line is text already.</summary>
-    protected IReadOnlyList<string> Lines => [.. lines.Select(l => new string(' ', 4 * l.Depth) + (l.Do == Act.Text ? l.Operands[0] : TextOf(l.Do, l.Operands)))];
+    protected IReadOnlyList<string> Lines => [.. lines.Select(l => new string(' ', 4 * l.Depth) + (l.Do == Act.Text ? l.Operands[0].Text : TextOf(l.Do, [.. l.Operands.Select(o => o.Text)])))];
 
     /// <summary>What a statement is in the languages of graphics cards.</summary>
     protected virtual string TextOf(Act act, IReadOnlyList<string> of) => act switch
@@ -57,17 +57,17 @@ abstract class KernelWriter(Layouts layouts)
     protected void Add(CodeLine line) => lines.Add(line with { Depth = line.Depth + depth });
 
     /// <summary>Does something that every back end has.</summary>
-    protected void Do(Act act, params string[] operands) => lines.Add(new(act, depth, "", operands));
+    protected void Do(Act act, params Leaf[] operands) => lines.Add(new(act, depth, "", operands));
 
     /// <summary>Computes a value, and gives it a name.</summary>
-    protected Leaf Compute(Act act, Primitive kind, IReadOnlyList<string> operands, Primitive from = default, int a = 0, int b = 0)
+    protected Leaf Compute(Act act, Primitive kind, IReadOnlyList<Leaf> operands, Primitive from = default, int a = 0, int b = 0)
     {
         var name = NewName();
         lines.Add(new(act, depth, name, operands, kind, from, a, b));
         return new(name, kind);
     }
 
-    protected void Do(Act act, IReadOnlyList<string> operands, Primitive kind = default, Primitive from = default, int a = 0, int b = 0) =>
+    protected void Do(Act act, IReadOnlyList<Leaf> operands, Primitive kind = default, Primitive from = default, int a = 0, int b = 0) =>
         lines.Add(new(act, depth, "", operands, kind, from, a, b));
 
     /// <summary>The columns read, by this kernel and the functions it calls.</summary>
@@ -83,8 +83,6 @@ abstract class KernelWriter(Layouts layouts)
     protected virtual bool ComputesBothSides => false;
 
     // Operations on leaves.
-
-    protected abstract string TypeName(Primitive kind);
 
     protected abstract Leaf Literal(Primitive kind, string value);
 
@@ -925,7 +923,7 @@ abstract class KernelWriter(Layouts layouts)
         static string Text(long number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    protected abstract string For(string counter, string count);
+    protected virtual string For(string counter, string count) => throw new NotSupportedException();
 
     protected virtual string CounterAsInt(string counter) => counter;
 

@@ -1,6 +1,7 @@
 using System.Text;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.WebGpu;
 
@@ -11,29 +12,52 @@ namespace Canopy.Compiler.WebGpu;
 /// <param name="storage">How each column is stored.</param>
 sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) : CardKernels
 {
-    /// <summary>Where row counts begin in the state. <c>Canopy.WebGpu.State</c> has the same number.</summary>
+    /// <summary>Where row counts begin in the state. <c>Canopy.WebGpu.State</c> has the same number, and <c>WgslCode</c>.</summary>
     const int FirstCount = 16;
 
     readonly IReadOnlyList<char> storage = storage;
-    readonly List<(string Text, int Rows)> kernels = [];
+    readonly List<(CardText Text, bool IsShared)> kernels = [];
     Dictionary<(string, string), WgslFunction> functions = [];
-    StringBuilder called = new();
+
+    /// <summary>The functions that the kernel being written calls.</summary>
+    CardText called = new();
+
     int names;
+
+    /// <summary>What a kernel begins with that has a thread for each row.</summary>
+    const string Main = "@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n";
+
+    const string RowOfMain = "    let row = (group.y * 32768u + group.x) * 64u + member;\n    if (row >= §r0§) { return; }\n";
+
+    const string Script = "@group(0) @binding(2) var<storage, read> script: array<u32>;\n";
+
+    /// <summary>Begins another kernel.</summary>
+    /// <param name="isShared">Whether threads work with what others change. Then all it does with the heap is atomic.</param>
+    CardText Begin(bool isShared = false)
+    {
+        functions = [];
+        called = new(isShared ? Atomic : null);
+        return new(isShared ? Atomic : null);
+    }
+
+    void Finish(CardText text, bool isShared = false) => kernels.Add((text, isShared));
+
+    /// <summary>Names the columns that a writer needs, and adds what it wrote.</summary>
+    static void Body(CardText text, WgslWriter writer, IEnumerable<int> also, int depth)
+    {
+        foreach (var column in writer.OwnReads.Concat(also).Distinct()) text.Do(Act.NamePlace, column, depth: depth);
+        foreach (var column in writer.Checked) text.Do(Act.NameSize, column, depth: depth);
+        text.Add(writer.Code, depth);
+    }
 
     public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
     {
-        functions = [];
-        called = new();
+        var text = Begin();
         var writer = new WgslWriter(layouts, this);
         body(writer);
-        var text = called.Append("@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n")
-            .Append("    let row = (group.y * 32768u + group.x) * 64u + member;\n")
-            .Append($"    if (row >= state[{FirstCount + rows}]) {{ return; }}\n")
-            .Append("    let i = bitcast<i32>(row);\n");
-        foreach (var column in writer.OwnReads.Concat(writes).Distinct()) text.Append($"    let c{column} = {Place(column)};\n");
-        foreach (var column in writer.Checked) text.Append($"    let n{column} = {Size(column)};\n");
-        foreach (var line in writer.Body) text.Append("    ").Append(line).Append('\n');
-        kernels.Add((text.Append("}\n").ToString(), rows));
+        text.Add(called).Fill(Main + RowOfMain + "    let i = bitcast<i32>(row);\n", rows);
+        Body(text, writer, writes, 1);
+        Finish(text.Fill("}\n"));
         return new(writer.Reads, writer.Counts);
     }
 
@@ -41,10 +65,9 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
     /// Adds a kernel that goes over the rows of several parts. Rows read what others mark meanwhile, so all it does with
     /// the heap is atomic.
     /// </summary>
-    KernelReads AddSweep(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<int> marks, int rows, bool isCount, Action<StringBuilder>? before = null)
+    KernelReads AddSweep(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<int> marks, bool isCount, Action<CardText>? before = null)
     {
-        functions = [];
-        called = new();
+        var text = Begin(isShared: true);
         before?.Invoke(called);
         var writers = parts.Select(p =>
         {
@@ -54,29 +77,27 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         }).ToList();
 
         // The rows of one workgroup are counted in its own memory first.
-        if (isCount) called.Append($"var<workgroup> numbers: array<atomic<u32>, {parts.Count}>;\n");
-        var text = called.Append($"{(isCount ? "fn look" : "@compute @workgroup_size(64)\nfn main")}(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {{\n")
-            .Append("    var row = (group.y * 32768u + group.x) * 64u + member;\n");
+        text.Fill(Shared).Add(called).Fill(isCount ? "var<workgroup> numbers: array<atomic<u32>, §n0§>;\nfn look(group: vec3<u32>, member: u32) {\n" : Main, parts.Count)
+            .Fill("    var row = (group.y * 32768u + group.x) * 64u + member;\n");
         for (var i = 0; i < parts.Count; i++)
         {
-            text.Append($"    if (row < state[{FirstCount + parts[i].Rows}]) {{\n        let i = bitcast<i32>(row);\n");
-            foreach (var column in writers[i].OwnReads.Concat(marks).Distinct()) text.Append($"        let c{column} = {Place(column)};\n");
-            foreach (var column in writers[i].Checked) text.Append($"        let n{column} = {Size(column)};\n");
-            foreach (var line in writers[i].Body) text.Append("        ").Append(line).Append('\n');
-            text.Append($"        return;\n    }}\n    row -= state[{FirstCount + parts[i].Rows}];\n");
+            text.Fill("    if (row < §r0§) {\n        let i = bitcast<i32>(row);\n", parts[i].Rows);
+            Body(text, writers[i], marks, 2);
+            text.Fill("        return;\n    }\n    row -= §r0§;\n", parts[i].Rows);
         }
 
-        text.Append("}\n");
+        text.Fill("}\n");
         if (isCount)
-        {
-            text.Replace("fn look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32)", "fn look(group: vec3<u32>, member: u32)")
-                .Append("@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n")
-                .Append("    look(group, member);\n    workgroupBarrier();\n")
-                .Append($"    if (member >= {parts.Count}u) {{ return; }}\n    let number = atomicLoad(&numbers[member]);\n")
-                .Append($"    if (number != 0u) {{ atomicAdd(&heap[{Place(marks[0])} + member], number); }}\n}}\n");
-        }
+            text.Fill(Main + """
+                    look(group, member);
+                    workgroupBarrier();
+                    if (member >= §n0§u) { return; }
+                    let number = atomicLoad(&numbers[member]);
+                    if (number != 0u) { atomicAdd(&heap[§p1§ + member], number); }
+                }
 
-        kernels.Add((Shared + text, rows));
+                """, parts.Count, marks[0]);
+        Finish(text, isShared: true);
         return new([.. writers.SelectMany(w => w.Reads).Distinct()], [.. writers.SelectMany(w => w.Counts).Concat(parts.Select(p => p.Rows)).Distinct()]);
     }
 
@@ -86,13 +107,14 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
     /// <param name="made">If the body counts what it makes: the column for that.</param>
     KernelReads AddStage(Action<KernelWriter> body, IReadOnlyList<int> writes, int made, int rows, IReadOnlyList<int>? changes = null, bool isShared = false)
     {
-        // Where threads work with what others change, all they do with the heap is atomic.
-        var writer = Stage(body, [.. writes, .. changes ?? []]);
-        called.Append(Main(rows));
-        foreach (var column in writes) called.Append($"    heap[{Place(column)} + row] = 0u;\n");
-        called.Append("    each(bitcast<i32>(row));\n");
-        if (made >= 0) called.Append($"    heap[{Place(made)} + row] = made;\n");
-        kernels.Add(((isShared ? Shared : "") + called.Append("}\n"), rows));
+        var text = Begin(isShared);
+        if (isShared) text.Fill(Shared);
+        var writer = Stage(text, body, [.. writes, .. changes ?? []]);
+        text.Fill(Main + RowOfMain, rows);
+        foreach (var column in writes) text.Fill("    heap[§p0§ + row] = 0u;\n", column);
+        text.Fill("    each(bitcast<i32>(row));\n");
+        if (made >= 0) text.Fill("    heap[§p0§ + row] = made;\n", made);
+        Finish(text.Fill("}\n"), isShared);
         return new(writer.Reads, writer.Counts);
     }
 
@@ -106,32 +128,27 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             }, [], sizes, rows);
 
         // Each row stores from the place that the script says on.
+        var text = Begin().Fill(Script);
         var writer = Stage(
+            text,
             w =>
             {
                 w.StoreMade(writes, body(w));
                 w.CountMade();
             }, writes);
-        called.Insert(0, "@group(0) @binding(2) var<storage, read> script: array<u32>;\n");
-        kernels.Add((called.Append(Main(rows)).Append("    made = heap[state[script[0]] + row];\n    each(bitcast<i32>(row));\n}\n").ToString(), rows));
+        Finish(text.Fill(Main + RowOfMain + "    made = heap[state[script[0]] + row];\n    each(bitcast<i32>(row));\n}\n", rows));
         return (counting, new(writer.Reads, writer.Counts));
     }
 
-    static string Main(int rows) => "@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n"
-        + $"    let row = (group.y * 32768u + group.x) * 64u + member;\n    if (row >= state[{FirstCount + rows}]) {{ return; }}\n";
-
-    WgslWriter Stage(Action<KernelWriter> body, IReadOnlyList<int> writes)
+    /// <summary>Adds a function that does what there is to do for a row.</summary>
+    WgslWriter Stage(CardText text, Action<KernelWriter> body, IReadOnlyList<int> writes)
     {
-        functions = [];
-        called = new("var<private> made: u32;\n");
         var writer = new WgslWriter(layouts, this);
         body(writer);
         writer.CloseLoops();
-        called.Append("fn each(i: i32) {\n");
-        foreach (var column in writer.OwnReads.Concat(writes).Distinct()) called.Append($"    let c{column} = {Place(column)};\n");
-        foreach (var column in writer.Checked) called.Append($"    let n{column} = {Size(column)};\n");
-        foreach (var line in writer.Body) called.Append("    ").Append(line).Append('\n');
-        called.Append("}\n");
+        text.Fill("var<private> made: u32;\n").Add(called).Fill("fn each(i: i32) {\n");
+        Body(text, writer, writes, 1);
+        text.Fill("}\n");
         return writer;
     }
 
@@ -147,65 +164,52 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
     public override KernelReads AddChain(Func<KernelWriter, IReadOnlyList<Leaf>> words, IReadOnlyList<int> columns, int heads, int next)
     {
-        functions = [];
-        called = new("@group(0) @binding(2) var<storage, read> script: array<u32>;\n");
+        var text = Begin(isShared: true);
         var writer = new WgslWriter(layouts, this);
         var values = words(writer);
         var hash = writer.Store(columns, values);
-        var text = called.Append("@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n")
-            .Append("    let place = (group.y * 32768u + group.x) * 64u + member;\n    if (place >= state[script[0]]) { return; }\n")
-            .Append("    let row = place + state[script[1]];\n    let i = bitcast<i32>(row);\n");
-        foreach (var column in writer.OwnReads.Concat(columns).Distinct()) text.Append($"    let c{column} = {Place(column)};\n");
-        foreach (var column in writer.Checked) text.Append($"    let n{column} = {Size(column)};\n");
-        foreach (var line in writer.Body) text.Append("    ").Append(line).Append('\n');
-        text.Append($"    let before = atomicExchange(&heap[{Place(heads)} + {hash} % {Size(heads)}], row);\n    atomicStore(&heap[{Place(next)} + row], before);\n}}\n");
-        kernels.Add((Shared + text, 0));
+        text.Fill(Shared + Script).Add(called).Fill(Main + """
+                let place = (group.y * 32768u + group.x) * 64u + member;
+                if (place >= state[script[0]]) { return; }
+                let row = place + state[script[1]];
+                let i = bitcast<i32>(row);
+
+            """);
+        Body(text, writer, columns, 1);
+        Finish(text.Fill("    let before = atomicExchange(&heap[§p0§ + ", heads).Do(Act.Put, operands: hash).Fill(" % §s0§], row);\n    atomicStore(&heap[§p1§ + row], before);\n}\n", heads, next), isShared: true);
         return new(writer.Reads, writer.Counts);
     }
 
     const string Shared = "// shared\n";
 
     /// <summary>The functions that mark a row of each fact.</summary>
-    static void Marks(StringBuilder text, IReadOnlyList<Spreading> facts, int changed)
+    static void Marks(CardText text, IReadOnlyList<Spreading> facts, int changed)
     {
         foreach (var fact in facts)
         {
-            if (fact.Words >= 0)
-            {
-                // A row may have its bit a little before its value is seen. Until then the value is the worst there is, and whoever
-                // reads it goes over the row again once the better one is there.
-                text.Append($"fn mark{fact.Known}(row: u32, value: u32) {{\n    if (row >= state[{FirstCount + fact.Rows}]) {{ return; }}\n")
-                    .Append("    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n")
-                    .Append($"    let before = atomic{(fact.IsSmallest ? "Min" : "Max")}(&heap[{Place(fact.Words)} + row], value);\n")
-                    .Append($"    let had = (atomicOr(&heap[{Place(fact.Known)} + word], bit) & bit) != 0u;\n")
-                    .Append($"    if (had && before {(fact.IsSmallest ? "<=" : ">=")} value) {{ return; }}\n");
-                if (fact.Uses.Count > 0)
-                    text.Append($"    atomicOr(&heap[select({Place(fact.Next[0])}, {Place(fact.Next[1])}, phase == 0u) + word], bit);\n")
-                        .Append($"    atomicOr(&heap[{Place(changed)}], 1u);\n");
-                text.Append("}\n");
-                continue;
-            }
+            text.Fill(fact.Words >= 0 ? "fn mark§n0§(row: u32, value: u32) {\n" : "fn mark§n0§(row: u32) {\n", fact.Known)
+                .Fill("    if (row >= §r0§) { return; }\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n", fact.Rows);
 
-            text.Append($"fn mark{fact.Known}(row: u32) {{\n    if (row >= state[{FirstCount + fact.Rows}]) {{ return; }}\n")
-                .Append("    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n")
-                .Append($"    if ((atomicLoad(&heap[{Place(fact.Known)} + word]) & bit) != 0u) {{ return; }}\n")
-                .Append($"    if ((atomicOr(&heap[{Place(fact.Known)} + word], bit) & bit) != 0u) {{ return; }}\n");
-            if (fact.Uses.Count > 0)
-                text.Append($"    atomicOr(&heap[select({Place(fact.Next[0])}, {Place(fact.Next[1])}, phase == 0u) + word], bit);\n")
-                    .Append($"    atomicOr(&heap[{Place(changed)}], 1u);\n");
-            text.Append("}\n");
+            // A row may have its bit a little before its value is seen. Until then the value is the worst there is, and whoever
+            // reads it goes over the row again once the better one is there.
+            if (fact.Words >= 0)
+                text.Fill(
+                    fact.IsSmallest
+                        ? "    let before = atomicMin(&heap[§p0§ + row], value);\n    let had = (atomicOr(&heap[§p1§ + word], bit) & bit) != 0u;\n    if (had && before <= value) { return; }\n"
+                        : "    let before = atomicMax(&heap[§p0§ + row], value);\n    let had = (atomicOr(&heap[§p1§ + word], bit) & bit) != 0u;\n    if (had && before >= value) { return; }\n",
+                    fact.Words, fact.Known);
+            else
+                text.Fill("    if ((atomicLoad(&heap[§p0§ + word]) & bit) != 0u) { return; }\n    if ((atomicOr(&heap[§p0§ + word], bit) & bit) != 0u) { return; }\n", fact.Known);
+            if (fact.Uses.Count > 0) text.Fill("    atomicOr(&heap[select(§p0§, §p1§, phase == 0u) + word], bit);\n    atomicOr(&heap[§p2§], 1u);\n", fact.Next[0], fact.Next[1], changed);
+            text.Fill("}\n");
         }
     }
 
-    public override KernelReads AddCount(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, int numbers, int rows) => AddSweep(parts, [numbers], rows, isCount: true);
+    public override KernelReads AddCount(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, int numbers, int rows) => AddSweep(parts, [numbers], isCount: true);
 
     public override KernelReads AddFirst(
         IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts, int changed, int rows) =>
-        AddSweep(parts, [], rows, isCount: false, text =>
-        {
-            text.Append("const phase = 1u;\n");
-            Marks(text, facts, changed);
-        });
+        AddSweep(parts, [], isCount: false, text => Marks(text.Fill("const phase = 1u;\n"), facts, changed));
 
     /// <summary>
     /// Adds a kernel in which each workgroup takes 512 rows of a fact, counts what waits for those that are new, and
@@ -214,71 +218,73 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
     /// </summary>
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed)
     {
-        functions = [];
-        called = new();
+        var text = Begin(isShared: true);
+        CardText alone = new(Atomic), bodies = new(Atomic), degrees = new(Atomic);
         var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(given.Select(f => f.Rows)));
         var facts = given.Where(f => f.Uses.Count > 0).ToList();
         List<Spreading> all = [.. facts, .. given.Except(facts)];
-        var alone = new StringBuilder("fn only(part: u32, row: u32) -> vec2<u32> {\n    switch (part) {\n");
-        var bodies = new StringBuilder();
-        var degrees = new StringBuilder("fn waiting(part: u32, row: u32) -> u32 {\n    switch (part) {\n");
-        bodies.Append("fn spread(part: u32, row: u32, first: u32) {\n    var left = first;\n    switch (part) {\n");
+        alone.Fill("fn only(part: u32, row: u32) -> vec2<u32> {\n    switch (part) {\n");
+        degrees.Fill("fn waiting(part: u32, row: u32) -> u32 {\n    switch (part) {\n");
+        bodies.Fill("fn spread(part: u32, row: u32, first: u32) {\n    var left = first;\n    switch (part) {\n");
         for (var i = 0; i < facts.Count; i++)
         {
-            degrees.Append($"        case {i}u: {{\n            if (row >= state[{FirstCount + facts[i].Rows}]) {{ return 0u; }}\n            return 0u");
-            bodies.Append($"        case {i}u: {{\n");
-            alone.Append($"        case {i}u: {{\n");
+            degrees.Fill("        case §n0§u: {\n            if (row >= §r1§) { return 0u; }\n            return 0u", i, facts[i].Rows);
+            bodies.Fill("        case §n0§u: {\n", i);
+            alone.Fill("        case §n0§u: {\n", i);
             foreach (var use in facts[i].Uses)
             {
                 reads.UnionWith(new[] { use.Start, use.Members }.Where(c => c >= 0));
-                var (start, value) = (use.Start < 0 ? "" : Place(use.Start), use.Members < 0 ? "row" : $"heap[{Place(use.Members)} + place]");
-                degrees.Append(use.Start < 0 ? " + 1u" : $" + heap[{start} + row + 1u] - heap[{start} + row]");
-                bodies.Append("            {\n")
-                    .Append(use.Start < 0
+                var value = use.Members < 0 ? "row" : "heap[§p1§ + place]";
+                degrees.Fill(use.Start < 0 ? " + 1u" : " + heap[§p0§ + row + 1u] - heap[§p0§ + row]", use.Start);
+                bodies.Fill("            {\n")
+                    .Fill(use.Start < 0
                         ? "                let begin = row;\n                let count = 1u;\n"
-                        : $"                let begin = heap[{start} + row];\n                let count = heap[{start} + row + 1u] - begin;\n")
-                    .Append("                if (left < count) {\n                    let place = begin + left;\n");
+                        : "                let begin = heap[§p0§ + row];\n                let count = heap[§p0§ + row + 1u] - begin;\n", use.Start)
+                    .Fill("                if (left < count) {\n                    let place = begin + left;\n");
                 if (use.Target >= 0)
                 {
                     var target = all.FindIndex(f => f.Known == use.Target);
-                    bodies.Append($"                    chase({target}u, {value});\n");
-                    alone.Append(use.Start < 0
-                        ? $"            {{ let place = row; return vec2<u32>({target}u, {value}); }}\n"
-                        : $"            {{ let place = heap[{start} + row]; if (heap[{start} + row + 1u] != place) {{ return vec2<u32>({target}u, {value}); }} }}\n");
+                    bodies.Fill($"                    chase(§n0§u, {value});\n", target, use.Members);
+                    alone.Fill(use.Start < 0
+                        ? $"            {{ let place = row; return vec2<u32>(§n0§u, {value}); }}\n"
+                        : $"            {{ let place = heap[§p2§ + row]; if (heap[§p2§ + row + 1u] != place) {{ return vec2<u32>(§n0§u, {value}); }} }}\n", target, use.Members, use.Start);
                 }
                 else
                 {
-                    alone.Append(use.Start < 0 ? "            return vec2<u32>(none, 0u);\n" : $"            if (heap[{start} + row + 1u] != heap[{start} + row]) {{ return vec2<u32>(none, 0u); }}\n");
+                    alone.Fill(use.Start < 0 ? "            return vec2<u32>(none, 0u);\n" : "            if (heap[§p0§ + row + 1u] != heap[§p0§ + row]) { return vec2<u32>(none, 0u); }\n", use.Start);
                     var writer = new WgslWriter(layouts, this);
                     use.Body!(writer);
                     reads.UnionWith(writer.Reads);
                     looked.UnionWith(writer.Counts);
-                    bodies.Append($"                    let i = bitcast<i32>({value});\n");
-                    foreach (var column in writer.OwnReads) bodies.Append($"                    let c{column} = {Place(column)};\n");
-                    foreach (var column in writer.Checked) bodies.Append($"                    let n{column} = {Size(column)};\n");
-                    foreach (var line in writer.Body) bodies.Append("                    ").Append(line).Append('\n');
+                    bodies.Fill($"                    let i = bitcast<i32>({value});\n", 0, use.Members);
+                    Body(bodies, writer, [], 5);
                 }
 
-                bodies.Append("                    return;\n                }\n                left -= count;\n            }\n");
+                bodies.Fill("                    return;\n                }\n                left -= count;\n            }\n");
             }
 
-            degrees.Append(";\n        }\n");
-            bodies.Append("        }\n");
-            alone.Append("        }\n");
+            degrees.Fill(";\n        }\n");
+            bodies.Fill("        }\n");
+            alone.Fill("        }\n");
         }
 
-        degrees.Append("        default: { return 0u; }\n    }\n}\n");
-        bodies.Append("        default: { }\n    }\n}\n");
-        alone.Append("        default: { }\n    }\n    return vec2<u32>(none, 0u);\n}\n");
-        bodies.Append(alone).Append("const none = 0xffffffffu;\nfn fresh(part: u32, row: u32) -> bool {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
+        degrees.Fill("        default: { return 0u; }\n    }\n}\n");
+        bodies.Fill("        default: { }\n    }\n}\n");
+        alone.Fill("        default: { }\n    }\n    return vec2<u32>(none, 0u);\n}\n");
+        bodies.Add(alone).Fill("const none = 0xffffffffu;\nfn fresh(part: u32, row: u32) -> bool {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
         for (var i = 0; i < all.Count; i++)
-            bodies.Append($"        case {i}u: {{\n            if (row >= state[{FirstCount + all[i].Rows}]) {{ return false; }}\n")
-                .Append($"            if ((atomicLoad(&heap[{Place(all[i].Known)} + word]) & bit) != 0u) {{ return false; }}\n")
-                .Append($"            return (atomicOr(&heap[{Place(all[i].Known)} + word], bit) & bit) == 0u;\n        }}\n");
-        bodies.Append("        default: { return false; }\n    }\n}\nfn enlist(part: u32, row: u32) {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
+            bodies.Fill("""
+                        case §n0§u: {
+                            if (row >= §r1§) { return false; }
+                            if ((atomicLoad(&heap[§p2§ + word]) & bit) != 0u) { return false; }
+                            return (atomicOr(&heap[§p2§ + word], bit) & bit) == 0u;
+                        }
+
+                """, i, all[i].Rows, all[i].Known);
+        bodies.Fill("        default: { return false; }\n    }\n}\nfn enlist(part: u32, row: u32) {\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n    switch (part) {\n");
         for (var i = 0; i < facts.Count; i++)
-            bodies.Append($"        case {i}u: {{ atomicOr(&heap[select({Place(facts[i].Next[0])}, {Place(facts[i].Next[1])}, phase == 0u) + word], bit); }}\n");
-        bodies.Append($"        default: {{ }}\n    }}\n    atomicOr(&heap[{Place(changed)}], 1u);\n}}\n").Append("""
+            bodies.Fill("        case §n0§u: { atomicOr(&heap[select(§p1§, §p2§, phase == 0u) + word], bit); }\n", i, facts[i].Next[0], facts[i].Next[1]);
+        bodies.Fill("        default: { }\n    }\n    atomicOr(&heap[§p0§], 1u);\n}\n", changed).Fill("""
             fn chase(first_part: u32, first_row: u32) {
                 var part = first_part;
                 var row = first_row;
@@ -286,8 +292,8 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                     if (!fresh(part, row)) { return; }
                     let count = waiting(part, row);
                     if (count == 0u) { return; }
-                    if (step == LIMITu) {
-                        atomicOr(&heap[CHANGED], 2u);
+                    if (step == §n0§u) {
+                        atomicOr(&heap[§p1§], 2u);
                         break;
                     }
                     if (count > 1u) { break; }
@@ -299,11 +305,10 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 enlist(part, row);
             }
 
-            """.Replace("\r", "").Replace("LIMIT", $"{(Spreading.LinksOf(given).Count > 0 ? 255 : 4095)}").Replace("CHANGED", Place(changed)));
-        var text = new StringBuilder("@group(0) @binding(2) var<storage, read> script: array<u32>;\nvar<private> phase: u32;\n");
+            """, Spreading.LinksOf(given).Count > 0 ? 255 : 4095, changed);
+        text.Fill(Shared + Script + "var<private> phase: u32;\n");
         Marks(text, all, changed);
-        text.Append(called).Append(degrees).Append(bodies);
-        text.Append("""
+        text.Add(called).Add(degrees).Add(bodies).Fill("""
             var<workgroup> before: array<u32, 512>;
             var<workgroup> sums: array<u32, 64>;
             var<workgroup> everything: u32;
@@ -316,23 +321,23 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 var next = 0u;
                 var words = 0u;
 
-            """.Replace("\r", ""));
+            """);
         for (var i = 0; i < facts.Count; i++)
-            text.Append($$"""
+            text.Fill("""
                     if (part == 1000u) {
-                        let rows = state[{{FirstCount + facts[i].Rows}}];
+                        let rows = §r1§;
                         let groups = (rows + 511u) / 512u;
                         if (number < groups) {
-                            part = {{i}}u;
-                            next = select({{Place(facts[i].Next[0])}}, {{Place(facts[i].Next[1])}}, phase == 1u);
+                            part = §n0§u;
+                            next = select(§p2§, §p3§, phase == 1u);
                             words = (rows + 31u) / 32u;
                         } else {
                             number -= groups;
                         }
                     }
 
-                """.Replace("\r", ""));
-        text.Append("""
+                """, i, facts[i].Rows, facts[i].Next[0], facts[i].Next[1]);
+        text.Fill("""
                 let word = number * 16u + member / 4u;
                 let first = (member & 3u) * 8u;
                 var bits = 0u;
@@ -371,13 +376,13 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
                 }
             }
 
-            """.Replace("\r", ""));
-        kernels.Add((Shared + text, 0));
+            """);
+        Finish(text, isShared: true);
         return new(reads, looked);
     }
 
     /// <summary>The same text with every read of the heap atomic.</summary>
-    static string Atomic(string text)
+    internal static string Atomic(string text)
     {
         const string Read = "heap[";
         var result = new StringBuilder();
@@ -386,7 +391,15 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         {
             result.Append(text, at, next - at);
             var (end, depth) = (next + Read.Length, 1);
-            for (; depth > 0; end++) depth += text[end] switch { '[' => 1, ']' => -1, _ => 0 };
+            for (; depth > 0 && end < text.Length; end++) depth += text[end] switch { '[' => 1, ']' => -1, _ => 0 };
+
+            // A frame may end inside a place. Then it says itself how that is used.
+            if (depth > 0)
+            {
+                at = next;
+                break;
+            }
+
             var place = text.Substring(next, end - next);
             if (string.CompareOrdinal(text, end, " = ", 0, 3) == 0)
             {
@@ -400,27 +413,10 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             at = end;
         }
 
-        return result.Append(text, at, text.Length - at).ToString().Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+        return result.Append(text, at, text.Length - at).ToString();
     }
 
-    public override IReadOnlyList<string> Finish(int counts)
-    {
-        var header = $$"""
-            @group(0) @binding(0) var<storage, read_write> heap: array<u32>;
-            @group(0) @binding(1) var<storage, read_write> state: array<u32>;
-            const slots = {{FirstCount + counts}}u;
-
-            """.Replace("\r", "");
-        return [.. kernels.Select(k =>
-        {
-            var text = header + WgslLibrary.For(k.Text) + k.Text;
-            return k.Text.StartsWith(Shared, StringComparison.Ordinal) ? Atomic(text) : text;
-        })];
-    }
-
-    static string Place(int column) => $"state[slots + {2 * column}u]";
-
-    static string Size(int column) => $"state[slots + {2 * column + 1}u]";
+    public override IReadOnlyList<string> Finish(int counts) => Generation.CardWriter.Write([.. kernels.Select(k => (k.Text.Lines, k.IsShared))], FirstCount + counts);
 
     /// <summary>A row function, written once for each choice of the facts its sets come from.</summary>
     WgslFunction Function(Function function, IReadOnlyList<Value> arguments)
@@ -433,42 +429,51 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             [.. layouts.Leaves(function.Parameters[i].Type).Select((kind, j) => new Leaf($"p{i}_{j}", kind))], a.Set)).ToList();
         var result = layouts.Leaves(function.Result);
         var number = names++;
-        var name = $"F{number}";
-        writer.Write(function, parameters, $"R{number}");
-        functions.Add(key, known = new(name, writer.Reads));
+        writer.Write(function, parameters, number);
+        functions.Add(key, known = new(number, writer.Reads));
         if (result.Count > 1)
-            called.Append($"struct R{number} {{ {string.Join(", ", result.Select((kind, i) => $"v{i}: {WgslWriter.Type(kind)}"))} }}\n");
-        var type = result.Count == 1 ? WgslWriter.Type(result[0]) : $"R{number}";
-        var list = string.Join(", ", parameters.SelectMany(p => p.Leaves).Select(l => $"{l.Text}: {WgslWriter.Type(l.Kind)}"));
-        called.Append($"fn {name}({list}) -> {type} {{\n");
-        foreach (var line in writer.Body) called.Append("    ").Append(line).Append('\n');
-        called.Append("}\n");
+        {
+            called.Fill("struct R§n0§ { ", number);
+            for (var i = 0; i < result.Count; i++) called.Fill(i == 0 ? "v§n0§: " : ", v§n0§: ", i).Do(Act.PutType, kind: result[i]);
+            called.Fill(" }\n");
+        }
+
+        called.Fill("fn F§n0§(", number);
+        var leaves = parameters.SelectMany(p => p.Leaves).ToList();
+        for (var i = 0; i < leaves.Count; i++) called.Do(i == 0 ? Act.FirstOperand : Act.NextOperand, operands: leaves[i]).Fill(": ").Do(Act.PutType, kind: leaves[i].Kind);
+        if (result.Count == 1) called.Fill(") -> ").Do(Act.PutType, kind: result[0]).Fill(" {\n");
+        else called.Fill(") -> R§n0§ {\n", number);
+        called.Add(writer.Code, 1).Fill("}\n");
         return known;
     }
+
+    /// <summary>The sets that the kernel being written has a function for.</summary>
+    readonly HashSet<(CardText, int)> had = [];
 
     /// <summary>The function that says whether a growing set has a member.</summary>
     void AddHas(TableLayout layout)
     {
-        var name = $"fn has{layout.Grown}(";
-        if (called.ToString().Contains(name)) return;
+        if (!had.Add((called, layout.Grown))) return;
         var held = layout.Held;
-        called.Append(name).Append(string.Join(", ", held.Select((_, i) => $"w{i}: u32"))).Append(") -> bool {\n")
-            .Append($"    let size = {Size(layout.Slots)};\n    if (size == 0u) {{ return false; }}\n")
-            .Append($"    var place = {held.Select((_, i) => i).Aggregate("0u", (hash, i) => $"hash_word({hash}, w{i})")} % size;\n    loop {{\n")
-            .Append($"        let row = heap[{Place(layout.Slots)} + place];\n        if (row == 0xffffffffu) {{ return false; }}\n")
-            .Append($"        if ({string.Join(" && ", held.Select((column, i) => $"heap[{Place(column)} + row] == w{i}"))}) {{ return true; }}\n")
-            .Append("        place += 1u;\n        if (place == size) { place = 0u; }\n    }\n    return false;\n}\n");
+        called.Fill("fn has§n0§(", layout.Grown);
+        for (var i = 0; i < held.Count; i++) called.Fill(i == 0 ? "w§n0§: u32" : ", w§n0§: u32", i);
+        called.Fill(") -> bool {\n    let size = §s0§;\n    if (size == 0u) { return false; }\n    var place = ", layout.Slots);
+        foreach (var _ in held) called.Do(Act.Hash);
+        called.Do(Act.NoHash);
+        for (var i = 0; i < held.Count; i++) called.Fill(", w§n0§)", i);
+        called.Fill(" % size;\n    loop {\n        let row = heap[§p0§ + place];\n        if (row == 0xffffffffu) { return false; }\n        if (", layout.Slots);
+        for (var i = 0; i < held.Count; i++) called.Fill(i == 0 ? "heap[§p0§ + row] == w§n1§" : " && heap[§p0§ + row] == w§n1§", held[i], i);
+        called.Fill(") { return true; }\n        place += 1u;\n        if (place == size) { place = 0u; }\n    }\n    return false;\n}\n");
     }
 
-    sealed record WgslFunction(string Name, IReadOnlyCollection<int> Reads);
+    sealed record WgslFunction(int Number, IReadOnlyCollection<int> Reads);
 
     sealed class WgslWriter(Layouts layouts, WgslKernels kernels) : KernelWriter(layouts)
     {
-        const string Wide = "vec2<u32>";
+        /// <summary>The number of the function that this is, or -1 in a kernel.</summary>
+        int function = -1;
 
-        string? resultType;
-
-        public IReadOnlyList<string> Body => Lines;
+        bool InFunction => function >= 0;
 
         /// <summary>The columns this kernel reads itself.</summary>
         public SortedSet<int> OwnReads { get; } = [];
@@ -478,24 +483,13 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
         protected override Leaf Row => new("i", Primitive.I32);
 
-        public void Write(Function function, IReadOnlyList<Value> parameters, string result)
+        public void Write(Function function, IReadOnlyList<Value> parameters, int number)
         {
-            resultType = result;
+            this.function = number;
             WriteFunction(function, parameters);
         }
 
-        /// <summary>Floating point is held as its bits, because devices round and flush it as they like.</summary>
-        public static string Type(Primitive kind) => kind switch
-        {
-            Primitive.Bool => "bool",
-            Primitive.I8 or Primitive.I16 or Primitive.I32 => "i32",
-            Primitive.I64 or Primitive.U64 or Primitive.F64 => Wide,
-            _ => "u32",
-        };
-
         static bool IsSigned(Primitive kind) => kind is Primitive.I8 or Primitive.I16 or Primitive.I32 or Primitive.I64;
-
-        protected override string TypeName(Primitive kind) => Type(kind);
 
         protected override Leaf Literal(Primitive kind, string value) => new(kind switch
         {
@@ -508,121 +502,79 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             _ => value + "u",
         }, kind);
 
-        static string WideLiteral(ulong value) => $"{Wide}({(uint)value}u, {(uint)(value >> 32)}u)";
+        static string WideLiteral(ulong value) => $"vec2<u32>({(uint)value}u, {(uint)(value >> 32)}u)";
 
         protected override Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing)
         {
             var stored = kernels.storage[column];
-            var isWide = stored == 'w';
-            string value;
-            if (resultType is null)
+            var isChecked = mayBeMissing || stored == 'b';
+            if (!InFunction)
             {
                 OwnReads.Add(column);
-                if (mayBeMissing) Checked.Add(column);
+                if (isChecked) Checked.Add(column);
             }
 
-            var (place, size) = resultType is null ? ($"c{column}", $"n{column}") : (Place(column), Size(column));
-            if (stored == 'b')
-            {
-                if (resultType is null) Checked.Add(column);
-                value = $"byte_at({place}, {size}, {row})";
-            }
-            else if (stored == 's')
-            {
-                if (resultType is null && mayBeMissing) Checked.Add(column);
-                value = mayBeMissing || resultType is not null ? $"byte_at({place}, {size}, {row})" : $"((heap[{place} + bitcast<u32>({row}) / 4u] >> (8u * (bitcast<u32>({row}) & 3u))) & 255u)";
-            }
-            else if (mayBeMissing || resultType is not null)
-            {
-                value = $"{(isWide ? "wide_at" : "narrow_at")}({place}, {size}, {row})";
-            }
-            else
-            {
-                value = isWide
-                    ? $"{Wide}(heap[{place} + 2u * bitcast<u32>({row})], heap[{place} + 2u * bitcast<u32>({row}) + 1u])"
-                    : $"heap[{place} + bitcast<u32>({row})]";
-            }
-
-            if (Layouts.IsWide(kind)) return new(value, kind);
-            if (isWide) return Fitted($"{Let(value, Primitive.U64)}.x", kind);
-            return new(kind == Primitive.Bool ? $"{value} != 0u" : IsSigned(kind) ? $"bitcast<i32>({value})" : value, kind);
+            var from = stored switch { 'w' => Primitive.I64, 'b' or 's' => Primitive.U8, _ => Primitive.I32 };
+            var how = InFunction ? 2 : isChecked ? 1 : 0;
+            if (stored != 'w' || Layouts.IsWide(kind)) return Compute(Act.Load, kind, [row], from, column, how);
+            return Compute(Act.Narrow, kind, [Compute(Act.Load, Primitive.U64, [row], from, column, how)]);
         }
 
-        /// <summary>The low bits of a word as a small number.</summary>
-        static Leaf Fitted(string word, Primitive kind) => new(kind switch
-        {
-            Primitive.Bool => $"{word} != 0u",
-            Primitive.I8 => $"extractBits(bitcast<i32>({word}), 0u, 8u)",
-            Primitive.I16 => $"extractBits(bitcast<i32>({word}), 0u, 16u)",
-            Primitive.I32 => $"bitcast<i32>({word})",
-            Primitive.U8 => $"({word} & 255u)",
-            Primitive.U16 => $"({word} & 65535u)",
-            _ => word,
-        }, kind);
+        protected override Leaf LoadRowCount(int rows) => Compute(Act.RowCount, Primitive.I32, [], a: rows);
 
-        protected override Leaf LoadRowCount(int rows) => new($"bitcast<i32>(state[{FirstCount + rows}])", Primitive.I32);
-
-        protected override void StoreColumn(int column, string place, Leaf value)
-        {
-            if (kernels.storage[column] != 'w')
-            {
-                Line($"heap[c{column} + bitcast<u32>({place})] = {WordOf(value)};");
-                return;
-            }
-
-            var wide = WideOf(value);
-            Line($"heap[c{column} + 2u * bitcast<u32>({place})] = {wide}.x;");
-            Line($"heap[c{column} + 2u * bitcast<u32>({place}) + 1u] = {wide}.y;");
-        }
+        protected override void StoreColumn(int column, string place, Leaf value) => Do(Act.Store, [place, value], a: column, b: kernels.storage[column] == 'w' ? 1 : 0);
 
         /// <summary>Stores the words of a key, and gives their hash.</summary>
-        public string Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
+        public Leaf Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
         {
             for (var i = 0; i < words.Count; i++) Store(columns[i], words[i]);
-            return Let(HashOf(words), Primitive.U32);
+            var name = NewName();
+            Add(new(Act.HashedKey, 0, name, []));
+            HashOf(words);
+            Do(Act.EndOfLine);
+            return new(name, Primitive.U32);
         }
 
-        static string HashOf(IReadOnlyList<Leaf> words) => words.Aggregate("0u", (hash, word) => $"hash_word({hash}, {WordOf(word)})");
+        void HashOf(IReadOnlyList<Leaf> words)
+        {
+            foreach (var _ in words) Do(Act.Hash);
+            Do(Act.NoHash);
+            foreach (var word in words) Do(Act.Hashed, word);
+        }
 
-        protected override string HeadOf(int heads, IReadOnlyList<Leaf> words)
+        protected override void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words)
         {
             OwnReads.Add(heads);
             Checked.Add(heads);
-            return $"bitcast<i32>(heap[c{heads} + {HashOf(words)} % n{heads}])";
-        }
-
-        protected override string NextOf(int next, string row)
-        {
             OwnReads.Add(next);
-            return $"bitcast<i32>(heap[c{next} + bitcast<u32>({row})])";
+            Add(new(Act.OverChain, 0, row, [], A: heads));
+            HashOf(words);
+            Add(new(Act.EndOfChain, 0, row, [], A: heads, B: next));
         }
 
-        protected override string NextOfSet(int next, string row, Leaf isUnknown, Leaf everything) =>
-            $"next_of_set({(resultType is null ? NextPlace(next) : Place(next))}, {row}, {isUnknown.Text}, {everything.Text})";
-
-        string NextPlace(int next)
+        protected override void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything)
         {
-            OwnReads.Add(next);
-            return $"c{next}";
+            if (!InFunction) OwnReads.Add(next);
+            Add(new(Act.OverSet, 0, row, [start, isUnknown, everything], A: next, B: InFunction ? 2 : 0));
         }
-
-        protected override string LoopText => "loop {";
 
         public override string NewArray(int count)
         {
             var name = NewName();
-            Line($"var {name}: array<i32, {count}>;");
+            Add(new(Act.NewArray, 0, name, [], A: count));
             return name;
         }
 
-        public override void StopRow() => Line("return;");
+        public override Leaf LoadArray(string array, Leaf place) => Compute(Act.LoadArray, Primitive.I32, [array, place]);
+
+        public override void StopRow() => Do(Act.StopRow);
 
         public override Leaf Await(int column, Leaf row)
         {
             Reads.Add(column);
             OwnReads.Add(column);
             var name = Variable("-1i", Primitive.I32);
-            Line($"for (var i_ = 0u; i_ < 65536u && {row.Text} >= 0i && {name} < 0i; i_++) {{ {name} = bitcast<i32>(heap[c{column} + bitcast<u32>({row.Text})]); }}");
+            Do(Act.AwaitRow, [name, row], a: column);
             return new(name, Primitive.I32);
         }
 
@@ -630,33 +582,36 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
         {
             Reads.Add(column);
             OwnReads.Add(column);
-            return new(Let($"bitcast<i32>(atomicSub(&heap[c{column} + bitcast<u32>({row.Text})], 1u))", Primitive.I32), Primitive.I32);
+            return Compute(Act.TakeOne, Primitive.I32, [row], a: column);
         }
 
-        public override void Mark(int column, Leaf row) => Line($"heap[c{column} + bitcast<u32>({row.Text})] = 1u;");
+        public override void Mark(int column, Leaf row) => Do(Act.Mark, [row], a: column);
 
-        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest) =>
-            Line($"{(isSmallest ? "atomicMin" : "atomicMax")}(&heap[c{column} + bitcast<u32>({row.Text})], {WordOf(word)});");
+        public override void Raise(int column, Leaf row, Leaf word, bool isSmallest) => Do(isSmallest ? Act.Lower : Act.Raise, [row, word], a: column);
 
         public override void AddTo(int column, Leaf row, Leaf amount)
         {
             // Whoever makes the low word wrap also adds what that carries, and the order does not matter.
-            var (wide, place) = (WideOf(amount), Let($"c{column} + 2u * bitcast<u32>({row.Text})", Primitive.U32));
-            var before = Let($"atomicAdd(&heap[{place}], {wide}.x)", Primitive.U32);
-            Line($"atomicAdd(&heap[{place} + 1u], {wide}.y + select(0u, 1u, {before} + {wide}.x < {wide}.x));");
+            var place = Compute(Act.WidePlace, Primitive.U32, [row], a: column);
+            Do(Act.AddHigh, place, amount, Compute(Act.AddLow, Primitive.U32, [place, amount]));
         }
 
-        public override Leaf IsSampled(Leaf row) => new(Let($"is_sampled({row.Text})", Primitive.Bool), Primitive.Bool);
+        public override Leaf IsSampled(Leaf row) => Compute(Act.IsSampled, Primitive.Bool, [row]);
 
-        public override void CountMade() => Line("made += 1u;");
+        public override void CountMade() => Do(Act.CountMade);
 
         public override void StoreMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values) => StoreAt(columns, values, new("made", Primitive.U32));
 
         protected override string SkipText(bool isInLoop) => isInLoop ? "continue;" : "return;";
 
         /// <summary>The bucket of a key among as many as there are rows.</summary>
-        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) =>
-            new(Let($"bitcast<i32>({HashOf(words)} % max(bitcast<u32>({buckets.Text}), 1u))", Primitive.I32), Primitive.I32);
+        public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets)
+        {
+            var result = Compute(Act.Bucket, Primitive.I32, []);
+            HashOf(words);
+            Do(Act.EndOfBucket, buckets);
+            return result;
+        }
 
         protected override Leaf Has(int grown, IReadOnlyList<Leaf> words)
         {
@@ -664,195 +619,40 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             Reads.Add(layout.Slots);
             Reads.UnionWith(layout.Held);
             kernels.AddHas(layout);
-            return new($"has{grown}({string.Join(", ", words.Select(WordOf))})", Primitive.Bool);
+            var result = Compute(Act.Has, Primitive.Bool, [], a: grown);
+            for (var i = 0; i < words.Count; i++) Do(i == 0 ? Act.FirstWord : Act.NextWord, words[i]);
+            Do(Act.EndOfCall);
+            return result;
         }
 
         protected override Leaf LoadBit(int column, Leaf row)
         {
-            if (resultType is not null) return new($"bit_at({Place(column)}, {Size(column)}, {row.Text})", Primitive.Bool);
-            OwnReads.Add(column);
-            Checked.Add(column);
-            return new($"bit_at(c{column}, n{column}, {row.Text})", Primitive.Bool);
+            if (!InFunction)
+            {
+                OwnReads.Add(column);
+                Checked.Add(column);
+            }
+
+            return Compute(Act.HasBit, Primitive.Bool, [row], a: column, b: InFunction ? 2 : 0);
         }
 
-        public override void SetBit(Leaf condition, int column, Leaf row) =>
-            Line($"if ({condition.Text}) {{ mark{column}(bitcast<u32>({row.Text})); }}");
+        public override void SetBit(Leaf condition, int column, Leaf row) => Do(Act.Reach, [condition, row], a: column);
 
         public override Leaf Member => new("bitcast<i32>(place)", Primitive.I32);
 
-        public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) =>
-            Line($"if ({condition.Text}) {{ mark{bits}(bitcast<u32>({row.Text}), {WordOf(word)}); }}");
+        public override void SetWord(Leaf condition, int bits, Leaf row, Leaf word) => Do(Act.SpreadLower, [condition, row, word], a: bits);
 
-        public override void CountRow(Leaf condition, int column, int part) => Line($"if ({condition.Text}) {{ atomicAdd(&numbers[{part}], 1u); }}");
+        public override void CountRow(Leaf condition, int column, int part) => Do(Act.CountRow, [condition], a: column, b: part);
 
-        static string WordOf(Leaf value) =>
-            value.Kind == Primitive.Bool ? $"select(0u, 1u, {value.Text})"
-            : Layouts.IsWide(value.Kind) ? $"{value.Text}.x"
-            : IsSigned(value.Kind) ? $"bitcast<u32>({value.Text})"
-            : value.Text;
+        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Compute(Act.Choose, ifTrue.Kind, [condition, ifTrue, ifFalse]);
 
-        /// <summary>A number with 64 bits.</summary>
-        static string WideOf(Leaf value) =>
-            Layouts.IsWide(value.Kind) ? value.Text
-            : IsSigned(value.Kind) ? $"widen({value.Text})"
-            : $"{Wide}({WordOf(value)}, 0u)";
-
-        protected override Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse) =>
-            new($"select({ifFalse.Text}, {ifTrue.Text}, {condition.Text})", ifTrue.Kind);
-
-        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result)
-        {
-            var isWide = Layouts.IsWide(value.Kind);
-            switch (kind)
-            {
-                case UnaryKind.Not: return new($"!{value.Text}", result);
-                case UnaryKind.Negate when result == Primitive.F32: return new($"({value.Text} ^ 0x80000000u)", result);
-                case UnaryKind.Negate when result == Primitive.F64: return new($"({value.Text} ^ {Wide}(0u, 0x80000000u))", result);
-                case UnaryKind.Negate when isWide: return new($"sub64({Wide}(0u, 0u), {value.Text})", result);
-                case UnaryKind.Negate: return Fitted($"(0u - {WordOf(value)})", result);
-                case UnaryKind.Complement when isWide: return new($"(~{value.Text})", result);
-                case UnaryKind.Complement: return Fitted($"(~{WordOf(value)})", result);
-            }
-
-            var count = (kind, isWide) switch
-            {
-                (UnaryKind.PopCount, true) => $"countOneBits({value.Text}.x) + countOneBits({value.Text}.y)",
-                (UnaryKind.PopCount, false) => $"countOneBits({WordOf(value)})",
-                (UnaryKind.LeadingZeros, true) => $"clz64({value.Text})",
-                (UnaryKind.LeadingZeros, false) => $"countLeadingZeros({WordOf(value)})",
-                (_, true) => $"ctz64({value.Text})",
-                _ => $"countTrailingZeros({WordOf(value)})",
-            };
-            return new($"bitcast<i32>({count})", result);
-        }
+        protected override Leaf Unary(UnaryKind kind, Leaf value, Primitive result) => Compute(Act.Unary, result, [value], a: (int)kind);
 
         protected override Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result)
         {
             // The compiler rejects constants that overflow, even where they would never be used.
             if (IsLiteral(right) && (IsLiteral(left) || kind is BinaryKind.Divide or BinaryKind.Remainder)) right = right with { Text = Let(right.Text, right.Kind) };
-            var (a, b) = (left.Text, right.Text);
-            var type = left.Kind;
-            if (type == Primitive.Bool)
-                return new(kind switch
-                {
-                    BinaryKind.Equal => $"{a} == {b}",
-                    BinaryKind.NotEqual or BinaryKind.Xor => $"{a} != {b}",
-                    BinaryKind.And => $"{a} && {b}",
-                    BinaryKind.Or => $"{a} || {b}",
-                    _ => throw new NotSupportedException(kind.ToString()),
-                }, result);
-
-            if (type is Primitive.F32 or Primitive.F64) return new(Floating(kind, a, b, type), result);
-            var isSigned = IsSigned(type);
-            if (kind is BinaryKind.ShiftLeft or BinaryKind.ShiftRight or BinaryKind.ShiftRightUnsigned or BinaryKind.RotateLeft or BinaryKind.RotateRight)
-                return Shifted(kind, left, WordOf(right), result);
-            if (Layouts.IsWide(type))
-                return new(kind switch
-                {
-                    BinaryKind.Equal => $"all({a} == {b})",
-                    BinaryKind.NotEqual => $"any({a} != {b})",
-                    BinaryKind.Less => Below(a, b),
-                    BinaryKind.Greater => Below(b, a),
-                    BinaryKind.LessOrEqual => "!" + Below(b, a),
-                    BinaryKind.GreaterOrEqual => "!" + Below(a, b),
-                    BinaryKind.And => $"({a} & {b})",
-                    BinaryKind.Or => $"({a} | {b})",
-                    BinaryKind.Xor => $"({a} ^ {b})",
-                    BinaryKind.Add => $"add64({a}, {b})",
-                    BinaryKind.Subtract => $"sub64({a}, {b})",
-                    BinaryKind.Multiply => $"mul64({a}, {b})",
-                    BinaryKind.Divide => $"{(isSigned ? "divs64" : "divu64")}({a}, {b}).quotient",
-                    BinaryKind.Remainder => $"{(isSigned ? "divs64" : "divu64")}({a}, {b}).remainder",
-                    BinaryKind.Min => $"select({b}, {a}, {Below(a, b)})",
-                    BinaryKind.Max => $"select({a}, {b}, {Below(a, b)})",
-                    BinaryKind.AddSaturating => $"add_sat_{(isSigned ? "i64" : "u64")}({a}, {b})",
-                    BinaryKind.SubtractSaturating => $"sub_sat_{(isSigned ? "i64" : "u64")}({a}, {b})",
-                    _ => throw new NotSupportedException(kind.ToString()),
-                }, result);
-
-            var isFull = type is Primitive.I32 or Primitive.U32;
-            var text = kind switch
-            {
-                BinaryKind.Equal => $"{a} == {b}",
-                BinaryKind.NotEqual => $"{a} != {b}",
-                BinaryKind.Less => $"{a} < {b}",
-                BinaryKind.LessOrEqual => $"{a} <= {b}",
-                BinaryKind.Greater => $"{a} > {b}",
-                BinaryKind.GreaterOrEqual => $"{a} >= {b}",
-                BinaryKind.And => $"({a} & {b})",
-                BinaryKind.Or => $"({a} | {b})",
-                BinaryKind.Xor => $"({a} ^ {b})",
-                BinaryKind.Add => $"({a} + {b})",
-                BinaryKind.Subtract => $"({a} - {b})",
-                BinaryKind.Multiply => $"({a} * {b})",
-                BinaryKind.Divide => $"({a} / {b})",
-                BinaryKind.Remainder => $"({a} % {b})",
-                BinaryKind.Min => $"min({a}, {b})",
-                BinaryKind.Max => $"max({a}, {b})",
-                BinaryKind.AddSaturating when isFull => $"add_sat_{(isSigned ? "i32" : "u32")}({a}, {b})",
-                BinaryKind.SubtractSaturating when isFull => $"sub_sat_{(isSigned ? "i32" : "u32")}({a}, {b})",
-                BinaryKind.AddSaturating or BinaryKind.SubtractSaturating => Clamped(kind == BinaryKind.AddSaturating ? "+" : "-"),
-                _ => throw new NotSupportedException(kind.ToString()),
-            };
-            return result is Primitive.Bool || isFull ? new(text, result) : Fitted(isSigned ? $"bitcast<u32>({text})" : text, result);
-
-            string Below(string x, string y) => $"{(isSigned ? "lts64" : "ltu64")}({x}, {y})";
-
-            string Clamped(string op)
-            {
-                var (least, most) = type switch
-                {
-                    Primitive.I8 => (-128, 127), Primitive.U8 => (0, 255), Primitive.I16 => (-32768, 32767), _ => (0, 65535),
-                };
-                var sum = $"clamp(bitcast<i32>({WordOf(left)}) {op} bitcast<i32>({WordOf(right)}), {least}i, {most}i)";
-                return isSigned ? sum : $"bitcast<u32>({sum})";
-            }
-        }
-
-        static Leaf Shifted(BinaryKind kind, Leaf left, string by, Primitive result)
-        {
-            var (a, isSigned) = (left.Text, IsSigned(left.Kind));
-            if (Layouts.IsWide(left.Kind))
-                return new(kind switch
-                {
-                    BinaryKind.ShiftLeft => $"shl64({a}, {by})",
-                    BinaryKind.ShiftRight when isSigned => $"sar64({a}, {by})",
-                    BinaryKind.RotateLeft => $"rotl64({a}, {by})",
-                    BinaryKind.RotateRight => $"rotl64({a}, 0u - {by})",
-                    _ => $"shr64({a}, {by})",
-                }, result);
-            var word = WordOf(left);
-            return Fitted(kind switch
-            {
-                BinaryKind.ShiftLeft => $"({word} << ({by} & 31u))",
-                BinaryKind.ShiftRight when isSigned => $"bitcast<u32>({a} >> ({by} & 31u))",
-                BinaryKind.RotateLeft => $"rotl32({word}, {by})",
-                BinaryKind.RotateRight => $"rotl32({word}, 0u - {by})",
-                _ => $"({word} >> ({by} & 31u))",
-            }, result);
-        }
-
-        /// <summary>Single precision goes through double. Its 53 bits are enough that rounding twice is rounding once.</summary>
-        static string Floating(BinaryKind kind, string a, string b, Primitive type)
-        {
-            var isSingle = type == Primitive.F32;
-            if (isSingle) (a, b) = ($"f64_from_f32({a})", $"f64_from_f32({b})");
-            var text = kind switch
-            {
-                BinaryKind.Equal => $"eq_f64({a}, {b})",
-                BinaryKind.NotEqual => $"!eq_f64({a}, {b})",
-                BinaryKind.Less => $"lt_f64({a}, {b})",
-                BinaryKind.LessOrEqual => $"le_f64({a}, {b})",
-                BinaryKind.Greater => $"lt_f64({b}, {a})",
-                BinaryKind.GreaterOrEqual => $"le_f64({b}, {a})",
-                BinaryKind.Add => $"add_f64({a}, {b})",
-                BinaryKind.Subtract => $"sub_f64({a}, {b})",
-                BinaryKind.Multiply => $"mul_f64({a}, {b})",
-                BinaryKind.Divide => $"div_f64({a}, {b})",
-                _ => throw new NotSupportedException(kind.ToString()),
-            };
-            return isSingle && kind is BinaryKind.Add or BinaryKind.Subtract or BinaryKind.Multiply or BinaryKind.Divide && isSingle
-                ? $"f32_from_f64({text})" : text;
+            return Compute(Act.Binary, result, [left, right], a: (int)kind);
         }
 
         protected override Leaf Convert(Leaf value, Primitive to)
@@ -861,44 +661,21 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             if (from == to) return value;
             if (from == Primitive.F32)
             {
-                var wide = new Leaf(Let($"f64_from_f32({value.Text})", Primitive.F64), Primitive.F64);
+                var wide = Compute(Act.Convert, Primitive.F64, [value]);
                 return to == Primitive.F64 ? wide : Convert(wide, to);
             }
 
-            if (from == Primitive.F64)
-                return to switch
-                {
-                    Primitive.F32 => new($"f32_from_f64({value.Text})", to),
-                    Primitive.I64 => new($"i64_from_f64({value.Text})", to),
-                    Primitive.U64 => new($"u64_from_f64({value.Text})", to),
-                    Primitive.U32 => new($"u32_from_f64({value.Text})", to),
-                    _ => Fitted($"bitcast<u32>(i32_from_f64({value.Text}))", to),
-                };
-            if (to is Primitive.F32 or Primitive.F64)
-                return new($"{(to == Primitive.F32 ? "f32" : "f64")}_from_{(IsSigned(from) ? "i64" : "u64")}({WideOf(value)})", to);
-            if (to == Primitive.Bool && Layouts.IsWide(from)) return new($"any({value.Text} != {Wide}(0u, 0u))", to);
-            if (Layouts.IsWide(to)) return new(WideOf(value), to);
-            return Fitted(WordOf(value), to);
+            // Where the same bits stand for the value, there is nothing to do.
+            var isSame = from != Primitive.F64 && to is not (Primitive.F32 or Primitive.F64) && (Layouts.IsWide(to) ? Layouts.IsWide(from) : to == Primitive.U32 && from is Primitive.U8 or Primitive.U16);
+            return isSame ? value with { Kind = to } : Compute(Act.Convert, to, [value]);
         }
 
-        protected override IReadOnlyList<Leaf> WordsOf(Leaf value)
-        {
-            var text = value.Text;
-            IReadOnlyList<string> words = value.Kind switch
-            {
-                Primitive.U64 => [$"{text}.y", $"{text}.x"],
-                Primitive.I64 or Primitive.F64 => [$"{text}.y ^ 0x80000000u", $"{text}.x"],
-                Primitive.F32 => [$"{text} ^ 0x80000000u"],
-                Primitive.I8 or Primitive.I16 or Primitive.I32 => [$"bitcast<u32>({text}) ^ 0x80000000u"],
-                _ => [WordOf(value)],
-            };
-            return [.. words.Select(w => new Leaf(Let(w, Primitive.U32), Primitive.U32))];
-        }
+        protected override IReadOnlyList<Leaf> WordsOf(Leaf value) =>
+            [.. (Layouts.IsWide(value.Kind) ? (int[])[1, 2] : [0]).Select(which => Compute(Act.Word, Primitive.U32, [value], a: which))];
 
         protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned)
         {
-            var name = NewName();
-            Line($"let {name} = {(isSigned ? "leb_signed" : "leb_unsigned")}({value.Text});");
+            var name = Compute(Act.Leb, Primitive.I32, [value], a: isSigned ? 1 : 0).Text;
             return
             [
                 new($"{name}.size", Primitive.I32), new($"{name}.first", Primitive.U32), new($"{name}.second", Primitive.U32),
@@ -906,34 +683,34 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             ];
         }
 
-        protected override string Let(string value, Primitive kind)
-        {
-            var name = NewName();
-            Line($"let {name} = {value};");
-            return name;
-        }
+        protected override string Let(string value, Primitive kind) => Compute(Act.Copy, kind, [value]).Text;
 
-        protected override string Variable(string? value, Primitive kind)
-        {
-            var name = NewName();
-            Line(value is null ? $"var {name}: {Type(kind)};" : $"var {name} = {value};");
-            return name;
-        }
-
-        protected override string For(string counter, string count) => $"for (var {counter} = 0i; {counter} < {count}i; {counter}++) {{";
+        protected override string Variable(string? value, Primitive kind) => Compute(value is null ? Act.Declare : Act.Vary, kind, value is null ? [] : [value]).Text;
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {
             var called = kernels.Function(function, arguments);
             foreach (var column in called.Reads) Reads.Add(column);
             var result = Layouts.Leaves(function.Result);
-            var name = NewName();
-            Line($"let {name} = {called.Name}({string.Join(", ", arguments.SelectMany(a => a.Leaves).Select(l => l.Text))});");
+            var name = Compute(Act.Call, default, [], a: called.Number).Text;
+            var leaves = arguments.SelectMany(a => a.Leaves).ToList();
+            for (var i = 0; i < leaves.Count; i++) Do(i == 0 ? Act.FirstOperand : Act.NextOperand, leaves[i]);
+            Do(Act.EndOfCall);
             return new(function.Result, [.. result.Select((kind, i) => new Leaf(result.Count == 1 ? name : $"{name}.v{i}", kind))]);
         }
 
-        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves) =>
-            Line($"return {(leaves.Count == 1 ? leaves[0].Text : $"{resultType}({string.Join(", ", leaves.Select(l => l.Text))})")};");
+        protected override void ReturnLeaves(IReadOnlyList<Leaf> leaves)
+        {
+            if (leaves.Count == 1)
+            {
+                Do(Act.Return, leaves[0]);
+                return;
+            }
+
+            Do(Act.ReturnAll, [], a: function);
+            for (var i = 0; i < leaves.Count; i++) Do(i == 0 ? Act.FirstOperand : Act.NextOperand, leaves[i]);
+            Do(Act.EndOfCall);
+        }
 
         static bool IsLiteral(Leaf leaf) => char.IsDigit(leaf.Text[0]) || leaf.Text[0] == '(' || leaf.Text.StartsWith("bitcast<i32>(0x", StringComparison.Ordinal);
     }
