@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text.RegularExpressions;
 
 namespace Canopy.Cuda;
 
@@ -16,7 +17,13 @@ enum Step
 /// <param name="Total">Where the kernel would have said how much it found in no rows, or 0.</param>
 /// <param name="Last">The slot of a column that gets an entry even after no rows, or 0.</param>
 /// <param name="IsWide">Whether that entry has 64 bits.</param>
-readonly record struct Launch(int Rows, int Rule, int Node = -1, int Each = 1, int Total = 0, int Last = 0, bool IsWide = false);
+readonly record struct Launch(int Rows, int Rule, int Node = -1, int Each = 1, int Total = 0, int Last = 0, bool IsWide = false)
+{
+    /// <summary>The command, if it is one, and the numbers it works with.</summary>
+    public string? Command { get; init; }
+
+    public int[] Numbers { get; init; } = [];
+}
 
 /// <summary>
 /// Carries out the small steps between commands: frees and places columns, and works with row counts. After a failure, and in
@@ -32,11 +39,14 @@ readonly record struct Launch(int Rows, int Rule, int Node = -1, int Each = 1, i
 /// The kernels that follow need nothing from each other, or are in order in one of several chains that do not, so the card runs those chains at the same time. Each gets as
 /// many blocks as its rows need, and none if there are no rows. The next preparation says how long all of them took. If they are of several rules, each is said to have
 /// taken a part of that by its rows.
+///
+/// If nothing has to be launched after a preparation, it goes on with the next one itself, and that is not launched either. So what is left of a loop's last
+/// round is one kernel. The same is so if only commands follow and all of them have few rows, which one block then carries out.
 /// </remarks>
 static class CudaPreparing
 {
     /// <summary>How many words of the script and how many numbers of the state there is room for near by.</summary>
-    const int MostWords = 3072, MostNumbers = 1024;
+    const int MostWords = 3584, MostNumbers = 1024;
 
     /// <summary>How many places there is room for near by. A program that could have more has its list where the state is.</summary>
     const int MostPlaces = 1024;
@@ -54,16 +64,37 @@ static class CudaPreparing
     const int Fixed = CudaState.FirstCount;
 
     /// <summary>
-    /// The numbers that a script begins with: its words, the numbers of the state it names, how many of these change, whether columns are placed or
-    /// freed, how many groups of steps and how many launches there are, and where the state has the list of places and the times.
+    /// The numbers that a script begins with: its words, the numbers of the state it names, how many of these change, how many groups of steps
+    /// and how many launches there are, and where the state has the list of places and the times.
     /// </summary>
-    const int Beginning = 8, PlacesAt = 6, TimesAt = 7;
+    const int Beginning = 7, PlacesAt = 5, TimesAt = 6;
 
     /// <summary>How many numbers of the state a kernel can name at once, because it has where they are with its launch.</summary>
     const int NamedAtOnce = PtxWriter.NumbersGiven - Beginning;
 
     /// <summary>How many numbers each launch has in the script, and the most launches whose time is told apart.</summary>
-    const int InLaunch = 6, MostTimed = 64;
+    const int InLaunch = 9, MostTimed = 64;
+
+    /// <summary>
+    /// The numbers that a script ends with: how many numbers of the state change that commands work with, how many there are, how far away the script of
+    /// the next preparation is, or 0, which node that is, and which of the numbers near by has the address of the nodes.
+    /// </summary>
+    const int Ending = 5, NextFromEnd = 3, NextNodeFromEnd = 2;
+
+    /// <summary>Up to how many rows a command is carried out here, and with how many numbers of the state all commands together may work.</summary>
+    const int FewRows = 256, MostInFew = 512;
+
+    /// <summary>The kernels of commands whose work one block can do for few rows. Whatever follows only needs to know that all of them have ended.</summary>
+    static readonly string[] Few =
+    [
+        CudaCommands.Fill, CudaCommands.CopyFew, CudaCommands.Scatter, CudaCommands.Expand, CudaCommands.Pick, CudaCommands.GroupTotal, CudaCommands.Total, CudaCommands.Keep,
+        CudaGrowing.Widen, CudaGrowing.Rehash, CudaGrowing.Find, CudaGrowing.FindRow, CudaGrowing.Add, CudaGrowing.Link, CudaGrowing.Limit, CudaGrowing.Best, CudaGrowing.Improve,
+        CudaGrowing.ListNew, CudaGrowing.ListSets, CudaGrowing.Unstamp,
+    ];
+
+    /// <summary>Which of them a launch is, or -1.</summary>
+    static int NumberInFew(Launch launch) =>
+        launch.Node < 0 ? -1 : Array.IndexOf(Few, launch.Command == CudaCommands.Take || launch.Command == CudaCommands.Append ? CudaCommands.CopyFew : launch.Command);
 
     /// <summary>What the state has before the times of the rules: how many kernels followed the last preparation, and for each its rule and its rows.</summary>
     public const int Followed = 1 + MostTimed;
@@ -110,17 +141,26 @@ static class CudaPreparing
     /// <summary>Writes the scripts of a preparation, each for one launch of the kernel.</summary>
     /// <param name="steps">Its steps, each six words.</param>
     /// <param name="nodes">Where the state has the address of the list of kernels that can be left out.</param>
-    public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes)
+    /// <param name="slots">Which numbers of the state belong to a column, two to each.</param>
+    /// <param name="end">Where the numbers of the state end that commands work with.</param>
+    public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end)
     {
         var all = steps.Chunk(6).Where(s => (Step)s[0] != Step.End).ToList();
         for (var first = 0; first == 0 || first < all.Count; first += MostSteps)
-            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes);
+            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes, slots, end);
     }
 
     /// <summary>Says in a script where the lists are, which is known when all are written.</summary>
     public static void Complete(List<uint> script, int at, int places, int times) => (script[at + PlacesAt], script[at + TimesAt]) = ((uint)places, (uint)times);
 
-    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes)
+    /// <summary>Says in a script which preparation follows it, and which node that is.</summary>
+    public static void Follow(List<uint> script, int at, int next, int node)
+    {
+        var end = at + (int)script[at];
+        (script[end - NextFromEnd], script[end - NextNodeFromEnd]) = ((uint)(next - at), (uint)node);
+    }
+
+    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end)
     {
         foreach (var step in steps)
             if ((Step)step[0] == Step.Divide && BitOperations.IsPow2(step[3]))
@@ -144,7 +184,7 @@ static class CudaPreparing
             if (launch.Total != 0) changed.Add((uint)launch.Total);
         }
 
-        if (launches.Count > 0) read.Add((uint)nodes);
+        read.Add((uint)nodes);
         var (index, near) = (new List<uint>(), new Dictionary<uint, uint>());
         for (var i = 0u; i < Fixed; i++) near.Add(i, i);
         foreach (var number in pairs.SelectMany(p => new[] { p, p + 1 }).Concat(changed)) Have(number);
@@ -164,10 +204,49 @@ static class CudaPreparing
             }
         }
 
-        foreach (var launch in launches)
-            body.AddRange([near[(uint)launch.Rows], (uint)launch.Rule, (uint)launch.Node, (uint)launch.Each, near[(uint)launch.Total], near[(uint)launch.Last] | (launch.IsWide ? 1u << 31 : 0)]);
-        if (launches.Count > 0) body.Add(near[(uint)nodes]);
-        uint[] result = [(uint)(start + body.Count), (uint)index.Count, (uint)written, pairs.Count > 0 ? 1u : 0, (uint)groups.Count, (uint)launches.Count, 0, 0, .. index, .. places, .. body];
+        // What commands work with, if all of them can be carried out here: their own numbers, and which numbers of the state those name. Row counts may change.
+        var few = new List<uint>();
+        var numbers = launches.Select(NumberInFew).ToList();
+        var isFew = launches.Count > 0 && !numbers.Contains(-1);
+        var changedInFew = 0;
+        var arguments = new List<int>();
+        if (isFew)
+        {
+            var named = launches.SelectMany(l => l.Numbers).Where(n => n >= Fixed && n < end).Distinct().ToList();
+            bool IsSlot(int number) => number >= slots.Start.Value && number < slots.End.Value;
+            few.AddRange(named.Where(n => !IsSlot(n)).Select(n => (uint)n));
+            changedInFew = few.Count;
+            foreach (var slot in named.Where(IsSlot)) few.AddRange([(uint)slot, (uint)slot + 1]);
+            var places_ = new Dictionary<uint, uint>();
+            for (var i = 0; i < few.Count; i++) places_.TryAdd(few[i], (uint)i);
+            foreach (var launch in launches)
+            {
+                arguments.Add(start + body.Count);
+                body.AddRange(launch.Numbers.Select(n => (uint)n));
+                body.AddRange(launch.Numbers.Select(n => places_.GetValueOrDefault((uint)n)));
+            }
+
+            isFew = few.Count is > 0 and <= MostInFew && start + body.Count + InLaunch * launches.Count + few.Count + Ending <= MostWords;
+            if (!isFew)
+            {
+                body.RemoveRange(arguments[0] - start, body.Count - (arguments[0] - start));
+                few.Clear();
+            }
+        }
+
+        for (var i = 0; i < launches.Count; i++)
+        {
+            var launch = launches[i];
+            body.AddRange(
+            [
+                near[(uint)launch.Rows], (uint)launch.Rule, (uint)launch.Node, (uint)launch.Each, near[(uint)launch.Total], near[(uint)launch.Last] | (launch.IsWide ? 1u << 31 : 0),
+                isFew ? (uint)numbers[i] : 0, isFew ? (uint)arguments[i] : 0, (uint)launch.Numbers.Length,
+            ]);
+        }
+
+        body.AddRange(few);
+        body.AddRange([(uint)changedInFew, (uint)few.Count, 0, 0, near[(uint)nodes]]);
+        uint[] result = [(uint)(start + body.Count), (uint)index.Count, (uint)written, (uint)groups.Count, (uint)launches.Count, 0, 0, .. index, .. places, .. body];
         if (result.Length > MostWords || index.Count + Fixed > MostNumbers) throw new InvalidOperationException("A preparation is too long.");
         return result;
 
@@ -230,6 +309,7 @@ static class CudaPreparing
         shared ulong near[{{MostNumbers}}];
         shared uint found[2];
         shared uint dues[8];
+        shared ulong few[{{MostInFew}}];
         shared ulong timed;
 
         // What has a place, in the order of the places: where the state has its address, the address and the bytes.
@@ -505,10 +585,14 @@ static class CudaPreparing
             goes_on(goes);
         }
 
+        {{(leavesOut ? CarryingOut() : "")}}
         kernel(256) {
             var now = clock();
             var words_ = arg(0u);
             var numbers = arg(1u);
+            var written = arg(2u);
+            var groups = arg(3u);
+            var launches = arg(4u);
             {{(isNear ? "var " : "")}}list = state + arg({{PlacesAt}}u);
             var times = state + arg({{TimesAt}}u);
 
@@ -520,14 +604,9 @@ static class CudaPreparing
             if (tid < {{Fixed}}u) { fixed_ = state[tid]; }
             if (tid < numbers && tid < {{NamedAtOnce}}u) { number_ = state[given_at({{Beginning}}u + tid)]; }
             {{(isNear ? """
-            ulong slot_ = 0ul;
-            ulong start_ = 0ul;
-            ulong size_ = 0ul;
-            if (arg(3u) != 0u) {
-                slot_ = list[3u * tid];
-                start_ = list[3u * tid + 1u];
-                size_ = list[3u * tid + 2u];
-            }
+            var slot_ = list[3u * tid];
+            var start_ = list[3u * tid + 1u];
+            var size_ = list[3u * tid + 2u];
             """ : "")}}
 
             // The last threads, which have the least to do, find what the time since the last preparation was for.
@@ -549,7 +628,7 @@ static class CudaPreparing
             if (tid == 0u) { timed = 0ul; }
             sync();
             if ((uint)what != 0u) { atomicAdd(&timed, what & 0xfffffffful); }
-            var hasPlaces = arg(3u) != 0u && !is_over();
+            var hasPlaces = !is_over();
             if (words_ > 256u) {
                 for (uint i = tid + 256u; i < words_; i += 256u) { orders[i] = script[i]; }
                 sync();
@@ -569,39 +648,121 @@ static class CudaPreparing
             }
             """ : "")}}
 
-            var groups = arg(4u);
-            for (uint group = 0u; group < groups; group++) {
-                var where = orders[NUMBERS + numbers + group];
-                var many = (where >> 16) & 0x7fffu;
-                var from = where & 0xffffu;
-                var mine = from + 6u * (tid < many ? tid : 0u);
-                var step = orders[mine];
-                if (is_over() && step != {{(int)Step.EndRound}}u) { continue; }
-                var a = orders[mine + 1u];
-                var b = orders[mine + 2u];
-                var c = orders[mine + 3u];
-                var d = orders[mine + 4u];
-                if (where >> 31 == 0u) {
-                    if (tid < many) { if (step == {{(int)Step.EndRound}}u) { end_round(a, b); } else { compute(step, a, b, c, d); } }
+            var script_ = script;
+            var goes_on_ = true;
+            while (goes_on_) {
+                for (uint group = 0u; group < groups; group++) {
+                    var where = orders[NUMBERS + numbers + group];
+                    var many = (where >> 16) & 0x7fffu;
+                    var from = where & 0xffffu;
+                    var mine = from + 6u * (tid < many ? tid : 0u);
+                    var step = orders[mine];
+                    if (is_over() && step != {{(int)Step.EndRound}}u) { continue; }
+                    var a = orders[mine + 1u];
+                    var b = orders[mine + 2u];
+                    var c = orders[mine + 3u];
+                    var d = orders[mine + 4u];
+                    if (where >> 31 == 0u) {
+                        if (tid < many) { if (step == {{(int)Step.EndRound}}u) { end_round(a, b); } else { compute(step, a, b, c, d); } }
+                        sync();
+                        continue;
+                    }
+                    var isDue = false;
+                    if (tid < many) { isDue = is_due(step, a, b, c, d, orders[mine + 5u]); }
+                    var mask = ballot(isDue);
+                    if (lane == 0u) { dues[warp] = mask; }
                     sync();
-                    continue;
-                }
-                var isDue = false;
-                if (tid < many) { isDue = is_due(step, a, b, c, d, orders[mine + 5u]); }
-                var mask = ballot(isDue);
-                if (lane == 0u) { dues[warp] = mask; }
-                sync();
-                for (uint part = 0u; 32u * part < many; part++) {
-                    var left = dues[part];
-                    while (left != 0u) {
-                        var at_ = from + 6u * (32u * part + (uint)ctz(left));
-                        left = left & (left - 1u);
-                        if (is_over()) { break; }
-                        carry_out(orders[at_], orders[at_ + 1u], orders[at_ + 2u], orders[at_ + 3u], orders[at_ + 4u], orders[at_ + 5u]);
+                    for (uint part = 0u; 32u * part < many; part++) {
+                        var left = dues[part];
+                        while (left != 0u) {
+                            var at_ = from + 6u * (32u * part + (uint)ctz(left));
+                            left = left & (left - 1u);
+                            if (is_over()) { break; }
+                            carry_out(orders[at_], orders[at_ + 1u], orders[at_ + 2u], orders[at_ + 3u], orders[at_ + 4u], orders[at_ + 5u]);
+                        }
                     }
                 }
+                sync();
+
+                // Kernels without rows are not launched. Whatever they would have written then is.
+                var isIdle = is_over();
+                var ending = words_ - {{Ending}}u;
+                var many_few = orders[ending + 1u];
+                var records = ending - many_few - {{InLaunch}}u * launches;
+                {{(leavesOut ? """
+                var next = orders[ending + 2u];
+                var nodes = (ulong*)near[orders[ending + 4u]];
+
+                // Whether anything has to be launched.
+                var isFew = true;
+                for (uint i = tid; i < launches; i += 256u) {
+                    var rows = near[orders[records + INu * i]];
+                    if (rows != 0ul && (many_few == 0u || rows > FEWul)) { isFew = false; }
+                }
+                var mask_ = ballot(!isFew && !isIdle);
+                if (lane == 0u) { dues[warp] = mask_; }
+                sync();
+                goes_on_ = next != 0u && (dues[0] | dues[1] | dues[2] | dues[3] | dues[4] | dues[5] | dues[6] | dues[7]) == 0u;
+                """.Replace("INu", $"{InLaunch}u").Replace("FEWul", $"{FewRows}ul") : "goes_on_ = false;")}}
+                if (launches != 0u) {
+                    for (uint i = tid; i < launches; i += 256u) {
+                        var record = records + {{InLaunch}}u * i;
+                        var rows = near[orders[record]];
+                        var isNeeded = !isIdle && rows != 0ul;
+                        if (!isIdle && !isNeeded) {
+                            var total = orders[record + 4u];
+                            var last = orders[record + 5u];
+                            if (total != 0u) { near[total] = 0ul; }
+                            if (last != 0u) {
+                                var to = near[last & 0x7fffffffu];
+                                if (last >> 31 != 0u) { *(ulong*)to = 0ul; } else { *(uint*)to = 0u; }
+                            }
+                        }
+                        if (i < {{MostTimed}}u) { *(times + i - {{MostTimed}}ul) = ((ulong)orders[record + 1u] << 32) | (isNeeded ? min(rows, 0xfffffffful - 1024ul) + 1024ul : 0ul); }
+                        {{(leavesOut ? """
+                        if (goes_on_) { isNeeded = false; }
+                        if (orders[record + 2u] != none) { switch_node(nodes + 3ul * orders[record + 2u], isNeeded, rows, orders[record + 3u]); }
+                        """ : "")}}
+                    }
+                    sync();
+                }
+                if (tid == 0u) { *(times - {{Followed}}ul) = min(launches, {{MostTimed}}u); }
+                {{(leavesOut ? "if (tid == 255u && next != 0u) { switch_node(nodes + 3ul * orders[ending + 3u], !goes_on_, 1ul, 1u); }" : "")}}
+
+                // Others may read these as soon as this kernel has ended.
+                for (uint i = tid; i < written; i += 256u) { state[orders[NUMBERS + i]] = near[{{Fixed}}u + i]; }
+                {{(leavesOut ? """
+                if (goes_on_) {
+                    sync();
+                    if (many_few != 0u && !isIdle) {
+                        var list_ = ending - many_few;
+                        for (uint i = tid; i < many_few; i += 256u) { few[i] = state[orders[list_ + i]]; }
+                        sync();
+                        for (uint i = 0u; i < launches; i++) {
+                            var record = records + INu * i;
+                            var rows = (uint)near[orders[record]];
+                            if (rows != 0u) { carry_out_few(orders[record + 6u], orders[record + 7u], orders[record + 8u], rows); }
+                        }
+                        for (uint i = tid; i < orders[ending]; i += 256u) { state[orders[list_ + i]] = few[i]; }
+                        sync();
+                    }
+
+                    // The next script is as far away as this one says.
+                    script_ = script_ + next;
+                    sync();
+                    words_ = script_[0];
+                    numbers = script_[1];
+                    written = script_[2];
+                    groups = script_[3];
+                    launches = script_[4];
+                    for (uint i = tid; i < words_; i += 256u) { orders[i] = script_[i]; }
+                    sync();
+                    for (uint i = tid; i < numbers; i += 256u) { near[FIXu + i] = state[orders[NUMBERS + i]]; }
+                    sync();
+                }
+                """.Replace("INu", $"{InLaunch}u").Replace("FIXu", $"{Fixed}u") : "")}}
             }
-            sync();
+
             if (tid >= {{256 - MostTimed}}u && near[9] != 0ul) {
                 if (timed == 0ul) { if (timing == 0u) { times[near[10]] = times[near[10]] + now - near[9]; } }
                 else if ((uint)what != 0u) { atomicAdd(&times[what >> 32], (ulong)((double)(now - near[9]) * ((double)(what & 0xfffffffful) / (double)timed))); }
@@ -611,52 +772,6 @@ static class CudaPreparing
                 state[10] = rule;
                 if (near[9] == 0ul) { state[15] = now; }
             }
-
-            // Kernels without rows are not launched. Whatever they would have written then is.
-            var isIdle = is_over();
-            var launches = arg(5u);
-            var records = words_ - {{InLaunch}}u * launches - 1u;
-            if (launches != 0u) {
-                {{(leavesOut ? "var nodes = (ulong*)near[orders[words_ - 1u]];" : "")}}
-                for (uint i = tid; i < launches; i += 256u) {
-                    var record = records + {{InLaunch}}u * i;
-                    var rows = near[orders[record]];
-                    var isNeeded = !isIdle && rows != 0ul;
-                    if (!isIdle && !isNeeded) {
-                        var total = orders[record + 4u];
-                        var last = orders[record + 5u];
-                        if (total != 0u) { near[total] = 0ul; }
-                        if (last != 0u) {
-                            var to = near[last & 0x7fffffffu];
-                            if (last >> 31 != 0u) { *(ulong*)to = 0ul; } else { *(uint*)to = 0u; }
-                        }
-                    }
-                    if (i < {{MostTimed}}u) { *(times + i - {{MostTimed}}ul) = ((ulong)orders[record + 1u] << 32) | (isNeeded ? min(rows, 0xfffffffful - 1024ul) + 1024ul : 0ul); }
-                    {{(leavesOut ? """
-                    if (orders[record + 2u] != none) {
-                        // Changing how many blocks there are takes time too, so somewhat too many are left as they are.
-                        var node = nodes + 3ul * orders[record + 2u];
-                        var most = (uint)node[1];
-                        var has = (uint)node[2];
-                        var each_ = (ulong)orders[record + 3u];
-                        var wanted = (uint)min((rows + each_ - 1ul) / each_, (ulong)most);
-                        var isOn = has >> 31 == 0u;
-                        has = has & 0x7fffffffu;
-                        if (isNeeded && (has < wanted || has / 4u > wanted)) {
-                            set_blocks(node[0], wanted);
-                            has = wanted;
-                        }
-                        if (isNeeded != isOn) { set_enabled(node[0], isNeeded); }
-                        node[2] = isNeeded ? has : has | 0x80000000u;
-                    }
-                    """ : "")}}
-                }
-                sync();
-            }
-            if (tid == 0u) { *(times - {{Followed}}ul) = min(launches, {{MostTimed}}u); }
-
-            // Others may read these as soon as this kernel has ended.
-            for (uint i = tid; i < arg(2u); i += 256u) { state[orders[NUMBERS + i]] = near[{{Fixed}}u + i]; }
             if (tid < 8u || tid == 11u || tid == 14u) { state[tid] = near[tid]; }
             {{(isNear ? """
             if (hasPlaces) {
@@ -669,6 +784,81 @@ static class CudaPreparing
             """ : "")}}
         }
         """);
+
+    /// <summary>The functions that leave kernels out, and those that carry out commands with few rows.</summary>
+    static string CarryingOut() => $$"""
+        // Has a kernel launched or not, with as many blocks as its rows need. Changing that takes time, so somewhat too many blocks are left as they are.
+        void switch_node(ulong* node, bool isNeeded, ulong rows, uint each_) {
+            var has = (uint)node[2];
+            var isOn = has >> 31 == 0u;
+            has = has & 0x7fffffffu;
+            if (isNeeded) {
+                var wanted = (uint)min((rows + each_ - 1ul) / each_, node[1]);
+                if (has < wanted || has / 4u > wanted) {
+                    set_blocks(node[0], wanted);
+                    has = wanted;
+                    node[2] = has;
+                }
+            }
+            if (isNeeded != isOn) {
+                set_enabled(node[0], isNeeded);
+                node[2] = isNeeded ? has : has | 0x80000000u;
+            }
+        }
+
+        // The numbers that a command works with, and what the state has where they say.
+        own uint few_place;
+        own uint few_many;
+        uint few_arg(uint number) { return orders[few_place + number]; }
+        uint few_of(uint number) { return orders[few_place + few_many + number]; }
+        ulong few_at(uint number) { return few[few_of(number)]; }
+        uint* few_words(uint number) { return (uint*)few_at(number); }
+        ulong* few_wides(uint number) { return (ulong*)few_at(number); }
+        byte* few_bytes(uint number) { return (byte*)few_at(number); }
+        {{string.Concat(Few.Select(InFew))}}
+        void carry_out_few(uint command, uint place, uint many, uint rows) {
+            few_place = place;
+            few_many = many;
+            {{Chosen(0, Few.Length)}}
+        }
+        """;
+
+    /// <summary>Calls the command with a number, which it finds by halves.</summary>
+    static string Chosen(int first, int end)
+    {
+        if (end - first == 1) return $"all_{first}(rows);\n";
+        var middle = (first + end) / 2;
+        return $"if (command < {middle}u) {{ {Chosen(first, middle)} }} else {{ {Chosen(middle, end)} }}\n";
+    }
+
+    /// <summary>
+    /// What a command's kernel does with its rows, as a function for one block in which each thread has one row at most. Its own functions get a number, so that those of all commands
+    /// can be together.
+    /// </summary>
+    static string InFew(string kernel, int number)
+    {
+        var isEach = kernel.EndsWith(CudaLibrary.EachRow, StringComparison.Ordinal);
+        var text = isEach ? kernel[..^CudaLibrary.EachRow.Length] : kernel[..kernel.IndexOf("kernel(256)", StringComparison.Ordinal)];
+        var names = Regex.Matches(text, @"^(?:const )?(?:void|bool|uint|ulong|int) (\w+)(?=\(| = )", RegexOptions.Multiline).Select(m => m.Groups[1].Value).Distinct().ToList();
+        foreach (var name in names)
+            text = Regex.Replace(text, $@"\b{name}\b", $"{name}_{number}");
+        text = Regex.Replace(text.Replace("state[arg(", "few[few_of("), @"\b(arg|at|words|wides|bytes)\(", "few_$1(");
+        return text + (isEach
+            ? $"void all_{number}(uint rows) {{ if (tid < rows) {{ each_{number}(tid); }} sync(); }}\n"
+            : $$"""
+                void all_{{number}}(uint rows) {
+                    uint value = 0u;
+                    if (tid < rows) { value = value_of_{{number}}(tid); }
+                    var sum = warp_sum(value);
+                    var place = sum - value + warps_before(shuffle(sum, 31u));
+                    sync();
+                    if (tid < rows) { store_row_{{number}}(tid, place, value); }
+                    if (tid == 0u) { finish_all_{{number}}(rows, (ulong)warp_sums[8]); }
+                    sync();
+                }
+
+                """);
+    }
 
     /// <summary>Has the text use the list where it is, if that is not near by.</summary>
     static string InList(bool isNear, string text)

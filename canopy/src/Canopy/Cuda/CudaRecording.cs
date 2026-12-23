@@ -186,7 +186,11 @@ sealed class CudaRecording
     }
 
     void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1) =>
-        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), isAlone, phases, chain, what));
+        waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), isAlone, phases, chain, what with { Command = command, Numbers = NumbersFor(command, numbers) }));
+
+    /// <summary>The numbers with which a preparation carries a command out. One of its kernels stands for two that copy.</summary>
+    static int[] NumbersFor(string? command, int[] numbers) =>
+        command == CudaCommands.Take ? [numbers[0], numbers[1], 0, .. numbers.Skip(2)] : command == CudaCommands.Append ? [numbers[0], 0, .. numbers.Skip(1)] : numbers;
 
     int RuleOrNobody => rule < 0 ? schedule.Rules.Count : rule;
 
@@ -223,12 +227,17 @@ sealed class CudaRecording
     }
 
     /// <summary>Adds what is being prepared, and says which kernels follow.</summary>
-    void Prepare(IReadOnlyList<Launch> launches)
+    /// <param name="isApart">Whether the preparation before must not do this one too.</param>
+    void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
     {
-        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt))
+        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts))
         {
+            // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
+            var node = -1;
+            if (!isApart && nodes.FindLastIndex(n => n is not CudaStep { Chain: >= 0 }) is >= 0 and var before && nodes[before] is CudaStep { Kernel: -1, Command: null } other)
+                CudaPreparing.Follow(script, other.Script, script.Count, node = nodesLeftOut++);
             preparations.Add(Write(part));
-            nodes.Add(new CudaStep(-1, null, preparations[^1], rule, 0, IsAlone: true));
+            nodes.Add(new CudaStep(-1, null, preparations[^1], rule, 0, IsAlone: true, Node: node));
         }
 
         preparation.Clear();
@@ -409,7 +418,7 @@ sealed class CudaRecording
             Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), one);
             Add(Step.Break, stopped);
             Add(Step.EndRound, 0, others);
-            Prepare([]);
+            Prepare([], isApart: true);
         }
     }
 

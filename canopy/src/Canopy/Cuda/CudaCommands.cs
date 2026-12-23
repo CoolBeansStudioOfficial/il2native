@@ -306,6 +306,19 @@ static class CudaCommands
     /// <summary>Rows, rows before, columns, then for each: from, to, bytes of a row.</summary>
     public static readonly string Append = "own ulong second_;\n" + Copy("row", "(uint)second_ + row");
 
+    /// <summary>Rows, index or 0, rows before, columns, then for each: from, to, bytes of a row. The same as either for few rows, which a preparation copies itself.</summary>
+    public static readonly string CopyFew = CudaLibrary.ForEach("""
+        var source = row;
+        var target = row;
+        if (arg(1u) != 0u) { source = words(1u)[row]; } else { target = (uint)at(2u) + row; }
+        for (uint i = 0u; i < arg(3u); i++) {
+            var size = arg(6u + 3u * i);
+            if (size == 4u) { words(5u + 3u * i)[target] = words(4u + 3u * i)[source]; }
+            else if (size == 8u) { wides(5u + 3u * i)[target] = wides(4u + 3u * i)[source]; }
+            else { bytes(5u + 3u * i)[target] = bytes(4u + 3u * i)[source]; }
+        }
+        """);
+
     /// <summary>Places, result, value, bytes of a row.</summary>
     public static readonly string Fill = CudaLibrary.ForEach("""
         if (arg(3u) == 8u) { wides(1u)[row] = (ulong)(int)arg(2u); } else { words(1u)[row] = arg(2u); }
