@@ -244,15 +244,15 @@ sealed class PtxWriter
 
         code.Append("    {\n");
         Line(ResultOf(function.Result!));
-        Line(".param .b64 state");
-        Line($"st.param.b64 [state], {((Place.Registers)global.Find("state")!).Parts[0]}");
+        Line(".param .b64 own_state");
+        Line($"st.param.b64 [own_state], {((Place.Registers)global.Find("state")!).Parts[0]}");
         for (var i = 0; i < given.Count; i++)
         {
             Line($".param .{Given(given[i].Leaf)} p{i}");
             Line($"st.param.{Given(given[i].Leaf)} [p{i}], {given[i].Part}");
         }
 
-        Line($"call (result), {Function}{function.Name}, (state{string.Concat(given.Select((_, i) => $", p{i}"))})");
+        Line($"call (result), {Function}{function.Name}, (own_state{string.Concat(given.Select((_, i) => $", p{i}"))})");
         var made = new Value(function.Result!, [.. function.Result!.Leaves.Select((leaf, i) => Taken($"result+{8 * i}", leaf))]);
         code.Append("    }\n");
         return made;

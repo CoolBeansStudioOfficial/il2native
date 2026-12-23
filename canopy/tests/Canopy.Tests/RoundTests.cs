@@ -656,4 +656,53 @@ public class RoundTests
             }
         }
     }
+
+    /// <summary>
+    /// Many rules of a repeat that use the same long functions. A kernel for CUDA has them only once then, and gives them numbers of every kind, and what may be missing.
+    /// </summary>
+    [Fact]
+    public void Rules_that_share_long_functions_agree()
+    {
+        const int Rules = 24;
+        var steps = string.Concat(Enumerable.Range(0, 40).Select(i => $"x = (x ^ (x << {i % 7 + 1})) * {2 * i + 3} + (flag ? {i} : k); {(i % 20 == 7 ? $"if ((x & {i}) == 0) y = y * 0.5 + {i}; " : "")}flag = !flag || x % {i + 2} == 0;\n"));
+        var program = Build.Load($$"""
+            using Canopy;
+            using System.Linq;
+            public readonly record struct Pair(long Low, bool IsOdd, double Part);
+            [Table] public readonly partial record struct Seed(int Of, Ref<Seed>? Other);
+            [Fact(Combine.Any)] public readonly partial record struct Found(int Of, int Depth, bool IsOdd);
+            [Repeat(BoundedBy = "a depth of six")]
+            static class Finding
+            {
+                static Pair Mix(long k, bool flag, double y, int? more)
+                {
+                    long x = k + (more ?? 7);
+            {{steps}}
+                    return new Pair(x, flag, y);
+                }
+
+                static int Short(int of, int rule) => (int)((Mix(of, rule % 2 == 0, rule * 0.25, rule % 3 == 0 ? of : null).Low & 1023) % 700);
+                static bool IsOdd(int of, int rule) => Mix(rule, of % 3 == 0, of, null).IsOdd == Mix(of, true, rule, rule).Part > 3;
+
+                [Rule] static Facts<Found> First(Table<Seed> seeds) => from seed in seeds select new Found(seed.Of, 0, seed.Other is null);
+            {{string.Concat(Enumerable.Range(0, Rules).Select(r => $"    [Rule] static Facts<Found> Next{r}(Table<Found> all) => from one in all where one.Depth < 6 && (one.Of + {r}) % 5 == 0 select new Found(Short(one.Of, {r}), one.Depth + 1, IsOdd(one.Of, {r}));\n"))}}
+            }
+            [Stage(Reads = [typeof(Seed)], Rules = [typeof(Finding)])] public static class S;
+            [Pipeline(Inputs = [typeof(Seed)], Stages = [typeof(S)], Outputs = [typeof(Found)])] public static partial class Shared;
+            public static class Host
+            {
+                public static object Fill()
+                {
+                    var input = new Shared.Input();
+                    var all = input.Seed.Reserve(40);
+                    for (var i = 0; i < 40; i++) input.Seed[all[i]] = new(i * 17, i % 3 == 0 ? null : all[i / 2]);
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Shared")!;
+        var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, null)!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+    }
 }
