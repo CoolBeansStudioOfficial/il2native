@@ -59,6 +59,13 @@ public class CommandTests
 
         public void Writes(int size, int column) => written.Add(new("bytes", size, column));
 
+        public DeviceResult Run(Schedule schedule, Device device)
+        {
+            var result = device.Run(new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule), given, new());
+            Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
+            return result;
+        }
+
         public void Check(Command[] commands, Array[][] expected, byte[]? bytes = null, IEnumerable<Device>? devices = null, long? memory = null)
         {
             var schedule = Schedule(commands);
@@ -181,6 +188,46 @@ public class CommandTests
             [[Sorted(size, few)], [Sorted(3 * size, many)], [Sorted(size, wide)]]);
     }
 
+    /// <summary>
+    /// More rows than the caches of the processor hold, for which it sorts in other ways: numbers that are spread evenly, some of which
+    /// nearly all begin with the same bits, few different ones, and so many bits that the row does not fit beside them.
+    /// </summary>
+    [Theory, InlineData("even"), InlineData("two words"), InlineData("uneven"), InlineData("few"), InlineData("long")]
+    public void Sort_beyond_the_caches(string shape)
+    {
+        var size = 1 << 20;
+        while (!Canopy.Cpu.Sorting.IsFar(size)) size += size / 2;
+        var random = new Random(size);
+        int[][] words = shape switch
+        {
+            "even" => [Numbers(random, size, int.MinValue, int.MaxValue)],
+            "two words" => [Numbers(random, size, 0, 200), Numbers(random, size, int.MinValue, int.MaxValue)],
+            "uneven" => [[.. Numbers(random, size, 0, 1 << 20).Select((n, i) => i % 1000 == 0 ? n << 11 : n)]],
+            "few" => [Numbers(random, size, 5, 90_000)],
+            _ => [Numbers(random, size, int.MinValue, int.MaxValue), Numbers(random, size, int.MinValue, int.MaxValue)],
+        };
+        var bench = new Bench();
+        var (rows, table) = bench.Input(words);
+        var order = bench.Column();
+        bench.Output(rows, order);
+        var schedule = bench.Schedule(new Sort(table, rows, order));
+        foreach (var device in (Device[])[Device.SingleCore, Device.Cores])
+        {
+            var sorted = (int[])bench.Run(schedule, device).Facts[0]![0];
+            Assert.Equal(size, sorted.Length);
+
+            // If each row comes after the one before it, all rows are there.
+            for (var i = 1; i < size; i++)
+            {
+                var (a, b, before) = (sorted[i - 1], sorted[i], 0);
+                foreach (var word in words)
+                    if (before == 0)
+                        before = ((uint)word[a]).CompareTo((uint)word[b]);
+                if (before > 0 || (before == 0 && a >= b)) Assert.Fail($"{device.Name}: row {b} comes after row {a}");
+            }
+        }
+    }
+
     /// <summary>Groups by the first of the words that rows were sorted by, also where rows were in order before.</summary>
     [Theory, MemberData(nameof(Sizes))]
     public void Groups_after_a_sort(int size)
@@ -209,14 +256,50 @@ public class CommandTests
             }
     }
 
-    [Theory, MemberData(nameof(Sizes))]
+    /// <summary>Rows by keys that are places, also where most rows have one key, and where some keys are no places.</summary>
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    public void Lists(int size)
+    {
+        var random = new Random(size);
+        foreach (var word in Keys(random, size))
+            foreach (var places in (int[])[1, Math.Max(size / 3, 2)])
+                foreach (var isNumbered in (bool[])[false, true])
+                {
+                    var bench = new Bench();
+                    var keys = word.Select(k => random.Next(20) == 0 ? -1 : k).ToArray();
+                    var values = Numbers(random, size, 0, 1 << 20);
+                    var (rows, table) = bench.Input(keys, values);
+                    var (count, _) = bench.Input(new int[places]);
+                    int start = bench.Column(), members = bench.Column(), own = bench.Column(), order = bench.Column(), sorted = bench.Column(), place = bench.Column(), begin = bench.Column(), taken = bench.Column();
+
+                    // Cards put the rows of a key in any order, so each is compared once the lists are sorted.
+                    var (kept, index, flags) = (bench.Count(), bench.Column(), keys.Select(k => (uint)k < (uint)places ? 1 : 0).ToArray());
+                    var (all, given) = bench.Input(flags);
+                    var expected = Enumerable.Range(0, size).Where(i => flags[i] != 0).OrderBy(i => keys[i]).ThenBy(i => isNumbered ? i : values[i]).ToList();
+                    bench.Output(kept, own, sorted);
+                    var starts = new int[places + 1];
+                    foreach (var i in expected) starts[keys[i] + 1]++;
+                    for (var i = 0; i < places; i++) starts[i + 1] += starts[i];
+                    bench.Output(count, begin);
+                    bench.Check(
+                        [
+                            new Gather(table[0], isNumbered ? Schedule.RowNumber : table[1], rows, count, start, members),
+                            new Keep(given[0], all, kept, index),
+                            new Take(index, kept, [table[0]], [taken]), new Sort([taken], kept, order), new Take(order, kept, [taken], [own]),
+                            new Sort([own, members], kept, place), new Take(place, kept, [members], [sorted]),
+                            new Scatter(Schedule.RowNumber, start, count, count, begin, 0),
+                        ],
+                        [[expected.Select(i => keys[i]).ToArray(), expected.Select(i => isNumbered ? i : values[i]).ToArray()], [starts[..places]]]);
+                }
+    }
+
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
     public void Groups(int size)
     {
         var random = new Random(size);
-        foreach (var kinds in (int[])[1, 3, Math.Max(size / 2, 1)])
+        foreach (var word in Keys(random, size))
         {
             var bench = new Bench();
-            var word = Numbers(random, size, 0, kinds);
             var values = Enumerable.Range(0, size).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
             var order = Sorted(size, word);
             var (rows, table) = bench.Input(word, order, values);
@@ -398,6 +481,41 @@ public class CommandTests
         var (length, output) = (bench.Count(), bench.Column('b'));
         bench.Writes(length, output);
         bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
+    }
+
+    /// <summary>
+    /// Pieces of very different lengths: thousands without bytes between two that have some, ranges longer than what one warp or
+    /// workgroup writes, and all of that together, from and to any place in a word.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0, 70_001)]
+    [InlineData(3000, 2999, 3)]
+    [InlineData(20_000, 1500, 9)]
+    [InlineData(500, 3, 5000)]
+    [InlineData(9000, 40, 700)]
+    [InlineData(70_000, 0, 3)]
+    public void WriteBytes_of_any_length(int size, int empty, int most)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        var input = new byte[most + 1000];
+        random.NextBytes(input);
+        int[] lengths = new int[size], first = new int[size], second = new int[size], third = new int[size];
+        var expected = new List<byte>();
+        for (var i = 0; i < size; i++)
+        {
+            var isEmpty = i % (empty + 1) != 0;
+            var isRange = random.Next(2) == 0;
+            (first[i], second[i], third[i]) = (isRange ? random.Next(1000) : random.Next(), random.Next(), isRange ? -1 : random.Next());
+            lengths[i] = isEmpty ? 0 : isRange ? size == 1 ? most : random.Next(most + 1) : random.Next(13);
+            expected.AddRange(isRange ? input.AsSpan(first[i], lengths[i]) : ((int[])[first[i], second[i], third[i]]).SelectMany(BitConverter.GetBytes).Take(lengths[i]).ToArray());
+        }
+
+        var (rows, table) = bench.Input(lengths, first, second, third);
+        var bytes = bench.Bytes(input);
+        var (length, output) = (bench.Count(), bench.Column('b'));
+        bench.Writes(length, output);
+        bench.Check([new WriteBytes(rows, 1, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
     }
 
     /// <summary>More rows than one dimension of workgroups holds, which is 2,097,152, and than two levels of totals hold.</summary>

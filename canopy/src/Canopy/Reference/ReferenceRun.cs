@@ -515,10 +515,11 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     /// </summary>
     void Execute(Collapse collapse)
     {
-        var (rows, from, to) = (Counts[collapse.Rows], Columns.Narrow(collapse.From), Columns.Narrow(collapse.To));
+        var (rows, from, to, all_) = (Counts[collapse.Rows], Columns.Narrow(collapse.From), Columns.Narrow(collapse.To), Counts[collapse.Links]);
+        if (collapse.IsEitherWay) (from, to, all_) = ([.. from[..all_], .. to[..all_]], [.. to[..all_], .. from[..all_]], 2 * all_);
         var last = new int[rows];
         all.Apply(rows, i => last[i] = -1);
-        var links = Kept(Counts[collapse.Links], i => (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i]);
+        var links = Kept(all_, i => (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i]);
         while (all.Total(rows, i => last[i] < 0 ? 1 : 0) > 0)
         {
             var above = Learned(to, from);

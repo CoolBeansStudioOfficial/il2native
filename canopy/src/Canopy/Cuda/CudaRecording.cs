@@ -430,6 +430,21 @@ sealed class CudaRecording
         Flush();
         var (links, rows, one) = (Rows(collapse.Links), Rows(collapse.Rows), Rows(Schedule.One));
         var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
+        if (collapse.IsEitherWay)
+        {
+            PlaceColumn(collapse.Group, rows);
+            Run(CudaComponents.Alone, [rows, group]);
+            Flush();
+            Run(CudaComponents.Unite, [links, from, to, rows, group]);
+            Flush();
+            Run(CudaComponents.Shorten, [rows, group]);
+            Flush();
+            Run(CudaComponents.United, [rows, group]);
+            Flush();
+            rule = -1;
+            return;
+        }
+
         var (left, next) = (NewSlot(), NewSlot());
         var (all, count) = (NewCount(), NewCount());
         PlaceColumn(collapse.Group, rows);
@@ -620,20 +635,14 @@ sealed class CudaRecording
                 break;
 
             case GroupTotal total:
-            {
-                var before = NewSlot();
-                Place(before, Rows(total.Rows), 8, 8);
-                TotalWide(Slot(total.Value), SlotOrNone(total.Order), Rows(total.Rows), before, hasTotal: true);
-                yield return default;
-                finished.Add(before);
                 PlaceColumn(total.Total, Rows(total.Groups));
-                Run(CudaCommands.GroupTotal, [Rows(total.Groups), before, Slot(total.Start), Slot(total.Total)]);
+                Run(CudaCommands.Fill, [Rows(total.Groups), Slot(total.Total), 0, 8]);
+                Run(CudaCommands.GroupTotal, [Rows(total.Rows), Slot(total.Start), Rows(total.Groups), SlotOrNone(total.Order), Slot(total.Total), Slot(total.Value)]);
                 break;
-            }
 
             case Parallel.RunningTotal running:
                 PlaceColumn(running.Before, Rows(running.Rows));
-                TotalWide(Slot(running.Amount), 0, Rows(running.Rows), Slot(running.Before), hasTotal: false);
+                TotalWide(Slot(running.Amount), Rows(running.Rows), Slot(running.Before));
                 break;
 
             case Take take:
@@ -815,7 +824,7 @@ sealed class CudaRecording
                 var words = NewCount();
                 Add(Step.Divide, words, Rows(write.Size), 4);
                 Place(Slot(write.Output), words);
-                Run(CudaCommands.WriteBytes, [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
+                Run(CudaCommands.WriteBytes, [pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
                 break;
             }
 
@@ -823,12 +832,12 @@ sealed class CudaRecording
         }
     }
 
-    void TotalWide(int source, int order, int rows, int result, bool hasTotal)
+    void TotalWide(int source, int rows, int result)
     {
         var (tiles, sums) = (NewCount(), NewSlot());
         Add(Step.Divide, tiles, rows, 2048);
         Place(sums, tiles, 16, 16);
-        RunChain(CudaCommands.TotalWide, [rows, source, order, result, sums, hasTotal ? 1 : 0]);
+        RunChain(CudaCommands.TotalWide, [rows, source, result, sums]);
         finished.Add(sums);
     }
 

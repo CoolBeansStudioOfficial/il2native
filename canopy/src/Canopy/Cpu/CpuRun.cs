@@ -323,6 +323,9 @@ class CpuRun
                 break;
             case Prefer: break;
             case Cover cover: ((Grown)columns.Grown[cover.Fact]).Cover(); break;
+            case Collapse { IsEitherWay: true } collapse:
+                Components.Unite(columns.Narrow(collapse.From), columns.Narrow(collapse.To), counts[collapse.Links], NewNarrow(collapse.Group, counts[collapse.Rows]), counts[collapse.Rows], workers);
+                break;
             case Collapse collapse:
                 Components.Find(
                     columns.Narrow(collapse.From), columns.Narrow(collapse.To), counts[collapse.Links], NewNarrow(collapse.Group, counts[collapse.Rows]), counts[collapse.Rows], workers, arrays);
@@ -1108,6 +1111,8 @@ class CpuRun
             return;
         }
 
+        // Cores wait for each other several times, so one alone is as fast until there are far more rows than are worth a core elsewhere.
+        var workers = this.workers.In(rows / this.workers.Grain >= Sorting.GrainsForCores);
         int[][] words = [.. sort.Words.Select(columns.Narrow)];
         var parts = workers.PartsOf(rows);
         var ranges = new (uint Least, uint Most)[parts * words.Length];
@@ -1115,8 +1120,14 @@ class CpuRun
         {
             for (var w = 0; w < words.Length; w++) ranges[part * words.Length + w] = Sorting.RangeOf(words[w].AsSpan(from, to - from));
         });
-        var least = words.Select((_, w) => Enumerable.Range(0, parts).Min(p => ranges[p * words.Length + w].Least)).ToArray();
-        var bits = words.Select((_, w) => 32 - BitOperations.LeadingZeroCount(Enumerable.Range(0, parts).Max(p => ranges[p * words.Length + w].Most) - least[w])).ToArray();
+        var (least, bits) = (new uint[words.Length], new int[words.Length]);
+        for (var w = 0; w < words.Length; w++)
+        {
+            (least[w], var most) = ranges[w];
+            for (var at = w + words.Length; at < ranges.Length; at += words.Length) (least[w], most) = (Math.Min(least[w], ranges[at].Least), Math.Max(most, ranges[at].Most));
+            bits[w] = 32 - BitOperations.LeadingZeroCount(most - least[w]);
+        }
+
         var rowBits = 32 - BitOperations.LeadingZeroCount((uint)(rows - 1));
         for (var (end, isFirst) = (words.Length, true); end > 0; isFirst = false)
         {
@@ -1126,6 +1137,9 @@ class CpuRun
             end = first;
             var keys = Wide(rows);
             var isInOrder = new bool[parts];
+
+            // Equal keys stay in the order they are in, which their places say even where keys are compared.
+            var below = size + rowBits <= 64 ? rowBits : 0;
             workers.For(rows, (part, begin, stop) =>
             {
                 const int Some = 1 << 10;
@@ -1137,73 +1151,81 @@ class CpuRun
                     for (var w = from; w < to; w++)
                         if (isFirst) Sorting.Append(some, words[w].AsSpan(i), least[w], bits[w]);
                         else Sorting.Append(some, words[w], order.AsSpan(i), least[w], bits[w]);
+                    if (below > 0) Sorting.AppendPlaces(some, i, below);
                 }
 
                 isInOrder[part] = Sorting.IsSorted(all[begin..stop]);
             });
-            var below = 0;
             if (isInOrder.All(b => b) && Enumerable.Range(1, parts - 1).All(p => (ulong)keys[(int)((long)rows * p / parts) - 1] <= (ulong)keys[(int)((long)rows * p / parts)]))
             {
-                if (isFirst)
-                    workers.For(rows, (_, begin, stop) =>
-                    {
-                        for (var i = begin; i < stop; i++) order[i] = i;
-                    });
+                if (isFirst) Number();
             }
-            else if (size + rowBits <= 64)
+            else if (below > 0)
             {
-                // Equal keys stay in the order they are in, which their places say even where keys are compared.
                 var before = isFirst ? null : order.AsSpan(0, rows).ToArray();
-                workers.For(rows, (_, begin, stop) =>
-                {
-                    for (var i = begin; i < stop; i++) keys[i] = keys[i] << rowBits | (long)i;
-                });
                 if (rows < Sorting.FewRows) MemoryMarshal.Cast<long, ulong>(keys.AsSpan(0, rows)).Sort();
-                else keys = Pass(keys, null, rows, rowBits, size);
+                else keys = Pass(keys, null, rows, rowBits, size, workers);
                 workers.For(rows, (_, begin, stop) =>
                 {
                     for (var i = begin; i < stop; i++) order[i] = (int)(keys[i] & ((1L << rowBits) - 1)) is var place && before is null ? place : before![place];
                 });
-                below = rowBits;
             }
             else
             {
-                if (isFirst)
-                    for (var i = 0; i < rows; i++) order[i] = i;
-                keys = Pass(keys, order, rows, 0, size);
+                if (isFirst) Number();
+                keys = Pass(keys, order, rows, 0, size, workers);
             }
 
             if (isKept) sorted = new(sort.Order, sort.Words, keys, [.. Enumerable.Range(from, to - from).Select(w => below + bits.Take(to).Skip(w + 1).Sum())]);
             else Return(keys);
         }
+
+        void Number() => workers.For(rows, (_, begin, stop) =>
+        {
+            for (var i = begin; i < stop; i++) order[i] = i;
+        });
     }
 
     /// <summary>Sorts keys by some of their bits, with the rows they belong to if those are not in them.</summary>
     /// <returns>The sorted keys. The array that was given may be gone.</returns>
-    long[] Pass(long[] keys, int[]? rowsOf, int rows, int from, int size)
+    long[] Pass(long[] keys, int[]? rowsOf, int rows, int from, int size, Workers all)
     {
         // Every part counts for itself, so there are no more than there are cores, and few places where parts are small.
-        var workers = this.workers with { Grain = Math.Max(this.workers.Grain, rows / this.workers.Count + 1) };
-        var parts = workers.PartsOf(rows);
-        var most = Math.Clamp(BitOperations.Log2((uint)(rows / parts)) - (parts == 1 ? 1 : 4), 8, Sorting.MostBits);
-        var passes = (size + most - 1) / most;
-        var (target, source, targetRows) = (Wide(rows), rowsOf, rowsOf is null ? null : Narrow(rows));
-        for (var pass = 0; pass < passes; pass++)
+        var workers = all with { Grain = Math.Max(all.Grain, rows / all.Count + 1) };
+        var (parts, isFar) = (workers.PartsOf(rows), Sorting.IsFar(rows));
+        var target = Wide(rows);
+        if (parts > 1 && isFar && rowsOf is null && size > Sorting.MostBits && PassFromTop(keys, target, rows, from, size, workers))
+            return Kept(isTarget: Sorting.Shifts(from, size - Sorting.MostBits, Sorting.MostBits).Length % 2 != 0);
+
+        var most = Math.Clamp(BitOperations.Log2((uint)(rows / parts)) - (parts == 1 ? 1 : 4), 8, parts == 1 && isFar ? Sorting.MostBitsFar : Sorting.MostBits);
+        var shifts = Sorting.Shifts(from, size, most);
+        if (parts == 1 && rowsOf is null)
         {
-            var (shift, end) = (from + size * pass / passes, from + size * (pass + 1) / passes);
-            var digits = 1 << (end - shift);
+            Sorting.SortNear(keys.AsSpan(0, rows), target.AsSpan(0, rows), shifts, new int[(shifts.Length - 1) << most]);
+            return Kept(isTarget: shifts.Length % 2 == 0);
+        }
+
+        var (source, targetRows) = (rowsOf, rowsOf is null ? null : Narrow(rows));
+        if (rowsOf is not null && rows >= Sorting.ManyRows && PassFromTop(keys, rowsOf, target, targetRows!, rows, size, workers))
+        {
+            Return(target);
+            Return(targetRows!);
+            return keys;
+        }
+
+        for (var pass = 0; pass + 1 < shifts.Length; pass++)
+        {
+            var (shift, digits) = (shifts[pass], 1 << (shifts[pass + 1] - shifts[pass]));
             var places = new int[parts * digits];
             var (keys1, keys2, rows1, rows2) = (keys, target, source, targetRows);
             workers.For(rows, (part, begin, stop) => Sorting.Count(keys1, begin, stop, shift, places.AsSpan(part * digits, digits)));
-            var place = 0;
-            for (var digit = 0; digit < digits; digit++)
-                for (var part = 0; part < parts; part++)
-                    (places[part * digits + digit], place) = (place, place + places[part * digits + digit]);
+            Accumulate(places, digits);
             workers.For(rows, (part, begin, stop) =>
             {
                 var own = places.AsSpan(part * digits, digits);
-                if (rows1 is null) Sorting.Move(keys1, begin, stop, shift, own, keys2);
-                else Sorting.Move(keys1, rows1, begin, stop, shift, own, keys2, rows2!);
+                if (rows1 is not null) Sorting.Move(keys1, rows1, begin, stop, shift, own, keys2, rows2!);
+                else if (isFar && parts > 1) Sorting.MoveFar(keys1, begin, stop, shift, own, keys2);
+                else Sorting.Move(keys1, begin, stop, shift, own, keys2);
             });
             (keys, target, source, targetRows) = (target, keys, targetRows, source);
         }
@@ -1218,6 +1240,102 @@ class CpuRun
 
         Return(targetRows!);
         return keys;
+
+        long[] Kept(bool isTarget)
+        {
+            Return(isTarget ? keys : target);
+            return isTarget ? target : keys;
+        }
+    }
+
+    /// <summary>Turns how many keys of each part have a digit into where the first of them goes.</summary>
+    static void Accumulate(Span<int> places, int digits)
+    {
+        var place = 0;
+        for (var digit = 0; digit < digits; digit++)
+            for (var at = digit; at < places.Length; at += digits)
+                (places[at], place) = (place, place + places[at]);
+    }
+
+    /// <summary>
+    /// Sorts keys that are more than the last cache holds on several cores. The highest digit goes first, and after that each core sorts
+    /// what fits in its own cache. So all keys go to memory and back only twice.
+    /// </summary>
+    /// <returns>False if nothing was done, because too many keys have the same digit for one core.</returns>
+    bool PassFromTop(long[] keys, long[] target, int rows, int from, int size, Workers workers)
+    {
+        const int Digits = 1 << Sorting.MostBits;
+        var (parts, shift) = (workers.PartsOf(rows), from + size - Sorting.MostBits);
+        var (places, starts, longest) = CountTop(keys, rows, shift, Digits, workers);
+        if (longest > rows / (4 * parts)) return false;
+        workers.For(rows, (part, begin, stop) => Sorting.MoveFar(keys, begin, stop, shift, places.AsSpan(part * Digits, Digits), target));
+        var shifts = Sorting.Shifts(from, size - Sorting.MostBits, Sorting.MostBits);
+        var groups = 16 * parts;
+        workers.Each(groups, group =>
+        {
+            var own = new int[(shifts.Length - 1) * Digits];
+            for (var digit = Digits * group / groups; digit < Digits * (group + 1) / groups; digit++)
+            {
+                var (first, count) = (starts[digit], starts[digit + 1] - starts[digit]);
+                Sorting.SortNear(target.AsSpan(first, count), keys.AsSpan(first, count), shifts, own);
+            }
+        });
+        return true;
+    }
+
+    /// <summary>Counts the highest digit of keys.</summary>
+    /// <returns>Where the keys of each part with each digit go, where those of each digit begin, and how many the longest one has.</returns>
+    static (int[] Places, int[] Starts, int Longest) CountTop(long[] keys, int rows, int shift, int digits, Workers workers)
+    {
+        var places = new int[workers.PartsOf(rows) * digits];
+        workers.For(rows, (part, begin, stop) => Sorting.Count(keys, begin, stop, shift, places.AsSpan(part * digits, digits)));
+        Accumulate(places, digits);
+        var (starts, longest) = (new int[digits + 1], 0);
+        places.AsSpan(0, digits).CopyTo(starts);
+        starts[digits] = rows;
+        for (var digit = 0; digit < digits; digit++) longest = Math.Max(longest, starts[digit + 1] - starts[digit]);
+        return (places, starts, longest);
+    }
+
+    /// <summary>
+    /// The same for keys that leave no bits for the rows. Once the highest digit has divided them, the few that are left together can do
+    /// without that digit and with a short number for each, so from then on nothing but keys moves again.
+    /// </summary>
+    /// <param name="other">Room for the keys, and <paramref name="otherRows"/> for the rows.</param>
+    /// <returns>False if nothing was done, because too many keys have the same digit for that.</returns>
+    static bool PassFromTop(long[] keys, int[] rowsOf, long[] other, int[] otherRows, int rows, int size, Workers workers)
+    {
+        // About as many are left together as make it worth to count a digit.
+        const int Together = 10;
+        var top = Math.Clamp(BitOperations.Log2((uint)rows) - Together, 1, Sorting.MostBits);
+        var (parts, rest, digits) = (workers.PartsOf(rows), size - top, 1 << top);
+        var (places, starts, longest) = CountTop(keys, rows, rest, digits, workers);
+        var numberBits = 32 - BitOperations.LeadingZeroCount((uint)(longest - 1));
+        if (rest + numberBits > 64 || (parts > 1 && longest > rows / (4 * parts))) return false;
+        workers.For(rows, (part, begin, stop) => Sorting.Move(keys, rowsOf, begin, stop, rest, places.AsSpan(part * digits, digits), other, otherRows));
+        var most = Math.Clamp(BitOperations.Log2((uint)(rows >> top)) - 1, 8, Sorting.MostBits);
+        var shifts = Sorting.Shifts(numberBits, rest, most);
+        var groups = parts == 1 ? 1 : Math.Min(16 * parts, digits);
+        workers.Each(groups, group =>
+        {
+            var own = new int[(shifts.Length - 1) << most];
+            for (var digit = digits * group / groups; digit < digits * (group + 1) / groups; digit++)
+            {
+                var (first, count) = (starts[digit], starts[digit + 1] - starts[digit]);
+                if (count == 0) continue;
+                Span<long> from = other.AsSpan(first, count), to = keys.AsSpan(first, count);
+                Span<int> rowsFrom = otherRows.AsSpan(first, count), rowsTo = rowsOf.AsSpan(first, count);
+                for (var i = 0; i < from.Length; i++) from[i] = from[i] << numberBits | (long)i;
+                Sorting.SortNear(from, to, shifts, own);
+                var sorted = shifts.Length % 2 == 0 ? to : from;
+                for (var i = 0; i < sorted.Length; i++)
+                {
+                    rowsTo[i] = rowsFrom[(int)(sorted[i] & (1L << numberBits) - 1)];
+                    to[i] = (long)digit << rest | (long)((ulong)sorted[i] >> numberBits);
+                }
+            }
+        });
+        return true;
     }
 
     /// <summary>What the last sort left, for as long as its order is needed.</summary>

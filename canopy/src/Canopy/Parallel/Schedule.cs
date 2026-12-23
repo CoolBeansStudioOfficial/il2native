@@ -135,7 +135,8 @@ public sealed record Scatter(int At, int Value, int Rows, int Places, int Result
 /// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
-public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
+/// <param name="IsEitherWay">Whether each link leads both ways.</param>
+public sealed record Collapse(int From, int To, int Links, int Rows, int Group, bool IsEitherWay = false) : Command;
 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>

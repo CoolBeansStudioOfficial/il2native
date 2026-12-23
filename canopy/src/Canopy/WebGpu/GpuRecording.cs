@@ -493,6 +493,18 @@ sealed class GpuRecording
         Flush();
         var (links, rows) = (Rows(collapse.Links), Rows(collapse.Rows));
         var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
+        if (collapse.IsEitherWay)
+        {
+            PlaceColumn(collapse.Group, rows);
+            Run(GpuCommands.Number, rows, [rows, group]);
+            Run(GpuComponents.Unite, links, [links, from, to, rows, group]);
+            Run(GpuComponents.Shorten, rows, [rows, group]);
+            Run(GpuComponents.United, rows, [rows, group]);
+            Flush();
+            rule = -1;
+            return;
+        }
+
         var (above, below, flags, left, next, changed) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
         var (count, ends, vertices) = (NewCount(), NewCount(), NewCount());
         PlaceColumn(collapse.Group, rows);
@@ -516,7 +528,7 @@ sealed class GpuRecording
         for (var i = 0; i < 2; i++)
         {
             Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed]);
-            Run(GpuComponents.Shorten, rows, [rows, above, below, group, changed]);
+            Run(GpuComponents.LearnFurther, rows, [rows, above, below, group, changed]);
         }
 
         Flush();
@@ -888,7 +900,8 @@ sealed class GpuRecording
                 PlaceColumn(write.Output, words);
                 Run(
                     GpuCommands.WriteBytes, words,
-                    [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)]);
+                    [words, pieces, places, Slot(write.First), Slot(write.Second), Slot(write.Third), SlotOrNone(write.Input), Slot(write.Output), Rows(write.Size)],
+                    group: GpuCommands.WordsInWrite);
                 break;
             }
 

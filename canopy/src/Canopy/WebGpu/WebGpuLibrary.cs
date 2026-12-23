@@ -12,9 +12,10 @@ public sealed class WebGpuLibrary : IDisposable
     readonly nint instance;
     readonly List<GpuDevice> devices = [];
 
-    unsafe WebGpuLibrary(string path, bool isChecked)
+    unsafe WebGpuLibrary(string path, bool isChecked, string? cache)
     {
         IsChecked = isChecked;
+        Cache = cache is null ? null : new(cache);
         native = new(path);
         var timedWait = 1;
         var limits = new Native.InstanceLimits { TimedWaitAnyMaxCount = 64 };
@@ -47,13 +48,19 @@ public sealed class WebGpuLibrary : IDisposable
     /// a run, because each amount of work that is known only on the card needs one more kernel. What kernels do to memory is
     /// always checked.
     /// </param>
-    public static WebGpuLibrary Open(string path, bool isChecked = false)
+    /// <param name="cache">
+    /// A folder for what the library makes of kernels, so that they need not be made again at the next start. Without one nothing is
+    /// kept. Whoever can write to it decides what the card runs. It only grows, and may be deleted while no library uses it.
+    /// </param>
+    public static WebGpuLibrary Open(string path, bool isChecked = false, string? cache = null)
     {
         ArgumentNullException.ThrowIfNull(path);
-        return new(path, isChecked);
+        return new(path, isChecked, cache);
     }
 
     internal bool IsChecked { get; }
+
+    internal KernelCache? Cache { get; }
 
     /// <summary>The graphics cards, the fastest first.</summary>
     public IReadOnlyList<Device> Devices => devices;
@@ -88,5 +95,6 @@ public sealed class WebGpuLibrary : IDisposable
         foreach (var device in devices) device.Dispose();
         native.InstanceRelease(instance);
         native.Dispose();
+        Cache?.Dispose();
     }
 }

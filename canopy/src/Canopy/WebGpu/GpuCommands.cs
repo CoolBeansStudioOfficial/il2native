@@ -955,33 +955,94 @@ static class GpuCommands
         heap[place + 1u] = heap[at(2u) + 2u * row + 1u];
         """);
 
-    // Words, pieces, places, first, second, third, input, output, bytes.
-    public static readonly string WriteBytes = ForEach("""
-        let places = at(2u);
-        var low = 0u;
-        var high = at(1u);
-        while (low < high) {
-            let middle = (low + high) / 2u;
-            if (heap[places + middle] <= 4u * row) { low = middle + 1u; } else { high = middle; }
+    /// <summary>How many words one workgroup of <see cref="WriteBytes"/> writes.</summary>
+    public const int WordsInWrite = 256;
+
+    // Words, pieces, places, first, second, third, input, output, bytes. All threads of a group look for the pieces of its first and its last
+    // byte, each half at 32 places at a time, and then bring near by where those between them end. If there are too many without
+    // bytes, those stay where they are.
+    public static readonly string WriteBytes = Common + """
+        const most_near = 512u;
+        var<workgroup> lows: array<atomic<u32>, 2>;
+        var<workgroup> highs: array<atomic<u32>, 2>;
+        var<workgroup> near: array<u32, most_near>;
+        var<workgroup> rounds: u32;
+
+        fn end_of(piece: u32, from_: u32, is_near: bool) -> u32 {
+            if (is_near) { return near[piece - from_]; }
+            return heap[at(2u) + piece + 1u];
         }
-        var piece = low - 1u;
-        var word = 0u;
-        for (var i = 0u; i < 4u; i++) {
-            let byte = 4u * row + i;
-            if (byte >= at(8u)) { break; }
-            while (heap[places + piece + 1u] <= byte) { piece++; }
-            let place = byte - heap[places + piece];
-            var value = 0u;
-            if (heap[at(5u) + piece] == 0xffffffffu) {
-                let source = heap[at(3u) + piece] + place;
-                value = heap[at(6u) + source / 4u] >> (8u * (source & 3u));
-            } else {
-                value = heap[at(3u + place / 4u) + piece] >> (8u * (place & 3u));
+
+        // The piece that a byte is in, which is one of these. Those without bytes are before others.
+        fn piece_of(byte: u32, from_: u32, first: u32, last: u32, is_near: bool) -> u32 {
+            var low = first;
+            var high = last;
+            while (low < high) {
+                let middle = low + (high - low) / 2u;
+                if (end_of(middle, from_, is_near) <= byte) { low = middle + 1u; } else { high = middle; }
             }
-            word |= (value & 255u) << (8u * i);
+            return low;
         }
-        heap[at(7u) + row] = word;
-        """);
+
+        @compute @workgroup_size(64)
+        fn main(@builtin(workgroup_id) id: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+            let first = (id.y * 32768u + id.x) * 256u;
+            let words = at(0u);
+            let bytes = at(8u);
+            let places = at(2u);
+            let side = member / 32u;
+            let byte_ = min(4u * first + 1023u * side, bytes - 1u);
+            if (member < 2u) { atomicStore(&highs[member], select(0u, at(1u) - 1u, first < words)); }
+
+            // Each round leaves a 32nd of the pieces.
+            if (member == 0u) { rounds = (36u - countLeadingZeros(at(1u))) / 5u; }
+            for (var round = workgroupUniformLoad(&rounds); round > 0u; round--) {
+                let low = atomicLoad(&lows[side]);
+                let high = atomicLoad(&highs[side]);
+                workgroupBarrier();
+                let apart = (high - low + 31u) / 32u;
+                let middle = low + (member & 31u) * apart;
+                if (middle < high) {
+                    if (heap[places + middle + 1u] <= byte_) { atomicMax(&lows[side], middle + 1u); } else { atomicMin(&highs[side], middle); }
+                }
+                workgroupBarrier();
+            }
+            var piece = atomicLoad(&lows[0]);
+            let from_piece = piece;
+            let last = atomicLoad(&lows[1]);
+            let is_near = last - piece < most_near;
+            if (is_near) { for (var i = member; i <= last - piece; i += 64u) { near[i] = heap[places + piece + i + 1u]; } }
+            workgroupBarrier();
+            for (var row = first + member; row < min(first + 256u, words); row += 64u) {
+                var word = 0u;
+                var filled = 0u;
+                let wanted = min(4u, bytes - 4u * row);
+                while (filled < wanted) {
+                    let byte = 4u * row + filled;
+                    piece = piece_of(byte, from_piece, piece, last, is_near);
+                    let size = min(wanted - filled, end_of(piece, from_piece, is_near) - byte);
+                    let source = heap[at(3u) + piece];
+                    var from_ = byte - heap[places + piece];
+                    var value = 0u;
+                    if (heap[at(5u) + piece] == 0xffffffffu) {
+                        from_ += source;
+                        let by = 8u * (from_ & 3u);
+                        value = heap[at(6u) + from_ / 4u] >> by;
+                        if (by + 8u * size > 32u) { value |= heap[at(6u) + from_ / 4u + 1u] << (32u - by); }
+                    } else {
+                        let by = 8u * (from_ & 3u);
+                        value = source;
+                        if (from_ >= 4u) { value = heap[at(3u + from_ / 4u) + piece]; }
+                        value = value >> by;
+                        if (by + 8u * size > 32u) { value |= heap[at(4u + from_ / 4u) + piece] << (32u - by); }
+                    }
+                    word |= (value & (0xffffffffu >> (32u - 8u * size))) << (8u * filled);
+                    filled += size;
+                }
+                heap[at(7u) + row] = word;
+            }
+        }
+        """;
 
     // Words, column, place in the result.
     public static readonly string Publish = ForEach("result[at(2u) + row] = heap[at(1u) + row];", """
