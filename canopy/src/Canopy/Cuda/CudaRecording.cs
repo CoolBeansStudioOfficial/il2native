@@ -430,6 +430,21 @@ sealed class CudaRecording
         Flush();
         var (links, rows, one) = (Rows(collapse.Links), Rows(collapse.Rows), Rows(Schedule.One));
         var (from, to, group) = (Slot(collapse.From), Slot(collapse.To), Slot(collapse.Group));
+        if (collapse.IsEitherWay)
+        {
+            PlaceColumn(collapse.Group, rows);
+            Run(CudaComponents.Alone, [rows, group]);
+            Flush();
+            Run(CudaComponents.Unite, [links, from, to, rows, group]);
+            Flush();
+            Run(CudaComponents.Shorten, [rows, group]);
+            Flush();
+            Run(CudaComponents.United, [rows, group]);
+            Flush();
+            rule = -1;
+            return;
+        }
+
         var (left, next) = (NewSlot(), NewSlot());
         var (all, count) = (NewCount(), NewCount());
         PlaceColumn(collapse.Group, rows);

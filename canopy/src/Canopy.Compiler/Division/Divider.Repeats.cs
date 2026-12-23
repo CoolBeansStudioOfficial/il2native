@@ -48,6 +48,7 @@ sealed partial class Divider
         // Facts that only say that something is so spread as bits, and those with one word as that, if it is known beforehand what waits for each. Everything
         // else grows.
         var growing = repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
+        if (Unite(repeat, growing)) return;
         if (CanSpread(repeat, growing) && WaitsOf(repeat, growing) is { } waits) Push(repeat, growing, waits);
         else Grow(repeat);
     }
