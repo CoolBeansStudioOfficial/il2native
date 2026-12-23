@@ -67,6 +67,7 @@ static class Levels
         Count c => ([c.Rows, .. c.Counts], c.Results),
         Push c => ([.. c.Facts, .. c.Counts], [c.News, c.Rounds]),
         Collapse c => ([c.Links, c.Rows], []),
+        Settle c => ([c.Rows, c.KeyRows], [c.Made]),
         Merge c => ([c.Rows, c.KeyRows], [c.KnownRows, c.NewRows, c.ChangedRows]),
         Cover c => ([c.KeyRows], []),
         Prefer c => ([c.Improving], []),

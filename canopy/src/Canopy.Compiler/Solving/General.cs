@@ -4,7 +4,7 @@ namespace Canopy.Compiler.Solving;
 
 /// <summary>One rule in the general form, while its pipeline is being solved.</summary>
 /// <param name="Rows">See <see cref="Solved.Rows"/>.</param>
-sealed class General(Relation rows)
+sealed class General(Relation rows, Func<string, TableDeclaration> tables)
 {
     static readonly PrimitiveType Bool = new(Primitive.Bool);
     static readonly PrimitiveType I32 = new(Primitive.I32);
@@ -65,58 +65,58 @@ sealed class General(Relation rows)
     };
 
     /// <summary>A rule in the general form, or null if it needs more than one pass over rows in their order.</summary>
-    public static General? From(Rule rule)
+    public static General? From(Rule rule, Func<string, TableDeclaration> tables)
     {
         var numbers = new Numbers(rule);
-        if (From(rule.Rows, numbers) is not { } general) return null;
+        if (From(rule.Rows, numbers, tables) is not { } general) return null;
         if ((rule.Output is WriteBytes write && !general.IsNatural(write.Order)) || !general.IsClosed) return null;
         (general.Output, general.Rule) = (rule.Output, rule.Name);
         return general;
     }
 
-    static General? From(Relation relation, Numbers numbers)
+    static General? From(Relation relation, Numbers numbers, Func<string, TableDeclaration> tables)
     {
         switch (relation)
         {
-            case Scan scan: return new(scan);
+            case Scan scan: return new(scan, tables);
 
-            case Filter filter when From(filter.Input, numbers) is { } general:
+            case Filter filter when From(filter.Input, numbers, tables) is { } general:
                 general.Condition = And(general.Condition, filter.Condition);
                 return general;
 
-            case Let let when From(let.Input, numbers) is { } general:
+            case Let let when From(let.Input, numbers, tables) is { } general:
                 general.Parts.Add(new Named(let.Variable, let.Value));
                 return general;
 
-            case Present present when From(present.Input, numbers) is { } general:
+            case Present present when From(present.Input, numbers, tables) is { } general:
                 var optional = numbers.New(present.Optional.Type);
                 general.Parts.Add(new Named(optional, present.Optional));
                 general.Parts.Add(new Named(present.Value, new ValueOf(present.Value.Type, optional)));
                 general.Condition = And(general.Condition, new HasValue(Bool, optional));
                 return general;
 
-            case Expand expand when From(expand.Input, numbers) is { Rows: Scan scan, Carries: false } general:
+            case Expand expand when From(expand.Input, numbers, tables) is { Rows: Scan scan, Carries: false } general:
                 // Where a condition fails the range may be anything, so only one that always means something can be gone over.
                 if (general.Inline(expand.Range) is not { } range || (!general.Condition.Equals(True) && Nodes.All(range).Any(n => n is ValueOf))) return null;
                 general.Rows = new Expand(scan, range, expand.Row);
                 return general;
 
             case SolveSequence { Input: Unit, Range: null } sequence:
-                return new(new Scan(((RefType)sequence.Row.Type).Table, sequence.Row)) { Parts = { StateOf(sequence, sequence.Start, false) } };
+                return new(new Scan(((RefType)sequence.Row.Type).Table, sequence.Row), tables) { Parts = { StateOf(sequence, sequence.Start, false) } };
 
-            case SolveSequence { Range: { } along } sequence when From(sequence.Input, numbers) is { Rows: Scan scan, Carries: false } general && general.Condition.Equals(True):
+            case SolveSequence { Range: { } along } sequence when From(sequence.Input, numbers, tables) is { Rows: Scan scan, Carries: false } general && general.Condition.Equals(True):
                 if (general.Inline(along) is not { } rows || general.Inline(sequence.Start) is not { } start) return null;
                 general.Rows = new Expand(scan, rows, sequence.Row);
                 general.Parts.Add(StateOf(sequence, start, true));
                 return general;
 
-            case Number number when From(number.Input, numbers) is { } general && general.IsNatural(number.Order):
+            case Number number when From(number.Input, numbers, tables) is { } general && general.IsNatural(number.Order):
                 var count = numbers.New(I64);
                 general.Parts.Add(new CarriedTotal(count, new Choose(I64, general.Condition, new Const(I64, "1"), Zero)));
                 general.Parts.Add(new Named(number.Position, new Plan.Convert(I32, count)));
                 return general;
 
-            case RunningTotal running when From(running.Input, numbers) is { } general && general.IsNatural(running.Order):
+            case RunningTotal running when From(running.Input, numbers, tables) is { } general && general.IsNatural(running.Order):
                 general.Parts.Add(new CarriedTotal(running.Before, general.Condition.Equals(True) ? running.Amount : new Choose(I64, general.Condition, running.Amount, Zero)));
                 return general;
 
@@ -131,7 +131,7 @@ sealed class General(Relation rows)
                 };
                 IReadOnlyList<Local> values = relation is Visit ? [numbers.New(Bool)] : ValuesOf(relation);
                 var own = Nodes.All(relation).OfType<Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(l => l.l.Id, l => (Expr)new Local(l.l.Type, -1 - l.i));
-                return new(new Scan(table, row)) { Parts = { new Climbed(Nodes.Replace(relation, own), values.ToSeq()) }, Condition = relation is Visit ? values[0] : True };
+                return new(new Scan(table, row), tables) { Parts = { new Climbed(Nodes.Replace(relation, own), values.ToSeq()) }, Condition = relation is Visit ? values[0] : True };
 
             default: return null;
         }
@@ -169,14 +169,28 @@ sealed class General(Relation rows)
         return null;
     }
 
-    /// <summary>Whether an order is the one that the rows have already.</summary>
+    /// <summary>
+    /// Whether an order is the one that the rows have already. Facts are kept in the order of their keys, so those say it as
+    /// well as the row itself does.
+    /// </summary>
     bool IsNatural(Seq<SortKey> order)
     {
-        var rows = RowVariables;
-        if (order.Count < rows.Count) return false;
-        for (var i = 0; i < rows.Count; i++)
-            if (order[i].Descending || !(Inline(order[i].Value)?.Equals(rows[i]) ?? false))
-                return false;
+        var keys = order.Select(k => k.Descending ? null : Inline(k.Value)).ToList();
+        var at = 0;
+        foreach (var row in RowVariables)
+        {
+            if (at < keys.Count && row.Equals(keys[at]))
+            {
+                at++;
+                continue;
+            }
+
+            if (tables(((RefType)row.Type).Table) is not FactTable { Nesting: 0 } fact) return false;
+            foreach (var column in fact.Columns.Take(fact.Combine == Combining.Union ? fact.Columns.Count : fact.Keys))
+                if (at == keys.Count || !new ColumnOf(column.Type, row, fact.Name, column.Name).Equals(keys[at++]))
+                    return false;
+        }
+
         return true;
     }
 
@@ -187,7 +201,7 @@ sealed class General(Relation rows)
     {
         var map = new Dictionary<int, Expr>();
         for (var i = 0; i < RowVariables.Count; i++) map[RowVariables[i].Id] = rows is null ? numbers.New(RowVariables[i].Type) : rows[i];
-        var copy = new General(rows is null ? Rename(Rows) : Rows) { Rule = Rule };
+        var copy = new General(rows is null ? Rename(Rows) : Rows, tables) { Rule = Rule };
         foreach (var part in Parts)
         {
             foreach (var variable in Defined(part)) map[variable.Id] = numbers.New(variable.Type);

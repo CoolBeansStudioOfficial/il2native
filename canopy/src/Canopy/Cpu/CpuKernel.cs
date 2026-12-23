@@ -20,10 +20,11 @@ public sealed class CpuRows
     readonly string kinds;
     readonly Arrays? arrays;
 
-    internal CpuRows(string kinds, Arrays? arrays = null)
+    /// <param name="room">For how many rows there is room at first.</param>
+    internal CpuRows(string kinds, Arrays? arrays = null, int room = First)
     {
-        (this.kinds, this.arrays) = (kinds, arrays);
-        Columns = [.. kinds.Select(kind => kind == 'w' ? (Array)new long[First] : new int[First])];
+        (this.kinds, this.arrays, Size) = (kinds, arrays, Math.Max(room, First));
+        Columns = [.. kinds.Select(kind => kind == 'w' ? (Array)(arrays?.Rent<long>(Size) ?? new long[Size]) : arrays?.Rent<int>(Size) ?? new int[Size])];
     }
 
     /// <summary>For facts that spread: what is still to go on with.</summary>
@@ -58,7 +59,7 @@ public sealed class CpuRows
     public int Count { get; set; }
 
     /// <summary>How many rows there is room for.</summary>
-    public int Size { get; private set; } = First;
+    public int Size { get; private set; }
 
     public int[] Narrow(int column) => (int[])Columns[column];
 
@@ -160,6 +161,11 @@ public sealed class CpuColumns
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Bucket(uint hash, int buckets) => (int)((hash ^ (hash >> 15)) % (uint)Math.Max(buckets, 1));
 
+    /// <summary>How the rows of each column of starts are found by a number.</summary>
+    internal Dictionary<int, NumberIndex> Indexes { get; } = [];
+
+    public NumberIndex Index(int start) => Indexes[start];
+
     /// <summary>As many numbers as a vector has, from bytes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector<int> Widen(byte[] column, int row)
@@ -187,6 +193,33 @@ public sealed class CpuColumns
     {
         if (!isShared) place = (int)word;
         else for (var held = Volatile.Read(ref place); word < (uint)held && Interlocked.CompareExchange(ref place, (int)word, held) is var now && now != held;) held = now;
+    }
+
+    /// <summary>What is wrong with the rules, if a kernel found something.</summary>
+    public string? Problem { get; set; }
+
+    /// <summary>Puts a value of zero or more in a place that has none. False if there is another one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Claim(ref int place, int value, bool isShared)
+    {
+        var held = place;
+        if (held < 0 && isShared) held = Interlocked.CompareExchange(ref place, value, held);
+        else if (held < 0) place = value;
+        return held < 0 || held == value;
+    }
+
+    /// <summary>
+    /// Whether this core is the first at a place, and must fill it and then set it to one. If not, it has waited until the
+    /// first one had.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool Begin(ref int isThere, bool isShared)
+    {
+        const int Taken = 2;
+        if (!isShared) return isThere == 0;
+        if (Volatile.Read(ref isThere) == 0 && Interlocked.CompareExchange(ref isThere, Taken, 0) == 0) return true;
+        while (Volatile.Read(ref isThere) == Taken) Thread.SpinWait(1);
+        return false;
     }
 
     /// <summary>Whether a row is one of the few that are picked as if at random.</summary>
@@ -239,4 +272,26 @@ public sealed class CpuColumns
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static T At<T>(T[] column, int row) where T : struct => (uint)row < (uint)column.Length ? column[row] : default;
+}
+
+/// <summary>Finds the place of a number, or of two together, among some.</summary>
+/// <param name="least">The smallest of them.</param>
+/// <param name="leastSecond">The smallest of the second ones.</param>
+/// <param name="seconds">How many second numbers there are from that to the largest.</param>
+/// <param name="places">How many places there are.</param>
+/// <param name="isHashed">Whether the numbers are too far apart for each to have a place of its own.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly struct NumberIndex(uint least, uint leastSecond, uint seconds, int places, bool isHashed)
+{
+    /// <summary>The place, or the one after all, which has no rows.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => isHashed ? CpuColumns.Bucket(CpuColumns.Hash(0, word), places) : (int)Math.Min((uint)word - least, (uint)places);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word, int second)
+    {
+        if (isHashed) return CpuColumns.Bucket(CpuColumns.Hash(CpuColumns.Hash(0, word), second), places);
+        var last = (uint)second - leastSecond;
+        return last < seconds ? (int)Math.Min((ulong)((uint)word - least) * seconds + last, (ulong)places) : places;
+    }
 }

@@ -73,7 +73,7 @@ sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, 
 
             // The last bucket has no limit of its own, and what comes later may still be better than what is in it.
             limit = next.Entries.SelectMany(e => e).Max(RankOf);
-            for (var f = 0; f < facts; f++) near[f] = [.. near[f], .. Divide(f, [.. next.Entries[f]])];
+            for (var f = 0; f < facts; f++) near[f] = [.. near[f], .. Divide(f, next.Entries[f].ToArray())];
         }
 
         return near;
@@ -95,7 +95,11 @@ sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, 
         foreach (var part in later)
             foreach (var entry in part)
                 Wait(fact, entry);
-        return near.Length == 1 ? [.. near[0]] : [.. near.SelectMany(n => n)];
+        var before = new long[near.Length];
+        for (var i = 0; i < near.Length; i++) before[i] = near[i].Count;
+        var all = GC.AllocateUninitializedArray<int>((int)Workers.Accumulate(before));
+        workers.In(near.Length > 1).Each(near.Length, i => near[i].CopyTo(all, (int)before[i]));
+        return all;
     }
 
     void Wait(int fact, long entry)

@@ -23,8 +23,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var writer = new CSharpWriter(layouts, this);
         body(writer);
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads.Concat(writes).Distinct())
-            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" })}({column});\n");
+        Name(text, writer.OwnReads.Concat(writes));
         foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
         text.Append("        var i = from;\n");
         if (!isUpdate && Vectors(body) is { } lines)
@@ -54,8 +53,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             return writer;
         }).ToList();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writers.SelectMany(w => w.OwnReads).Concat(marks).Distinct())
-            text.Append($"        var c{column} = c.{(storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" })}({column});\n");
+        Name(text, writers.SelectMany(w => w.OwnReads).Concat(marks));
         text.Append("        var before = 0;\n        int end;\n");
         if (isCount) text.Append("        var number = 0;\n");
         for (var i = 0; i < parts.Count; i++)
@@ -78,7 +76,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     void Declare(IEnumerable<int> columns, IReadOnlyList<Spreading> facts)
     {
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in columns.Concat(facts.Select(f => f.Known)).Concat(facts.Select(f => f.Words).Where(w => w >= 0)).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        Name(text, columns.Concat(facts.Select(f => f.Known)).Concat(facts.Select(f => f.Words).Where(w => w >= 0)));
         foreach (var fact in facts) text.Append($"        var n{fact.Known} = c.Rows({fact.Rows});\n");
     }
 
@@ -158,7 +156,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         writer.Make(body(writer), writes);
         writer.CloseLoops();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads.Concat(changes).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        Name(text, writer.OwnReads.Concat(changes));
         foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
         for (var i = 0; i < writes.Count; i++) text.Append($"        var o{i} = o.{Accessor(writes[i])}({i});\n");
         text.Append("        var made = 0;\n        for (var i = from; i < to; i++)\n        {\n");
@@ -186,7 +184,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         body(writer, variables);
         writer.CloseLoops();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Concat(stored).Distinct()) text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        Name(text, writer.OwnReads.Concat(starts.OwnReads).Concat(stored));
         foreach (var array in writer.Arrays) text.Append("        ").Append(array).Append('\n');
         for (var r = 0; r < writes.Count; r++)
         {
@@ -238,8 +236,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var state = kinds.Select((kind, i) => new Leaf($"s{i}", kind)).ToList();
         var next = step(writer, state).Select(writer.Keep).ToList();
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done).Distinct())
-            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        Name(text, writer.OwnReads.Concat(starts.OwnReads).Concat(writes).Append(link).Append(done));
         foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
         text.Append("        if (o.Direction != 0)\n        {\n            for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)\n            {\n");
         text.Append($"                var up = c{link}[i];\n");
@@ -296,8 +293,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         var combined = fold(folding, state, [.. kinds.Select((kind, i) => new Leaf($"a{i}", kind))]).Select(folding.Keep).ToList();
         step(writer, state);
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in starts.OwnReads.Concat(folding.OwnReads).Concat(writer.OwnReads).Concat(writes).Concat([link, waits, start, members]).Distinct())
-            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        Name(text, starts.OwnReads.Concat(folding.OwnReads).Concat(writer.OwnReads).Concat(writes).Concat([link, waits, start, members]));
         foreach (var line in starts.Body) text.Append("        ").Append(line).Append('\n');
         text.Append($$"""
                     var solved = 0;
@@ -349,8 +345,7 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         const int Bits = 3;
         var table = Enumerable.Range(0, 1 << 2 * Bits).Select(i => (A: i >> Bits, B: i & (1 << Bits) - 1)).Select(p => p.A < states && p.B < states ? combined[p.A * states + p.B] : 0);
         text.Append($"static void K{count++}({Columns} c, int from, int to, global::Canopy.Cpu.CpuRows o)\n{{\n    unchecked\n    {{\n");
-        foreach (var column in writer.OwnReads.Concat(writes).Concat([link, words]).Distinct())
-            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+        Name(text, writer.OwnReads.Concat(writes).Concat([link, words]));
         text.Append($"        global::System.ReadOnlySpan<byte> combined = [{string.Join(", ", table)}];\n");
         void Step(string indent)
         {
@@ -403,6 +398,19 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
             """.Replace("\r", ""));
         return (writer.Reads, writer.Counts);
     }
+
+    /// <summary>Gives a kernel's columns their names.</summary>
+    void Name(StringBuilder text, IEnumerable<int> columns)
+    {
+        foreach (var column in columns.Distinct())
+        {
+            text.Append($"        var c{column} = c.{Accessor(column)}({column});\n");
+            if (Indexes.Contains(column)) text.Append($"        var x{column} = c.Index({column});\n");
+        }
+    }
+
+    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
+    public HashSet<int> Indexes { get; } = [];
 
     string Accessor(int column) => storage[column] switch { 'w' => "Wide", 'b' or 's' => "Bytes", _ => "Narrow" };
 
@@ -490,6 +498,26 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         {
             var given = Let(word.Text, Primitive.U32);
             Line($"if ({given} {(isSmallest ? "<" : ">")} (uint)c{column}[{row.Text}]) {Access}.{(isSmallest ? "Lower" : "Raise")}(ref c{column}[{row.Text}], {given}, o.IsShared);");
+        }
+
+        public override void Claim(int isThere, IReadOnlyList<int> columns, Leaf row, IReadOnlyList<Leaf> parts, bool isOnce, string problem)
+        {
+            if (isOnce)
+            {
+                StoreAt(columns, parts, row);
+                if (isThere >= 0) Line($"c{isThere}[{row.Text}] = 1;");
+                return;
+            }
+
+            var values = parts.Select((p, i) => Stored(p, StorageOf(columns[i]) == 'w')).ToList();
+            if (isThere < 0)
+            {
+                Line($"if (!{Access}.Claim(ref c{columns[0]}[{row.Text}], {values[0]}, o.IsShared)) c.Problem = {problem};");
+                return;
+            }
+
+            Line($"if ({Access}.Begin(ref c{isThere}[{row.Text}], o.IsShared)) {{ {string.Concat(columns.Select((c, i) => $"c{c}[{row.Text}] = {values[i]}; "))}global::System.Threading.Volatile.Write(ref c{isThere}[{row.Text}], 1); }}");
+            if (columns.Count > 0) Line($"else if ({string.Join(" || ", columns.Select((c, i) => $"c{c}[{row.Text}] != ({values[i]})"))}) c.Problem = {problem};");
         }
 
         public override void AddTo(int column, Leaf row, Leaf amount)
@@ -666,6 +694,9 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
 
         public override Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => new(
             Let($"{Access}.Bucket({words.Aggregate("0u", (hash, word) => $"{Access}.Hash({hash}, (int){word.Text})")}, {buckets.Text})", Primitive.I32), Primitive.I32);
+
+        public override Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) =>
+            kernels.Indexes.Contains(start) ? new(Let($"x{start}.Place({string.Join(", ", words.Select(w => $"(int){w.Text}"))})", Primitive.I32), Primitive.I32) : Bucket(words, buckets);
 
         protected override string HeadOf(int heads, IReadOnlyList<Leaf> words)
         {

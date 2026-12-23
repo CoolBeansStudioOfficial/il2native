@@ -19,6 +19,16 @@ sealed record Value(PlanType Type, IReadOnlyList<Leaf> Leaves, string? Set = nul
 /// <param name="IsInverted">Whether the column counts what makes a bool false.</param>
 sealed record Source(PlanType Type, IReadOnlyList<int> Columns, string? Set = null, bool IsInverted = false);
 
+/// <summary>A place for the fact of every row of another table.</summary>
+/// <param name="IsThere">Says which rows have one, or -1 if the value does, or <see cref="Always"/>.</param>
+/// <param name="Columns">The value, or the one word that orders it.</param>
+/// <param name="IsWord">Whether it is that word. Then a row without a fact has what that means, if it means a value.</param>
+sealed record Direct(int IsThere, IReadOnlyList<int> Columns, bool IsWord)
+{
+    /// <summary>In place of a column: every row has a fact.</summary>
+    public const int Always = -2;
+}
+
 /// <summary>Where a table is.</summary>
 sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOnlyList<int>> columns)
 {
@@ -31,6 +41,9 @@ sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOn
 
     /// <summary>For facts read through a row: the place of the row's fact, or -1.</summary>
     public int Index { get; set; } = -1;
+
+    /// <summary>For facts that are only read through a row: where each row has its own. There is no table of them then.</summary>
+    public Direct? Direct { get; init; }
 
     /// <summary>For facts that state a nesting: how deep each row is nested.</summary>
     public int Nesting { get; set; } = -1;

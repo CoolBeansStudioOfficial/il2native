@@ -14,8 +14,12 @@ sealed partial class Divider
         solved.Parts.OfType<CarriedState>().Aggregate(1, (all, s) => Math.Min(all * new States(layouts, s.Before.Type).Count, 1 << 16));
 
     /// <summary>Whether how many facts a rule gives can be one of the totals. It cannot if that depends on another total.</summary>
-    static bool IsCounted(Solved solved, Result result) =>
-        !result.Condition.Equals(General.True) && !General.DependsOnTotal(solved.Parts, result.Condition);
+    bool IsCounted(Solved solved, Result result) =>
+        !StaysInPlace(solved, result) && !result.Condition.Equals(General.True) && !General.DependsOnTotal(solved.Parts, result.Condition);
+
+    /// <summary>Whether what a result says of each row stays at that row. Then nothing has to be put next to each other.</summary>
+    bool StaysInPlace(Solved solved, Result result) =>
+        result.Output is Emit emit && (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact) is var fact && IsDirect(fact) && IsDecidedByRow(solved, result, fact);
 
     bool IsForPlaces(Solved solved, Result result, Local? row)
     {
@@ -98,11 +102,22 @@ sealed partial class Divider
             if (isCounted) totals.Add(false);
             var pieces = result.Output is WriteBytes write ? PiecesOf(write) : null;
             var fact = result.Output is Emit emit ? (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact) : null;
-            IReadOnlyList<int> columns = fact is null ? [.. Enumerable.Range(0, 4).Select(_ => Column())] : [.. ColumnsFor(fact).SelectMany(c => c)];
-            var (number, flags) = (isEvery ? rows.Rows : Count(), isEvery || isCounted ? -1 : Column());
-            made.Add((isEvery || isCounted ? number : rows.Rows, columns, isEvery ? rows.Rows : -1, counted, flags, pieces?.Count ?? 1));
+            var staysInPlace = StaysInPlace(solved, result);
+
+            // A reference says by itself whether it is there.
+            var saysItself = staysInPlace && !isEvery && fact!.HasValue && fact.Columns[fact.Keys].Type is RefType;
+            IReadOnlyList<int> columns = fact is null ? [.. Enumerable.Range(0, 4).Select(_ => Column())] : [.. ColumnsFor(fact).Skip(staysInPlace ? 1 : 0).SelectMany(c => c)];
+            var (number, flags) = (isEvery ? rows.Rows : Count(), isEvery || isCounted || saysItself ? -1 : Column());
+            made.Add((isEvery || isCounted ? number : rows.Rows, columns, isEvery || saysItself ? rows.Rows : -1, counted, flags, pieces?.Count ?? 1));
             after.Add(() =>
             {
+                if (staysInPlace)
+                {
+                    layouts.Tables.Add(fact!.Name, new(fact, never, ColumnsFor(fact)) { Direct = new(isEvery ? Direct.Always : flags, columns, IsWord: false) });
+                    rules.Add((result.Rule, -1, RowNumber, One));
+                    return;
+                }
+
                 if (flags >= 0)
                 {
                     int index;
@@ -125,8 +140,16 @@ sealed partial class Divider
 
         var kinds = states.ConvertAll(s => new States(layouts, s.Before.Type));
         var all = StatesOf(solved, layouts);
-        var shape = card.ShapeOf(all, totals)!;
         List<int> writes = [.. made.SelectMany(m => m.Columns), .. made.Select(m => m.Flags).Where(f => f >= 0)];
+        if (states.Count == 0 && totals.Count == 0)
+        {
+            // Nothing is carried, so each row is only looked at.
+            Apply(rows, writes, w => Along(w, w.Int(0), []));
+            foreach (var finish in after) finish();
+            return;
+        }
+
+        var shape = card.ShapeOf(all, totals)!;
         var (reads, looked) = card.AddFold(
             rows.Rows, all, totals, writes, [.. made.Select(m => m.Counted)],
             w => states.Select((s, i) => kinds[i].NumberOf(w, w.Evaluate(s.Start))).Zip(Bases(), (n, b) => w.Op(BinaryKind.Multiply, n, w.Int(b))).Aggregate(w.Int(0), (a, b) => w.Op(BinaryKind.Add, a, b)),
@@ -175,13 +198,21 @@ sealed partial class Divider
             for (var i = 0; i < made.Count; i++)
             {
                 var (result, where) = (solved.Results[i], made[i]);
-                var condition = where.Counted >= 0 || (before is not null && where.Flags >= 0) ? w.Evaluate(result.Condition).Only : w.Bool(true);
+                var staysInPlace = StaysInPlace(solved, result);
+                var condition = where.Counted >= 0 || (before is not null && (where.Flags >= 0 || staysInPlace)) ? w.Evaluate(result.Condition).Only : w.Bool(true);
                 if (where.Counted >= 0) amounts.Add(w.If(condition, w.Int(1), w.Int(0)));
                 if (before is null) continue;
                 if (where.Flags >= 0) w.Store(where.Flags, condition);
                 var place = where.Counted >= 0 ? before[where.Counted] : w.Here;
                 w.When(where.Counted >= 0 ? condition : w.Bool(true), () =>
                 {
+                    if (staysInPlace)
+                    {
+                        IReadOnlyList<Leaf> leaves = [.. ((Emit)result.Output).Columns.Skip(1).SelectMany(c => w.Parts(w.Evaluate(c)))];
+                        w.StoreAt(where.Columns, where.Flags >= 0 || condition.Text == "true" ? leaves : [w.If(condition, leaves[0], w.Int(-1))], place);
+                        return;
+                    }
+
                     if (result.Output is Emit emit)
                     {
                         w.StoreAt(where.Columns, [.. emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], place);

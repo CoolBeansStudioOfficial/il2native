@@ -37,24 +37,52 @@ sealed class Solver
     readonly List<Tiling> assumed = [];
     List<Step> steps;
 
-    Solver(Pipeline plan)
+    /// <summary>Facts that a rule reads although it could compute them itself.</summary>
+    readonly HashSet<(string Rule, string Fact)> kept;
+
+    /// <summary>What was put into rules in place of facts, and how often that looks at memory.</summary>
+    readonly Dictionary<(string Rule, string Fact), int> replaced = [];
+
+    Solver(Pipeline plan, HashSet<(string, string)> kept)
     {
-        this.plan = plan;
+        (this.plan, this.kept) = (plan, kept);
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.ToDictionary(f => f.Name);
         var shortest = new Shortest(t => tables[t], plan.Outputs).Of(plan.Contents.Stages.SelectMany(s => s.Steps));
-        steps = [.. shortest.Select(s => new Step(s, s is RunRule run ? General.From(run.Rule) : null))];
+        steps = [.. shortest.Select(s => new Step(s, s is RunRule run ? General.From(run.Rule, t => tables[t]) : null))];
     }
 
     public static Pipeline Solve(Pipeline plan)
     {
-        var solver = new Solver(plan);
+        var (solver, solved) = Solve(plan, []);
+
+        // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
+        // is stored for others anyway, reading it is less.
+        HashSet<(string, string)> stored = [.. solver.replaced.Where(r => r.Value >= FewReads && solver.IsAtHand(r.Key.Rule, r.Key.Fact)).Select(r => r.Key)];
+        if (stored.Count == 0) return solved;
+        var reading = Solve(plan, stored).Solved;
+        return StepsOf(reading) <= StepsOf(solved) ? reading : solved;
+
+        static int StepsOf(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);
+    }
+
+    static (Solver Solver, Pipeline Solved) Solve(Pipeline plan, HashSet<(string, string)> kept)
+    {
+        var solver = new Solver(plan, kept);
         solver.Tile();
         solver.Eliminate();
         solver.PassThrough();
         solver.Share();
-        return solver.Combined();
+        return (solver, solver.Combined());
     }
+
+    /// <summary>From how many looks at memory on a fact is worth reading.</summary>
+    const int FewReads = 2;
+
+    /// <summary>Whether a fact is finished before the pass that a rule is in.</summary>
+    bool IsAtHand(string rule, string fact) =>
+        steps.Where(s => Produces(s).Contains(fact)).ToList() is { Count: > 0 } producers && steps.Where(s => s.General?.Rule == rule).ToList() is { Count: > 0 } readers
+        && readers.All(r => producers.All(p => p.Level < r.Level));
 
     // What steps read and produce.
 
@@ -158,7 +186,7 @@ sealed class Solver
 
     bool CanReplace(General reader, FactOf read, Part? carrier, FactTable fact, List<General> definitions, bool endsStorage)
     {
-        if (fact.Combine == Combining.Union || !definitions.All(IsAboutOwnRow)) return false;
+        if (fact.Combine == Combining.Union || !definitions.All(IsAboutOwnRow) || kept.Contains((reader.Rule, fact.Name))) return false;
         if (definitions.Count > 1 && fact.Combine switch
         {
             Combining.Only => true,
@@ -219,6 +247,7 @@ sealed class Solver
 
         Expr Define(FactOf read)
         {
+            replaced[(reader.Rule, fact.Name)] = definitions.SelectMany(d => d.Parts.Concat<object>([d.Condition, d.Output]).SelectMany(Nodes.All)).Where(n => n is ColumnOf or FactOf).Distinct().Count();
             var row = read.Row as Local ?? Name(read.Row);
             var isOwn = IsOwn(reader, read);
             var all = definitions.ConvertAll(d => d.Renamed(numbers, isOwn && HaveSameRows(d, reader) ? [.. reader.RowVariables] : d.Rows is Scan ? [row] : [numbers.New(d.RowVariables[0].Type), row]));
@@ -275,7 +304,7 @@ sealed class Solver
         var numbers = new Numbers([reader.Rows, .. uses]);
         var from = single.Renamed(numbers);
         var columns = new Dictionary<string, Local>();
-        var result = new General(from.Rows) { Rule = reader.Rule, Parts = from.Parts };
+        var result = new General(from.Rows, t => tables[t]) { Rule = reader.Rule, Parts = from.Parts };
         for (var i = 0; i < fact.Columns.Count; i++)
         {
             var column = numbers.New(fact.Columns[i].Type);
@@ -495,7 +524,19 @@ sealed class Solver
             results.Add(new(rule.Rule, Simplify.All(Nodes.Replace(own.Condition, same)), Simplify.All(Nodes.Replace(own.Output, same))));
         }
 
+        // What a rule makes may be part of another one's value already, where that is there whenever the rule makes something.
+        var optionals = parts.OfType<Named>().Where(n => n.Value is Choose { IfTrue: Some { Value: not (Local or Const) }, IfFalse: None }).ToList();
+        for (var i = 0; i < results.Count; i++)
+        {
+            var asked = All(results[i].Condition).ToList();
+            foreach (var optional in optionals)
+                if ((Choose)optional.Value is { IfTrue: Some { Value: var value } } choose && All(choose.Condition).All(asked.Contains))
+                    results[i] = results[i] with { Output = Nodes.Rewrite(results[i].Output, node => value.Equals(node) ? new ValueOf(value.Type, optional.Variable) : node) };
+        }
+
         return new("rows of " + (rows is Scan scan ? scan.Table : ((Scan)((Expand)rows).Input).Table), rows, Needed(parts, results).ToSeq(), results.ToSeq());
+
+        static IEnumerable<Expr> All(Expr condition) => condition is Binary { Kind: BinaryKind.And } both ? All(both.Left).Concat(All(both.Right)) : [condition];
 
         static bool IsSame(Part a, Part b) => (a, b) switch
         {

@@ -156,6 +156,18 @@ sealed partial class Divider
     /// </summary>
     void FinishByRow(FactTable fact, int rows, IReadOnlyList<int> flat)
     {
+        if (!isGpu)
+        {
+            var values = SourcesOf(fact, flat).Skip(fact.Keys).ToList();
+            var decides = fact.Combine == Combining.Only ? [.. flat.Skip(1)] : Words(new(rows, NoVariables), w => values.SelectMany(s => w.Words(w.Read(s))), values.Sum(s => WordCount(s.Type)));
+            List<int> final = [.. flat.Select(c => Column(storage[c]))];
+            var index = readThroughRow.Contains(fact.Name) ? Column() : -1;
+            var settled = Count();
+            Command("Settle", rows, flat, decides, CombineOf(fact), KeyRows(fact), settled, final, index, OnlyOne(fact));
+            Place(fact, settled, final).Index = index;
+            return;
+        }
+
         var growing = new Growing(fact) { Known = (Count(), [.. flat.Select(c => Column(storage[c]))]), New = (Count(), Column()), Changed = (Count(), Column()), Candidates = (rows, flat) };
         var layout = Layout(growing, [.. SourcesOf(fact, growing.Known.Columns).Select(s => s.Columns)]);
         layouts.Tables.Add(fact.Name, layout);
@@ -198,6 +210,17 @@ sealed partial class Divider
     IReadOnlyList<int> PlacesOf(FactTable fact) =>
         layouts.Tables[fact.Name] is var layout && fact.Combine == Combining.Union ? [.. new[] { layout.First, layout.Count, layout.Stamps }.Where(c => c >= 0)] : [layout.Index];
 
+    static string CombineOf(FactTable fact) => "global::Canopy.Parallel.GrownCombine." + fact.Combine switch
+    {
+        Combining.Union => "Union",
+        Combining.Only => "Only",
+        _ when !fact.HasValue => "None",
+        Combining.Any or Combining.Max => "Largest",
+        _ => "Smallest",
+    };
+
+    static string OnlyOne(FactTable fact) => $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"";
+
     void Merge(Growing growing)
     {
         var fact = growing.Fact;
@@ -215,21 +238,13 @@ sealed partial class Divider
 
         var words = Words(new(rows, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type)));
         var keyWords = sources.Take(fact.Keys).Sum(s => WordCount(s.Type));
-        var combine = fact.Combine switch
-        {
-            Combining.Union => "Union",
-            Combining.Only => "Only",
-            _ when !fact.HasValue => "None",
-            Combining.Any or Combining.Max => "Largest",
-            _ => "Smallest",
-        };
         var isAboutRow = IsAboutRow(fact);
         Command(
-            "Merge", layout.Grown, keyWords, words.Count - keyWords, $"global::Canopy.Parallel.GrownCombine.{combine}", fact.Limit, fact.Nesting,
+            "Merge", layout.Grown, keyWords, words.Count - keyWords, CombineOf(fact), fact.Limit, fact.Nesting,
             isAboutRow ? KeyRows(fact) : RowNumber, rows, words, from, growing.Known.Rows, growing.Known.Columns,
             layout.Index, layout.First, layout.Count, layout.Next,
             growing.New.Rows, growing.New.Place, isAboutRow ? growing.Changed.Rows : 0, isAboutRow ? growing.Changed.Row : RowNumber,
-            $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"",
+            OnlyOne(fact),
             $"\"{TooDeep(fact)}\"",
             layout.Slots, layout.Held, layout.Stamps);
     }

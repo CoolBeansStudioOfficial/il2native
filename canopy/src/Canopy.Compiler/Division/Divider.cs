@@ -32,7 +32,7 @@ sealed partial class Divider
     List<string> commands = [];
     readonly List<(string Name, int Rows, int Bytes, int Rounds)> rules = [];
     readonly Dictionary<string, List<(int Rows, IReadOnlyList<int> Columns)>> produced = [];
-    readonly HashSet<string> readThroughRow;
+    readonly HashSet<string> readThroughRow, needsTable;
     readonly CSharpKernels cpu;
 
     /// <summary>The kernels for a graphics card, in the language of the one back end that this is for.</summary>
@@ -53,6 +53,7 @@ sealed partial class Divider
         cuda = target == Target.Cuda ? new(layouts, storage) : null;
         card = cuda ?? (CardKernels)new WgslKernels(layouts, storage);
         never = Count();
+        needsTable = NeedingTable(plan);
         readThroughRow = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
     }
 
@@ -114,7 +115,7 @@ sealed partial class Divider
             }
 
             foreach (var fact in placed) Find(layouts.Tables[fact.Name], produced[fact.Name][0].Columns[0]);
-            foreach (var fact in ended.Except(placed)) Finish(fact);
+            foreach (var fact in ended.Except(placed).Where(f => !layouts.Tables.ContainsKey(f.Name))) Finish(fact);
         }
 
         return new(
@@ -597,7 +598,7 @@ sealed partial class Divider
     /// <summary>Combines everything the rules produced for one fact into its final, sorted table.</summary>
     void Finish(FactTable fact)
     {
-        if (IsReducible(fact))
+        if (IsReducible(fact) || IsDirect(fact))
         {
             FinishByPlace(fact);
             return;

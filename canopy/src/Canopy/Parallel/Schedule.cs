@@ -115,7 +115,12 @@ public sealed record Collapse(int From, int To, int Links, int Rows, int Group) 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
 /// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
-public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members) : Command;
+/// <param name="Words">
+/// On the CPU, the one or two numbers that rows are found by, or null. Then the key only says which rows count, and the
+/// command chooses the places: one for each number in their range if that is not much larger than the table, or else as many as
+/// there are rows.
+/// </param>
+public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, int[]? Words = null) : Command;
 
 /// <summary>
 /// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.
@@ -211,6 +216,16 @@ public sealed record Compact(int Kernel, int Rows, int[] Reads, int[] Counts, in
 
 /// <summary>How a growing fact decides between values.</summary>
 public enum GrownCombine { None, Smallest, Largest, Only, Union }
+
+/// <summary>
+/// On the CPU, makes the finished table of facts that are each about a row, in the order of those rows. If they come in that
+/// order already, and none is there twice, their columns are the table's.
+/// </summary>
+/// <param name="From">The columns of what rules gave, the row that each fact is about first.</param>
+/// <param name="Words">What orders values, or the values themselves if there must be only one.</param>
+/// <param name="KeyRows">The row count of the table that facts are about.</param>
+/// <param name="Index">For each of its rows the place of its fact, or -1. Itself -1 if nobody asks.</param>
+public sealed record Settle(int Rows, int[] From, int[] Words, GrownCombine Combine, int KeyRows, int Made, int[] To, int Index, string Problem) : Command;
 
 /// <summary>Adds what is new among candidates to the table of a growing fact.</summary>
 /// <param name="Fact">The number of the growing fact, by which <see cref="Cover"/> and kernels name it.</param>

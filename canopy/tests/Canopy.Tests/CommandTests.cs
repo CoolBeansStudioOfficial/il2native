@@ -142,7 +142,7 @@ public class CommandTests
     static void SortOn(int size, IEnumerable<Device>? devices)
     {
         var random = new Random(size);
-        int[][] shapes = [[int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue]];
+        int[][] shapes = [[int.MinValue, int.MaxValue], [0, 2, -3, 3], [5, 6], [0, 300, 0, 2, int.MinValue, int.MaxValue], [0, 3, int.MinValue, int.MaxValue, int.MinValue, int.MaxValue]];
         foreach (var shape in shapes)
         {
             var bench = new Bench();
@@ -152,6 +152,34 @@ public class CommandTests
             bench.Output(rows, order);
             bench.Check([new Sort(table, rows, order)], [[Sorted(size, words)]], devices: devices);
         }
+    }
+
+    /// <summary>Groups by the first of the words that rows were sorted by, also where rows were in order before.</summary>
+    [Theory, MemberData(nameof(Sizes))]
+    public void Groups_after_a_sort(int size)
+    {
+        var random = new Random(size);
+        foreach (var isSorted in (bool[])[false, true])
+            foreach (var most in (int[])[4, int.MaxValue])
+            {
+                var bench = new Bench();
+                int[][] words = [Numbers(random, size, -2, 3), Numbers(random, size, 0, most), Numbers(random, size, 0, most)];
+                if (isSorted && Sorted(size, words) is var sorted) words = [.. words.Select(w => sorted.Select(i => w[i]).ToArray())];
+                var (rows, table) = bench.Input(words);
+                var order = bench.Column();
+                var expected = Sorted(size, words);
+                bench.Output(rows, order);
+                var (commands, results) = (new List<Command> { new Sort(table, rows, order) }, new List<Array[]> { new Array[] { expected } });
+                for (var count = 1; count <= 3; count++)
+                {
+                    var (groups, start, first) = (bench.Count(), bench.Column(), bench.Column());
+                    bench.Output(groups, first);
+                    commands.AddRange([new Divide(table[..count], order, rows, groups, start), new Pick(order, start, groups, false, first)]);
+                    results.Add([expected.Where((row, i) => i == 0 || words[..count].Any(w => w[row] != w[expected[i - 1]])).ToArray()]);
+                }
+
+                bench.Check([.. commands], [.. results]);
+            }
     }
 
     [Theory, MemberData(nameof(Sizes))]

@@ -17,6 +17,21 @@ sealed class Arrays
     /// <summary>What the run before used and this one has not yet.</summary>
     Dictionary<(int, bool), Stack<Array>> old = [];
 
+    /// <summary>How many rows each kernel made for each one it went over, in the run before. Room for so many saves copying them.</summary>
+    readonly Dictionary<(CpuKernel, int), double> made = [];
+
+    /// <summary>For how many rows there should be room, if a kernel does about what it did before.</summary>
+    public int RoomFor(CpuKernel kernel, int result, long rows)
+    {
+        lock (made) return made.TryGetValue((kernel, result), out var each) ? (int)Math.Min(1.05 * each * rows + 16, Array.MaxLength / 2) : 0;
+    }
+
+    public void Learn(CpuKernel kernel, int result, long rows, long count)
+    {
+        if (rows == 0) return;
+        lock (made) made[(kernel, result)] = (double)count / rows;
+    }
+
     /// <summary>Ends a run. Only what it used is kept for the next one.</summary>
     public void EndRun() => (old, free) = (free, []);
 

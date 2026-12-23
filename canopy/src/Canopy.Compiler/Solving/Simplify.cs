@@ -32,6 +32,7 @@ static class Simplify
             both.Left.Equals(False) ? both.Right : both.Right.Equals(False) || both.Left.Equals(both.Right) ? both.Left
             : both.Left.Equals(True) || both.Right.Equals(True) ? True : both,
 
+        Plan.Convert { Type: PrimitiveType, Value: Const { Type: PrimitiveType, Value: "0" } } zero => new Const(zero.Type, "0"),
         Choose { Condition: Const known } choose => known.Equals(True) ? choose.IfTrue : choose.IfFalse,
         Choose choose when choose.IfTrue.Equals(choose.IfFalse) => choose.IfTrue,
         Choose { Type: PrimitiveType { Kind: Primitive.Bool } } choose when choose.IfTrue.Equals(True) && choose.IfFalse.Equals(False) => choose.Condition,

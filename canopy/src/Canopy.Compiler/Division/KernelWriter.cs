@@ -239,6 +239,11 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>Puts a word at a place if it is larger or, if that is asked for, smaller than what is there.</summary>
     public virtual void Raise(int column, Leaf row, Leaf word, bool isSmallest) => throw new NotSupportedException();
 
+    /// <summary>Stores the one value that a row has. If it has another one already, the rules are wrong.</summary>
+    /// <param name="isThere">Says which rows have one, or -1 if a value of zero or more does.</param>
+    /// <param name="isOnce">Whether each row certainly gets one only once.</param>
+    public virtual void Claim(int isThere, IReadOnlyList<int> columns, Leaf row, IReadOnlyList<Leaf> parts, bool isOnce, string problem) => throw new NotSupportedException();
+
     /// <summary>Adds to the 64-bit sum at a place.</summary>
     public virtual void AddTo(int column, Leaf row, Leaf amount) => throw new NotSupportedException();
 
@@ -341,6 +346,9 @@ abstract class KernelWriter(Layouts layouts)
 
     /// <summary>The bucket of a key by the hash of its words.</summary>
     public virtual Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => throw new NotSupportedException();
+
+    /// <summary>The bucket of a key among those that some starts belong to.</summary>
+    public virtual Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => Bucket(words, buckets);
 
     protected virtual string HeadOf(int heads, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
 
@@ -574,6 +582,7 @@ abstract class KernelWriter(Layouts layouts)
         if (fact.Combine == Combining.Union)
             return new(read.Type, [Load(layout.First, row, Primitive.I32, mayBeMissing), Load(layout.Count, row, Primitive.I32, mayBeMissing)], fact.Name);
 
+        if (layout.Direct is { } direct) return ReadDirect(read.Type, fact, direct, row, mayBeMissing);
         var place = Load(layout.Index, row, Primitive.I32, mayBeMissing);
         var exists = Op(BinaryKind.GreaterOrEqual, place, Int(0));
         if (!fact.HasValue) return new(read.Type, [exists]);
@@ -586,6 +595,35 @@ abstract class KernelWriter(Layouts layouts)
             _ => new(read.Type, [exists, .. value.Leaves]),
         };
     }
+
+    /// <summary>What a row has at its own place.</summary>
+    Value ReadDirect(PlanType type, FactTable fact, Direct direct, Leaf row, bool mayBeMissing)
+    {
+        if (!fact.HasValue) return new(type, [IsThere()]);
+        var own = fact.Columns[fact.Keys].Type;
+        if (fact.Combine == Combining.Sum)
+        {
+            var sum = As(layouts.Leaves(own)[0], Load(direct.Columns[0], row, Primitive.I64, mayBeMissing));
+            return new(type, [direct.IsWord ? sum : If(IsThere(), sum, Literal(sum.Kind, "0"))]);
+        }
+
+        var value = direct.IsWord ? FromWord(own, Load(direct.Columns[0], row, Primitive.U32, mayBeMissing)) : Load(new Source(own, direct.Columns), row, mayBeMissing);
+        return fact.Combine switch
+        {
+            Combining.Any => new(type, [direct.IsWord ? value.Only : Op(BinaryKind.And, IsThere(), value.Only)]),
+            Combining.All => new(type, [direct.IsWord && !mayBeMissing ? value.Only : Op(BinaryKind.Or, Not(IsThere()), value.Only)]),
+            _ => new(type, [IsThere(), .. value.Leaves]),
+        };
+
+        Leaf IsThere() => direct.IsThere switch
+        {
+            Direct.Always => mayBeMissing ? IsRow(row, layouts.Tables[((RefType)fact.Columns[0].Type).Table].Rows) : Bool(true),
+            -1 => Op(BinaryKind.GreaterOrEqual, Load(direct.Columns[0], row, Primitive.I32, mayBeMissing), Int(0)),
+            var column => Op(BinaryKind.NotEqual, Load(column, row, Primitive.I32, mayBeMissing), Int(0)),
+        };
+    }
+
+    Leaf IsRow(Leaf row, int rows) => Op(BinaryKind.And, Op(BinaryKind.GreaterOrEqual, row, Int(0)), Op(BinaryKind.Less, row, RowCount(rows)));
 
     /// <summary>Finds a member among the sorted members of a set.</summary>
     Leaf Contains(Value set, Value member)
@@ -616,9 +654,41 @@ abstract class KernelWriter(Layouts layouts)
         return Op(BinaryKind.Or, Op(BinaryKind.Less, set.Leaves[1], Int(0)), isMember);
     }
 
-    Leaf ComesBefore(Value left, Value right)
+    /// <summary>Finds the rows with some values among sorted ones, by halves.</summary>
+    /// <param name="isOne">Whether there is at most one.</param>
+    public (Leaf Start, Leaf Count) Among(Leaf start, Leaf count, IReadOnlyList<Source> columns, IReadOnlyList<Value> values, bool isOne)
     {
-        var (a, b) = (Words(left), Words(right));
+        IReadOnlyList<Leaf> wanted = [.. values.SelectMany(v => Words(v))];
+        IReadOnlyList<Leaf> WordsAt(Leaf row) => [.. columns.SelectMany(c => Words(Load(c, row, mayBeMissing: true)))];
+        var end = Op(BinaryKind.Add, start, count);
+        var first = Search(start, (held, given) => ComesBefore(held, given));
+        if (isOne)
+        {
+            var isThere = WordsAt(first).Zip(wanted, (a, b) => Op(BinaryKind.Equal, a, b)).Aggregate(Op(BinaryKind.Less, first, end), (a, b) => Op(BinaryKind.And, a, b));
+            return (first, If(isThere, Int(1), Int(0)));
+        }
+
+        var last = Search(first, (held, given) => Not(ComesBefore(given, held)));
+        return (first, Op(BinaryKind.Subtract, last, first));
+
+        Leaf Search(Leaf from, Func<IReadOnlyList<Leaf>, IReadOnlyList<Leaf>, Leaf> isBefore)
+        {
+            var low = new Leaf(Variable(from.Text, Primitive.I32), Primitive.I32);
+            var high = new Leaf(Variable(end.Text, Primitive.I32), Primitive.I32);
+            While($"{low.Text} < {high.Text}");
+            Enter();
+            var middle = Op(BinaryKind.Add, low, Op(BinaryKind.ShiftRight, Op(BinaryKind.Subtract, high, low), Int(1)));
+            Line($"if ({isBefore(WordsAt(middle), wanted).Text}) {{ {low.Text} = {Op(BinaryKind.Add, middle, Int(1)).Text}; }} else {{ {high.Text} = {middle.Text}; }}");
+            Leave();
+            Line("}");
+            return low;
+        }
+    }
+
+    Leaf ComesBefore(Value left, Value right) => ComesBefore(Words(left), Words(right));
+
+    Leaf ComesBefore(IReadOnlyList<Leaf> a, IReadOnlyList<Leaf> b)
+    {
         var result = Op(BinaryKind.Less, a[a.Count - 1], b[b.Count - 1]);
         for (var i = a.Count - 2; i >= 0; i--)
             result = If(Op(BinaryKind.Equal, a[i], b[i]), result, Op(BinaryKind.Less, a[i], b[i]));

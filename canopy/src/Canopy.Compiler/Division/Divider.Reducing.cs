@@ -10,7 +10,11 @@ sealed partial class Divider
 {
     /// <summary>One value for each row of a table.</summary>
     /// <param name="Column">Its word, or its sum in 64 bits. Without one, all there is to know is whether the row has any.</param>
-    sealed record Reduced(Combining Combine, PlanType Type, int Column);
+    /// <param name="Stored">If there must be only one value: its columns in place of that.</param>
+    sealed record Reduced(Combining Combine, PlanType Type, int Column, IReadOnlyList<int>? Stored = null, string Problem = "")
+    {
+        public IReadOnlyList<int> Columns => Stored ?? (Column < 0 ? [] : [Column]);
+    }
 
     /// <summary>Whether values of a type can be combined in place, because one word orders them.</summary>
     bool IsReducible(Combining combine, PlanType? type) => combine switch
@@ -39,11 +43,18 @@ sealed partial class Divider
         return (isThere, places);
     }
 
-    static int[] ChangedBy(int isThere, IReadOnlyList<Reduced> places) => [isThere, .. places.Select(p => p.Column).Where(c => c >= 0)];
+    static int[] ChangedBy(int isThere, IReadOnlyList<Reduced> places) => [.. places.SelectMany(p => p.Columns).Append(isThere).Where(c => c >= 0)];
 
     /// <summary>Adds what one row has to say about another one.</summary>
-    static void Reduce(KernelWriter w, int isThere, IReadOnlyList<Reduced> places, Leaf row, IReadOnlyList<Value> values)
+    /// <param name="isOnce">Whether it is the only one that has.</param>
+    static void Reduce(KernelWriter w, int isThere, IReadOnlyList<Reduced> places, Leaf row, IReadOnlyList<Value> values, bool isOnce = false)
     {
+        if (places is [{ Stored: { } stored } one])
+        {
+            w.Claim(isThere, stored, row, w.Parts(values[0]), isOnce, one.Problem);
+            return;
+        }
+
         w.Mark(isThere, row);
         for (var i = 0; i < places.Count; i++)
         {
@@ -66,8 +77,63 @@ sealed partial class Divider
     (int IsThere, IReadOnlyList<Reduced> Values) ReducedOf(FactTable fact)
     {
         if (!reduced.TryGetValue(fact.Name, out var known))
-            reduced.Add(fact.Name, known = Places(KeyRows(fact), [(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null)]));
+            reduced.Add(fact.Name, known = fact.Combine == Combining.Only ? PlacesOfOne(fact) : Places(KeyRows(fact), [(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null)]));
         return known;
+    }
+
+    /// <summary>Makes a place for the one value of each row. A reference says by itself whether it is there.</summary>
+    (int IsThere, IReadOnlyList<Reduced> Values) PlacesOfOne(FactTable fact)
+    {
+        var type = fact.Columns[fact.Keys].Type;
+        var columns = ColumnsFor(type);
+        var isThere = type is RefType ? -1 : Column();
+        foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command("Scatter", RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
+        return (isThere, [new(Combining.Only, type, -1, columns, OnlyOne(fact))]);
+    }
+
+    /// <summary>
+    /// Whether a fact needs no table, because rules only ask for that of a row they have. Then it stays at that row's place, and
+    /// is read with one look.
+    /// </summary>
+    bool IsDirect(FactTable fact) =>
+        IsSolved && isMerged && fact.AtMostOnePerRow && fact.Nesting == 0 && !needsTable.Contains(fact.Name)
+        && (IsReducible(fact) || (fact.Combine == Combining.Only && (!isGpu || IsDecidedByRow(fact))))
+        && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
+
+    /// <summary>
+    /// Whether one rule goes over a table once and says for each of its rows what the fact is. Then each row has its place, and
+    /// no other row has anything to do with it.
+    /// </summary>
+    bool IsDecidedByRow(FactTable fact) => IsOnlyRule(fact.Name) && plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>().Any(s => s.Results.Any(r => IsDecidedByRow(s, r, fact)));
+
+    bool IsDecidedByRow(Solved solved, Result result, FactTable fact) =>
+        result.Output is Emit emit && emit.Fact == fact.Name && RowOf(solved) is { } row && emit.Columns[0].Equals(row) && IsOnlyRule(fact.Name);
+
+    /// <summary>The tables whose rows something goes over, refers to or puts out.</summary>
+    static HashSet<string> NeedingTable(Pipeline plan)
+    {
+        var types = plan.Contents.Types.OfType<StructDeclaration>().SelectMany(s => s.Fields.Select(f => f.Type)).Concat(plan.Contents.Tables.SelectMany(t => t.Columns.Select(c => c.Type))).ToList();
+        var needed = new HashSet<string>(plan.Outputs);
+        foreach (var node in Nodes.All(plan.Contents))
+        {
+            if (node is Expr expr) types.Add(expr.Type);
+            if (node switch { Scan scan => scan.Table, ColumnOf column => column.Table, SolveDown down => down.Table, SolveUp up => up.Table, Follow follow => follow.Table, Visit visit => visit.Table, Collapse collapse => collapse.Table, _ => null } is { } table) needed.Add(table);
+            if (node is Collapse links) needed.Add(links.Links);
+        }
+
+        foreach (var type in types) Learn(type);
+        return needed;
+
+        void Learn(PlanType type)
+        {
+            switch (type)
+            {
+                case RefType row: needed.Add(row.Table); break;
+                case RangeType range: needed.Add(range.Table); break;
+                case SetType set: Learn(set.Of); break;
+                case OptionalType optional: Learn(optional.Of); break;
+            }
+        }
     }
 
     /// <summary>
@@ -75,7 +141,7 @@ sealed partial class Divider
     /// that how much each rule made can be counted.
     /// </summary>
     bool GoesToPlaces(FactTable fact) =>
-        IsSolved && IsReducible(fact) && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
+        IsDirect(fact) || IsSolved && IsReducible(fact) && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
 
     /// <summary>Runs a rule whose fact has places.</summary>
     void RunToPlaces(Rule step, FactTable fact)
@@ -129,6 +195,12 @@ sealed partial class Divider
             var sources = SourcesOf(fact, flat);
             Command("Update", AddUpdate(
                 new(rows, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.Read(sources[0]).Only, type is null ? [] : [w.Read(sources[1])]), isShared: true));
+        }
+
+        if (IsDirect(fact))
+        {
+            layouts.Tables.Add(fact.Name, new(fact, never, ColumnsFor(fact)) { Direct = new(isThere, [.. places.SelectMany(p => p.Columns)], IsWord: fact.Combine != Combining.Only) });
+            return;
         }
 
         var (count, index) = Keep(isThere, keys);

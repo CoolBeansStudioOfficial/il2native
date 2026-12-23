@@ -105,7 +105,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             case Scatter scatter: Execute(scatter); break;
             case Gather gather:
             {
-                var (starts, members) = Lists(Columns.Narrow(gather.Key), Counts[gather.Rows], Math.Max(Counts[gather.Places], 1));
+                var (starts, members) = Lists(Columns.Narrow(gather.Key), Counts[gather.Rows], PlacesOf(gather));
                 Store(gather.Start, -1, starts);
                 var values = gather.Value < 0 ? null : Columns.Narrow(gather.Value);
                 var kept = NewNarrow(gather.Members, members.Length);

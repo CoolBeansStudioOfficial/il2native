@@ -56,7 +56,11 @@ static class Limits
             Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
             Divide or GroupTotal or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
+            Gather { Words: not null } => Proven(
+                EachRow, "a count for each key, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves, and others get one from a hash",
+                "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for such numbers, and still did well where only one of 20 was there"),
             Gather => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place"),
+            Settle => Proven(EachRow, "one look at each fact if they are in order. Otherwise each goes to the place of its row, and those places are gone over once"),
             Prefer => BestKnown(
                 "go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores",
                 "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
@@ -74,6 +78,7 @@ static class Limits
             Collapse => BestKnown(
                 "look at each row and each link once", "every link in every round until nobody learns more",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
+            Sort when on == Backend.Cpu => Proven(EachRow, "nothing more if rows are in order. Otherwise the words become numbers of 64 bits with no more of them than the values need, and a pass for each 11 of those bits puts them in order. Few rows are compared instead, which is faster for them"),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
                 "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
