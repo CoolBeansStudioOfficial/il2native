@@ -524,10 +524,10 @@ sealed class GpuRecording
             return;
         }
 
-        var (above, below, flags, left, next, changed) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var (above, below, mates, flags, left, next, changed) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
         var (count, ends, vertices) = (NewCount(), NewCount(), NewCount());
         PlaceColumn(collapse.Group, rows);
-        foreach (var slot in new[] { above, below }) Place(slot, rows);
+        foreach (var slot in new[] { above, below, mates }) Place(slot, rows);
         foreach (var slot in new[] { flags, left, next }) Place(slot, links);
         Place(changed, Rows(Schedule.One));
         Run(GpuCommands.Fill, rows, [rows, group, 0]);
@@ -542,13 +542,9 @@ sealed class GpuRecording
         isInLoop = true;
         var first = steps.Count;
         Add(Step.If, vertices, rows, ends);
-        Run(GpuComponents.Begin, vertices, [vertices, above, below, group]);
+        Run(GpuComponents.Begin, vertices, [vertices, above, below, group, mates]);
         Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), changed, 0]);
-        for (var i = 0; i < 2; i++)
-        {
-            Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed]);
-            Run(GpuComponents.LearnFurther, rows, [rows, above, below, group, changed]);
-        }
+        for (var i = 0; i < 2; i++) Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed, mates], group: 64 * GpuComponents.LinksEach);
 
         Flush();
         var (news, active) = (NewCount(), NewCount());
@@ -571,7 +567,7 @@ sealed class GpuRecording
         Run(GpuComponents.First, rows, [rows, group, lowest]);
         Flush();
         Run(GpuComponents.Name, rows, [rows, group, lowest]);
-        finished.AddRange([above, below, flags, left, next, changed]);
+        finished.AddRange([above, below, mates, flags, left, next, changed]);
         Flush();
         rule = -1;
 
