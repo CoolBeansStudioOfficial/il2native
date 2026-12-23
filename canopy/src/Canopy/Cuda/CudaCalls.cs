@@ -9,6 +9,9 @@ sealed class CudaCalls
     /// <summary>From how much on a kernel is long, and how much a function must save. What is counted are operations, names and numbers.</summary>
     const long Long = 40_000, Saved = 2_000;
 
+    /// <summary>How much a call is itself, with what is given and taken back.</summary>
+    const long Calling = 25;
+
     static readonly string[] Computing = ["min", "max", "high", "popc", "clz", "ctz", "read", "acquire", "as_double", "as_float", "as_ulong", "as_uint"];
 
     readonly CudaText kernel;
@@ -31,7 +34,7 @@ sealed class CudaCalls
         while (size >= Long)
         {
             var (sizes, sites) = (Sizes(), Sites());
-            var (name, saved) = sites.Where(u => !apart.Contains(u.Key) && u.Key != "" && IsAlone(kernel.Functions[u.Key])).Select(u => (u.Key, Saved: (u.Value - 1) * sizes[u.Key])).OrderByDescending(u => u.Saved).FirstOrDefault();
+            var (name, saved) = sites.Where(u => !apart.Contains(u.Key) && u.Key != "" && IsAlone(kernel.Functions[u.Key])).Select(u => (u.Key, Saved: (u.Value - 1) * sizes[u.Key] - u.Value * Calling)).OrderByDescending(u => u.Saved).FirstOrDefault();
             if (name is null || saved < Saved) break;
             apart.Add(name);
         }
