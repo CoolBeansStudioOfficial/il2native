@@ -392,7 +392,8 @@ sealed partial class Divider
     (int Rows, IReadOnlyList<int> Columns) Emitted(Rule step, Emit emit)
     {
         var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
-        if (isMerged && IsRoute(step.Rows))
+        // In a round, a rule goes over what is new alone, even if it only passes that on.
+        if (isMerged && (drive is not null || IsRoute(step.Rows)))
         {
             FindEnough(step, fact);
             var writes = ColumnsFor(fact).SelectMany(c => c).ToList();

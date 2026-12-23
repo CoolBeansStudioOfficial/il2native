@@ -187,10 +187,11 @@ static class Joins
             list.Insert(0, join);
         }
 
-        // The first table's rows are asked about all but the join that comes first, which finds out by itself.
+        // The first table's rows are asked about all but the join that comes first, which finds out by itself. Each question is put where
+        // all that it needs is known, and then goes to the first such place.
         if (asked.TryGetValue(0, out var all))
             foreach (var join in all.Where(j => !ReferenceEquals(j, result[joins[0].At].Join)))
-                result.Insert(0, Ask(join.Right, join.LeftKeys, join.RightKeys));
+                result.Insert(result.FindIndex(l => ReferenceEquals(l.Join, join)), Ask(join.Right, join.LeftKeys, join.RightKeys));
         return (first, Early(result, ref first));
     }
 

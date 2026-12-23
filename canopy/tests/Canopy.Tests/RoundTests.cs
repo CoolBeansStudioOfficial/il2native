@@ -277,4 +277,37 @@ public class RoundTests
             Agreement.Same(type, Agreement.Run(type, input, Device.Scalar), result, device.Name);
         }
     }
+
+    /// <summary>A rule that only passes facts on looks at each of them once, and not at all of them in each round.</summary>
+    [Fact]
+    public void Rules_that_pass_facts_on_look_at_what_is_new()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct Begin(int Last);
+            [Fact(Combine.Any)] public readonly partial record struct Here(int At, int Last);
+            [Fact(Combine.Any)] public readonly partial record struct There(int At, int Last);
+            [Repeat(BoundedBy = "the last number")]
+            static class Steps
+            {
+                [Rule] static Facts<Here> First(Table<Begin> all) => from one in all select new Here(0, one.Last);
+                [Rule] static Facts<There> Pass(Table<Here> heres) => from here in heres select new There(here.At, here.Last);
+                [Rule] static Facts<Here> Next(Table<There> theres) => from there in theres where there.At < there.Last select new Here(there.At + 1, there.Last);
+            }
+            [Stage(Reads = [typeof(Begin)], Rules = [typeof(Steps)])] public static class S;
+            [Pipeline(Inputs = [typeof(Begin)], Stages = [typeof(S)], Outputs = [typeof(Here)])] public static partial class Passed;
+            public static class Host
+            {
+                public static long Run(Device device)
+                {
+                    var input = new Passed.Input();
+                    input.Begin.Add(new(40));
+                    var result = Passed.Run(input, device);
+                    return result.Output!.Here.Count == 41 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
+                }
+            }
+            """);
+        foreach (var device in Devices.Parallel) Assert.Equal(41L, program.GetType("Host")!.GetMethod("Run")!.Invoke(null, [device]));
+    }
 }
