@@ -50,6 +50,9 @@ public abstract class Device
 
     internal abstract DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options);
 
+    /// <summary>The same without blocking. Only a graphics card in a browser has to wait for another that way.</summary>
+    internal virtual ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options) => new(Run(program, input, options));
+
     sealed class ScalarDevice : Device
     {
         public override string Name => "scalar";

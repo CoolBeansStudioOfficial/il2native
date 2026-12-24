@@ -59,10 +59,13 @@ static class Build
     }
 
     /// <param name="isMerged">Whether steps are merged into larger kernels, and programs solved.</param>
-    public static Assembly Load(string source, bool isMerged = true)
+    public static Assembly Load(string source, bool isMerged = true) => Assembly.Load(Image(source, isMerged));
+
+    /// <summary>A program that must compile, as an assembly.</summary>
+    public static byte[] Image(string source, bool isMerged = true)
     {
         var (compilation, errors) = Compile(source, "Program", isMerged, []);
         Assert.True(errors.IsEmpty, string.Join("\n", errors.Select(e => $"{e}\n  {e.Location.SourceTree?.GetText().Lines.GetLineFromPosition(e.Location.SourceSpan.Start)}")));
-        return Assembly.Load(Emit(compilation));
+        return Emit(compilation);
     }
 }
