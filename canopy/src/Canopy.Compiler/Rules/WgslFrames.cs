@@ -229,6 +229,81 @@ static class WgslFrames
     const int StepsAlone = 64;
 
     /// <summary>
+    /// From how many on a row that many wait for is shared out among all workgroups, and how many of those a thread takes at once. A
+    /// workgroup shares only among its members, so a row with millions would keep the others waiting (Merrill, Garland and Grimshaw,
+    /// "Scalable GPU Graph Traversal", PPoPP 2012, share such rows out among more threads too).
+    /// </summary>
+    const int FromHub = 4096, ShareOfHub = 256;
+
+    /// <summary>
+    /// Such rows go into a list: which fact, which row, and from where. Workgroups of their own in the next kernel of the loop take them,
+    /// while the others fill the other list. A list is a ring: how many have been taken and put in ever, and then its entries of three
+    /// words. Whoever finds nothing to take gives the number back, so nothing has to be cleared. A row that finds no room is shared by
+    /// its own workgroup. Where no row has so many links, which is looked at once before the loop, the lists
+    /// have no room and there are no such workgroups.
+    /// </summary>
+    const string Hubs = """
+        fn heavy(part: u32, row: u32) -> bool {
+            switch (part) {
+                §for fact§
+                §if awaited§
+                case §fact§u: {
+                    if (row >= §rows§) { return false; }
+                    return 0u§for use§§if own§ + 1u§else§ + atomicLoad(&heap[§place start§ + row + 1u]) - atomicLoad(&heap[§place start§ + row])§end§§end§ > FROM_HUBu;
+                }
+                §end§
+                §end§
+                default: { return false; }
+            }
+        }
+        fn defer(part: u32, row: u32, count: u32) -> bool {
+            let number = (script[0] >> select(16u, 1u, phase == 1u)) & 0x7fffu;
+            let list = state[number];
+            let room = (state[number + 1u] - 2u) / 3u;
+            if (room == 0u) { return false; }
+            let chunks = (count + HUB_SHARE - 1u) / HUB_SHARE;
+
+            // All of it was taken before this kernel, so what was put in since is all that is there.
+            var first = atomicLoad(&heap[list + 1u]);
+            loop {
+                if (first + chunks - atomicLoad(&heap[list]) > room) { return false; }
+                let swap = atomicCompareExchangeWeak(&heap[list + 1u], first, first + chunks);
+                if (swap.exchanged) { break; }
+                first = swap.old_value;
+            }
+            for (var k = 0u; k < chunks; k++) {
+                let place = list + 2u + 3u * ((first + k) % room);
+                atomicStore(&heap[place], part);
+                atomicStore(&heap[place + 1u], row);
+                atomicStore(&heap[place + 2u], k * HUB_SHARE);
+            }
+            atomicOr(&heap[§place changed§], 1u);
+            return true;
+        }
+        fn take_hubs() {
+            let number = (script[0] >> select(1u, 16u, phase == 1u)) & 0x7fffu;
+            let list = state[number];
+            let room = (state[number + 1u] - 2u) / 3u;
+            let end = atomicLoad(&heap[list + 1u]);
+            loop {
+                let entry = atomicAdd(&heap[list], 1u);
+                if (bitcast<i32>(entry - end) >= 0) {
+                    atomicSub(&heap[list], 1u);
+                    return;
+                }
+                let place = list + 2u + 3u * (entry % room);
+                let part = atomicLoad(&heap[place]);
+                let row = atomicLoad(&heap[place + 1u]);
+                let from_ = atomicLoad(&heap[place + 2u]);
+                let count = waiting(part, row);
+                for (var i = from_; i < min(from_ + HUB_SHARE, count); i++) { spread(part, row, i); }
+                go_on();
+            }
+        }
+
+        """;
+
+    /// <summary>
     /// Lets what is new spread, in rounds. Each workgroup takes 512 rows of a fact, counts what waits for those that are new, and
     /// shares that out evenly among its members. A thread then goes on with what it finds for a while, so that a round gets many
     /// steps ahead and not one. Rows that many wait for, and what a thread does not get to, are left to the next round.
@@ -357,12 +432,13 @@ static class WgslFrames
                 for (var i = 0u; i < count; i++) { spread(next.x, next.y, i); }
             }
         }
+        {{Hubs.Replace("HUB_SHARE", $"{ShareOfHub}u").Replace("FROM_HUB", $"{FromHub}")}}
         var<workgroup> before: array<u32, 512>;
         var<workgroup> sums: array<u32, 64>;
         var<workgroup> everything: u32;
 
         {{Main}}
-            phase = script[0];
+            phase = script[0] & 1u;
         {{(isPassing ? GpuShortcuts.FindShortcuts : "")}}
             var number = group.y * 32768u + group.x;
             var part = 1000u;
@@ -385,11 +461,25 @@ static class WgslFrames
             §end§
             let word = number * 16u+ member / 4u;
             let first = (member & 3u) * 8u;
+
+            // Before the loop: whether any row has so many links that the loop needs workgroups for them.
+            if ((script[0] >> 31u) != 0u) {
+                if (word < words) {
+                    for (var i = 0u; i < 8u; i++) {
+                        if (heavy(part, word * 32u + first + i)) { atomicStore(&heap[state[(script[0] >> 1u) & 0x7fffu]], 1u); }
+                    }
+                }
+                return;
+            }
             var bits = 0u;
             if (word < words) { bits = (atomicLoad(&heap[next + word]) >> first) & 255u; }
             var sum = 0u;
             for (var i = 0u; i < 8u; i++) {
-                if ((bits & (1u << i)) != 0u) { sum += waiting(part, word * 32u + first + i); }
+                if ((bits & (1u << i)) != 0u) {
+                    let row = word * 32u + first + i;
+                    let count = waiting(part, row);
+                    if (count <= {{FromHub}}u || !defer(part, row, count)) { sum += count; }
+                }
                 before[member * 8u + i] = sum;
             }
             sums[member] = sum;
@@ -406,6 +496,11 @@ static class WgslFrames
             let total = workgroupUniformLoad(&everything);
             if (first == 0u && word < words) {
                 if (atomicLoad(&heap[next + word]) != 0u) { atomicStore(&heap[next + word], 0u); }
+            }
+            // The workgroups after those of the facts take the rows that many wait for.
+            if (part == 1000u) {
+                take_hubs();
+                return;
             }
             if (total == 0u) { return; }
             for (var i = member; i < total; i += 64u) {
