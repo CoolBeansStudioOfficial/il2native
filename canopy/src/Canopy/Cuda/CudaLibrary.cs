@@ -16,6 +16,9 @@ static class CudaLibrary
     /// <summary>A kernel that handles each row by itself. The first number of its script is where the row count is.</summary>
     public static string ForEach(string body, string helpers = "", string rows = "at(0u)", string after = "", string row = "row") => helpers + $"void each(uint {row}) {{\n" + body + "\n}\n" + RowsOf(rows, after);
 
+    /// <summary>How the text of a kernel ends that does nothing but handle as many rows as the first number of its script says.</summary>
+    public static readonly string EachRow = RowsOf("at(0u)");
+
     /// <summary>The kernel that calls <c>each</c> for every row.</summary>
     /// <param name="before">What each thread does first, and what it does after its last row.</param>
     public static string RowsOf(string rows, string after = "", string before = "") => $$"""
@@ -73,10 +76,11 @@ static class CudaLibrary
                     if (tile == none) { break; }
                     var first = tile * {{256 * each}}u;
                     var row = first + warp * {{32 * each}}u + lane;
+                    {{(isLoop ? $"var lines = row - lane < rows ? min((rows - (row - lane) + 31u) / 32u, {each}u) : 0u;" : "")}}
                     uint total = 0u;
                     uint flags = 0u;
                     {{(isLoop
-                        ? $"for (uint j = 0u; j < {each}u; j++) {{ {Finding("j")} }}\n"
+                        ? $"for (uint j = 0u; j < lines; j++) {{ {Finding("j")} }}\n"
                         : Each(each, j => $"{Finding($"{j}u").Replace("number", $"number{j}")}\n{keep!(j)}\n"))}}
                     var before = warps_before(total);
                     if (tid == 0u) {
@@ -86,7 +90,7 @@ static class CudaLibrary
                     sync();
                     before += (uint)tile_start;
                     {{(isLoop
-                        ? $"for (uint j = 0u; j < {each}u; j++) {{ {Storing("j")} if (row + 32u * j < rows) {{ store_row(row + 32u * j, place, number); }} }}\n"
+                        ? $"for (uint j = 0u; j < lines; j++) {{ {Storing("j")} if (row + 32u * j < rows) {{ store_row(row + 32u * j, place, number); }} }}\n"
                         : Each(each, j => $"{{ {Storing($"{j}u")} if (row + {32 * j}u < rows) {{ {give!(j)}store_row(row + {32 * j}u, place, number); }} }}\n"))}}
                 }
             }
@@ -255,7 +259,8 @@ static class CudaLibrary
                             // has not begun, because it may not begin until others end, and they wait for all shares.
                             uint share = 0u;
                             if (lane == 0u) {
-                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32); if (next == 0ul)" : "share = atomicAdd(counter, 1u); if (share == 0u)")}} { note(); {{(canStop ? "write((ulong*)counted(13u), clock() + window_of());" : "")}} }
+                                {{(isRing ? "var next = atomicAdd((ulong*)counted(4u), 1ul); share = (uint)next; phase = (uint)(next >> 32);" : "share = atomicAdd(counter, 1u);")}}
+                                {{(canStop ? $"if ({(isRing ? "next == 0ul" : "share == 0u")}) {{ write((ulong*)counted(13u), clock() + window_of()); }}" : "")}}
                             }
                             share = shuffle(share, 0u);
                             {{(isRing ? "phase = shuffle(phase, 0u);" : "")}}
@@ -473,21 +478,6 @@ static class CudaLibrary
         byte* bytes(uint number) { return (byte*)at(number); }
         bool is_idle() { return (state[0] | state[1]) != 0ul; }
 
-        // The first thread to work on a step of another rule notes when that was, which ends what was before.
-        void note() {
-            if (rule >> 31 == 0u) { return; }
-            var now = clock();
-            var before = state[9];
-            var other = state[10];
-            state[9] = now;
-            if (before == 0ul) {
-                state[15] = now;
-                before = now;
-            }
-            state[10] = rule & 0x7fffffffu;
-            state[state[13] + other] = state[state[13] + other] + now - before;
-        }
-
         // Each warp takes a share of the rows and then another one. The first is its own, without asking. So nobody may wait for
         // the shares of others, whose blocks perhaps cannot begin before this one ends.
         own uint shares;
@@ -495,7 +485,6 @@ static class CudaLibrary
         ulong next_share(ulong all_) {
             if (shares == 0u) {
                 shares = 1u;
-                if (block + tid == 0u) { note(); }
                 return (ulong)(block * 8u + warp);
             }
             if (all_ <= (ulong)(blocks * 8u)) { return all_; }
@@ -512,14 +501,10 @@ static class CudaLibrary
             var all_ = max((rows + size - 1u) / size, 1u);
             if (all_ == 1u) {
                 tiles += 1u;
-                if (block + tid == 0u && tiles == 1u) { note(); }
                 return block == 0u && tiles == 1u ? 0u : none;
             }
             sync();
-            if (tid == 0u) {
-                taken_tile = tiles > all_ ? none : atomicAdd(counter, 1u);
-                if (taken_tile == 0u) { note(); }
-            }
+            if (tid == 0u) { taken_tile = tiles > all_ ? none : atomicAdd(counter, 1u); }
             sync();
             var tile = taken_tile;
             tiles = tile + 2u;
