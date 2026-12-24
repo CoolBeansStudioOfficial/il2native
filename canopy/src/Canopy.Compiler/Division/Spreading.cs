@@ -5,18 +5,7 @@ namespace Canopy.Compiler.Division;
 /// <param name="Words">Where the best value of each row is so far, or -1 if there are no values.</param>
 /// <param name="IsSmallest">Whether the smallest word is the best.</param>
 /// <param name="Next">On a graphics card: two columns of bits that take turns, what became known in this round and in the last.</param>
-sealed record Spreading(int Rows, int Known, IReadOnlyList<int> Next, IReadOnlyList<Waiting> Uses, int Words = -1, bool IsSmallest = false)
-{
-    /// <summary>
-    /// Links between facts that others wait for, along which a row can learn from one far away. Values may change on their way, so
-    /// there are none if a fact has any.
-    /// </summary>
-    public static IReadOnlyList<(int From, int Start, int Members, int To)> LinksOf(IReadOnlyList<Spreading> facts) =>
-        facts.Any(f => f.Words >= 0)
-            ? []
-            : [.. facts.SelectMany((f, from) => f.Uses.Where(u => u.Target >= 0 && u.Members >= 0).Select(u => (from, u.Start, u.Members, To: facts.ToList().FindIndex(t => t.Known == u.Target))))
-                .Where(l => facts[l.To].Uses.Count > 0)];
-}
+sealed record Spreading(int Rows, int Known, IReadOnlyList<int> Next, IReadOnlyList<Waiting> Uses, int Words = -1, bool IsSmallest = false);
 
 /// <summary>Rows that wait for a fact.</summary>
 /// <param name="Start">Where those that wait for each row begin, or -1 if each waits for the row with its own number.</param>

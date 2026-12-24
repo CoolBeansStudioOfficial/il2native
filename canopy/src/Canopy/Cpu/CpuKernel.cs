@@ -25,7 +25,8 @@ public sealed class CpuRows
     internal CpuRows(string kinds, Arrays? arrays = null, int room = First)
     {
         (this.kinds, this.arrays, Size) = (kinds, arrays, Math.Max(room, First));
-        Columns = [.. kinds.Select(kind => kind == 'w' ? (Array)(arrays?.Rent<long>(Size) ?? new long[Size]) : arrays?.Rent<int>(Size) ?? new int[Size])];
+        Columns = new Array[kinds.Length];
+        for (var i = 0; i < kinds.Length; i++) Columns[i] = kinds[i] == 'w' ? arrays?.Rent<long>(Size) ?? new long[Size] : (Array)(arrays?.Rent<int>(Size) ?? new int[Size]);
     }
 
     /// <summary>For facts that spread: what is still to go on with.</summary>

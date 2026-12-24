@@ -6,17 +6,26 @@ namespace Canopy.Cpu;
 /// <summary>
 /// The memory of a run. An array that no later command needs is used again for the next one of about its size, and in the next
 /// run. Fresh memory costs more than most commands do with it, because the system gives it out page by page and one core at a
-/// time. What a used array holds has no meaning.
+/// time. Small ones are used again as well, because a run that goes over few rows many times would otherwise spend much of its time
+/// in the garbage collector. What a used large array holds has no meaning.
 /// </summary>
 sealed class Arrays
 {
-    /// <summary>The fewest entries for which it matters.</summary>
+    /// <summary>The fewest entries of a large array. A smaller one is used again only for exactly as many entries.</summary>
     const int Large = 1 << 12;
 
     Dictionary<(int, bool), Stack<Array>> free = [];
 
     /// <summary>What the run before used and this one has not yet.</summary>
     Dictionary<(int, bool), Stack<Array>> old = [];
+
+    /// <summary>The small arrays that are free, by their length and whether they are wide, and those of the run before.</summary>
+    Dictionary<int, Stack<Array>> small = [];
+
+    Dictionary<int, Stack<Array>> oldSmall = [];
+
+    /// <summary>How many bytes of an array the runtime zeroes when it makes one, so that a small one is zeroed again here.</summary>
+    const int Zeroed = 2048;
 
     /// <summary>How many rows each kernel made for each one it went over, in the run before. Room for so many saves copying them.</summary>
     readonly Dictionary<Made, double> made = [];
@@ -48,12 +57,18 @@ sealed class Arrays
     }
 
     /// <summary>Ends a run. Only what it used is kept for the next one.</summary>
-    public void EndRun() => (old, free) = (free, []);
+    public void EndRun()
+    {
+        (old, free) = (free, old);
+        foreach (var stack in free.Values) stack.Clear();
+        (oldSmall, small) = (small, oldSmall);
+        foreach (var stack in small.Values) stack.Clear();
+    }
 
     /// <summary>An array with at least so many entries, and at most an eighth more.</summary>
     public T[] Rent<T>(int entries) where T : struct
     {
-        if (entries < Large) return GC.AllocateUninitializedArray<T>(entries);
+        if (entries < Large) return Small<T>(entries);
         var size = SizeOf(entries, isUp: true);
         lock (free)
             for (var i = 0; i < 2; i++)
@@ -66,9 +81,34 @@ sealed class Arrays
         return GC.AllocateUninitializedArray<T>((int)Math.Min(EntriesOf(size), Array.MaxLength));
     }
 
+    T[] Small<T>(int entries) where T : struct
+    {
+        if (entries == 0) return [];
+        var key = entries << 1 | (typeof(T) == typeof(long) ? 1 : 0);
+        Array? array;
+        lock (free)
+            if (!(small.TryGetValue(key, out var known) && known.TryPop(out array)) && !(oldSmall.TryGetValue(key, out known) && known.TryPop(out array)))
+                return GC.AllocateUninitializedArray<T>(entries);
+        var again = (T[])array;
+        if ((long)entries * Unsafe.SizeOf<T>() < Zeroed) Array.Clear(again);
+        return again;
+    }
+
     public void Return(Array array)
     {
-        if (array.Length < Large || array is byte[]) return;
+        if (array.Length == 0 || array is not (int[] or long[])) return;
+        if (array.Length < Large)
+        {
+            var length = array.Length << 1 | (array is long[] ? 1 : 0);
+            lock (free)
+            {
+                if (!small.TryGetValue(length, out var same)) small.Add(length, same = []);
+                same.Push(array);
+            }
+
+            return;
+        }
+
         var key = (SizeOf(array.Length, isUp: false), array is long[]);
         lock (free)
         {

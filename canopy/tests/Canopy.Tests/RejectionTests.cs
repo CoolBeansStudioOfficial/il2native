@@ -177,6 +177,16 @@ public class RejectionTests
     [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all let after = here.At * 3 select new Here(after);")]
     public void A_repeat_that_makes_keys_without_end(string rules) => Rejects("CANOPY007", "Next", Repeated(rules));
 
+    /// <summary>The message names the end that nothing keeps the key from going past.</summary>
+    [Theory]
+    [InlineData("here.At + 1", "true", "going up without end")]
+    [InlineData("here.At - 1", "true", "going below without end")]
+    [InlineData("here.At * 2 + 1", "true", "going either way without end")]
+    [InlineData("here.At * 2 + 1", "here.At < 4", "going below without end")]
+    [InlineData("here.At * 2 + 1", "here.At >= 0", "going up without end")]
+    public void The_open_end_of_a_key_is_named(string key, string condition, string says) => Assert.Contains(says, Assert.Single(Build.Compile(Tables + Repeated(
+        $"[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where {condition} select new Here({key});")).Errors, e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).GetMessage());
+
     [Theory]
     [InlineData("[Rule] static Facts<There> Next(Table<Here> all) => from here in all select new There(here.At + 1); [Rule] static Facts<Here> Back(Table<There> all) => from there in all select new Here(there.At);")]
     public void A_repeat_that_makes_keys_without_end_through_two_facts(string rules) => Rejects("CANOPY007", "Next", Repeated(rules));

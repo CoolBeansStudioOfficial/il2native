@@ -19,9 +19,6 @@ sealed partial class Divider
 
     public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
 
-    /// <summary>What a place has before anything is given to it.</summary>
-    static Leaf Beginning(KernelWriter w, Combining combine) => combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(combine is Combining.Min or Combining.All ? -1 : 0);
-
     /// <summary>Adds what one row has to say about another one.</summary>
     /// <param name="isOnce">Whether it is the only one that has.</param>
     static void Reduce(KernelWriter w, int isThere, IReadOnlyList<Reduced> places, Leaf row, IReadOnlyList<Value> values, bool isOnce = false)
@@ -41,17 +38,8 @@ sealed partial class Divider
         }
     }
 
-    /// <summary>The value at a row's place.</summary>
-    Value Read(KernelWriter w, Reduced place, Leaf row)
-    {
-        if (place.Combine == Combining.Sum) return new(new PrimitiveType(Primitive.I64), [w.ColumnAt(place.Column, row, Primitive.I64)]);
-        return w.FromWord(place.Type, w.ColumnAt(place.Column, row, Primitive.U32));
-    }
-
     /// <summary>What the plan does with its facts.</summary>
     readonly FactUses uses;
-
-    bool IsDirect(FactTable fact) => uses.IsDirect(fact);
 
     bool GoesToPlaces(FactTable fact) => uses.GoesToPlaces(fact);
 
