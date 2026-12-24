@@ -70,6 +70,11 @@ sealed class PlanDivision
     /// <summary>What a body computes, what variables mean in it, and what happens in it, in its order.</summary>
     public sealed record Told(IReadOnlyDictionary<Mark, Reckoning> Reckoned, IReadOnlyList<Rules.Binding> Bound, IReadOnlyList<Happens> All);
 
+    /// <summary>The type of a column of a table.</summary>
+    public PlanType TypeOf(Ref<Field> field) => fields[field.Index];
+
+    readonly Dictionary<int, PlanType> fields = [];
+
     /// <summary>What bodies do for which there are rules.</summary>
     public IReadOnlyDictionary<(int Partition, Label Body), Told> Tells { get; } = new Dictionary<(int, Label), Told>();
 
@@ -307,10 +312,15 @@ sealed class PlanDivision
         var reckoned = output.Reckoning.ToLookup(k => (k.In.Index, k.Body));
         var bound = output.Binding.ToLookup(b => (b.In.Index, b.Body));
         var happens = output.Happens.ToLookup(h => (h.In.Index, h.Body));
-        Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Distinct().Where(b => !untold.Contains(b)).ToDictionary(
+        foreach (var table in tables.Tables)
+        {
+            var columns = input.Declared[tables.TableOf(table.Name)].Columns;
+            for (var i = 0; i < table.Columns.Count; i++) fields.Add(columns[i].Index, table.Columns[i].Type);
+        }
+
+        Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Concat(output.Happens.Select(h => (h.In.Index, h.Body))).Distinct().Where(b => !untold.Contains(b)).ToDictionary(
             b => b, b => new Told(reckoned[b].ToDictionary(k => k.Is), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
-        Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number)))
-            .Concat(output.TableDoing.Select(d => (d.In, d.Body, Does: new Does(d.Do, tables.Tables[d.Fact.Index], d.Fact.Index, d.Number)))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
+        Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
         var (asked, spared) = (output.GuardedBy.ToDictionary(g => g.Condition.Index, g => g.Parts), output.IsSpared.Select(s => s.Item.Index).ToHashSet());
         if (asked.Count > 0)
             foreach (var owner in owners.Select(o => input.Owner[o]).Where(o => o.Kind == OwnerKind.Solution))
