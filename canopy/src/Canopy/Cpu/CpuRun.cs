@@ -211,7 +211,7 @@ class CpuRun
     protected void Release(int column)
     {
         if (columns[column] is not { } array) return;
-        if (sorted?.Order == column) Forget();
+        if (sorted?.Order == column || sameWords == column) Forget();
         used -= SizeOf(array);
         columns[column] = null;
         if (!given.Contains(array)) arrays.Return(array);
@@ -569,7 +569,7 @@ class CpuRun
     }
 
     /// <summary>From how many places on several cores are faster than one that goes in order.</summary>
-    const int ManyInOrder = 1 << 8;
+    const int ManyInOrder = 1 << 5;
 
     /// <summary>
     /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
@@ -1160,20 +1160,6 @@ class CpuRun
         var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
         var (index, places, shift) = IndexOf(lookup);
-        if (program.KeyTables && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29)
-        {
-            var slots = NewNarrow(lookup.Members, Rows(4L * rows, 4));
-            workers.For(slots.Length, (_, from, to) => slots.AsSpan(from, to - from).Fill(-1));
-            if (KeyIndex.Table(slots, 2 * rows, key, left, rows, workers) is { } table)
-            {
-                columns.Indexes[lookup.Start] = table;
-                NewNarrow(lookup.Start, 1);
-                return;
-            }
-
-            Release(lookup.Members);
-        }
-
         var starts = NewNarrow(lookup.Start, places + 1);
         switch (words)
         {
@@ -1462,6 +1448,7 @@ class CpuRun
         if (bits.All(b => b == 0))
         {
             Number();
+            sameWords = sort.Order;
             return;
         }
 
@@ -1677,8 +1664,12 @@ class CpuRun
     /// <summary>What the last sort left, for as long as its order is needed.</summary>
     SortedKeys? sorted;
 
+    /// <summary>The order of the last sort whose words were the same in every row, so that all its rows are one group.</summary>
+    int sameWords = -1;
+
     void Forget()
     {
+        sameWords = -1;
         if (sorted is null) return;
         Return(sorted.Keys);
         sorted = null;
@@ -1804,6 +1795,14 @@ class CpuRun
     {
         var rows = counts[divide.Rows];
         var order = divide.Order < 0 ? null : columns.Narrow(divide.Order);
+        if (divide.Order >= 0 && divide.Order == sameWords && rows > 0)
+        {
+            counts[divide.Groups] = 1;
+            var one = NewNarrow(divide.Start, 2);
+            (one[0], one[1]) = (0, rows);
+            return;
+        }
+
         int[][] words = [.. divide.Words.Select(columns.Narrow)];
         var places = new long[workers.PartsOf(rows)];
         if (sorted is { } known && known.Order == divide.Order && known.ShiftFor(divide.Words) is var shift and >= 0)

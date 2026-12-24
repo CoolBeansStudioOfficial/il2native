@@ -338,7 +338,7 @@ public static class ScheduleCode
             + Texts.Indent(piece.In.Depth + 1) + Write.Text("public static global::Canopy.Parallel.ParallelProgram Program { get; } = new(\n"),
         Section.KernelNames => piece.Step == ItemStep.Begin ? Texts.Indent(piece.In.Depth + 1) + Write.Text("Tables,\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("[") : Write.Text("],\n"),
         Section.Assumes => piece.Step == ItemStep.Begin
-            ? Texts.Indent(piece.In.Depth + 1) + Write.Text(")\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("{\n") + Texts.Indent(piece.In.Depth + 2) + Write.Text("KeyTables = true,\n") + Texts.Indent(piece.In.Depth + 2) + Write.Text("Assumes = [")
+            ? Texts.Indent(piece.In.Depth + 1) + Write.Text(")\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("{\n") + Texts.Indent(piece.In.Depth + 2) + Write.Text("Assumes = [")
             : Write.Text("],\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("};\n\n") + Texts.Indent(piece.In.Depth + 1) + Write.Text("static void Tables(global::Canopy.Parallel.FinishedTables tables)") + Texts.Begin(piece.In.Depth + 1),
 
         // A rule may compare a value with itself, which only NaN makes false. And it may not need all of what a condition decides.
