@@ -1,15 +1,16 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
 
 // Where a plan keeps each of its facts, as far as what it does with them decides that. All plans of a program are looked at together.
 
-/// <summary>Whether something is for graphics cards or for the CPU.</summary>
-[Table] public readonly partial record struct ForCards(bool Is);
+/// <summary>One of the targets that facts are kept for, each on its own.</summary>
+[Table] public readonly partial record struct ForTarget(Target Of);
 
 /// <param name="IsSolved">Whether it is a solution, whose rules are no longer looked at one by one.</param>
 /// <param name="IsMerged">Whether steps are merged into larger kernels.</param>
-[Table] public readonly partial record struct KeptPlan(bool IsSolved, bool IsMerged, Range<ForCards> Both);
+[Table] public readonly partial record struct KeptPlan(bool IsSolved, bool IsMerged, Range<ForTarget> All);
 
 /// <summary>A rule or a solution of a step.</summary>
 /// <param name="Step">The number of the step, as <see cref="Time.Step"/> has it.</param>
@@ -45,14 +46,32 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Sum)] public readonly partial record struct MakerCount(Ref<PlanFact> Fact, int Makers);
 
+/// <summary>What a plan says is known of one of its tables. See <see cref="Known"/>.</summary>
+[Table] public readonly partial record struct PlanKnown(Ref<KeptPlan> In, Ref<Declared> Table, KnownKind Kind, int First, int Count);
+
+/// <summary>That the rules give each value of the first column of a fact at most once.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOnceByFirst(Ref<PlanFact> Fact);
+
+/// <summary>That they give their rows in its order.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSortedByFirst(Ref<PlanFact> Fact);
+
+/// <summary>That every value that it can have is there.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsCompleteByFirst(Ref<PlanFact> Fact);
+
+/// <summary>That no two rows of the table have the same in it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsUniqueByFirst(Ref<PlanFact> Fact);
+
+/// <summary>That the rules give pairs of rows, the first two columns, each once and in their order.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOfPairs(Ref<PlanFact> Fact);
+
+/// <summary>That a rule, and no solution, makes it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOfRule(Ref<PlanFact> Fact);
+
 /// <summary>That a rule asks for the fact of a row.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsAskedFor(Ref<PlanFact> Fact);
 
 /// <summary>That something goes over the rows of a table, refers to them or gives them out.</summary>
 [Fact(Combine.Any)] public readonly partial record struct NeedsRows(Ref<PlanFact> Table);
-
-/// <summary>The variable of a solution that goes through each row of a table once and in order, if there is one.</summary>
-[Fact(Combine.Any)] public readonly partial record struct RowOnce(Ref<KeptPlan> In, Ref<Node> Solved, Ref<Node> Row);
 
 /// <summary>
 /// That one rule goes over a table once and says for each of its rows what the fact is. Then each row has its place, and no other row has
@@ -60,92 +79,14 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 [Fact(Combine.Any)] public readonly partial record struct IsByRow(Ref<PlanFact> Fact);
 
-/// <summary>That a relation gives each row of a table at most once, and which variable that row is.</summary>
-[Fact(Combine.Any)] public readonly partial record struct RowsOnce(Ref<Node> Relation, Ref<Node> Row);
-
-/// <summary>That it may leave some out, and that they may not come in their order.</summary>
-[Fact(Combine.Any)] public readonly partial record struct LeavesRowsOut(Ref<Node> Relation);
-
-[Fact(Combine.Any)] public readonly partial record struct MovesRows(Ref<Node> Relation);
-
-/// <summary>
-/// That one rule gives a fact of the row for each row at most once, so nothing has to be combined: its values only go to the places of the rows.
-/// </summary>
-[Fact(Combine.Any)] public readonly partial record struct IsScattered(Ref<PlanFact> Fact);
-
-/// <summary>That the rule may leave rows of the table out.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HasGaps(Ref<PlanFact> Fact);
-
-/// <summary>That its rows may come in another order than that of the rows they are about.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsOutOfOrder(Ref<PlanFact> Fact);
-
-/// <summary>An order whose first key is the row itself, rising.</summary>
-[Fact(Combine.Any)] public readonly partial record struct OrdersByRow(Ref<Node> Relation);
-
 /// <summary>What a plan does with one of its facts. See <see cref="FactIn"/>.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FactUse(
-    Ref<KeptPlan> In, Ref<Declared> Fact, bool OnCards, bool IsDirect, bool HasPlaces, bool IsOfOneRule, bool IsByRow, int First, int Last, int GrownAt, bool IsGrownInOrder, bool IsRead, bool HasTable,
-    FinishingWay Way);
-
-// Which rules give a fact of each row at most once, and how their rows come.
-
-static class OnceSteps
-{
-    internal static bool IsStep(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal or NodeKind.Let or NodeKind.Filter or NodeKind.Present or NodeKind.Exists or NodeKind.Fewer;
-
-    internal static bool Leaves(NodeKind kind) => kind is NodeKind.Filter or NodeKind.Present or NodeKind.Exists or NodeKind.Fewer;
-
-    internal static bool Orders(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal;
-}
-
-[Repeat(BoundedBy = "how deep rules are")]
-static class PassingOnce
-{
-    [Rule] static Facts<RowsOnce> Scanned(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan from row in node.First select new RowsOnce(node, row);
-
-    [Rule]
-    static Facts<RowsOnce> Passed(Table<Node> nodes, Table<RowsOnce> known) =>
-        from node in nodes.Rows where OnceSteps.IsStep(node.Kind) from input in node.First join one in known on input equals one.Relation select new RowsOnce(node, one.Row);
-
-    [Rule] static Facts<LeavesRowsOut> Tested(Table<Node> nodes) => from node in nodes.Rows where OnceSteps.Leaves(node.Kind) select new LeavesRowsOut(node);
-
-    [Rule]
-    static Facts<LeavesRowsOut> LeftOutBefore(Table<Node> nodes, Table<LeavesRowsOut> known) =>
-        from node in nodes.Rows where OnceSteps.IsStep(node.Kind) from input in node.First join one in known on input equals one.Relation select new LeavesRowsOut(node);
-}
-
-static class ByRowOrders
-{
-    // An order whose first key is the row itself, rising, is that of the rows, whatever came before it.
-
-    [Rule]
-    static Facts<OrdersByRow> ByItself(Table<Node> nodes, Table<Inside> parts, Table<RowsOnce> known) =>
-        from node in nodes.Rows
-        where OnceSteps.Orders(node.Kind)
-        join part in parts.Rows on node equals part.Of
-        where part.Role == 1 && part.Place == 0 && part.Part.Operator == 0
-        from value in part.Part.First
-        join one in known on new { Relation = node, Row = value } equals new { one.Relation, one.Row }
-        select new OrdersByRow(node);
-}
-
-[Repeat(BoundedBy = "how deep rules are")]
-static class MovingOnce
-{
-    [Rule] static Facts<MovesRows> Moved(Table<Node> nodes) => from node in nodes.Rows where OnceSteps.Orders(node.Kind) && !node.OrdersByRow select new MovesRows(node);
-
-    [Rule]
-    static Facts<MovesRows> MovedBefore(Table<Node> nodes, Table<MovesRows> known) =>
-        from node in nodes.Rows where OnceSteps.IsStep(node.Kind) && !OnceSteps.Orders(node.Kind) from input in node.First join one in known on input equals one.Relation select new MovesRows(node);
-}
-
-/// <summary>Finds which rows each rule gives, and in what order.</summary>
-[Stage(Reads = [typeof(Node), typeof(Inside)], Rules = [typeof(PassingOnce), typeof(ByRowOrders), typeof(MovingOnce)])]
-public static class OnceRows;
+    Ref<KeptPlan> In, Ref<Declared> Fact, Target On, bool IsDirect, bool HasPlaces, bool IsOfOneRule, bool IsByRow, int First, int Last, int GrownAt, bool IsGrownInOrder, bool IsRead, bool HasTable,
+    FinishingWay Way, bool IsSortedByOne, bool IsOfPairs);
 
 [Stage(Reads = [
-    typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForCards), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-    typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(RowsOnce), typeof(LeavesRowsOut), typeof(MovesRows)])]
+    typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
+    typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(RowOnce), typeof(PlanKnown)])]
 public static class FactKeeping
 {
     [Rule] static Facts<PlanOwner> OfSteps(Table<PlanStepPart> all) => from one in all select new PlanOwner(one.In, one.Owner);
@@ -221,52 +162,47 @@ public static class FactKeeping
         join fact in facts.Rows on new { one.In, Table = table } equals new { fact.In, fact.Table }
         select new NeedsRows(fact);
 
-    // One fact for each row.
+    // What is known.
 
     [Rule]
-    static Facts<RowOnce> Itself(Table<PlanStepPart> steps) =>
-        from one in steps where one.Owner.Kind == OwnerKind.Solution from rows in one.Owner.Root.First where rows.Kind == NodeKind.Scan from row in rows.First select new RowOnce(one.In, one.Owner.Root, row);
+    static Facts<IsOnceByFirst> OnceKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.AtMostOnce && one.First == 0 && one.Count == 1
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsOnceByFirst(fact);
 
     [Rule]
-    static Facts<RowOnce> InRanges(Table<PlanStepPart> steps, Table<PlanCover> covers) =>
-        from one in steps
-        where one.Owner.Kind == OwnerKind.Solution
-        from rows in one.Owner.Root.First
-        where rows.Kind == NodeKind.Expand
-        from range in rows.Second
-        where range.Kind == NodeKind.ColumnOf
-        from owner in range.Declared
-        from column in range.Name
-        join cover in covers on new { one.In, Owner = owner, Column = column } equals new { cover.In, cover.Owner, cover.Column }
-        from row in rows.Third
-        select new RowOnce(one.In, one.Owner.Root, row);
+    static Facts<IsSortedByFirst> SortedKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == 1
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsSortedByFirst(fact);
 
     [Rule]
-    static Facts<IsByRow> ByRows(Table<MadeAt> all, Table<RowOnce> rows, Table<Inside> columns) =>
-        from one in all
-        where one.Maker.Kind == NodeKind.Result && one.Fact.MakerCount == 1
-        from output in one.Maker.Second
-        join column in columns.Rows on output equals column.Of
-        where column.Role == 0 && column.Place == 0
-        join row in rows on new { one.Fact.In, Solved = one.Maker.Owner.Root, Row = column.Part } equals new { row.In, row.Solved, row.Row }
-        select new IsByRow(one.Fact);
+    static Facts<IsCompleteByFirst> CompleteKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.Complete && one.First == 0 && one.Count == 1
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsCompleteByFirst(fact);
 
     [Rule]
-    static Facts<IsScattered> Scattered(Table<MadeAt> all, Table<Inside> columns, Table<RowsOnce> rows) =>
-        from one in all
-        where one.Maker.Kind == NodeKind.Rule && one.Fact.MakerCount == 1 && one.Fact.LastGrowing is null && IsAboutRow(one.Fact.Table) && one.Fact.Table.Nesting == 0 && one.Fact.Table.Limit == 0
-        from relation in one.Maker.First
-        from output in one.Maker.Second
-        join column in columns.Rows on output equals column.Of
-        where column.Role == 0 && column.Place == 0
-        join row in rows on new { Relation = relation, Row = column.Part } equals new { row.Relation, row.Row }
-        select new IsScattered(one.Fact);
+    static Facts<IsUniqueByFirst> UniqueKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind is KnownKind.Unique or KnownKind.AtMostOnce && one.First == 0 && one.Count == 1
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsUniqueByFirst(fact);
 
     [Rule]
-    static Facts<HasGaps> Gaps(Table<MadeAt> all) => from one in all where one.Maker.Kind == NodeKind.Rule from relation in one.Maker.First where relation.LeavesRowsOut select new HasGaps(one.Fact);
+    static Facts<IsOfPairs> PairsKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == 2
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsOfPairs(fact);
 
-    [Rule]
-    static Facts<IsOutOfOrder> Unordered(Table<MadeAt> all) => from one in all where one.Maker.Kind == NodeKind.Rule from relation in one.Maker.First where relation.MovesRows select new IsOutOfOrder(one.Fact);
+    [Rule] static Facts<IsOfRule> ByRule(Table<MadeAt> all) => from one in all where one.Maker.Kind == NodeKind.Rule select new IsOfRule(one.Fact);
+
+    // A solution's result, one for each row: see Claiming.
+    [Rule] static Facts<IsByRow> ByRows(Table<MadeAt> all) => from one in all where one.Maker.Kind == NodeKind.Result && one.Fact.IsOnceByFirst select new IsByRow(one.Fact);
 
     // Where each is.
 
@@ -278,27 +214,57 @@ public static class FactKeeping
         && (fact.Combine == Combining.Sum
             || (fact.Combine != Combining.Only && (fact.Columns.At(fact.Keys) is { } value ? value.Type.HasOneWord : fact.Combine == Combining.Any)));
 
+    // What a device does another way. A card puts a value that must be one in its place only if one rule goes over the rows.
+    static bool PutsOnlyByRow(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
+
+    // A card makes no table of what it keeps at places that a rule goes over once.
+    static bool LeavesOutTables(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
+
     /// <summary>Whether a fact needs no table, because rules only ask for that of a row they have. Then it stays at that row's place, and is read with one look.</summary>
-    static bool IsDirect(Ref<PlanFact> fact, bool onCards) =>
+    static bool IsDirect(Ref<PlanFact> fact, Target target) =>
         fact.In.IsSolved && IsAboutRow(fact.Table) && fact.Table.Nesting == 0 && !fact.NeedsRows && fact.LastGrowing is null
-        && (IsReducible(fact.Table) || (fact.Table.Combine == Combining.Only && (!onCards || fact.IsByRow)));
+        && (IsReducible(fact.Table) || (fact.Table.Combine == Combining.Only && (!PutsOnlyByRow(target) || fact.IsByRow)));
 
     /// <summary>
     /// Whether rules give what they make of a fact straight to its places. In a program that is not solved they do not, so that how much each
     /// rule made can be counted.
     /// </summary>
-    static bool HasPlaces(Ref<PlanFact> fact, bool onCards) => IsDirect(fact, onCards) || (fact.In.IsSolved && IsReducible(fact.Table) && fact.LastGrowing is null && !IsOnlyScattered(fact, onCards));
+    static bool HasPlaces(Ref<PlanFact> fact, Target target) =>
+        IsDirect(fact, target) || (fact.In.IsSolved && IsReducible(fact.Table) && fact.LastGrowing is null && !IsOnlyScattered(fact, target));
+
+    // The CPU leaves out rows of a fact with gaps that come out of order as it does for a fact of many rules. A card scatters those too.
+    static bool ScattersSome(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
 
     /// <summary>
-    /// Whether the table of a fact is made without combining anything. The CPU leaves out rows of one with gaps as it does for one of many rules.
+    /// Whether one rule gives a fact of the row for each row at most once, so that its values only go to the places of the rows, and nothing is
+    /// combined. The CPU leaves out rows of one with gaps as it does for one of many rules.
     /// </summary>
-    static bool IsOnlyScattered(Ref<PlanFact> fact, bool onCards) => fact.In.IsMerged && fact.IsScattered && (onCards || !fact.HasGaps || !fact.IsOutOfOrder);
+    static bool IsOnlyScattered(Ref<PlanFact> fact, Target target) =>
+        fact.In.IsMerged && fact.IsOfRule && fact.IsOnceByFirst && IsAboutRow(fact.Table) && fact.Table.Nesting == 0 && fact.Table.Limit == 0
+        && (ScattersSome(target) || fact.IsCompleteByFirst || fact.IsSortedByFirst);
+
+    /// <summary>
+    /// Whether what a rule makes is the table already: it gives the first column in its order and no value of it twice. A set that rules ask
+    /// about is found by its keys, which are only made when it is sorted.
+    /// </summary>
+    static bool IsAsGiven(Ref<PlanFact> fact) =>
+        fact.In.IsMerged && fact.IsOfRule && fact.IsOnceByFirst && fact.IsSortedByFirst && !(fact.Table.Combine == Combining.Union && fact.IsAskedFor);
+
+    /// <summary>
+    /// Whether rows are in order once they are sorted by the first column alone, as the others follow from it. All columns are then keys, or
+    /// values that are added up, and the first is one word.
+    /// </summary>
+    static bool IsSortedByOne(Ref<PlanFact> fact) =>
+        fact.In.IsMerged && fact.IsUniqueByFirst && Ordering.KeyOf(fact.Table) > 1 && fact.Table.Nesting == 0
+        && (fact.Table.Combine == Combining.Sum || Ordering.KeyOf(fact.Table) == fact.Table.Columns.Count)
+        && fact.Table.Columns.At(0) is { } first && first.Type.Form == TypeForm.Ref;
 
     /// <summary>How the table of a fact is made, if what rules make of it is not in order already.</summary>
-    static FinishingWay WayOf(Ref<PlanFact> fact, bool onCards) =>
-        fact.In.IsMerged && IsDirect(fact, onCards) ? FinishingWay.InPlace
-        : IsOnlyScattered(fact, onCards) ? (!fact.IsOutOfOrder ? FinishingWay.AsItIs : fact.HasGaps ? FinishingWay.ScatteredSome : FinishingWay.Scattered)
+    static FinishingWay WayOf(Ref<PlanFact> fact, Target target) =>
+        fact.In.IsMerged && IsDirect(fact, target) ? FinishingWay.InPlace
+        : IsOnlyScattered(fact, target) ? (fact.IsSortedByFirst ? FinishingWay.AsItIs : fact.IsCompleteByFirst ? FinishingWay.Scattered : FinishingWay.ScatteredSome)
         : fact.In.IsMerged && IsReducible(fact.Table) ? FinishingWay.ByPlace
+        : IsAsGiven(fact) ? FinishingWay.AsItIs
         : fact.In.IsMerged && IsAboutRow(fact.Table) && fact.Table.Combine != Combining.Sum && fact.Table.Nesting == 0 ? FinishingWay.ByRow
         : fact.Table.Combine != Combining.Union ? FinishingWay.Sorted
         : fact.Table.Limit == 0 ? FinishingWay.SortedSet : FinishingWay.LimitedSet;
@@ -307,17 +273,17 @@ public static class FactKeeping
     static Facts<FactUse> Uses(Table<PlanFact> facts) =>
         from fact in facts.Rows
         where fact.Table.IsFact
-        from side in fact.In.Both.Rows
+        from target in fact.In.All.Rows
         select new FactUse(
-            fact.In, fact.Table, side.Is, IsDirect(fact, side.Is), HasPlaces(fact, side.Is), fact.MakerCount == 1, fact.IsByRow, fact.FirstMaking ?? 0, fact.LastMaking is { } last ? last + 1 : 0, fact.LastGrowing ?? -1,
-            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(side.Is && IsDirect(fact, true) && fact.IsByRow), WayOf(fact, side.Is));
+            fact.In, fact.Table, target.Of, IsDirect(fact, target.Of), HasPlaces(fact, target.Of), fact.MakerCount == 1, fact.IsByRow, fact.FirstMaking ?? 0, fact.LastMaking is { } last ? last + 1 : 0, fact.LastGrowing ?? -1,
+            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(LeavesOutTables(target.Of) && IsDirect(fact, target.Of) && fact.IsByRow), WayOf(fact, target.Of), IsSortedByOne(fact), fact.IsOfPairs);
 }
 
 /// <summary>Finds where plans keep their facts.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForCards), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-        typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(GrowsHere), typeof(byte)],
-    Stages = [typeof(OnceRows), typeof(FactKeeping), typeof(RuleCutting)],
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
+        typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(PlanKnown), typeof(GrowsHere), typeof(byte)],
+    Stages = [typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting)],
     Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross)])]
 public static partial class FactPlacing;

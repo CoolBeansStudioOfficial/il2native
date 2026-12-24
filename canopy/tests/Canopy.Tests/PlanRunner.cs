@@ -21,9 +21,11 @@ readonly record struct Span(long Start, long Count);
 
 /// <summary>
 /// Runs a plan by its definition, slowly. It shares nothing with scalar execution, so when both agree the plan means
-/// what the rules mean. It computes both sides of every choice, as a device may, and takes rows in a random order.
+/// what the rules mean. It computes both sides of every choice, as a device may, and takes rows in a random order. It also requires everything
+/// that the plan says is known of its tables. What is said of the order in which rows are given holds where rows are gone over in theirs, so
+/// for that it takes them in order.
 /// </summary>
-sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, int seed)
+sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, int seed, bool inOrder = false)
 {
     sealed class FactStore(FactTable table)
     {
@@ -80,6 +82,8 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
                 if (store.Finished is null && !steps.Skip(i + 1).SelectMany(RulesOf).Any(r => r.Output is Emit e && e.Fact == name))
                     store.Finished = settled.TryGetValue(name, out var known) && known.Count == store.Rows().Count ? known : [.. store.Rows().Order(ByColumns(name))];
         }
+
+        CheckTables();
     }
 
     /// <summary>
@@ -206,7 +210,7 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
     IEnumerable<T> Shuffled<T>(IEnumerable<T> items)
     {
         var shuffled = items.ToArray();
-        random.Shuffle(shuffled);
+        if (!inOrder) random.Shuffle(shuffled);
         return shuffled;
     }
 
@@ -225,6 +229,44 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
         return Add((Emit)rule.Output, rows);
     }
 
+    /// <summary>The values of the columns that claims are about, of all rows that rules have given them.</summary>
+    readonly Dictionary<Known, HashSet<Cells>> given = [];
+    readonly Dictionary<Known, Cells> last = [];
+
+    /// <summary>What the rules give for a table, one row after another, against what is said of them.</summary>
+    void Given(string fact, object?[] cells)
+    {
+        foreach (var known in plan.Contents.Knows.Where(k => k.Table == fact && k.Kind is KnownKind.AtMostOnce or KnownKind.Sorted))
+        {
+            var values = new Cells([.. known.Columns.Select(c => cells[c])]);
+            if (known.Kind == KnownKind.AtMostOnce)
+            {
+                if (!given.TryGetValue(known, out var seen)) given[known] = seen = [];
+                Assert.True(seen.Add(values), $"{fact}: {known.Kind} {string.Join(",", known.Columns)}, but {values} is given twice");
+                continue;
+            }
+
+            if (!inOrder) continue;
+            if (last.TryGetValue(known, out var before))
+                Assert.True(Compare(before, values, new Seq<Column>(known.Columns.Select(c => tables[fact].Columns[c]))) <= 0, $"{fact}: {known.Kind} {string.Join(",", known.Columns)}, but {values} comes after {before}");
+            last[known] = values;
+        }
+    }
+
+    /// <summary>What is said of finished tables.</summary>
+    void CheckTables()
+    {
+        foreach (var known in plan.Contents.Knows)
+        {
+            var rows = facts[known.Table].Finished!;
+            var values = rows.Select(r => new Cells([.. known.Columns.Select(c => r.Items[c])])).ToList();
+            Assert.True(values.Distinct().Count() == values.Count, $"{known.Table}: {known.Kind} {string.Join(",", known.Columns)}, but two rows of the table agree there");
+            if (known.Kind != KnownKind.Complete) continue;
+            var type = (RefType)tables[known.Table].Columns[known.Columns.Single()].Type;
+            Assert.True(rows.Count == RowsOf(type.Table).Count, $"{known.Table}: {known.Kind}, but it has {rows.Count} rows for {RowsOf(type.Table).Count} of {type.Table}");
+        }
+    }
+
     bool Add(Emit emit, List<Dictionary<int, object?>> rows)
     {
         var table = (FactTable)tables[emit.Fact];
@@ -232,6 +274,7 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
         var changed = false;
         foreach (var cells in rows.ConvertAll(row => emit.Columns.Select(c => Eval(c, row)).ToArray()))
         {
+            Given(emit.Fact, cells);
             var key = new Cells(cells[..table.Keys]);
             if (table.Combine == Combining.Union)
             {

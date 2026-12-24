@@ -12,8 +12,8 @@ sealed class FactUses
 
     FactUses(bool isSolved, Dictionary<string, FactUse> uses, Dictionary<object, Local> rows, Layouts layouts) => (IsSolved, this.uses, this.rows, this.layouts) = (isSolved, uses, rows, layouts);
 
-    /// <summary>For each plan what it does on the CPU, and on graphics cards.</summary>
-    public static IReadOnlyList<(FactUses Cpu, FactUses Cards)> Of(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged)
+    /// <summary>For each plan what it does on each target.</summary>
+    public static IReadOnlyList<IReadOnlyDictionary<Target, FactUses>> Of(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged)
     {
         if (plans.Count == 0) return [];
         var input = new FactPlacing.Input();
@@ -40,29 +40,30 @@ sealed class FactUses
         var flat = new Flat(
             tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. plain.Select(s => ((RunRule)s.Do).Rule)], false), .. repeats.Select(s => ((IReadOnlyList<Rule>)((Repeat)s.Do).Rules, true))],
             [.. solved.Select(s => s.Do), .. functions.Select(f => f.Function)], null, out var owners);
-        var both = input.ForCards.AddRange([new(false), new(true)]);
-        var kept = input.KeptPlan.AddRange([.. plans.Select(p => new KeptPlan(p.IsSolved, isMerged, both))]);
+        var targets = input.ForTarget.AddRange([.. Enum.GetValues<Target>().Select(t => new ForTarget(t))]);
+        var kept = input.KeptPlan.AddRange([.. plans.Select(p => new KeptPlan(p.IsSolved, isMerged, targets))]);
         var parts = plain.Concat(repeats.SelectMany(s => ((Repeat)s.Do).Rules.Select(_ => s))).Concat(solved).ToList();
         input.PlanStepPart.AddRange([.. parts.Select((s, i) => new PlanStepPart(kept[s.Plan], s.Step, owners[i]))]);
         input.PlanCalls.AddRange([.. functions.Select((f, i) => new PlanCalls(kept[f.Plan], owners[parts.Count + i]))]);
         foreach (var (number, (plan, _)) in plans.Index())
         {
             input.PlanFact.AddRange([.. plan.Contents.Tables.Select(t => new PlanFact(kept[number], tables.TableOf(t.Name), plan.Outputs.Contains(t.Name)))]);
+            input.PlanKnown.AddRange([.. plan.Contents.Knows.Select(k => new PlanKnown(kept[number], tables.TableOf(k.Table), k.Kind, k.Columns[0], k.Columns.Count))]);
             input.PlanCover.AddRange([.. plan.Assumes.Select(t => new PlanCover(kept[number], tables.TableOf(t.Owner), tables.NameOf(t.Column), tables.TableOf(t.Table)))]);
         }
 
-        var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
+        var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty, Seq<Known>.Empty));
         input.OneWordType.AddRange([.. tables.Types.Where(t => HasOneWord(words, t.Key)).Select(t => new OneWordType(t.Value))]);
         var result = OwnRules.Finish(options => FactPlacing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var uses = output.FactUse.ToLookup(u => (u.In.Index, u.OnCards));
+        var uses = output.FactUse.ToLookup(u => (u.In.Index, u.On));
         var rows = output.RowOnce.ToLookup(r => r.In.Index);
         return [.. plans.Select((plan, i) =>
         {
             var own = new Layouts(plan.Plan.Contents);
             var row = rows[i].ToDictionary(r => flat.Parts[r.Solved.Index], r => (Local)flat.Parts[r.Row.Index], ReferenceEqualityComparer.Instance);
-            FactUses On(bool cards) => new(plan.IsSolved, uses[(i, cards)].ToDictionary(u => tables.Tables[u.Fact.Index].Name), row, own);
-            return (On(false), On(true));
+            FactUses On(Target target) => new(plan.IsSolved, uses[(i, target)].ToDictionary(u => tables.Tables[u.Fact.Index].Name), row, own);
+            return (IReadOnlyDictionary<Target, FactUses>)Enum.GetValues<Target>().ToDictionary(t => t, On);
         })];
     }
 

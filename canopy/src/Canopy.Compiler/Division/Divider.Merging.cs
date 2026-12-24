@@ -1,5 +1,6 @@
 using Canopy.Compiler.Plan;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using Finding = Canopy.Compiler.Rules.Finding;
 
 namespace Canopy.Compiler.Division;
 
@@ -55,22 +56,20 @@ sealed partial class Divider
         w.Require(isThere);
     }
 
-    /// <summary>The most columns by which rows of a fact can be found. All together there is one row for them.</summary>
-    static int KeysOf(FactTable fact) => fact.Combine == Combining.Union ? fact.Columns.Count : fact.Keys;
-
     /// <summary>For each of the first columns of a fact, which of some keys it is, or -1.</summary>
     static List<int> OrderOf(FactTable fact, Local row, Seq<Expr> keys) =>
         [.. fact.Columns.Take(keys.Count).Select(c => keys.ToList().IndexOf(new ColumnOf(c.Type, row, fact.Name, c.Name)))];
 
     /// <summary>The rows of a fact that have some values in its first columns.</summary>
-    static Func<KernelWriter, (Leaf Start, Leaf Count)> InOrder(TableLayout layout, List<int> order, Seq<Expr> values)
+    static Func<KernelWriter, (Leaf Start, Leaf Count)> InOrder(TableLayout layout, List<int> order, Seq<Expr> values, Finding how)
     {
         var fact = (FactTable)layout.Table;
         return w =>
         {
             var given = order.ConvertAll(i => w.Evaluate(values[i]));
             var (start, count) = (w.ColumnAtOrNothing(layout.First, given[0].Only), w.ColumnAtOrNothing(layout.Count, given[0].Only));
-            return order.Count == 1 ? (start, count) : w.Among(start, count, [.. order.Skip(1).Select((_, i) => new Source(fact.Columns[i + 1].Type, layout.Columns[i + 1]))], [.. given.Skip(1)], isOne: order.Count == KeysOf(fact));
+            return how == Finding.Directly ? (start, count)
+                : w.Among(start, count, [.. order.Skip(1).Select((_, i) => new Source(fact.Columns[i + 1].Type, layout.Columns[i + 1]))], [.. given.Skip(1)], isOne: how == Finding.ByHalvesForOne);
         };
     }
 
