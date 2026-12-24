@@ -48,10 +48,17 @@ sealed partial class Divider
         foreach (var (number, item) in step.Grows.Select((g, i) => (g, i)))
         {
             var fact = (FactTable)divided!.Declared[divided.Grown[number]];
-            var given = step.Arguments[command.At].Where(a => a.Item == item && a.Field > 0).ToLookup(a => a.Field);
+            var given = step.Arguments[command.At].Where(a => a.As == CommandTables.Of(command.Do, 7) && a.Item == item && a.Field > 0).ToLookup(a => a.Field);
             int Of(int field, int place = 0) => given[field].SingleOrDefault(a => a.Place == place) is { Value.Is: Giving.NewColumn or Giving.NewCount } made ? named[NameOf(made)] : -1;
             List<int> Among(int from, int to) => [.. given[FlowTables.Columns].Where(a => a.Place > from && a.Place < to).Select(a => named[NameOf(a)])];
             var isSet = fact.Combine == Combining.Union;
+
+            // Words that are never compared have no columns.
+            IReadOnlyList<int> WordsHeld() =>
+            [
+                .. fact.Columns.SelectMany((_, column) => layouts.Storage(fact, column).SelectMany((kind, leaf) =>
+                    Enumerable.Range(0, kind == 'w' ? 2 : 1).Select(word => Of(FlowTables.Columns, FlowTables.WordPlace(column, leaf, word))))),
+            ];
             var columns = SourcesOf(fact, Among(0, FlowTables.DepthAt)).ConvertAll(s => s.Columns);
             layouts.Tables.Add(fact.Name, new(fact, Of(FlowTables.Rows), columns)
             {
@@ -62,7 +69,7 @@ sealed partial class Divider
                 Owners = columns[0][0],
                 Next = Of(FlowTables.Columns, FlowTables.NextAt),
                 Slots = Of(FlowTables.Slots),
-                Held = Among(FlowTables.WordsAt, FlowTables.IndexesAt),
+                Held = WordsHeld(),
                 Nesting = Of(FlowTables.Columns, FlowTables.DepthAt),
             });
         }

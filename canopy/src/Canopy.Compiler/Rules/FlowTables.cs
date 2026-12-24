@@ -60,7 +60,7 @@ public static class FlowTables
     internal const int Rows = 1, Candidates = 2, Columns = 3, Ready = 4, Slots = 5, Held = 6, IsKeyed = 7, Indexes = 8, Places = 9, Firsts = 10, Sizes = 11, Problem = 12, TooDeep = 13;
 
     // The places in the list of all columns: those of the fact, how deep it is nested, the next member of its set, its words, and what other hashes find.
-    internal const int DepthAt = 1 << 13, NextAt = DepthAt + 1, WordsAt = 1 << 14, IndexesAt = 1 << 15;
+    internal const int DepthAt = (1 << 12) + 1, NextAt = DepthAt + 1, WordsAt = 1 << 13, IndexesAt = WordsAt + (1 << 12);
 
     static bool IsCuda(Ref<Partition> partition) => partition.Target == Target.Cuda;
 
@@ -142,7 +142,9 @@ public static class FlowTables
         select new Argument(
             fact.In, At(fact.Step), Of(fact.In, Facts), fact.Item, slot.Number == 2 ? Firsts : Columns, slot.Number switch { 0 => DepthAt, 1 => NextAt, _ => 1 }, Hand.NewColumn(Stored.Narrow), null);
 
-    static int WordAt(Ref<TableColumn> column, int number) => WordsAt + column.Column * 128 + 2 * column.Leaf + number + 1;
+    internal static int WordPlace(int column, int leaf, int number) => WordsAt + column * 64 + 2 * leaf + number + 1;
+
+    static int WordAt(Ref<TableColumn> column, int number) => WordPlace(column.Column, column.Leaf, number);
 
     static Label InRecord(Ref<FlowFactOf> fact, int field, int place) => new(Of(fact.In, Facts), Repeating.Loop(), Labels.InRecord(fact.Item, field, place));
 
