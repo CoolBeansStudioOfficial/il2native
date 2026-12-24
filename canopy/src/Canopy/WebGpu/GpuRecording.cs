@@ -70,7 +70,7 @@ sealed class GpuRecording
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
-        var levels = Levels.Of(Grouping.FoundIn(schedule.Commands));
+        var levels = Levels.Of(doublings >= GpuHashing.LeastDoublings ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
         foreach (var level in levels)

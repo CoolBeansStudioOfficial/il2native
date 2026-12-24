@@ -10,8 +10,14 @@ namespace Canopy.WebGpu;
 /// </remarks>
 static class GpuHashing
 {
-    /// <summary>From how many rows on a table is tried, as a power of two. Below, it is hardly faster than sorting.</summary>
-    public const int LeastRows = 17;
+    /// <summary>
+    /// From so many doublings of the longest input on a graph has these kernels too. At a million rows they save at most a fifth with few groups,
+    /// and with many they cost as much, although they then have nothing to do.
+    /// </summary>
+    public const int LeastDoublings = 21;
+
+    /// <summary>From how many rows on a table is tried, as a power of two.</summary>
+    const int LeastRows = 17;
 
     /// <summary>The fewest and the most groups for which a table is faster. Many rows would want the same place at fewer, and more do not fit in the card's cache.</summary>
     const int LeastGroups = 64, MostGroups = 1 << 20;
