@@ -114,6 +114,8 @@ public static class Questions
         join effect in effects.Rows on new { Block = block, one.Number } equals new { effect.Block, effect.Number }
         select new IsEffect(one, effect);
 
+    [Rule] static Facts<HasTurns> Turns(Table<Effect> effects) => from effect in effects.Rows where effect.Do is Act.Forever or Act.OverCount select new HasTurns(effect.Block.Body);
+
     [Rule] static Facts<Setting> Settings(Table<SaidSetting> all) => from one in all.Rows from body in one.Body.IsBody select new Setting(body, one.Order);
 
     [Rule]

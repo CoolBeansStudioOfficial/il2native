@@ -75,7 +75,10 @@ public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Sc
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract record Command
 {
-    /// <summary>The rule this belongs to, by position, or -1 for the work of combining facts.</summary>
+    /// <summary>
+    /// The rule this belongs to, by position. Work that is for no rule, such as combining a fact's rows, has an entry of its own among
+    /// the rules, with the name of its repeat or fact.
+    /// </summary>
     public int Rule { get; init; } = -1;
 }
 

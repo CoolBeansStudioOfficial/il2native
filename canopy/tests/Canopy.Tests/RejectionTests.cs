@@ -181,6 +181,24 @@ public class RejectionTests
         """);
 
     [Fact]
+    public void A_wrong_fact_that_rules_make()
+    {
+        // Rules that make it have the compiler look at it a second time, and the C# that uses it finds nothing made for it.
+        var errors = Build.Compile(Tables + "[Fact(Combine.Max)] public readonly partial record struct T(int X, float Y); static class Rules { [Rule] static Facts<T> R(Table<N> ns) => from n in ns.Rows select new T(n.X, 1f); }").Errors
+            .Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+        Assert.Single(errors, e => e.Id == "CANOPY001");
+        Assert.DoesNotContain(errors, e => e.GetMessage().Contains("Exception"));
+    }
+
+    [Fact]
+    public void A_state_may_be_found_out_from_any_value_of_an_enum() => Assert.Empty(Build.Compile(Tables + """
+        static class Fine
+        {
+            [Rule] static Facts<Hit> R(Table<N> ns) => from s in ns.SolveSequence(Kind.A, (N n, Kind k) => n.Kind == Kind.B ? Kind.B : k) select new Hit(s.Row);
+        }
+        """).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
+    [Fact]
     public void Nothing_that_only_looks_wrong() => Assert.Empty(Build.Compile(Tables + """
         static class Fine
         {

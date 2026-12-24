@@ -42,13 +42,14 @@ sealed class SymbolTables
         {
             var (type, at) = (found[i], i);
             var fact = FactOf(i);
+            if (WasSeen(type)) seen.Add(i);
             var marked = type.Attribute("FactAttribute");
             var parts = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(model.Cancel)).OfType<TypeDeclarationSyntax>().ToList();
             var own = columns[i].Select((c, place) => new SymbolColumn(numbered.Count + place, NameOf(c.Name), places[numbers[c.Type]], place == columns[at].Count - 1, c.Name == "Nesting")).ToList();
             numbered.AddRange(columns[i].Select(c => (at, c)));
             Input.Symbol[places[i]] = new(
                 i, FormOf(type), NameOf(type.Name), NameOf(type.ToDisplayString()), Model.PrimitiveOf(type) ?? default, About(type) is { } inside ? places[numbers[inside]] : null,
-                type.ContainingType is { } outer && numbers.TryGetValue(outer, out var around) ? places[around] : null, i < askedCount, WasSeen(type),
+                type.ContainingType is { } outer && numbers.TryGetValue(outer, out var around) ? places[around] : null, i < askedCount, seen.Contains(i),
                 type.NullableAnnotation == NullableAnnotation.Annotated, HasSource(type), type.IsRecord, type.IsReadOnly, parts.Any(p => p.Modifiers.Any(m => m.Text == "partial")),
                 type is INamedTypeSymbol { IsGenericType: true }, type.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal, type.IsTupleType,
                 type.SpecialType == SpecialType.System_Byte || type.Attribute("TableAttribute") is not null, marked is not null, fact is not null, fact?.Combine ?? default, fact?.Limit ?? 0, fact?.Nesting ?? 0,
@@ -69,6 +70,11 @@ sealed class SymbolTables
 
     /// <summary>Whether a type is a table that was looked at before.</summary>
     bool WasSeen(ITypeSymbol type) => Model.IsTable(type) && model.IsFit(type) is not null;
+
+    /// <summary>Whether a type was a table that was looked at before, when it was put in.</summary>
+    public bool WasSeen(int number) => seen.Contains(number);
+
+    readonly HashSet<int> seen = [];
 
     SymbolForm FormOf(ITypeSymbol type) =>
         Model.PrimitiveOf(type) is not null ? SymbolForm.Primitive

@@ -28,6 +28,8 @@ sealed partial class Divider
     int NumberOf(int partition, Label label) =>
         // A table that grows is where its repeat has it, and not yet what it becomes.
         label.As == Parameter.TableRows && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var table) ? table.Rows
+        : label.As == Parameter.TableIndex && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var indexed) && indexed.Index >= 0 ? indexed.Index
+        : label.As == Parameter.TableColumn && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var held) ? held.Columns[(label.Part - 1) / 64][(label.Part - 1) % 64]
         : divided[partition, label] is { } other ? NumberOf(partition, other) : label.As switch
     {
         Parameter.One => One,
@@ -38,7 +40,6 @@ sealed partial class Divider
         Parameter.Total => named.TryGetValue(label, out var total) ? total : named[label] = Count(),
         Parameter.RuleRows => rules[costs[label.Of]].Rows,
         Parameter.RuleRounds => rules[costs[label.Of]].Rounds,
-        Parameter.TableColumn => layouts.Tables[divided.Tables[label.Of]].Columns[(label.Part - 1) / 64][(label.Part - 1) % 64],
         Parameter.PartRows => PartOf(label).Rows,
         Parameter.PartColumn => PartOf(label).Columns[ColumnsOf(Fact(divided.Tables[label.Of / 1024]), part => part).ToList().IndexOf(label.Part)],
         _ => named[label],
@@ -407,19 +408,12 @@ sealed partial class Divider
                     case Task.PutIn: PutIn(w, (Emit)node, of); break;
                     case Task.DefineMember: DefineMember(w, (Members)node); break;
                     case Task.RequireNew: w.Require(w.Op(BinaryKind.Less, w.ColumnAt(layouts.Tables[((Emit)node).Fact].Index, w.Evaluate(((Emit)node).Columns[0]).Only), w.Int(0))); break;
-                    case Task.GiveWordsOfFact: given.AddRange(SourcesOf(FactOf(node), handed).SelectMany(s => w.Words(w.Read(s)))); break;
-                    case Task.GiveDepth: given.Add(Nesting(w, FactOf(node), [.. SourcesOf(FactOf(node), handed).Select(w.Read)])); break;
-                    case Task.GiveIsTooDeep: given.Add(w.Op(BinaryKind.Greater, w.Column(handed[0]), w.Int(FactOf(node).Nesting))); break;
-                    case Task.GiveIsAtDepth: given.Add(w.Op(BinaryKind.Equal, w.Column(handed[0]), w.RowCount(handed[1]))); break;
-                    case Task.GiveNextPlace: given.Add(w.Op(BinaryKind.Add, w.RowCount(handed[0]), w.Here)); break;
-                    case Task.GiveFinalPlace: given.Add(w.If(IsRow(w, w.Column(handed[0])), w.ColumnAtOrNothing(handed[1], w.Column(handed[0])), w.Int(-1))); break;
                     case Task.GiveMembers:
                         var walked = GoesOf(partition, node, of, number);
                         var found = walked.Range is { } among ? among(w) is var (first, all) ? w.Over(first, all) : default : walked.Walk!(w);
                         walked.Enter(w, found);
                         given.AddRange([w.Current, found]);
                         break;
-                    case Task.GiveInOrder: given.AddRange(FactInOrder(w, ((Emit)node).Fact)); break;
                     case Task.GiveReference: given.Add(ReferenceOf(w, partition, (Expr)node, of)); break;
                     case Task.Bind: w.Bind(FrameOf(partition, of).Variables); break;
                     case Task.Run: StepOf(partition, (Relation)node, of).Run!(w); break;
@@ -466,8 +460,6 @@ sealed partial class Divider
 
             return given;
         }
-
-        FactTable FactOf(object output) => (FactTable)layouts.Tables[((Emit)output).Fact].Table;
     }
 
     Goes GoesOf(int partition, object node, int of, int number) => node is FactOf read ? RowsFor(partition, read, of) : StepOf(partition, (Relation)node, of, isTurned: number < 0).Goes!;
@@ -485,12 +477,19 @@ sealed partial class Divider
         List<(FactTable Fact, int Number, Finishing How)> all = [.. divided.Finished[(partition, now)]];
 
         // Rows in their final places may refer to each other, so all of those tables come first.
-        foreach (var (fact, number, _) in all.Where(f => f.How.Way == FinishingWay.AsItIs)) Place(fact, number);
+        foreach (var (fact, number, _) in all.Where(f => f.How.Way == FinishingWay.AsItIs)) Named(fact, number);
+        var after = commands.Count;
         if (divided.After(partition, now) is { } made) Add(made);
-        foreach (var (fact, number, _) in all)
+        Own(commands, after, (all.Count == 1 ? "fact " : "facts ") + string.Join(", ", all.Select(f => f.Fact.Name)), null, One);
+        foreach (var (fact, number, _) in all) Named(fact, number);
+
+        // Combining a fact's rows is for none of the rules that make them.
+        void Named(FactTable fact, int number)
         {
+            var first = commands.Count;
             Place(fact, number);
             TakeClosed(fact);
+            Own(commands, first, "fact " + fact.Name, null, One);
         }
 
         void Place(FactTable fact, int number)

@@ -89,7 +89,7 @@ sealed partial class Passes
         var steps = input.ValueStep.AddRange([.. Enumerable.Range(0, 11).Select(i => new ValueStep(i))]);
         foreach (var fact in makers.Select(m => facts[m.Key]))
             input.Removable.Add(new(
-                solving.tables.TableOf(fact.Name), fact.AtMostOnePerRow ? solving.Of(RowOf(((RefType)fact.Columns[0].Type).Table)) : null, needed.Contains(fact.Name) || plain.Any(law => IsReadByRows(law, fact.Name)),
+                solving.tables.TableOf(fact.Name), fact.AtMostOnePerRow ? solving.Of(RowOf(((RefType)fact.Columns[0].Type).Table)) : null, needed.Contains(fact.Name),
                 solving.TypeOf(Bool), solving.TypeOf(TypeOfValue(fact)), solving.TypeOf(new OptionalType(TypeOfValue(fact))), solving.TypeOf(I64), solving.tables.NameOf("0"), steps));
         foreach (var (rule, fact) in kept)
             for (var i = 0; i < laws.Count; i++)
@@ -131,10 +131,6 @@ sealed partial class Passes
             return copy;
         }
 
-        // Whether what says which rows a rule goes over reads a fact, itself or for a tree.
-        static bool IsReadByRows(General law, string fact) =>
-            (law.Rows is Scan ? [] : Nodes.All(law.Rows)).Any(n => (n is Scan s && s.Table == fact) || (n is FactOf f && f.Fact == fact) || (n is ColumnOf c && c.Table == fact))
-            || law.Parts.OfType<Climbed>().SelectMany(Nodes.All).Any(n => (n is FactOf f && f.Fact == fact) || (n is Expr e && (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact));
     }
 
     static PlanType TypeOfValue(FactTable fact) => fact.HasValue ? fact.Columns[fact.Keys].Type : Bool;
