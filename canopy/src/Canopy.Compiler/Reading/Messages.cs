@@ -63,7 +63,7 @@ static class Messages
         Reason.CallsRule => Named(at) + Write.Text(" is a rule. Read the facts it produces instead of calling it."),
         Reason.NotOrdinary => Named(at) + Write.Text(" is not a row function. Row functions are ordinary static methods without type parameters."),
         Reason.CannotSee => Write.Text("Rules have no side effects, and Canopy cannot see what ") + Shown(at)
-            + Write.Text(" does. Call only row functions, Arithmetic, Math.Min, Math.Max and BitOperations."),
+            + Write.Text(" does. Call only row functions, Arithmetic, BitOperations, and Math.Min and Math.Max of whole numbers."),
         Reason.CannotSeeDescribed => Write.Text("Canopy cannot see what ") + Shown(at) + Write.Text(" describes. A library carries the descriptions that its own rules use."),
         Reason.CallsItself => Named(at) + Write.Text(" calls itself. Row functions cannot recurse."),
         _ => Write.Nothing,

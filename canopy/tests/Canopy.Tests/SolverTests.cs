@@ -134,12 +134,42 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     [InlineData(typeof(Flat))]
     [InlineData(typeof(Nested))]
     [InlineData(typeof(Collapsed))]
+    [InlineData(typeof(Linked))]
+    [InlineData(typeof(Canopy.Examples.Calls.Reachable))]
     public void Examples_have_a_solution(Type pipeline)
     {
         var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
         var solved = Solver.Solve(plan);
         log.WriteLine($"{Facts(plan)} facts became {Facts(solved)}, {Steps(plan)} steps became {Steps(solved)}");
         log.WriteLine(PlanText.Write(solved.Contents.Stages));
+        foreach (var step in solved.Contents.Stages.SelectMany(s => s.Steps))
+            Assert.Empty(Nodes.All(step).OfType<Filter>().Where(f => CouldBeEarlier(f, (step as Repeat)?.Grows)).Select(f => PlanText.Write(f)));
+    }
+
+    /// <summary>Whether a condition is tested for each of some rows although it uses nothing of them. Then it could be tested once, before them.</summary>
+    /// <param name="grows">What grows in the repeat that it is in. What reads that stays behind rows that do not grow, so that those are found once.</param>
+    static bool CouldBeEarlier(Filter filter, Seq<string>? grows)
+    {
+        bool Reads(object part) => grows is not null && Nodes.All(part).Any(n => ((n as FactOf)?.Fact ?? (n as Scan)?.Table) is { } read && grows.Contains(read));
+        var isLate = Reads(filter.Condition);
+        var used = Nodes.All(filter.Condition).OfType<Canopy.Compiler.Plan.Local>().Select(l => l.Id).ToHashSet();
+        for (var rows = filter.Input; ;)
+        {
+            var (before, given) = rows switch
+            {
+                Filter { Input: var input } => (input, []),
+                Let let => (let.Input, [let.Variable.Id]),
+                Present present => (present.Input, [present.Value.Id]),
+                Expand expand => (expand.Input, [expand.Row.Id]),
+                Members members => (members.Input, [members.Member.Id]),
+                Join join => (join.Left, Joins.GivenBy(join.Right)),
+                _ => ((Relation?)null, new HashSet<int>()),
+            };
+            if (before is null || used.Overlaps(given)) return false;
+            var over = rows switch { Expand expand => expand.Range, Members members => members.Set, Join join => join.Right, _ => (object?)null };
+            if (over is not null) return !isLate || Reads(over);
+            rows = before;
+        }
     }
 
     /// <summary>The example of CANOPY.md section 3.2 on every device, where blocks of rows begin in the middle of things.</summary>
