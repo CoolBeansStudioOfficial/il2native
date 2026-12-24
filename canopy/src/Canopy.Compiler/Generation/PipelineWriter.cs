@@ -76,7 +76,7 @@ static class PipelineWriter
             Report(symbol, (divided.Solved ?? divided.Parts).Plan);
         }
 
-        var result = ProgramWriting.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => ProgramWriting.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         return
         [

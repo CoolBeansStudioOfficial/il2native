@@ -64,7 +64,7 @@ sealed class Joins
             joins.input.EndUse.AddRange([.. VariablesOf(r.Rule.Output).Where(variables.ContainsKey).Select(v => new EndUse(variables[v]))]);
             return rows;
         }).ToList();
-        var result = JoinPlacing.Run(joins.input, Device.SingleCore);
+        var result = OwnRules.Finish(options => JoinPlacing.Run(joins.input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         joins.Learn(made);
         return [.. rules.Zip(all, (rule, rows) => (rule.Rule with { Rows = joins.Built(rows) }, joins.Turned(rule.Rule, rows, made)))];

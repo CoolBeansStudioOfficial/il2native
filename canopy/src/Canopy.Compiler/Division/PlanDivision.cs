@@ -195,9 +195,7 @@ sealed class PlanDivision
         var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
         var helpers = new Dictionary<string, FactTable>();
-        var repeats = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step)))
-            .Select(r => r with { Repeat = Divider.Separated(r.Repeat, helpers) }).ToList();
-
+        var written = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step))).ToList();
         var input = new RuleDividing.Input();
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
         foreach (var (plan, _) in plans)
@@ -206,8 +204,9 @@ sealed class PlanDivision
             foreach (var type in plan.Contents.Types) typeOf.TryAdd(type.Name, type);
         }
 
-        foreach (var helper in helpers.Values) tableOf.Add(helper.Name, helper);
         tableOf.TryAdd(Reading.Model.Bytes.Name, Reading.Model.Bytes);
+        var repeats = written.Zip(Separating.Of([.. written.Select(r => r.Repeat)], helpers, tableOf, typeOf), (r, separated) => (r.Plan, r.Number, Repeat: separated)).ToList();
+        foreach (var helper in helpers.Values) tableOf.Add(helper.Name, helper);
         var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         tables.LearnTable(Reading.Model.Bytes.Name);
         foreach (var fact in plans.SelectMany(p => p.Plan.Contents.Tables.OfType<FactTable>())) tables.LearnTable(fact.Name);
@@ -313,7 +312,7 @@ sealed class PlanDivision
         }
 
         Number(input, flat, owners, [.. divided.Select(d => d.Plan)]);
-        var result = RuleDividing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => RuleDividing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);

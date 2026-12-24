@@ -50,7 +50,7 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
                     case Loop loop: input.LoopNumbers.Add(new(node, loop.Start, loop.Step, loop.Count)); break;
                 }
 
-        var result = StateWorking.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => StateWorking.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var found = output.ComesTo.ToLookup(c => output.WorkedCase[c.Case.Index].Tree.Index, c => (Case: output.WorkedCase[c.Case.Index], c.Number));
         foreach (var (i, (tree, values)) in trees.Index())
