@@ -371,7 +371,14 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// <param name="Rows">The rows of all parts together.</param>
 /// <param name="Marks">The columns of bits it changes in place.</param>
 /// <param name="Changed">A column with one row, which the kernel of a graphics card sets if it marks something.</param>
-public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed) : Command;
+/// <param name="Swept">
+/// The bits of the fact, if the kernel also holds the rules that wait for it, so that running it again lets the fact spread further, or -1. A graphics
+/// card may then go over the rows of all rules again and again instead of building the lists of those that wait, as far as that pays.
+/// </param>
+/// <param name="SweptRows">How many rows the fact could have.</param>
+/// <param name="Unspread">The bits from which the <see cref="Push"/> begins. Nothing is left there if running the kernel again found all that there is.</param>
+/// <param name="Left">A row count that gets zero in that case, so that the lists are not built, and something else if not.</param>
+public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed, int Swept = -1, int SweptRows = -1, int Unspread = -1, int Left = -1) : Command;
 
 /// <summary>
 /// Makes all facts of a repeat at once, without rounds. A new fact is taken by whoever has nothing to do, and gives more. If a table turns out to

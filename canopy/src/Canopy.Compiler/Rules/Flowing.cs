@@ -94,6 +94,9 @@ public static class Flowing
 }
 
 /// <summary>What the parts of rules do in such kernels.</summary>
+/// <summary>A body of a part of such a rule. It is given the rows that were met before it, and a new row is the one that it is at.</summary>
+[Fact(Combine.Any)] public readonly partial record struct AtOnceBody(Ref<Partition> In, Label Body);
+
 [Stage(
     Reads = [
         typeof(Partition), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(GrownOf),
@@ -123,6 +126,8 @@ public static class FlowParting
         from stretch in stretches.Rows
         select new FlowPart(
             stretch.Of.In, stretch.Of.Step, Beginning.IsAll(stretch.Of.Read) ? null : stretch.Of.Read.GrownOf, stretch.Of.Read, stretch.Of.Drive, stretch.End.Number, BodyOf(stretch));
+
+    [Rule] static Facts<AtOnceBody> Bodies(Table<FlowStretch> stretches) => from stretch in stretches.Rows select new AtOnceBody(stretch.Of.In, BodyOf(stretch));
 
     static Task TaskFor(int number, int over, bool goesOver) => number > over ? Task.Run : !goesOver ? Task.Define : number == over ? Task.Enter : Task.At;
 
