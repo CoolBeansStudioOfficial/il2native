@@ -10,9 +10,18 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a step reads what another one makes.</summary>
 [Table] public readonly partial record struct Need(Ref<Equation> Step, Ref<Equation> For);
 
+/// <summary>That a step is the rule of a number, among the rules that compute facts again.</summary>
+[Table] public readonly partial record struct StepRule(Ref<Equation> Step, int Rule);
+
+/// <summary>That a step makes the fact of a number.</summary>
+[Table] public readonly partial record struct StepFact(Ref<Equation> Step, int Fact);
+
+/// <summary>That a rule computes a fact that other steps make for others too.</summary>
+[Table] public readonly partial record struct Again(int Number, int Rule, int Fact);
+
 /// <summary>That a step computes a fact itself that another step makes for others too.</summary>
 /// <param name="Number">The same for all steps that make the fact or compute it for the same rule.</param>
-[Table] public readonly partial record struct Recomputed(int Number, Ref<Equation> Step, Ref<Equation> Maker);
+[Fact(Combine.Any)] public readonly partial record struct Recomputed(int Number, Ref<Equation> Step, Ref<Equation> Maker);
 
 /// <summary>All steps of a pipeline.</summary>
 /// <param name="IsExact">Whether every order is tried that could take the fewest passes. Otherwise it is one that is good.</param>
@@ -78,8 +87,8 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>The first step that is in one pass with a step: over the same rows, and as many steps are finished before both.</summary>
 [Fact(Combine.Min)] public readonly partial record struct PassWith(Ref<Equation> Step, Ref<Equation> First);
 
-/// <summary>That a fact which is computed again is not finished before the pass that does so, so that reading it would take one pass more.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsWorthIt(int Number);
+/// <summary>Whether all steps that compute a fact again come after those that make it, so that it had better be read.</summary>
+[Fact(Combine.All)] public readonly partial record struct ReadBetter(int Number, bool Is);
 
 /// <summary>
 /// Puts steps into passes, as few as possible. A pass goes over its rows once for any number of steps, none of which needs another. To find
@@ -91,7 +100,7 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// over other rows alone: whatever the first pass over them is in the best order, all of it is ready now, so it can as well come first.
 /// The same holds for a few kinds of rows together that wait only for each other. One of them comes first, so only these are tried.
 /// </remarks>
-[Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
+[Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
 public static class Fusing
 {
     /// <summary>
@@ -102,6 +111,9 @@ public static class Fusing
     public static long ExactWithin(int steps) => (1 << 19) + 64L * steps * steps;
 
     // Sets of places.
+
+    /// <summary>How many places a set of them can have, four numbers of 64 bits.</summary>
+    internal const int MostInPlaceSet = 256;
 
     [Rule]
     static Facts<PassWith> SamePass(Table<Level> one, Table<Level> other) =>
@@ -129,7 +141,7 @@ public static class Fusing
         set.A != 0 ? BitOperations.TrailingZeroCount(set.A) : set.B != 0 ? 64 + BitOperations.TrailingZeroCount(set.B)
         : set.C != 0 ? 128 + BitOperations.TrailingZeroCount(set.C) : set.D != 0 ? 192 + BitOperations.TrailingZeroCount(set.D) : 256;
 
-    static int SizeOf(PlaceSet set) => BitOperations.PopCount((ulong)set.A) + BitOperations.PopCount((ulong)set.B) + BitOperations.PopCount((ulong)set.C) + BitOperations.PopCount((ulong)set.D);
+    internal static int SizeOf(PlaceSet set) => BitOperations.PopCount((ulong)set.A) + BitOperations.PopCount((ulong)set.B) + BitOperations.PopCount((ulong)set.C) + BitOperations.PopCount((ulong)set.D);
 
     /// <summary>What is known of a place of a window, if it has a step.</summary>
     static Ref<Equation>? Placed(Ref<Equations> all, int window, int at) => all.All.At((window << 8) + at) is { } place && place.StepAt is not null ? place : null;
@@ -349,7 +361,14 @@ public static class Fusing
     static bool IsNew(Ref<Equation> place, Ref<Reachable> state, Ref<Reachable> before) =>
         state.In.All.IndexOf(place) is { } at && (at >> 8) == state.Window && Has(Except(state.Done, before.Done), at & 255);
 
-    [Rule] static Facts<IsWorthIt> Worth(Table<Recomputed> all) => from one in all where one.Maker.Level >= one.Step.Level select new IsWorthIt(one.Number);
+    [Rule]
+    static Facts<Recomputed> Computing(Table<Again> all, Table<StepRule> readers, Table<StepFact> makers) =>
+        from one in all.Rows
+        join reader in readers.Rows on one.Rule equals reader.Rule
+        join maker in makers.Rows on one.Fact equals maker.Fact
+        select new Recomputed(one.Number, reader.Step, maker.Step);
+
+    [Rule] static Facts<ReadBetter> Worth(Table<Recomputed> all) => from one in all select new ReadBetter(one.Number, one.Maker.Level < one.Step.Level);
 
     [Rule]
     static Facts<PassOf> Sharing(Table<Equation> steps) =>
@@ -383,18 +402,23 @@ static class Searching
 
     [Rule]
     static Facts<Choice> Choosing(Table<Reachable> states) =>
-        from state in states select new Choice(state.In, state.Window, state.Done, Fusing.Next(state.In, state.Window, state.Done));
+        from state in states
+        let next = Fusing.Next(state.In, state.Window, state.Done)
+        where Fusing.SizeOf(next) >= 0 && Fusing.SizeOf(next) <= Fusing.MostInPlaceSet
+        select new Choice(state.In, state.Window, state.Done, next);
 
     [Rule]
     static Facts<Reachable> Pass(Table<Choice> choices) =>
         from choice in choices
         from place in choice.In.All.Rows
         where Fusing.Begins(place, choice.In, choice.Window, choice.Next)
-        select new Reachable(choice.In, choice.Window, Fusing.Or(choice.Done, Fusing.And(choice.Next, Fusing.KinOf(place))));
+        let done = Fusing.Or(choice.Done, Fusing.And(choice.Next, Fusing.KinOf(place)))
+        where Fusing.SizeOf(done) >= 0 && Fusing.SizeOf(done) <= Fusing.MostInPlaceSet
+        select new Reachable(choice.In, choice.Window, done);
 
     [Rule]
     static Facts<Reachable> NextWindow(Table<Reachable> states) =>
-        from state in states where Fusing.IsDone(state.In, state.Window, state.Done, true) select new Reachable(state.In, state.Window + 1, Fusing.None());
+        from state in states where Fusing.IsDone(state.In, state.Window, state.Done, true) && state.Window < state.In.All.Count select new Reachable(state.In, state.Window + 1, Fusing.None());
 }
 
 [Repeat(BoundedBy = "how many passes there are")]
@@ -433,5 +457,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(IsWorthIt), typeof(PassWith)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith)])]
 public static partial class PassPlacing;

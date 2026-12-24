@@ -65,7 +65,7 @@ public readonly record struct Columns(Located As, Label First);
 
 [Stage(Reads = [
     typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(Digits),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign), typeof(IsStored)])]
 public static class Arranging
 {
     // The numbers of the commands for one node.

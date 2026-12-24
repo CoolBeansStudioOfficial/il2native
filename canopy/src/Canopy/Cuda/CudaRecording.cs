@@ -819,6 +819,48 @@ sealed class CudaRecording
         nodes = outer;
     }
 
+    /// <summary>
+    /// Goes over the rows of all rules again while that finds much that is new, or ever less, before anyone builds the lists of those that wait. A pass
+    /// over all rows reads them one after another, so where they are many for each row of the fact, and lead far in few passes, it costs less than the lists
+    /// and the queue that follow them. Where rows are few, or a fact goes a long way, nothing is gained, and the queue does it.
+    /// </summary>
+    void Sweep(Mark mark)
+    {
+        const int Passes = 16, Dense = 8, Much = 64, Less = 8;
+        var (factRows, one) = (Rows(mark.SweptRows), Rows(Schedule.One));
+        var (isDense, words, total, before, found, previous) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Flush();
+        Add(Step.Above, isDense, Rows(mark.Rows), Scaled(factRows, Dense));
+        Add(Step.Divide, words, factRows, 32);
+        foreach (var zero in new[] { before, previous }) Add(Step.Subtract, zero, one, one);
+
+        // Not to have looked is not to have found all.
+        Add(Step.Scale, found, one, 1);
+        Repeat(Passes, () =>
+        {
+            Add(Step.Break, isDense);
+            Add(Step.Subtract, total, one, one);
+            Run(CudaComponents.Marked, [words, Slot(mark.Swept), total]);
+            Flush();
+            Add(Step.Subtract, found, total, before);
+            Add(Step.Scale, before, total, 1);
+            var (isMuch, isLess, goes) = (NewCount(), NewCount(), NewCount());
+            Add(Step.Above, isMuch, Scaled(found, Much), factRows);
+            Add(Step.Above, isLess, previous, Scaled(found, Less));
+            Add(Step.If, isLess, isLess, found);
+            Add(Step.Add, goes, isMuch, isLess);
+            Add(Step.Scale, previous, found, 1);
+            Add(Step.Break, goes);
+            Run(null, [], mark.Kernel, rows: Rows(mark.Rows));
+        });
+
+        Add(Step.Scale, Rows(mark.Left), found, 1);
+        var none = NewCount();
+        Add(Step.IfNot, none, words, found);
+        Run(CudaCommands.Fill, [none, Slot(mark.Unspread), 0, 4]);
+        Flush();
+    }
+
     /// <summary>Lets facts spread until nothing is new.</summary>
     void Record(Push push)
     {
@@ -1614,7 +1656,10 @@ sealed class CudaRecording
 
             case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
 
-            case Mark mark: Run(null, [], mark.Kernel, rows: Rows(mark.Rows)); break;
+            case Mark mark:
+                Run(null, [], mark.Kernel, rows: Rows(mark.Rows));
+                if (mark.Swept >= 0) Sweep(mark);
+                break;
 
             case MustEqual equal:
                 Add(Step.MustEqual, Rows(equal.Expected), Rows(equal.Actual), promises.Count);

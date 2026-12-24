@@ -23,12 +23,43 @@ public class RejectionTests
 
     static void Rejects(string id, string at, string source)
     {
-        var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        // That a pipeline is not generated is said besides.
+        var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error && e.Id != "CANOPY014");
         var error = Assert.Single(errors);
         Assert.Equal(id, error.Id);
         var text = error.Location.SourceTree!.GetText().ToString(error.Location.SourceSpan);
         Assert.True(text.Contains(at), $"Reported at '{text}': {error.GetMessage()}");
     }
+
+    [Theory]
+    // A C# error inside a rule.
+    [InlineData("CS0103", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.X == missing select new Hit(n); }")]
+    // A recursion outside a repeat.
+    [InlineData("CANOPY011", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); [Rule] static Facts<Miss> Q(Table<N> ns) => from n in ns.Rows where n.Hit select new Miss(n); }")]
+    // A stage that wants a fact that nobody makes.
+    [InlineData("CANOPY010", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); }")]
+    // A stage that says that it reads a fact that nobody makes.
+    [InlineData("CANOPY0", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); }", "typeof(N), typeof(Miss)")]
+    public void A_pipeline_that_is_not_generated_is_said_to_be_so(string cause, string stage, string reads = "typeof(N)")
+    {
+        var errors = Build.Compile(Tables + $"[Stage(Reads = [{reads}])] " + stage + " [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Hit)])] static partial class P;").Errors;
+        Assert.True(errors.Any(e => e.Id == "CANOPY014"), string.Join(" | ", errors));
+        var said = Assert.Single(errors, e => e.Id == "CANOPY014");
+        Assert.Contains("Pipeline", said.Location.SourceTree!.GetText().ToString(said.Location.SourceSpan));
+        Assert.Contains("P is not generated. The first cause at line ", said.GetMessage());
+        Assert.Contains(cause, said.GetMessage());
+    }
+
+    /// <summary>A rule may be called like the type that rules give, and the pipeline is generated.</summary>
+    [Fact]
+    public void A_rule_may_be_called_Facts() => Assert.Empty(Build.Compile(Tables + """
+        [Stage(Reads = [typeof(N)])] static class S
+        {
+            [Rule] static Facts<Hit> Facts(Table<N> ns) => from n in ns.Rows select new Hit(n);
+            [Rule] static Facts<Miss> Other(Table<Hit> hits) => from h in hits select new Miss(h.N);
+        }
+        [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Miss)])] static partial class P;
+        """).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
 
     [Theory]
     // Unsupported types.
@@ -163,6 +194,23 @@ public class RejectionTests
     [InlineData("[Rule] static Facts<There> Next(Table<Here> all) => from here in all select new There(here.At + 1);")]
     public void A_repeat_whose_new_keys_are_bounded(string rules) =>
         Assert.Empty(Build.Compile(Tables + Repeated(rules)).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
+    const string Levels = "[Table] public readonly partial record struct Block(int Growth); [Table] public readonly partial record struct Edge(Ref<Block> From, Ref<Block> To); "
+        + "[Fact(Combine.Only)] public readonly partial record struct Depth(Ref<Block> At, int Values); [Fact(Combine.Only)] public readonly partial record struct Height(int At, int Values); "
+        + "[Fact(Combine.Any)] public readonly partial record struct Seen(int At); ";
+
+    static string Levelled(string rules) => Levels + "[Repeat(BoundedBy = \"a\")] static class Again { " + rules + " }";
+
+    /// <summary>There is only one value for each row of an input, so a value that grows along its links ends: a second one is a defect.</summary>
+    [Theory]
+    [InlineData("[Rule] static Facts<Depth> First(Table<Block> all) => from b in all.Rows where b.Growth == 0 select new Depth(b, 0); [Rule] static Facts<Depth> Next(Table<Edge> edges) => from edge in edges from depth in edge.From.Depth select new Depth(edge.To, depth + edge.From.Growth);")]
+    [InlineData("[Rule] static Facts<Depth> First(Table<Block> all) => from b in all.Rows where b.Growth == 0 select new Depth(b, 0); [Rule] static Facts<Seen> Told(Table<Depth> all) => from d in all select new Seen(d.Values); [Rule] static Facts<Depth> Next(Table<Edge> edges, Table<Seen> seen) => from edge in edges from depth in edge.From.Depth join one in seen on depth equals one.At select new Depth(edge.To, one.At + 1);")]
+    public void A_repeat_with_one_value_for_each_row_of_an_input_is_accepted(string rules) =>
+        Assert.Empty(Build.Compile(Tables + Levelled(rules)).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
+    [Fact]
+    public void A_repeat_with_one_value_for_each_computed_key_is_rejected_if_it_makes_keys_without_end() => Rejects("CANOPY007", "Next", Levelled(
+        "[Rule] static Facts<Height> First(Table<Block> all) => from b in all.Rows select new Height(b.Growth, 0); [Rule] static Facts<Height> Next(Table<Height> all) => from h in all select new Height(h.Values + 1, h.Values + 1);"));
 
     [Fact]
     public void A_stage_that_reads_what_it_was_not_given() => Rejects(

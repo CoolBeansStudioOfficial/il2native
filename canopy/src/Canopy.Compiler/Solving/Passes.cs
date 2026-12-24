@@ -9,9 +9,6 @@ namespace Canopy.Compiler.Solving;
 /// </summary>
 sealed partial class Passes
 {
-    /// <summary>The variable that is the state before a row, inside what says the state after it.</summary>
-    const int Here = -1;
-
     readonly RuleMerging.Input input = new();
     readonly FlatTables tables;
     readonly Formulas formulas;
@@ -41,12 +38,13 @@ sealed partial class Passes
         var all = passes.Select(p => p.Select(rule => rule.Renamed(numbers, [.. p[0].RowVariables])).ToList()).ToList();
         var merging = new Passes(contents, all.SelectMany(p => p).SelectMany(ExpressionsOf), []);
         var makings = new List<(int Pass, string Rule)>();
+        merging.Define([.. all.SelectMany(p => p).SelectMany(r => r.Parts)]);
         for (var i = 0; i < all.Count; i++)
         {
             var pass = merging.input.Merged.Add(new(i));
             foreach (var rule in all[i])
             {
-                foreach (var part in rule.Parts) merging.Define(part);
+                
                 merging.input.Making.Add(new(pass, null, merging.Of(rule.Condition), merging.Of(rule.Output)));
                 makings.Add((i, rule.Rule));
             }
@@ -73,36 +71,57 @@ sealed partial class Passes
 
     // From the plan.
 
-    /// <summary>Says what the variables of a part stand for.</summary>
-    void Define(Plan.Part part)
+    /// <summary>Says what the variables of parts stand for, as each line of <see cref="Defining"/> says.</summary>
+    void Define(IReadOnlyList<Plan.Part> parts)
     {
-        switch (part)
+        if (parts.Count == 0) return;
+        var input = new PartDefinitions.Input();
+        var values = 0;
+        var trees = new List<Climbed>();
+        foreach (var part in parts)
         {
-            case Named named: Mean(named.Variable, Of(named.Value)); break;
-            case CarriedTotal total: Mean(total.Before, Add(NodeKind.CarriedTotal, total.Before.Type, 0, Of(total.Amount))); break;
+            var (shape, count, tree, states) = (PartShape.Named, 0, 0, 0);
+            switch (part)
+            {
+                case CarriedTotal: shape = PartShape.Total; break;
+                case CarriedState state: (shape, states) = (state.Restarts ? PartShape.StateAnew : PartShape.State, state.States); break;
+                case Climbed climbs:
+                    (shape, count, tree) = (PartShape.Tree, climbs.Values.Count, trees.FindIndex(c => c.From.Equals(climbs.From)));
+                    if (tree < 0)
+                    {
+                        (tree, values) = (trees.Count, Math.Max(values, count));
+                        trees.Add(climbs);
+                    }
 
-            case CarriedState state:
-                var next = Of(Nodes.Replace(state.Next, new Dictionary<int, Expr> { [state.Before.Id] = new Local(state.Before.Type, Here) }));
-                var number = state.States * 2 + (state.Restarts ? 1 : 0);
-                Mean(state.Before, Add(NodeKind.StateBefore, state.Before.Type, number, Of(state.Start), next));
-                Mean(state.After, Add(NodeKind.StateAfter, state.After.Type, number, Of(state.Start), next));
-                break;
+                    break;
+            }
 
-            case Climbed tree:
-                var at = climbed.FindIndex(c => c.From.Equals(tree.From));
-                if (at < 0)
-                {
-                    at = climbed.Count;
-                    climbed.Add(tree);
-                }
+            input.DefinedPart.Add(new(shape, count, tree, states));
+        }
 
-                for (var i = 0; i < tree.Values.Count; i++) Mean(tree.Values[i], Add(NodeKind.Climbed, tree.Values[i].Type, at * MostValues + i));
-                break;
+        for (var i = 0; i < values; i++) input.ValuePlace.Add(new(i));
+        climbed.AddRange(trees);
+        var result = OwnRules.Finish(options => PartDefinitions.Run(input, Device.SingleCore, options));
+        var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+
+        // In the order of the parts, so that the formulas are numbered as they come.
+        foreach (var line in made.VariableIs.OrderBy(d => d.Part.Index).ThenBy(d => d.Variable))
+        {
+            var part = parts[line.Part.Index];
+            var variable = part is Climbed tree ? tree.Values[line.Variable] : (Local)PropertyOf(part, line.Variable);
+            if (line.Kind == NodeKind.Absent) Mean(variable, Of(PropertyOf(part, line.A)));
+            else if (part is Climbed) Mean(variable, Add(line.Kind, variable.Type, line.Number));
+            else if (line.B < 0) Mean(variable, Add(line.Kind, variable.Type, line.Number, Of(PropertyOf(part, line.A))));
+            else
+            {
+                var before = ((CarriedState)part).Before;
+                var next = PropertyOf(part, line.B);
+                if (line.Here) next = Nodes.Replace(next, new Dictionary<int, Expr> { [before.Id] = new Local(before.Type, Weighing.Here) });
+                var start = Of(PropertyOf(part, line.A));
+                Mean(variable, Add(line.Kind, variable.Type, line.Number, start, Of(next)));
+            }
         }
     }
-
-    /// <summary>More than the values that any tree or graph gives a row.</summary>
-    const int MostValues = 8;
 
     void Mean(Local variable, Ref<Formula> value) => input.Meaning.Add(new(formulas.Of(variable), value));
 
@@ -111,46 +130,45 @@ sealed partial class Passes
     /// <summary>What is computed for each row of a pass, and what its rules make of that.</summary>
     (List<Plan.Part> Parts, IReadOnlyList<(int Making, Expr Condition, Output Output)> Results) Written(int pass, IReadOnlyList<int> makings, RuleMerging.Output made, Numbers numbers)
     {
-        var named = made.IsNamed.Where(n => n.In.Index == pass).Select(n => n.Term.Index).ToHashSet();
         var (variables, parts) = (new Dictionary<int, Local>(), new List<Plan.Part>());
-        var states = new Dictionary<(int, int, int), CarriedState>();
+        var states = new Dictionary<int, CarriedState>();
         var trees = new Dictionary<int, Climbed>();
 
-        // Parts of a term come before it, so everything that a part uses is there already.
-        foreach (var term in made.IsUsed.Where(u => u.In.Index == pass).Select(u => u.Term.Index).Order())
+        // Parts of a term come before it, so everything that a part uses is there already. What each term is written as, rules say.
+        foreach (var written in made.WritesAs.Where(w => w.In.Index == pass).OrderBy(w => w.Term.Index))
         {
+            var term = written.Term.Index;
             var node = made.Term[term];
-            switch (node.Kind)
+            switch (written.As)
             {
-                case NodeKind.CarriedTotal:
+                case WrittenAs.Total:
                     parts.Add(new CarriedTotal(New(term), Value(node.A!.Index)));
                     break;
 
-                case NodeKind.StateBefore or NodeKind.StateAfter:
-                    var key = (node.A!.Index, node.B!.Index, node.Number);
-                    if (!states.TryGetValue(key, out var state))
+                case WrittenAs.StateBefore or WrittenAs.StateAfter:
+                    if (!states.TryGetValue(written.First.Index, out var state))
                     {
                         var (before, after) = (numbers.New(TypeOf(node)), numbers.New(TypeOf(node)));
-                        var next = Nodes.Replace(Value(node.B.Index), new Dictionary<int, Expr> { [Here] = before });
-                        states.Add(key, state = new(before, after, Value(node.A.Index), next, node.Number / 2, node.Number % 2 == 1));
+                        var next = Nodes.Replace(Value(node.B!.Index), new Dictionary<int, Expr> { [Weighing.Here] = before });
+                        states.Add(written.First.Index, state = new(before, after, Value(node.A!.Index), next, written.States, written.Restarts));
                         parts.Add(state);
                     }
 
-                    variables.Add(term, node.Kind == NodeKind.StateBefore ? state.Before : state.After);
+                    variables.Add(term, written.As == WrittenAs.StateBefore ? state.Before : state.After);
                     break;
 
-                case NodeKind.Climbed:
-                    if (!trees.TryGetValue(node.Number / MostValues, out var tree))
+                case WrittenAs.Tree:
+                    if (!trees.TryGetValue(written.First.Index, out var tree))
                     {
-                        var given = climbed[node.Number / MostValues];
-                        trees.Add(node.Number / MostValues, tree = given with { Values = given.Values.Select(v => numbers.New(v.Type)).ToSeq() });
+                        var given = climbed[written.Tree];
+                        trees.Add(written.First.Index, tree = given with { Values = given.Values.Select(v => numbers.New(v.Type)).ToSeq() });
                         parts.Add(tree);
                     }
 
-                    variables.Add(term, tree.Values[node.Number % MostValues]);
+                    variables.Add(term, tree.Values[written.Value]);
                     break;
 
-                case var _ when named.Contains(term):
+                default:
                     var value = (Expr)Written(node, Any);
                     parts.Add(new Named(New(term), value));
                     break;

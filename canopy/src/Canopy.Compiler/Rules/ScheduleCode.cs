@@ -355,5 +355,14 @@ static class Multiplying
 {
     [Rule] static Facts<StatesTogether> None(Table<PlacedRule> rules) => from rule in rules.Rows select new StatesTogether(rule, 0, 1);
 
-    [Rule] static Facts<StatesTogether> Next(Table<StatesTogether> all) => from one in all from state in one.Rule.States.At(one.First) select new StatesTogether(one.Rule, one.First + 1, one.Number * state.Value);
+    /// <summary>More states than a rule is solved for.</summary>
+    const int MostTogether = 1 << 30;
+
+    [Rule]
+    static Facts<StatesTogether> Next(Table<StatesTogether> all) =>
+        from one in all
+        from state in one.Rule.States.At(one.First)
+        let number = one.Number * state.Value
+        where number >= 0 && number <= MostTogether
+        select new StatesTogether(one.Rule, one.First + 1, number);
 }
