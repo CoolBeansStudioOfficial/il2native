@@ -511,6 +511,8 @@ sealed unsafe class CudaSession : IDisposable
         var most = (long)final[CudaState.Most];
         var costs = schedule.Rules.Select((rule, i) => rule.Cost(
             rule.Rows < 0 ? -1 : (long)final[CudaRecording.Rows(rule.Rows)], (int)final[CudaRecording.Rows(rule.Rounds)], options.TimeRules ? TimeSpan.FromMicroseconds(final[recording.TimesStart + i] / 1000.0) : default)).ToList();
+        // A run that stopped short took time too.
+        var computation = final[CudaState.Last] > final[CudaState.First] ? TimeSpan.FromMicroseconds((final[CudaState.Last] - final[CudaState.First]) / 1000.0) : default;
         if (final[CudaState.Failure] == CudaState.NoRoom)
         {
             // The next run begins with what this one lacked, and more, because it stopped before it knew everything.
@@ -519,10 +521,10 @@ sealed unsafe class CudaSession : IDisposable
 
             // Only a guess of the memory was too small, and not what the host allows. The attempt left nothing behind.
             if (room < allowed) return Run(program, input, options, longest, launched);
-            return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs);
+            return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs) { Computation = computation };
         }
 
-        if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs);
+        if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs) { Computation = computation };
         learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(used, 1));
         var written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes);
         var columns = recording.Outputs.ToDictionary(o => o.Column, o =>
@@ -532,7 +534,7 @@ sealed unsafe class CudaSession : IDisposable
         });
         return new(RunStatus.Done, null, most, costs)
         {
-            Computation = TimeSpan.FromMicroseconds((final[CudaState.Last] - final[CudaState.First]) / 1000.0),
+            Computation = computation,
             Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? f.Columns.Select(c => columns[c]).ToArray() : null)],
             Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? f.Unknown.Select(c => columns[c]).ToArray() : null)],
             Written = written.Values.ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]),

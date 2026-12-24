@@ -28,6 +28,9 @@ sealed unsafe class NativeGpu : GpuApi
     readonly bool hasSubgroups, hasTimes;
     readonly string identity;
 
+    /// <summary>Whether a kernel of this device has been translated, see <see cref="Pipelines"/>.</summary>
+    bool translated;
+
     public NativeGpu(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice)
     {
         (this.library, this.native) = (library, native);
@@ -70,17 +73,18 @@ sealed unsafe class NativeGpu : GpuApi
             },
         };
         Native.Completion opened;
-        fixed (byte* unchecked_ = "skip_validation\0"u8)
+        fixed (byte* unchecked_ = "skip_validation\0"u8, rounded = "timestamp_quantization\0"u8)
         {
             // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
-            var name = unchecked_;
-            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = 1, On = &name };
+            // Dawn rounds times to a tenth of a millisecond unless it is told not to. A run, and more so a rule of it, can take less.
+            byte* on = unchecked_, off = rounded;
+            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = library.IsChecked ? 0u : 1u, On = &on, OffCount = 1, Off = &off };
             var cache = library.Cache?.Descriptor ?? default;
             void* kept = library.Cache is null ? null : &cache;
             switches.Chain.Next = kept;
-            description.Next = library.IsChecked ? kept : &switches;
+            description.Next = &switches;
             opened = Ask(&description);
-            if (opened.Status != Native.Success && description.Next != null)
+            if (opened.Status != Native.Success)
             {
                 description.Next = null;
                 opened = Ask(&description);
@@ -162,36 +166,61 @@ sealed unsafe class NativeGpu : GpuApi
     /// <summary>
     /// Has the driver translate kernels, over all cores if the library lets threads use the device together. Asked for
     /// later answers it would do so itself, but Dawn gives that few threads.
+    ///
+    /// The first kernel of a device is translated alone, before any other is asked for. NVIDIA's Vulkan driver (610.71) sets
+    /// up a part of itself (nvrtum64.dll) for each device when it translates the device's first kernel, and does not lock all
+    /// of that: a second thread that does it at the same time clears the pointer that the first one goes through, and the
+    /// process ends with a read of address 8. That also holds for the threads of Dawn's that answer later.
     /// </summary>
     public override ValueTask<nint[]> Pipelines(IReadOnlyList<string> texts, nint layout)
     {
-        if (takesThreads)
+        var made = new nint[texts.Count];
+        signals.Error = null;
+        if (!translated && texts.Count > 0)
         {
-            signals.Error = null;
-            var made = new nint[texts.Count];
-
-            // Some take a hundred times as long as others, so threads take one at a time.
-            var each = Partitioner.Create(Enumerable.Range(0, texts.Count), EnumerablePartitionerOptions.NoBuffering);
-            System.Threading.Tasks.Parallel.ForEach(each, i => Translate(texts[i], layout, description => made[i] = native.DeviceCreateComputePipeline(device, (Native.ComputePipelineDescriptor*)description)));
+            made[0] = Now(texts[0], layout);
             ThrowIfLost();
-            if (signals.Error is null && !made.Contains(0)) return new(made);
-
-            // Asked for later answers, the library says which kernel it rejects.
-            foreach (var pipeline in made.Where(m => m != 0)) native.PipelineRelease(pipeline);
+            translated = made[0] != 0 && signals.Error is null;
         }
 
+        // If the first one could not be made, the driver may not be set up yet, and threads must still not come together.
+        if (takesThreads && translated)
+        {
+            // Some take a hundred times as long as others, so threads take one at a time.
+            var each = Partitioner.Create(Enumerable.Range(0, texts.Count).Where(i => made[i] == 0), EnumerablePartitionerOptions.NoBuffering);
+            System.Threading.Tasks.Parallel.ForEach(each, i => made[i] = Now(texts[i], layout));
+            ThrowIfLost();
+            if (signals.Error is null && !made.Contains(0)) return new(made);
+        }
+
+        // Asked for later answers, the library says which kernel it rejects.
+        foreach (var pipeline in made.Where(m => m != 0)) native.PipelineRelease(pipeline);
+        var oneByOne = !translated;
         var completions = library.Complete(texts.Count, handle =>
         {
             var futures = new ulong[texts.Count];
             for (var i = 0; i < texts.Count; i++)
+            {
                 Translate(texts[i], layout, description => futures[i] = native.DeviceCreateComputePipelineAsync(device, (Native.ComputePipelineDescriptor*)description, Native.Gives(handle, i)));
-            foreach (var future in futures) library.Wait(future);
+                if (oneByOne) library.Wait(futures[i]);
+            }
+
+            if (!oneByOne) foreach (var future in futures) library.Wait(future);
         });
+        translated |= completions.Any(c => c.Status == Native.Success);
         ThrowIfLost();
         for (var i = 0; i < texts.Count; i++)
             if (completions[i].Status != Native.Success)
                 throw new InvalidOperationException($"A kernel was rejected. {signals.Error} {completions[i].Message}\n{texts[i]}");
         return new(completions.Select(c => c.Handle).ToArray());
+    }
+
+    /// <summary>Has one kernel translated on this thread, and gives 0 if it could not be made.</summary>
+    nint Now(string text, nint layout)
+    {
+        nint made = 0;
+        Translate(text, layout, description => made = native.DeviceCreateComputePipeline(device, (Native.ComputePipelineDescriptor*)description));
+        return made;
     }
 
     /// <summary>Asks for one kernel.</summary>

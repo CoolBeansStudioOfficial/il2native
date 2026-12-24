@@ -7,31 +7,6 @@ namespace Canopy.Compiler.Division;
 /// <summary>What the kernels of repeats do whose facts spread, by the numbers that <see cref="SpreadDividing"/> gives them.</summary>
 sealed partial class Divider
 {
-    /// <summary>One place where a rule reads a growing fact.</summary>
-    /// <param name="Read">How it reads it, or null if it goes through the facts themselves.</param>
-    sealed record Wait(string Fact, FactOf? Read);
-
-    static bool IsOpen(object part, HashSet<int> open, Dictionary<string, Growing> growing) => Reads(part, growing) || VariablesOf([part]).Overlaps(open);
-
-    /// <summary>The variables whose value depends on growing facts.</summary>
-    static HashSet<int> OpenVariables(IReadOnlyList<Relation> steps, Dictionary<string, Growing> growing)
-    {
-        var open = new HashSet<int>();
-        foreach (var part in steps)
-        {
-            if (part is Let let && IsOpen(let.Value, open, growing)) open.Add(let.Variable.Id);
-            if (part is Present present && IsOpen(present.Optional, open, growing)) open.Add(present.Value.Id);
-        }
-
-        return open;
-    }
-
-    /// <summary>The facts of a repeat, by their names.</summary>
-    Dictionary<string, Growing> GrowingIn(PlanDivision.Step step) => step.Grows.Select(number => new Growing((FactTable)divided.Declared[divided.Grown[number]])).ToDictionary(g => g.Fact.Name);
-
-    /// <summary>The number of a fact of a repeat.</summary>
-    int NumberOf(PlanDivision.Step step, string fact) => step.Grows.First(number => divided.Tables[divided.Grown[number]] == fact);
-
     /// <summary>Adds the commands of a repeat whose facts spread, and remembers what it leaves.</summary>
     void TakeSpreading(PlanDivision.Step step)
     {
@@ -39,7 +14,7 @@ sealed partial class Divider
         var first = step.Grows[0];
         foreach (var (i, (owner, _, rule, _)) in step.Rules.Index())
             rules.Add((rule.Name, IsSolved ? -1 : named[Spread.CountOf(first, i)], RowNumber, divided.WaitsOf[owner].Any() ? named[Spread.RoundsOf(first)] : One));
-        foreach (var fact in GrowingIn(step).Keys) layouts.Tables.Remove(fact);
+        foreach (var number in step.Grows) layouts.Tables.Remove(divided.Tables[divided.Grown[number]]);
         Leave(step);
     }
 
@@ -67,163 +42,69 @@ sealed partial class Divider
         }
     }
 
-    /// <summary>Adds a kernel of such a repeat.</summary>
+    /// <summary>Adds a kernel of such a repeat, of which rules have said all that it does.</summary>
     /// <param name="body">The name of its body.</param>
     KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, IReadOnlyList<int> writes, KernelForm form)
     {
-        var (growing, first, isRead) = (GrowingIn(step), step.Grows[0], task.Node is FactOf or Scan);
-        int Known(string fact) => named[Spread.BitsOf(NumberOf(step, fact))];
-        int Column(Label name) => named.GetValueOrDefault(name, -1);
-        int IndexOf(Rule rule) => step.Rules.Index().First(r => ReferenceEquals(r.Item.Rule, rule)).Index;
-        Frame FrameFor(Rule rule)
+        var (partition, first) = (step.Partition, step.Grows[0]);
+        var told = divided.Tells[(partition, body)];
+        var parts = divided.SpreadParts[(partition, body)].ToList();
+        if (form == KernelForm.Link)
         {
-            var from = divided.SpreadsFrom[step.Rules[IndexOf(rule)].Owner];
-            return divided.Parts[from] is Scan scan && growing.TryGetValue(scan.Table, out var fact) ? new(KeyRows(fact.Fact), new() { [scan.Row.Id] = new(scan.Row.Type, []) }) : FrameOf(step.Partition, from);
-        }
-
-        IReadOnlyList<(int Read, Wait Wait)> WaitsFor(Rule rule) => [.. divided.WaitsOf[step.Rules[IndexOf(rule)].Owner].Select(read => (read, WaitAt(read)))];
-        Wait WaitAt(int read) => divided.Parts[read] is FactOf fact ? new(fact.Fact, fact) : new(((Scan)divided.Parts[read]).Table, null);
-
-        var told = divided.Tells[(step.Partition, body)];
-        var ruled = divided.SpreadParts[(step.Partition, body)].ToList();
-        void Told(KernelWriter w)
-        {
-            if (Tell(w, step.Partition, told) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
-        }
-
-        KernelReads Compute(Action<KernelWriter> kernel) => isGpu ? card.Add(kernel, writes, rows) : cpu.Add(kernel, writes);
-        KernelReads Counted(IReadOnlyList<(int Rows, Func<KernelWriter, Leaf>? Flag, int Part)> counted)
-        {
-            var numbers = named[new(Parameter.CountNumbers, body.Of, 0)];
-            var all = counted.Select((p, i) => (p.Rows, (Action<KernelWriter>)(w =>
-            {
-                if (p.Flag is null) Tell(w, step.Partition, told, p.Part);
-                else w.CountRow(p.Flag(w), numbers, i);
-            }))).ToList();
-            return isGpu ? card.AddCount(all, numbers, rows) : cpu.AddSweep(all, [numbers], isCount: true);
-        }
-
-        if (isRead && form != KernelForm.Link)
-        {
-            if (task.Number == Spread.Waiting) return Counted([.. ruled.Select(p => (NumberOf(step.Partition, p.Rows), (Func<KernelWriter, Leaf>?)null, p.Part))]);
-            return Compute(Told);
-        }
-
-        if (task.Number == Spread.Given) return Compute(Told);
-        if (isRead)
-        {
-            var (rule, wait) = (divided.RuleOf(task.Of), WaitAt(task.Of));
-            var frame = FrameFor(rule);
-            var (reads, counts) = card.AddLinks(LinkOf(rule, wait, frame, growing, (w, isKnown) => Walk(w, rule, isKnown ? wait : null, !isKnown))!);
-            return new(reads, counts.With([frame.Rows]));
+            var (reads, counts) = card.AddLinks(w => Tell(w, partition, told));
+            return new(reads, counts.With([NumberOf(partition, parts[0].Rows)]));
         }
 
         switch (task.Number)
         {
-            // What is so from the start: what other rules found, and what these find without knowing anything.
-            case Spread.Mark:
-                var parts = growing.Values.SelectMany(f => produced[f.Fact.Name].Select(p =>
-                    (p.Rows, (Action<KernelWriter>)(w =>
-                    {
-                        if (f.IsFlag) w.SetBit(w.Bool(true), Known(f.Fact.Name), w.Column(p.Columns[0]));
-                        else w.SetWord(w.Bool(true), Known(f.Fact.Name), w.Column(p.Columns[0]), w.Words(w.Read(SourcesOf(f.Fact, p.Columns)[1]))[0]);
-                    })))).ToList();
-                foreach (var (_, node, rule, _) in step.Rules.Where(r => step.Commands.Any(c => c.At.At == Spread.PlaceOf(Spread.Starts, r.Node, 0))))
-                {
-                    var frame = FrameFor(rule);
-                    parts.Add((frame.Rows, w =>
-                    {
-                        w.Bind(frame.Variables);
-                        Mark(w, rule, null);
-                    }));
-                }
+            case Spread.Waiting or Spread.Counts:
+                var numbers = named[new(Parameter.CountNumbers, body.Of, 0)];
+                var counted = parts.Select(p => (NumberOf(partition, p.Rows), (Action<KernelWriter>)(w => Tell(w, partition, told, p.Part)))).ToList();
+                return isGpu ? card.AddCount(counted, numbers, rows) : cpu.AddSweep(counted, [numbers], isCount: true);
 
-                return isGpu ? card.AddFirst(parts, Facts(), named[Spread.ChangedIn(first)], rows) : cpu.AddFirst(parts, Facts());
+            // Some parts are there once for each of those that have made a fact before.
+            case Spread.Mark:
+                var marked = parts.SelectMany(p => p.Earlier < 0
+                    ? [(NumberOf(partition, p.Rows), Marks(p.Part, -1))]
+                    : produced[divided.Tables[p.Earlier]].Select((made, i) => (made.Rows, Marks(p.Part, i)))).ToList();
+                return isGpu ? card.AddFirst(marked, Facts(), named[Spread.ChangedIn(first)], rows) : cpu.AddFirst(marked, Facts());
 
             case Spread.Push:
                 var passed = step.Arguments[command.At].Count(a => a.As == Parameter.PushLinks && a.Value.Is == Giving.Kernel);
-                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed, form == KernelForm.SpreadInRounds) : cpu.AddPush(Facts());
+                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed, divided.SpreadVariants[(partition, command.At.Step)], form == KernelForm.SpreadInRounds) : cpu.AddPush(Facts());
 
-            case Spread.Counts:
-                return Counted([.. step.Rules.Skip(IndexOf((Rule)task.Node)).Take(Spread.MostCounted).Select(r =>
+            default:
+                void Give(KernelWriter w)
                 {
-                    var frame = FrameFor(r.Rule);
-                    return (frame.Rows, (Func<KernelWriter, Leaf>?)(w =>
-                    {
-                        w.Bind(frame.Variables);
-                        return Walk(w, r.Rule, null, false);
-                    }), 0);
-                })]);
+                    if (Tell(w, partition, told) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
+                }
 
-            default: throw new NotSupportedException(task.Number.ToString());
+                return isGpu ? card.Add(Give, writes, rows) : cpu.Add(Give, writes);
         }
 
-        // The columns of its own row that a rule reads, as far as they are laid out.
-        IReadOnlyList<ColumnOf> LaidOut(Rule rule) => [.. divided.LaidOut[step.Rules[IndexOf(rule)].Owner].Select(node => (ColumnOf)divided.Parts[node])];
-
-        IReadOnlyList<int> ColumnsLaid(int read, int place, PlanType type) => [.. layouts.Storage(type).Select((_, leaf) => named[Spread.LaidOut(read, place, leaf)])];
+        Action<KernelWriter> Marks(int part, int of) => w =>
+        {
+            atHand = of;
+            Tell(w, partition, told, part);
+        };
 
         // The facts, with the rows that wait for each.
         IReadOnlyList<Spreading> Facts()
         {
-            var uses = step.Rules.SelectMany(r => WaitsFor(r.Rule).Select(w => (r.Rule, w.Read, w.Wait))).ToLookup(w => w.Wait.Fact);
+            var uses = divided.SpreadUses[(partition, command.At.Step)].ToLookup(u => u.Fact);
             return [.. step.Grows.Select(number =>
             {
                 var fact = (FactTable)divided.Declared[divided.Grown[number]];
                 var next = Column(Spread.NewOf(number, isLater: false));
                 return new Spreading(
-                    KeyRows(fact), named[Spread.BitsOf(number)], next < 0 ? [] : [next, named[Spread.NewOf(number, isLater: true)]], [.. uses[fact.Name].Select(u => Using(u.Rule, u.Read))],
+                    KeyRows(fact), named[Spread.BitsOf(number)], next < 0 ? [] : [next, named[Spread.NewOf(number, isLater: true)]],
+                    [.. uses[number].Select(u => new Waiting(At(u.Start), At(u.Members), At(u.Target), u.Target.As != Parameter.Never ? null : w => Tell(w, partition, told, u.Read), u.IsOnlyWait))],
                     Column(Spread.ValuesOf(number)), fact.Combine == Combining.Min);
             })];
         }
 
-        // If a fact is all that rows wait for, what they mark is known already.
-        Waiting Using(Rule rule, int read)
-        {
-            var (start, value, isOnly) = (Column(Spread.StartOf(read)), Column(Spread.MarkedBy(read)), WaitsFor(rule).Count == 1);
-            if (value >= 0) return new(start, start < 0 ? value : named[Spread.MembersOf(read)], Known(((Emit)rule.Output).Fact), null, isOnly);
-            var (frame, laid) = (FrameFor(rule), named.ContainsKey(Spread.HowManyWait(read)) ? LaidOut(rule) : []);
-            return new(start, Column(Spread.MembersOf(read)), -1, w =>
-            {
-                for (var i = 0; i < laid.Count; i++) w.Suppose(laid[i], w.ReadAt(new(laid[i].Type, ColumnsLaid(read, i, laid[i].Type)), w.Member));
-                w.Bind(frame.Variables);
-                Mark(w, rule, null);
-            }, isOnly);
-        }
-
-        // Whether a rule's row gives something. It may take what it waits for as known, or leave out all that is still open.
-        Leaf Walk(KernelWriter w, Rule rule, Wait? known, bool onlyFinished)
-        {
-            var (from, steps) = StepsOf(rule.Rows, growing);
-            var open = OpenVariables(steps, growing);
-            if (known?.Read is { } read) w.Suppose(read);
-            var holds = from is Scan scan && growing.ContainsKey(scan.Table) && known is not { Read: null } && !onlyFinished ? w.Bit(Known(scan.Table), w.Here) : w.Bool(true);
-            foreach (var part in steps)
-            {
-                switch (part)
-                {
-                    case Filter filter when !onlyFinished || !IsOpen(filter.Condition, open, growing):
-                        holds = w.Op(BinaryKind.And, holds, w.Evaluate(filter.Condition).Only);
-                        break;
-                    case Let let when !onlyFinished || !open.Contains(let.Variable.Id): w.Define(let.Variable.Id, w.Evaluate(let.Value)); break;
-                    case Present present when !onlyFinished || !open.Contains(present.Value.Id):
-                        var optional = w.Evaluate(present.Optional);
-                        holds = w.Op(BinaryKind.And, holds, optional.Leaves[0]);
-                        w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
-                        break;
-                }
-            }
-
-            return holds;
-        }
-
-        void Mark(KernelWriter w, Rule rule, Wait? known)
-        {
-            var holds = Walk(w, rule, known, false);
-            var emit = (Emit)rule.Output;
-            if (growing[emit.Fact].IsFlag) w.SetBit(holds, Known(emit.Fact), w.Evaluate(emit.Columns[0]).Only);
-            else w.SetWord(holds, Known(emit.Fact), w.Evaluate(emit.Columns[0]).Only, w.Words(w.Evaluate(emit.Columns[1]))[0]);
-        }
+        int At(Label name) => name.As == Parameter.Never ? -1 : NumberOf(partition, name);
+        int Column(Label name) => named.GetValueOrDefault(name, -1);
     }
 
     // Facts that linked rows have together.

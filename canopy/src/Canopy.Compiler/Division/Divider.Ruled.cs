@@ -174,7 +174,7 @@ sealed partial class Divider
         Add(step);
         foreach (var result in step.Results)
         {
-            int Of(int field, int place) => named[new(Parameter.AlongResults, result.At.At, Labels.InRecord(result.Number, field, place))];
+            int Of(int field, int place) => named[new(Parameter.AlongResults, result.At.At, Labels.InRecord(result.Item, field, place))];
             var made = solved.Results[result.Number];
             Keep(
                 made, result.Goes, Of(1, 0), result.Goes == Landing.Bytes ? Of(3, 0) : RowNumber,
@@ -199,6 +199,7 @@ sealed partial class Divider
         if (isAtOnce) PlaceFlow(step);
         foreach (var command in step.Commands.Where(c => c is { Do: CommandKind.Merge, At.Inside: 0 } && step.Arguments[c.At].Any(a => a.Value.Is == Giving.Grown))) PlaceGrown(step.Arguments[command.At].ToLookup(a => a.As));
         var storing = new Dictionary<Label, KernelReads>();
+        var storingAt = new Dictionary<Label, int>();
         var (all, one, loops) = (commands, rule, new Dictionary<int, List<MadeCommand>>());
         foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
         {
@@ -345,8 +346,12 @@ sealed partial class Divider
                 _ => throw new NotSupportedException(((KernelForm)kernel.Number).ToString()),
             };
             reads = reads.Columns is null ? new(columns, counts) : new(reads.Columns.With(columns), reads.Counts.With(counts));
+            // A kernel that counts is made together with the one that stores, which gets the number after it, however many others
+            // count before any of them stores.
+            if ((KernelForm)kernel.Number == KernelForm.Storing) return storingAt[kernel.Label];
             var first = kernels;
-            kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number == (int)KernelForm.CountingAndStoring ? 2 : 1;
+            if ((KernelForm)kernel.Number == KernelForm.Counting) storingAt.Add(kernel.Label, first + 1);
+            kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
             return first;
 
             // What says which rows have a result comes after the columns of all.
@@ -362,7 +367,7 @@ sealed partial class Divider
 
             KernelReads Along(bool isMeasure) => AddAlong(
                 (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
-                [.. step.Results.Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Number && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
+                [.. step.Results.Where(r => r.At == command.At).OrderBy(r => r.Item).Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Item && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 Changes(Parameter.AlongChanges), isMeasure);
 
             // The first kernel finds where the rows of each begin, and not only how many there are.
