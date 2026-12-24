@@ -10,7 +10,7 @@ namespace CanopyTests;
 public class ShapeTests
 {
     /// <summary>Commands that move no rows: they change numbers of the host or of a card, or end something.</summary>
-    static readonly string[] Bookkeeping = ["Unsupported", "Break", "Carry", "Cover", "Either", "MustEqual", "Quotient", "Tally"];
+    static readonly string[] Bookkeeping = ["Unsupported", "Break", "Carry", "Either", "MustEqual", "Quotient", "Tally"];
 
     /// <summary>Section 3.4: every operation has a least, a method and how good that is, on every back end.</summary>
     [Fact]

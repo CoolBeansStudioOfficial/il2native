@@ -89,7 +89,7 @@ sealed partial class Passes
             var (scanned, row) = law.Rows is Scan scan && makers.Contains(scan.Table) ? (scan.Table, scan.Row) : ((string?)null, null);
             input.Law[places[i]] = new(
                 law.Output is Emit emit && makers.Contains(emit.Fact) ? solving.tables.TableOf(emit.Fact) : null, routePlaces[over[i]], scanned is null ? null : solving.tables.TableOf(scanned),
-                row is null ? null : solving.Of(row), solving.Of(law.Condition), solving.Of(law.Output), other is null ? null : places[makers[scanned!].First()], other is null ? null : solving.Of(other.Condition), other is null ? null : solving.Of(other.Output));
+                row is null ? null : solving.Of(row), solving.Of(law.Condition), solving.Of(law.Output), other is null ? null : places[reaches[i]], other is null ? null : solving.Of(other.Condition), other is null ? null : solving.Of(other.Output));
             if (law.Output is not Emit { Columns: var columns }) continue;
             for (var c = 0; c < columns.Count; c++) input.LawColumn.Add(new(places[i], c, solving.Of(columns[c]), other is null ? null : solving.Of(((Emit)other.Output).Columns[c])));
         }

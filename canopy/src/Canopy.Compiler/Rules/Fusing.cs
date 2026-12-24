@@ -87,6 +87,12 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>The first step that is in one pass with a step: over the same rows, and as many steps are finished before both.</summary>
 [Fact(Combine.Min)] public readonly partial record struct PassWith(Ref<Equation> Step, Ref<Equation> First);
 
+/// <summary>The first step of the pass of a step, which is the step itself where it shares none.</summary>
+[Fact(Combine.Min)] public readonly partial record struct PassStart(Ref<Equation> Step, Ref<Equation> First);
+
+/// <summary>The order in which the steps are written: level by level, on each what is no pass first, then the passes, each with its steps together.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StepOrder(Ref<Equation> Step, int Number);
+
 /// <summary>Whether all steps that compute a fact again come after those that make it, so that it had better be read.</summary>
 [Fact(Combine.All)] public readonly partial record struct ReadBetter(int Number, bool Is);
 
@@ -121,6 +127,16 @@ public static class Fusing
         join with in other on new { step.Number, step.Step.Over } equals new { with.Number, with.Step.Over }
         where step.Step.Over >= 0
         select new PassWith(step.Step, with.Step);
+
+    [Rule] static Facts<PassStart> Alone(Table<Equation> steps) => from step in steps.Rows select new PassStart(step, step);
+
+    [Rule] static Facts<PassStart> Shared(Table<PassWith> all) => from one in all select new PassStart(one.Step, one.First);
+
+    [Rule]
+    static Facts<StepOrder> Ordered(Table<PassStart> all) =>
+        from one in (
+            from start in all from level in start.Step.Level orderby level, start.Step.Over < 0 ? 0 : 1, start.First, start.Step select start.Step).Number()
+        select new StepOrder(one.Row, one.Position);
 
     internal static PlaceSet None() => new(0, 0, 0, 0);
 
@@ -457,5 +473,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith), typeof(StepOrder)])]
 public static partial class PassPlacing;
