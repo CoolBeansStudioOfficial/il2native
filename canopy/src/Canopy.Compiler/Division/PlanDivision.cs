@@ -55,7 +55,8 @@ sealed class PlanDivision
     /// <summary>The rows that a step looks for.</summary>
     /// <param name="From">The number of the relation that they begin with.</param>
     /// <param name="Steps">The numbers of what is done with a row that was found.</param>
-    public sealed record Sought(int From, bool IsSearched, IReadOnlyList<int> Steps);
+    /// <param name="How">For rows that are searched for in the order of their table.</param>
+    public sealed record Sought(int From, bool IsSearched, IReadOnlyList<int> Steps, Finding How);
 
     readonly Dictionary<(int Partition, int Step), Step> steps = [];
     readonly Dictionary<int, int> inputs = [];
@@ -134,6 +135,9 @@ sealed class PlanDivision
     public IReadOnlySet<int> Tabled { get; } = new HashSet<int>();
 
     /// <summary>The partitions in which a solution has more states than a graphics card has room for.</summary>
+    /// <summary>For each partition and fact the columns of its places, as <see cref="PlacePart"/> says them.</summary>
+    public ILookup<(int Partition, string Fact), (Parameter As, int Part)> Places { get; }
+
     public IReadOnlySet<int> TooManyStates { get; } = new HashSet<int>();
 
 
@@ -392,7 +396,8 @@ sealed class PlanDivision
         Kept = output.Keeps.ToLookup(k => k.Relation.Index, k => ((Local)Parts[k.Variable.Index], k.As));
         Held = output.HeldFor.ToLookup(k => (k.In.Index, k.Solution.Index), k => ((Local)Parts[k.Variable.Index], k));
         var steps = output.SideStep.ToLookup(s => (s.User.Index, s.Number), s => s.Step.Index);
-        Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]]));
+        var how = output.SearchedBy.ToDictionary(s => (s.User.Index, s.Number), s => s.How);
+        Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]], how.GetValueOrDefault((s.User.Index, s.Number))));
         var searched = output.SideRows.Where(s => s.IsSearched).ToLookup(s => s.Rule.Index, s => ((Scan)Parts[s.From.Index]).Table);
         var arguments = output.Argument.ToLookup(a => (a.In.Index, a.At.Step));
         var left = output.MadeTable.ToLookup(t => (t.In.Index, t.Step));
@@ -401,6 +406,7 @@ sealed class PlanDivision
         var folded = output.FoldedResult.ToLookup(r => r.Of.Index);
         var into = output.FoldedInto.ToLookup(r => r.Of.Index);
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)], into[f.Index].ToDictionary(r => r.Number)));
+        Places = output.PlacePart.ToLookup(p => (p.In.Index, tables.Tables[p.Fact.Index].Name), p => (p.As, p.Part));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
