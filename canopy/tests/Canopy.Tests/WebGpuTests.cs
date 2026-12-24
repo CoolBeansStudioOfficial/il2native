@@ -21,7 +21,7 @@ public class WebGpuTests
     public void Runs_with_more_memory_than_one_binding_agree()
     {
         using var library = WebGpuLibrary.Open(Devices.LibraryPath, isChecked: true);
-        var (coverage, graph) = (ExampleTests.Forest(1, 200), CollapseTests.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1));
+        var (coverage, graph) = (Inputs.Forest(1, 200), Inputs.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1));
         foreach (var device in library.Devices.Cast<GpuDevice>())
         {
             device.WindowBits = 18;
@@ -33,7 +33,7 @@ public class WebGpuTests
             }
 
             // Five windows are all there is.
-            var large = CollapseTests.Graph(10, Enumerable.Repeat((1, 2), 700_000), 1);
+            var large = Inputs.Graph(10, Enumerable.Repeat((1, 2), 700_000), 1);
             Assert.Equal(RunStatus.NeedsMoreRoom, Collapsed.Run(large, device, new() { Memory = 1L << 30 }).Status);
         }
     }
@@ -46,7 +46,7 @@ public class WebGpuTests
     [Trait("Needs", "Cards")]
     public void An_answer_can_come_after_waiting_for_it_has_failed()
     {
-        var input = CollapseTests.Graph(60, Enumerable.Range(0, 90).Select(i => (i * 7 % 60, i * i % 60)), 1);
+        var input = Inputs.Graph(60, Enumerable.Range(0, 90).Select(i => (i * 7 % 60, i * i % 60)), 1);
         var others = new List<System.Runtime.InteropServices.GCHandle>();
         for (var failing = 1; failing <= 6; failing++)
         {
@@ -85,7 +85,7 @@ public class WebGpuTests
         var folder = Path.Combine(Path.GetTempPath(), $"canopy-kernels-{Guid.NewGuid():N}");
         try
         {
-            var input = CollapseTests.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1);
+            var input = Inputs.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1);
             var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
             Run();
             var first = Directory.GetFiles(folder).ToDictionary(f => f, File.ReadAllBytes);

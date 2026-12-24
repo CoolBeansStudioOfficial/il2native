@@ -82,10 +82,10 @@ class CpuRun
 
             var command = commands[i];
             if (command is Break ending && ending.Counts.All(c => counts[c] == 0)) return false;
-            var start = Stopwatch.GetTimestamp();
+            var start = options.TimeRules ? Stopwatch.GetTimestamp() : 0;
             Execute(command);
             if (columns.Problem is { } problem) throw new RunStopped(RunStatus.Defect, problem);
-            if (command.Rule >= 0) ticks[command.Rule] += Stopwatch.GetTimestamp() - start;
+            if (options.TimeRules && command.Rule >= 0) ticks[command.Rule] += Stopwatch.GetTimestamp() - start;
             foreach (var column in ends.LastUsedBy(i)) Release(column);
         }
 

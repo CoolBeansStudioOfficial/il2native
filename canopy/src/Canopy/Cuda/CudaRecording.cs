@@ -158,7 +158,11 @@ sealed class CudaRecording
     /// <summary>The bytes that each row of a column has.</summary>
     public static int SizeOf(char storage) => storage switch { 'w' => 8, 'b' or 's' => 1, _ => 4 };
 
-    int SizeOf(int column) => SizeOf(schedule.Columns[column]);
+    /// <summary>What a command has a temporary place for has 32 bits.</summary>
+    int SizeOf(int column) => column < schedule.Columns.Length ? SizeOf(schedule.Columns[column]) : 4;
+
+    /// <summary>The column that has a place, for commands that are recorded as parts of others.</summary>
+    int ColumnOf(int slot) => (slot - FirstSlot) / 2;
 
     int NewCount() => TemporaryCounts + counts++;
 
@@ -320,6 +324,9 @@ sealed class CudaRecording
 
     // Commands.
 
+    /// <summary>Columns that the command which reads them now may do with as it likes.</summary>
+    HashSet<int> given = [];
+
     /// <summary>Where a command waits for the kernels it has added, before it adds more.</summary>
     readonly record struct Pause;
 
@@ -337,6 +344,8 @@ sealed class CudaRecording
             commands = commands.Except(folds);
         }
 
+        // What only one of the commands reads, and nobody after them.
+        given = [.. ended.Intersect(commands.SelectMany(c => Liveness.ColumnsOf(c).Distinct()).GroupBy(c => c).Where(c => c.Count() == 1).Select(c => c.Key))];
         var (withTiles, others) = (0, CudaSession.ChainsAside);
         var running = commands.Select(c => (c.Rule, Chain: ChainOf(c), Steps: Record(c).GetEnumerator())).ToList();
         while (true)
@@ -391,11 +400,204 @@ sealed class CudaRecording
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
     }
 
+    /// <summary>
+    /// Records a closure as rows of bits, if there is room for them and they do not cost too much. Then what was found before counts as nothing, so that nobody
+    /// does it again.
+    /// </summary>
+    void Close(Flow flow)
+    {
+        var closure = flow.Closure;
+        var (isKeptFirst, before, links) = (closure[0] == 0, Rows(flow.Facts[0].Candidates), Rows(closure[4]));
+        var (starts, ends, from, to) = (Slot(closure[2]), Slot(closure[3]), Slot(closure[5]), Slot(closure[6]));
+
+        // Every start and every place gets a number, in the order of their values.
+        // With few links the lists are done before rows of bits are set up, so nothing is numbered then.
+        var (one, ways, twice, fewest) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
+        var (allLinks, allBefore) = (links, before);
+        (links, before) = (NewCount(), NewCount());
+        Add(Step.Scale, fewest, one, CudaClosing.FewestLinks);
+        Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
+        Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
+        Add(Step.Scale, twice, links, 2);
+        Add(Step.Add, ways, twice, before);
+        var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
+        var (placeCount, placeValues, placed) = Numbered(ways, closure[8], (links, from), (links, to), (before, ends));
+
+        // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
+        var isChosen = NewCount();
+        Run(CudaClosing.Choose, [Allowed, placeCount, startCount, links, before, isChosen, isKeptFirst ? 1 : 0], isAlone: true);
+        Flush();
+        (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
+        int Chosen(int count)
+        {
+            var chosen = NewCount();
+            Add(Step.IfAtMost, chosen, one, isChosen, count);
+            return chosen;
+        }
+
+        // Places that lead to each other are one node.
+        var (group, groupNumbers, groupOf, groups) = (NewSlot(), NewSlot(), NewSlot(), NewCount());
+        Record(new Collapse(ColumnOf(placed[0]), ColumnOf(placed[1]), CountOf(links), CountOf(placeCount), ColumnOf(group)) { Rule = flow.Rule });
+        rule = flow.Rule;
+        Place(groupNumbers, placeCount);
+        RunChain(CudaClosing.NumberGroups, [placeCount, group, groupNumbers, groups]);
+        Flush();
+        Place(groupOf, placeCount);
+        Run(CudaClosing.Through, [placeCount, group, groupNumbers, groupOf]);
+        Flush();
+        finished.AddRange([group, groupNumbers]);
+        List<int> Grouped(params (int Rows, int Places)[] all) => all.Select(a =>
+        {
+            var result = NewSlot();
+            Place(result, a.Rows);
+            Run(CudaClosing.Through, [a.Rows, a.Places, groupOf, result]);
+            return result;
+        }).ToList();
+        var ofGroups = Grouped((links, placed[0]), (links, placed[1]), (before, placed[2]));
+        Flush();
+
+        // Whoever begins with a value of the first column needs others. If that is a place, it can be reached from the starts of all before it. If it is a start, that is a node of
+        // its own, which leads where its places do.
+        var (nodes, all, zero) = (NewCount(), NewCount(), NewCount());
+        var (needs, needed, items) = (NewSlot(), NewSlot(), NewSlot());
+        Add(Step.Subtract, zero, one, one);
+        Add(Step.Add, nodes, groups, isKeptFirst ? startCount : zero);
+        Add(Step.Add, all, links, isKeptFirst ? before : zero);
+        Place(needs, all);
+        Place(needed, all);
+        Run(CudaClosing.PutBehind, [links, ofGroups[isKeptFirst ? 0 : 1], needs, zero, zero]);
+        Run(CudaClosing.PutBehind, [links, ofGroups[isKeptFirst ? 1 : 0], needed, zero, zero]);
+        if (isKeptFirst)
+        {
+            Run(CudaClosing.PutBehind, [before, starting[0], needs, links, groups]);
+            Run(CudaClosing.PutBehind, [before, ofGroups[2], needed, links, zero]);
+            Place(items, startCount);
+            Run(CudaClosing.Count, [startCount, groups, items]);
+        }
+        else
+        {
+            Place(items, placeCount);
+            Run(CudaClosing.PutBehind, [placeCount, groupOf, items, zero, zero]);
+        }
+
+        // Which bits are there at first: each place itself, or the starts that were found with it.
+        var (own, ownNode, ownBit) = (isKeptFirst ? placeCount : before, NewSlot(), NewSlot());
+        Place(ownNode, own);
+        Place(ownBit, own);
+        Run(CudaClosing.PutBehind, [own, isKeptFirst ? groupOf : ofGroups[2], ownNode, zero, zero]);
+        if (isKeptFirst) Run(CudaClosing.Count, [own, zero, ownBit]);
+        else Run(CudaClosing.PutBehind, [own, starting[0], ownBit, zero, zero]);
+        var (itemCount, itemValues, bitCount, bitValues) = isKeptFirst ? (startCount, startValues, placeCount, placeValues) : (placeCount, placeValues, startCount, startValues);
+        var (words, whole, used, began, some, warps, isUsed) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Run(CudaClosing.Plan, [Allowed, nodes, bitCount, all, itemCount, own, words, whole, used, began, some, warps, isUsed], isAlone: true);
+        Flush();
+        finished.AddRange([.. ofGroups, .. placed, .. starting, groupOf]);
+        ReleaseFinished();
+
+        // The links between different nodes, in both directions.
+        var (between, kept) = (NewSlot(), NewCount());
+        Place(between, some);
+        Add(Step.Subtract, kept, one, one);
+        RunChain(CudaComponents.Exists, [some, needed, needs, used, between, kept]);
+        var (outs, ins, outStart, inStart, outTo, inFrom) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        foreach (var slot in new[] { outs, ins })
+        {
+            Place(slot, used);
+            Run(CudaCommands.Fill, [used, slot, 0, 4]);
+        }
+
+        Flush();
+        Run(CudaComponents.CountEnds, [kept, between, needed, needs, outs, ins]);
+        Flush();
+        Total(outs, used, outStart, NewCount());
+        Total(ins, used, inStart, NewCount());
+        foreach (var slot in new[] { outTo, inFrom }) Place(slot, kept);
+        Run(CudaComponents.PlaceEnds, [kept, between, needed, needs, outs, ins, outStart, inStart, outTo, inFrom]);
+        var (bits, queue, counters, two) = (NewSlot(), NewSlot(), NewSlot(), NewCount());
+        Add(Step.Scale, two, one, 2);
+        foreach (var (slot, rows, value) in new[] { (bits, whole, 0), (queue, used, -1), (counters, two, 0) })
+        {
+            Place(slot, rows);
+            Run(CudaCommands.Fill, [rows, slot, value, 4]);
+        }
+
+        Flush();
+        Run(CudaClosing.Begin, [began, ownNode, ownBit, words, bits]);
+        Run(CudaClosing.Ready, [used, inStart, queue, counters]);
+        Flush();
+        Run(CudaClosing.Close, [used, words, outStart, outTo, inStart, inFrom, ins, queue, counters, bits], rows: used);
+        Flush();
+        finished.AddRange([between, outs, ins, outStart, inStart, outTo, inFrom, queue, counters, needs, needed, ownNode, ownBit]);
+        ReleaseFinished();
+
+        // How many facts each warp gives, and where they go.
+        var (counted, begins, found) = (NewSlot(), NewSlot(), Rows(closure[9]));
+        Place(counted, warps);
+        Run(CudaClosing.CountBits, [warps, words, items, bits, counted]);
+        Flush();
+        Add(Step.Subtract, found, one, one);
+        Total(counted, warps, begins, found);
+        Flush();
+        PlaceColumn(closure[10], found);
+        PlaceColumn(closure[11], found);
+        Run(CudaClosing.Give, [warps, words, items, bits, begins, itemValues, bitValues, Slot(closure[10]), Slot(closure[11])], rows: warps);
+        Flush();
+        finished.AddRange([counted, begins, bits, items, startValues, placeValues]);
+        ReleaseFinished();
+        Add(Step.IfNot, allBefore, allBefore, isUsed);
+
+        (int Count, int Values, List<int> Numbers) Numbered(int most, int turned, params (int Rows, int Values)[] columns)
+        {
+            var (count, table, numbers, values, size) = (NewCount(), NewSlot(), NewSlot(), NewSlot(), Scaled(most, 2, 2));
+            Place(table, size, 8);
+            Run(CudaCommands.Fill, [size, table, 0, 8]);
+            Flush();
+            foreach (var (rows, column) in columns) Run(CudaClosing.Enter, [rows, column, table]);
+            Flush();
+            Place(numbers, size);
+            Place(values, most);
+            RunChain(CudaClosing.Number, [size, table, numbers, values, count]);
+            Flush();
+            var (keys, order, inOrder, places) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
+            Place(keys, count);
+            Run(CudaClosing.Turned, [count, values, turned, keys]);
+            Flush();
+            Place(order, count);
+            foreach (var _ in Sort([keys], count, order, areSlots: true)) Flush();
+            Flush();
+            Place(inOrder, count);
+            Place(places, count);
+            Run(CudaClosing.Ordered, [count, order, values, inOrder, places]);
+            Flush();
+            var (found, result) = (new List<int>(), new List<int>());
+            foreach (var (rows, column) in columns)
+            {
+                found.Add(NewSlot());
+                Place(found[^1], rows);
+                Run(CudaClosing.Find, [rows, column, table, numbers, found[^1]]);
+            }
+
+            Flush();
+            foreach (var ((rows, _), slot) in columns.Zip(found))
+            {
+                result.Add(NewSlot());
+                Place(result[^1], rows);
+                Run(CudaClosing.Through, [rows, slot, places, result[^1]]);
+            }
+
+            Flush();
+            finished.AddRange([table, numbers, values, keys, order, places, .. found]);
+            ReleaseFinished();
+            return (count, inOrder, result);
+        }
+    }
+
     /// <summary>Records a repeat without rounds. It is a loop all the same, because the kernel ends when a table is full, and goes on once that is larger. It also ends after some time, so that no kernel takes too long.</summary>
     void Record(Flow flow)
     {
         rule = flow.Rule;
         var (one, facts, control) = (Rows(Schedule.One), flow.Facts.Length, Slot(flow.Control));
+        if (flow.Closure.Length > 0) Close(flow);
         var (isFull, numbers, rooms, next) = (NewCount(), NewCount(), flow.Facts.Select(_ => NewCount()).ToList(), flow.Facts.Select(_ => NewCount()).ToList());
         foreach (var fact in flow.Facts) Add(Step.Subtract, Rows(fact.Rows), one, one);
         var sources = facts + flow.Given.Length;
@@ -1211,6 +1413,40 @@ sealed class CudaRecording
                 foreach (var column in take.To) PlaceColumn(column, Rows(take.Rows));
                 RunCopy(CudaCommands.Take, Rows(take.Rows), Slot(take.Index), Copies(take.From, take.To));
                 break;
+
+            // If all rows are in one of the tables, and nobody needs that any more, its columns are the result. Others have no rows then.
+            case Concat { Rows.Length: < 5 } concat when concat.From.SelectMany(c => c).ToList() is var sources && sources.All(given.Contains) && sources.Distinct().Count() == sources.Count:
+            {
+                var (put, alone) = (NewCount(), concat.Rows.Select(_ => NewCount()).ToList());
+                Add(Step.Subtract, Rows(concat.Total), Rows(Schedule.One), Rows(Schedule.One));
+                foreach (var rows in concat.Rows) Add(Step.Add, Rows(concat.Total), Rows(concat.Total), Rows(rows));
+                Add(Step.Scale, put, Rows(concat.Total), 1);
+                foreach (var (rows, isAlone) in concat.Rows.Zip(alone))
+                {
+                    var others = NewCount();
+                    Add(Step.Subtract, others, Rows(concat.Total), Rows(rows));
+                    Add(Step.IfNot, isAlone, Rows(rows), others);
+                    Add(Step.Subtract, put, put, isAlone);
+                }
+
+                foreach (var column in concat.To) PlaceColumn(column, put);
+                var at = NewCount();
+                Add(Step.Subtract, at, Rows(Schedule.One), Rows(Schedule.One));
+                for (var i = 0; i < concat.Rows.Length; i++)
+                {
+                    var (copied, next) = (NewCount(), NewCount());
+                    Add(Step.Subtract, copied, Rows(concat.Rows[i]), alone[i]);
+                    RunCopy(CudaCommands.Append, copied, at, Copies(concat.From[i], concat.To));
+                    Add(Step.Add, next, at, Rows(concat.Rows[i]));
+                    at = next;
+                }
+
+                yield return default;
+                for (var i = 0; i < concat.Rows.Length; i++)
+                    foreach (var (source, to) in concat.From[i].Zip(concat.To))
+                        Add(Step.Exchange, Slot(to), Slot(source), alone[i]);
+                break;
+            }
 
             case Concat concat:
             {

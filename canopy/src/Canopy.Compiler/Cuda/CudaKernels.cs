@@ -1,6 +1,7 @@
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
+using Fold = Canopy.Compiler.Rules.Fold;
 using Canopy.Cuda;
 using Waiting = Canopy.Compiler.Division.Waiting;
 
@@ -55,7 +56,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         var writer = recorder.Record(w => w.KeepMade(writes, body(w)));
         var words = writes.Sum(c => recorder.IsWide(c) ? 2 : 1);
         return kernels.Add(
-            () => new(Role.Compact, rows) { Variant = words <= 2 ? 8 : words <= 6 ? 4 : words <= 12 ? 2 : 1, Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [writer]);
+            () => new(Role.Compact, rows) { Variant = words, Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Kept, c) { Kind = RegisterOf(c) })] }, [writer]);
     }
 
     public override (bool LeavesOut, bool GoesOver) IsPartial(Action<KernelWriter> body)
@@ -125,25 +126,6 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
 
     // The general form.
 
-    /// <summary>The most words of a map. Eight of them must fit in what a block shares.</summary>
-    const int MostInMap = 512;
-
-    /// <summary>The most states for which each has statements of its own.</summary>
-    const int MostWrittenOut = 16;
-
-    static StateForm FormOf(int states) => states <= 8 ? StateForm.Word : states <= 16 ? StateForm.Wide : StateForm.Each;
-
-    static int Rounded(int bytes, bool hasWide) => hasWide ? (bytes + 7) / 8 * 2 : bytes / 4;
-
-    public override FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals)
-    {
-        var form = FormOf(states);
-        var hasWide = totals.Contains(true) || form == StateForm.Wide;
-        var bytes = totals.Sum(isWide => isWide ? 8 : 4);
-        var (map, start) = (Rounded(bytes * states + form switch { StateForm.Word => 4, StateForm.Wide => 8, _ => 4 * states }, hasWide), Rounded(bytes + 4, hasWide));
-        return map > MostInMap ? null : new(256 * CudaFrames.RowsInFold, map, start);
-    }
-
     public override int KernelsInFold => 1;
 
     public override KernelReads AddFold(
@@ -163,12 +145,12 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         });
         return kernels.Add(() => new(Role.Finishing, rows, states)
         {
-            Variant = (int)FormOf(states),
+            Variant = (int)Fold.FormOf(states),
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
             Inner =
             [
                 Fill.Body(begin, Role.Start), Fill.Body(moving, Role.Fold), Fill.Body(making), .. (bounded ?? []).Order().Select(c => new Fill(Role.Bounded, c)),
-                .. states <= MostWrittenOut ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["k"] }],
+                .. Fold.IsWrittenOut(Target.Cuda, states) ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["k"] }],
                 .. totals.Select((isWide, i) => new Fill(Role.Total) { Kind = isWide ? Primitive.U64 : Primitive.U32, Texts = [moving.Lines.Given[1 + i], making.Lines.Given[1 + i]] }),
                 .. counted.Select((c, r) => (c, r)).Where(p => p.c >= 0).Select(p => new Fill(Role.Counted, 2 + p.r, p.c)),
             ],

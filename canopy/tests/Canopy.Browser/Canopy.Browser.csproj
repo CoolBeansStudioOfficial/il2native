@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!--
+    Canopy itself as WebAssembly, on the graphics cards of a browser. BrowserTests publishes it and opens it. It is not in the
+    solution, because it needs the runtime for browser-wasm, which building everything else does not.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <!-- The version that the machines that test have. -->
+    <RuntimeFrameworkVersion>10.0.1</RuntimeFrameworkVersion>
+    <!-- Rules and what is compared are found by reflection. -->
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Canopy.Examples/Canopy.Examples.csproj" />
+    <ProjectReference Include="../../src/Canopy/Canopy.csproj" />
+    <Compile Include="../Canopy.Tests/Inputs.cs" />
+    <Compile Include="../Canopy.Tests/Cases.cs" />
+  </ItemGroup>
+</Project>

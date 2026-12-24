@@ -715,7 +715,7 @@ static class CudaPreparing
             """ : "")}}
             if (tid == 0u) { timed = 0ul; }
             sync();
-            if ((uint)what != 0u) { atomicAdd(&timed, what & 0xfffffffful); }
+            if ((uint)what != 0u && near[{{CudaState.Timed}}u] != 0ul) { atomicAdd(&timed, what & 0xfffffffful); }
             var hasPlaces = !is_over();
             if (words_ > 256u) {
                 for (uint i = tid + 256u; i < words_; i += 256u) { orders[i] = script[i]; }
@@ -802,7 +802,7 @@ static class CudaPreparing
                                 if (last >> 31 != 0u) { *(ulong*)to = 0ul; } else { *(uint*)to = 0u; }
                             }
                         }
-                        if (i < {{MostTimed}}u) { *(times + i - {{MostTimed}}ul) = ((ulong)orders[record + 1u] << 32) | (isNeeded ? min(rows, 0xfffffffful - 1024ul) + 1024ul : 0ul); }
+                        if (i < {{MostTimed}}u && near[{{CudaState.Timed}}u] != 0ul) { *(times + i - {{MostTimed}}ul) = ((ulong)orders[record + 1u] << 32) | (isNeeded ? min(rows, 0xfffffffful - 1024ul) + 1024ul : 0ul); }
                         {{(leavesOut ? """
                         if (goes_on_) { isNeeded = false; }
                         if (orders[record + 2u] != none) { switch_node(nodes + 3ul * orders[record + 2u], isNeeded, rows, orders[record + 3u]); }
@@ -847,7 +847,7 @@ static class CudaPreparing
                 """.Replace("INu", $"{InLaunch}u").Replace("FIXu", $"{Fixed}u") : "")}}
             }
 
-            if (tid >= {{256 - MostTimed}}u && near[9] != 0ul) {
+            if (tid >= {{256 - MostTimed}}u && near[9] != 0ul && near[{{CudaState.Timed}}u] != 0ul) {
                 if (timed == 0ul) { if (timing == 0u) { times[near[10]] = times[near[10]] + now - near[9]; } }
                 else if ((uint)what != 0u) { atomicAdd(&times[what >> 32], (ulong)((double)(now - near[9]) * ((double)(what & 0xfffffffful) / (double)timed))); }
             }

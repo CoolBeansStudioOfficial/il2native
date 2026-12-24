@@ -30,6 +30,9 @@ static class CudaState
     /// <summary>When the last preparation began and of which rule it was.</summary>
     public const int Last = 9, LastRule = 10;
 
+    /// <summary>Not zero if the run takes the time of each rule. Without it, preparations note none.</summary>
+    public const int Timed = 13;
+
     /// <summary>When the first preparation began.</summary>
     public const int First = 15;
 
