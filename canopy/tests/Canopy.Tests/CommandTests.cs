@@ -670,6 +670,31 @@ public class CommandTests
     }
 
     /// <summary>
+    /// Whoever looks for a key in a table without rows still looks in the first place, which must be empty whatever was in that memory before.
+    /// </summary>
+    [Fact]
+    public void Tables_without_rows_have_an_empty_place()
+    {
+        foreach (var isFirst in (bool[])[true, false])
+        {
+            var bench = new Bench();
+            var (rows, table) = bench.Input(Enumerable.Repeat(396, isFirst ? 20_000 : 0).ToArray());
+            var (two, _) = bench.Input(new int[2]);
+            int start = bench.Column(), members = bench.Column(), copy = bench.Column(), again = bench.Column();
+            if (isFirst)
+            {
+                // Leaves something in the memory that the second one gets.
+                bench.Output(rows, copy, again);
+                bench.Check([new Take(table[0], rows, [table[0], table[0]], [copy, again])], [[Enumerable.Repeat(396, 20_000).ToArray(), Enumerable.Repeat(396, 20_000).ToArray()]]);
+                continue;
+            }
+
+            bench.Output(two, start);
+            bench.Check([new Gather(table[0], Schedule.RowNumber, rows, rows, start, members)], [[new int[2]]]);
+        }
+    }
+
+    /// <summary>
     /// Kernels on CUDA that look at each address first say where one is wrong, and the card goes on to work. A few rows are taken by a
     /// preparation, more by a kernel of their own.
     /// </summary>
