@@ -50,7 +50,11 @@ async Task Check(string what, Type pipeline, object input, IEnumerable<Device> d
             if (actual == expected[what]) continue;
             failures++;
             var at = expected[what].AsSpan().CommonPrefixLength(actual);
-            await Say($"FAIL {what} on {device.Name} with {options}: at {at}, expected {expected[what][at..Math.Min(at + 80, expected[what].Length)]}, got {actual[at..Math.Min(at + 200, actual.Length)]}");
+            var whole = expected[what];
+            var table = whole.LastIndexOf(';', Math.Max(at - 1, 0)) + 1;
+            var row = whole.LastIndexOf("(#", at, StringComparison.Ordinal);
+            var line = row < 0 ? "" : whole[row..Math.Min(row + 400, whole.Length)];
+            await Say($"FAIL {what} on {device.Name} with {options}: in {whole[table..(whole.IndexOf('=', table) + 1)]} row {line} field {(row < 0 ? 0 : whole[row..at].Count(c => c == ','))}; at {at}, expected {expected[what][at..Math.Min(at + 80, expected[what].Length)]}, got {actual[at..Math.Min(at + 200, actual.Length)]}");
         }
 }
 
@@ -70,17 +74,18 @@ try
     foreach (var line in (await server.GetStringAsync("expected")).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         expected.Add(line[..line.IndexOf('\t')], line[(line.IndexOf('\t') + 1)..]);
 
-    // The processor runs in a browser too. Its numbers out of range are the browser's .NET's, so those cases are the cards' alone.
+    // The processor runs in a browser too.
     foreach (var (name, pipeline, input) in Cases.All(programs))
-        await Check(name, pipeline, input(), name.StartsWith("numbers", StringComparison.Ordinal) ? cards : [.. cards, Device.SingleCore]);
+        await Check(name, pipeline, input(), [.. cards, Device.SingleCore]);
 
-    // Preparing does not block either, takes time the first time, and leaves less for the run.
-    foreach (var card in cards)
-    {
-        var prepared = await Nested.PrepareAsync(card);
-        var run = await Nested.RunAsync(Inputs.Shapes(1), card);
-        Require(prepared > TimeSpan.Zero && run.Preparation < prepared, $"preparing took {prepared}, and the run then {run.Preparation}");
-    }
+    // Preparing does not block either, takes time the first time, and leaves less for the run. Cards opened anew have nothing.
+    using (var fresh = await WebGpuBrowser.OpenAsync())
+        foreach (var card in fresh.Devices)
+        {
+            var prepared = await Nested.PrepareAsync(card);
+            var run = await Nested.RunAsync(Inputs.Shapes(1), card);
+            Require(run.Status == RunStatus.Done && prepared > TimeSpan.Zero && run.Preparation < prepared, $"preparing took {prepared}, and then {run.Status} {run.Preparation}");
+        }
 
     // A heap seen through several bindings, memory that the host does not allow, and a card that is lost.
     var graph = Cases.Windows();

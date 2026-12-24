@@ -15,6 +15,37 @@ static class Cases
     /// <summary>A graph that a heap in small windows needs several bindings for.</summary>
     public static Collapsed.Input Windows() => Inputs.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1);
 
+    /// <summary>
+    /// NaN, the infinities, and the numbers at and just beyond the ends of each whole type's range, as <see cref="double"/> and
+    /// <see cref="float"/>, each converted to whole types, and large whole numbers converted to <see cref="float"/> and
+    /// <see cref="double"/>.
+    /// </summary>
+    public static Calculate.Input Borders()
+    {
+        double[] ends =
+        [
+            sbyte.MinValue, sbyte.MaxValue, byte.MaxValue, short.MinValue, short.MaxValue, ushort.MaxValue,
+            int.MinValue, int.MaxValue, uint.MaxValue, long.MinValue, long.MaxValue, ulong.MaxValue, 0,
+        ];
+        double[] values =
+        [
+            double.NaN, double.PositiveInfinity, double.NegativeInfinity, -0.0, 1e30, -1e30, 0.5, -0.5, -1.5, 300.5, -5,
+            .. ends.SelectMany(end => (double[])[end - 1, end, end + 1, Math.BitDecrement(end), Math.BitIncrement(end), (float)end, MathF.BitDecrement((float)end), MathF.BitIncrement((float)end)]),
+        ];
+        var input = new Calculate.Input();
+        foreach (var value in values) input.Pair.Add(new(value, 1, (float)value, 1, 1, 1, 1, 1, 1, 1, 1));
+
+        // Numbers of 64 bits that a float or a double cannot hold, halfway between two that it can and just beside that.
+        foreach (var bits in (int[])[24, 40, 53, 62, 63])
+        {
+            var tie = (1UL << bits) + (1UL << (bits - 24));
+            foreach (var number in (ulong[])[tie - 1, tie, tie + 1, tie + (1UL << (bits - 23)), ~0UL - tie, ~0UL])
+                input.Pair.Add(new(1, 1, 1, 1, (long)number, -(long)(number >> 1), number, 1, 1, 1, 1));
+        }
+
+        return input;
+    }
+
     public static IEnumerable<(string Name, Type Pipeline, Func<object> Input)> All(IEnumerable<(string Name, Assembly Program)> programs)
     {
         foreach (var size in (int[])[0, 1, 7, 70, 600])
@@ -40,6 +71,7 @@ static class Cases
         yield return ("chain", typeof(Collapsed), () => Inputs.Graph(30_000, Enumerable.Range(0, 29_999).Select(i => (i, i + 1)), 1));
 
         yield return ("windows", typeof(Collapsed), Windows);
+        yield return ("borders", typeof(Calculate), Borders);
 
         foreach (var (name, program) in programs)
             for (var run = 0; run < 4; run++)
