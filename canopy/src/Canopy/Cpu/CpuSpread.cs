@@ -34,11 +34,15 @@ public sealed class CpuSpread
     /// <summary>What to go on with, in place of what is found. That then waits for the next round.</summary>
     internal ArraySegment<int> Given { get; init; }
 
+    /// <summary>For facts with values that several cores go on with at once: what this one still has to, the best first.</summary>
+    internal BestTogether.Core? Order { get; init; }
+
     int taken;
 
     /// <summary>Takes the next of what was given, or the fact that was found last.</summary>
     public bool Take(out int fact, out int row)
     {
+        if (Order is not null) return Order.Take(out fact, out row);
         if (Given.Array is { } given)
         {
             var isLeft = taken < Given.Count;
@@ -113,6 +117,12 @@ public sealed class CpuSpread
     void Wait(int fact, int row, uint word)
     {
         if (fact < 0) return;
+        if (Order is not null)
+        {
+            Order.Add(fact, row, word);
+            return;
+        }
+
         if (Found.Length > 0)
         {
             Found[fact].Add(BestFirst.Entry(row, word));

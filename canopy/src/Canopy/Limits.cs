@@ -202,8 +202,8 @@ static class Limits
                     "Davidson and others, IPDPS 2014, wait with worse values and save work. Over 9 million links that could save 14 to 30 % here at most, and where rounds are many it costs more than it saves. " + "On WebGPU, measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, Canopy / cuGraph: roads 58 / 2447, a road map 22 / 2704, but web graphs of 16 M links 63 / 61 and, more uneven, 136 / 60, where cuGraph is faster. " + FewerRounds)
                 : BestKnown(
                     Waits,
-                    "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several take the best parts of it together, and do some again",
-                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+                    "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several go on together without rounds, each with the best levels of what it finds, and take from whoever has better ones, so some is done again",
+                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time D'Antonio and others (Wasp), SC 2025, who were 1.8 times as fast as GAP on 128 threads with a width of levels chosen for each graph. Here it goes by itself. On 16 threads that was 2 to 3 times as fast as rounds on graphs of a million rows, road and web-like ones, and 2 to 9 times as fast as one core (zephyrus, 2026-12-24). " + FewerRounds),
             Push { Links.Length: > 0 } => BestKnown(
                 Waits,
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
