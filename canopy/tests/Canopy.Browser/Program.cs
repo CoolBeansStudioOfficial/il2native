@@ -74,9 +74,9 @@ try
     foreach (var line in (await server.GetStringAsync("expected")).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         expected.Add(line[..line.IndexOf('\t')], line[(line.IndexOf('\t') + 1)..]);
 
-    // The processor runs in a browser too.
+    // The processor runs in a browser too, and the rules as written, which have to give .NET's bytes in spite of Mono.
     foreach (var (name, pipeline, input) in Cases.All(programs))
-        await Check(name, pipeline, input(), [.. cards, Device.SingleCore]);
+        await Check(name, pipeline, input(), [Device.Scalar, .. cards, Device.SingleCore]);
 
     // Preparing does not block either, takes time the first time, and leaves less for the run. Cards opened anew have nothing.
     using (var fresh = await WebGpuBrowser.OpenAsync())

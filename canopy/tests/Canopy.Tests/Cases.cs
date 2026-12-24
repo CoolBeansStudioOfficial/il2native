@@ -8,7 +8,7 @@ namespace CanopyTests;
 
 /// <summary>
 /// What a browser's graphics card is compared on. Canopy.Browser runs these, and BrowserTests runs them with scalar on .NET,
-/// which is the reference: the browser's own .NET converts numbers that are out of range differently.
+/// which is the reference: what scalar gives in the browser has to be the same.
 /// </summary>
 static class Cases
 {
