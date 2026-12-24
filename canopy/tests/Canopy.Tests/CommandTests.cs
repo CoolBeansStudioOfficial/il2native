@@ -111,7 +111,7 @@ public class CommandTests
     [Theory, MemberData(nameof(Sizes))]
     public void Keep(int size)
     {
-        foreach (var most in (int[])[1, 2, 40])
+        foreach (var most in (int[])[1, 2, 3, 40, 1000])
         {
             var bench = new Bench();
             var flags = Numbers(new(size), size, 0, most).Select(n => n == 0 ? 1 : 0).ToArray();
@@ -119,6 +119,24 @@ public class CommandTests
             var (kept, index) = (bench.Count(), bench.Column());
             bench.Output(kept, index);
             bench.Check([new Keep(table[0], rows, kept, index)], [[Enumerable.Range(0, size).Where(i => flags[i] != 0).ToArray()]]);
+        }
+    }
+
+    /// <summary>Bits of which hardly any, some, most or all are set.</summary>
+    [Theory, MemberData(nameof(Sizes))]
+    public void Unpack(int size)
+    {
+        foreach (var share in (double[])[0, 0.001, 0.05, 0.3, 0.9, 1])
+        {
+            var random = new Random(size);
+            var bench = new Bench();
+            var bits = new int[size];
+            for (var i = 0; i < size; i++)
+                for (var bit = 0; bit < 32; bit++) bits[i] |= random.NextDouble() < share ? 1 << bit : 0;
+            var (words, table) = bench.Input(bits);
+            var (kept, index) = (bench.Count(), bench.Column());
+            bench.Output(kept, index);
+            bench.Check([new Unpack(table[0], words, kept, index)], [[Enumerable.Range(0, 32 * size).Where(i => (bits[i >> 5] >> i & 1) != 0).ToArray()]], devices: Devices.For(32 * size));
         }
     }
 

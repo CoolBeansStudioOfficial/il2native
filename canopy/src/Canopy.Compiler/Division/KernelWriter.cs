@@ -337,7 +337,7 @@ abstract class KernelWriter(Layouts layouts)
     }
 
     /// <summary>Goes on to the next row, of the innermost loop, unless a condition holds.</summary>
-    public void Require(Leaf condition)
+    public virtual void Require(Leaf condition)
     {
         HasRequired = true;
         Do(Act.SkipUnless, condition.Text, SkipText(loops > 0));
@@ -403,7 +403,7 @@ abstract class KernelWriter(Layouts layouts)
 
     int loops;
 
-    void BeginLoop() => begun.Add(NewPlace());
+    protected virtual void BeginLoop() => begun.Add(NewPlace());
 
     int NewPlace()
     {

@@ -126,6 +126,15 @@ public enum Act
 
     VectorRows, VectorCopy, VectorLoad, VectorStore, VectorRowCount, VectorChoose, VectorUnary, VectorBinary, VectorConvert, VectorWord,
 
+    /// <summary>Begins to make room for as many rows as a vector has.</summary>
+    VectorGrow,
+
+    /// <summary>Puts the values that are the first operand next to each other where the second one says so. A is the column of the result.</summary>
+    VectorPut,
+
+    /// <summary>Counts the rows that the operand says are kept.</summary>
+    VectorMade,
+
     // Whole kernels and functions.
 
     /// <summary>A is its number.</summary>

@@ -564,12 +564,7 @@ class CpuRun
             for (var i = from; i < to; i++) places[part] += BitOperations.PopCount((uint)bits[i]);
         });
         var index = NewNarrow(unpack.Index, counts[unpack.Kept] = (int)Workers.Accumulate(places));
-        workers.For(words, (part, from, to) =>
-        {
-            var at = (int)places[part];
-            for (var i = from; i < to; i++)
-                for (var word = (uint)bits[i]; word != 0; word &= word - 1) index[at++] = 32 * i + BitOperations.TrailingZeroCount(word);
-        });
+        workers.For(words, (part, from, to) => Compacting.Unpack(bits, from, to, index, (int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[unpack.Kept]));
     }
 
     void Execute(Produce produce)
@@ -1112,6 +1107,15 @@ class CpuRun
     {
         var rows = counts[keep.Rows];
         var flags = columns.Narrow(keep.Flags);
+
+        // Few rows may have room for all of them. Then they need not be counted first.
+        const int Few = 1 << 20;
+        if (rows <= Few && workers.PartsOf(rows) == 1)
+        {
+            counts[keep.Kept] = Compacting.Keep(flags, 0, rows, NewNarrow(keep.Index, rows), 0, rows);
+            return;
+        }
+
         var places = new long[workers.PartsOf(rows)];
         workers.For(rows, (part, from, to) =>
         {
@@ -1122,16 +1126,7 @@ class CpuRun
             places[part] = rest;
         });
         var index = NewNarrow(keep.Index, counts[keep.Kept] = (int)Workers.Accumulate(places));
-        workers.For(rows, (part, from, to) =>
-        {
-            // Whether a row stays cannot be foreseen, so every one is written, and the next one over it if it does not.
-            var (at, end) = ((int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[keep.Kept]);
-            for (var i = from; at < end; i++)
-            {
-                index[at] = i;
-                at += flags[i];
-            }
-        });
+        workers.For(rows, (part, from, to) => Compacting.Keep(flags, from, to, index, (int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[keep.Kept]));
     }
 
     void Expand(int[] starts, int[] sizes, int rows, int expanded, int ownerColumn, int rowColumn)

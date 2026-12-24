@@ -84,7 +84,7 @@ public sealed class CpuRows
         var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Size)) - 1;
         Array.Fill(slots, -1, 0, mask + 1);
         var kept = 0;
-        for (var i = 0; i < Size; i++)
+        for (var i = 0; i < Count; i++)
         {
             var hash = 0u;
             foreach (var column in Columns) hash = column is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])column)[i]), (int)(((long[])column)[i] >> 32));
@@ -116,16 +116,19 @@ public sealed class CpuRows
     }
 
     /// <summary>Makes room for more rows after it is full, and keeps those there are. Afterwards <see cref="Count"/> says how many that is.</summary>
-    public void Grow()
+    public void Grow() => Grow(Size);
+
+    /// <summary>The same when it has only so many rows, but no room for as many as a kernel makes at once.</summary>
+    public void Grow(int made)
     {
-        Count = Size;
+        Count = made;
         if (IsSet && Size >= nextLook) LeaveOut();
         if (Count <= Size / 2) return;
         var larger = checked(2 * Size);
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];
-            Array.Copy(Columns[i], column, Size);
+            Array.Copy(Columns[i], column, Count);
             arrays?.Return(Columns[i]);
             Columns[i] = column;
         }

@@ -179,7 +179,16 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
         Add(2, writer.Arrays);
         for (var i = 0; i < writes.Count; i++) Do(2, Act.NameOnly, 0, i, from: StoredAs(writes[i]));
         Do(2, Act.NoneMade);
-        Do(2, Act.OverAll);
+        if (changes.Count == 0 && writes.All(w => storage[w] == 'n') && Stream(body) is { } lines)
+        {
+            Do(2, Act.FromFirst);
+            Do(2, Act.OverVectors);
+            Add(3, lines);
+            EndBlock(2);
+            Do(2, Act.OverRest);
+        }
+        else Do(2, Act.OverAll);
+
         Add(3, writer.Code);
         EndBlock(2);
         Do(2, Act.GiveMade);
@@ -348,6 +357,16 @@ sealed class CSharpKernels(Layouts layouts, IReadOnlyList<char> storage)
     Primitive StoredAs(int column) => storage[column] switch { 'w' => Primitive.I64, 'b' or 's' => Primitive.U8, _ => Primitive.I32 };
 
     static string Text(int number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The same kernel for several rows at a time, some of which it keeps and puts next to each other. Whether a row is kept cannot be
+    /// foreseen, and here nothing depends on that but where the next ones go.
+    /// </summary>
+    IReadOnlyList<CodeLine>? Stream(Func<KernelWriter, IReadOnlyList<Leaf>> body) => Vectors(w =>
+    {
+        var values = body(w);
+        ((VectorWriter)w).Make(values);
+    });
 
     /// <summary>The same kernel for several rows at a time, or null if it has operations without a vector form.</summary>
     IReadOnlyList<CodeLine>? Vectors(Action<KernelWriter> body)

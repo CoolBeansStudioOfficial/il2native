@@ -20,6 +20,25 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     protected override bool ComputesBothSides => true;
 
+    /// <summary>Which of the rows are kept, or null if all are.</summary>
+    public Leaf? Kept { get; private set; }
+
+    public override void Require(Leaf condition) => Kept = Kept is { } before ? Op(BinaryKind.And, before, condition) : condition;
+
+    protected override void BeginLoop() => throw new NoVectorForm();
+
+    /// <summary>Adds the rows that are kept to those that the kernel makes.</summary>
+    public void Make(IReadOnlyList<Leaf> values)
+    {
+        var kept = Kept?.Text ?? $"{Ints}.AllBitsSet";
+        foreach (var value in values) Held(value.Kind);
+        Do(Act.VectorGrow);
+        for (var i = 0; i < values.Count; i++) Do(Act.GrowColumn, [], from: Primitive.I32, a: -1, b: i);
+        Do(Act.EndOfGrow);
+        for (var i = 0; i < values.Count; i++) Do(Act.VectorPut, [values[i].Text, kept], values[i].Kind, a: i);
+        Do(Act.VectorMade, kept);
+    }
+
     protected override Leaf Row => new(Rows, Primitive.I32);
 
     static Primitive Held(Primitive kind) => Layouts.IsWide(kind) || kind == Primitive.F32 ? throw new NoVectorForm() : kind;

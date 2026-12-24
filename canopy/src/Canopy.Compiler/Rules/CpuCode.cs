@@ -13,7 +13,7 @@ public static class CpuCode
 
     static bool IsValue(Act act) => act is Act.Copy or >= Act.Load and <= Act.LoadArray;
 
-    static bool IsVector(Act act) => act is >= Act.VectorCopy and <= Act.VectorWord;
+    static bool IsVector(Act act) => act is >= Act.VectorCopy and <= Act.VectorMade;
 
     static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet;
 
@@ -300,7 +300,12 @@ public static class CpuCode
     // Several rows at once. Each number has 32 bits, and a bool is all ones or zero.
 
     static Write Vector(Ref<Instruction> line) =>
-        line.Do == Act.VectorStore
+        line.Do == Act.VectorGrow ? Texts.Indent(line.Depth) + Write.Text("if (made > o.Size - global::System.Numerics.Vector<int>.Count) { o.Grow(made); made = o.Count; ")
+        : line.Do == Act.VectorPut
+            ? Texts.Indent(line.Depth) + Write.Text("global::Canopy.Cpu.Compacting.Put(o") + Number(line.A) + Write.Text(", made, ") + Of(line, 0) + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, ") : Write.Text(", ")) + Of(line, 1)
+                + Write.Text(");\n")
+        : line.Do == Act.VectorMade ? Texts.Indent(line.Depth) + Write.Text("made += global::Canopy.Cpu.Compacting.CountOf(") + Of(line, 0) + Write.Text(");\n")
+        : line.Do == Act.VectorStore
             ? Texts.Indent(line.Depth) + Write.Text("(") + Of(line, 0) + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One).CopyTo(") : Write.Text(").CopyTo(")) + Column(line.A) + Write.Text(", i);\n")
             : Texts.Indent(line.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = ") + VectorValue(line) + Write.Text(";\n");
 
