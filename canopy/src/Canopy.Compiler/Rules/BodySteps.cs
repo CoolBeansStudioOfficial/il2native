@@ -364,7 +364,7 @@ public static class Untelling
         Task.GiveKeys => !IsInRounds(one.Node),
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.PutIn => true,
-        Task.GoOver or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join or NodeKind.FactOf),
+        Task.GoOver or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveWordsOfKeys => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
