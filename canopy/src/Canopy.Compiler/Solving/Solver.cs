@@ -272,26 +272,19 @@ sealed class Solver
         input.Pair.AddRange([.. pairs.Select((p, i) => new Pair(all[p.One], all[p.Other], flat.Groups[i]))]);
         var result = OwnRules.Finish(options => RepeatSharing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var place = output.PlaceAfterSharing.ToDictionary(r => r.Step.Index, r => r.Place);
-        var groups = sharing.GroupBy(s => place[s.Index]).ToList();
-        if (groups.Count == sharing.Count) return;
-        foreach (var group in groups)
+        var groups = output.StepWithin.GroupBy(w => w.First.Index).ToDictionary(g => g.Key, g => g.Select(w => w.Step.Index).Order().ToList());
+        foreach (var (first, members) in groups.Where(g => g.Value.Count > 1))
         {
-            var repeats = group.Select(s => (Repeat)s.Item.Plan).ToList();
-            group.First().Item.Plan = new Repeat(
+            var repeats = members.Select(i => (Repeat)steps[i].Plan).ToList();
+            steps[first].Plan = new Repeat(
                 string.Join(" with ", repeats.Select(r => r.Name)), string.Join("; ", repeats.Select(r => r.BoundedBy)),
                 repeats.SelectMany(r => r.Grows).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToSeq(), repeats.SelectMany(r => r.Rules).ToSeq());
         }
 
-        // What needs none of the repeats that end next comes before them.
-        HashSet<Step> joined = [.. groups.SelectMany(g => g.Skip(1)).Select(s => s.Item)];
-        List<int> order = [.. steps.Index().OrderBy(s => place[s.Index]).Where(s => !joined.Contains(s.Item)).Select(s => s.Index)];
-        var placeOf = order.Index().ToDictionary(o => o.Item, o => o.Index);
-        foreach (var group in groups)
-            foreach (var other in group.Skip(1)) placeOf.Add(other.Index, placeOf[group.First().Index]);
-        var after = order.Select(_ => new SortedSet<int>()).ToList();
-        for (var i = 0; i < steps.Count; i++) after[placeOf[i]].UnionWith(needs[i].Select(n => placeOf[n]).Where(n => n != placeOf[i]));
-        (steps, needs) = ([.. order.Select(i => steps[i])], [.. after.Select(a => a.ToList())]);
+        var placeOf = output.NewPlace.ToDictionary(p => p.Step.Index, p => p.Number);
+        var needed = output.NeedsAfter.ToLookup(n => n.Step.Index, n => placeOf[n.For.Index]);
+        List<int> order = [.. placeOf.OrderBy(p => p.Value).Select(p => p.Key)];
+        (steps, needs) = ([.. order.Select(i => steps[i])], [.. order.Select(i => needed[i].Order().ToList())]);
     }
 
     // Combination.
