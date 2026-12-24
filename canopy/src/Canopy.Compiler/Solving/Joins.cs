@@ -12,7 +12,7 @@ sealed class Joins
 
     /// <summary>One step of a rule, after the rows it begins with.</summary>
     /// <param name="On">The step over some rows, if it is no join.</param>
-    sealed record Link(Ref<WalkStep> At, Func<Relation, Relation> On, bool GoesOver, Join? Join = null, Rows? Other = null);
+    sealed record Link(Ref<WalkStep> At, Func<Relation, Relation> On, Join? Join = null, Rows? Other = null);
 
     readonly JoinPlacing.Input input = new();
     readonly Dictionary<Relation, Rows> others = new(ReferenceEqualityComparer.Instance);
@@ -26,10 +26,10 @@ sealed class Joins
     Relation Same(Relation rows) => same.TryAdd(rows, rows) ? rows : same[rows];
 
     // What was found out, by the numbers of steps and rows.
-    ILookup<int, Link> homes = Array.Empty<Link>().ToLookup(_ => 0);
-    ILookup<int, Link> meeting = Array.Empty<Link>().ToLookup(_ => 0), begin = Array.Empty<Link>().ToLookup(_ => 0);
-    Dictionary<int, (int After, int Rank)> places = [];
-    HashSet<int> asking = [];
+    Dictionary<int, Link> by = [];
+    ILookup<int, BuiltLine> builtLines = Array.Empty<BuiltLine>().ToLookup(_ => 0);
+    ILookup<int, PlainLine> plainLines = Array.Empty<PlainLine>().ToLookup(_ => 0);
+    ILookup<int, Link> meeting = Array.Empty<Link>().ToLookup(_ => 0);
 
     /// <summary>For each rule the rules that together do what it did.</summary>
     /// <param name="rules">The rules, and whether it matters how often they make a fact.</param>
@@ -156,6 +156,7 @@ sealed class Joins
         if (step is Join { LeftKeys: var keys })
             for (var k = 0; k < keys.Count; k++) input.KeyUse.AddRange([.. VariablesOf(keys[k]).Where(variables.ContainsKey).Select(v => new KeyUse(place, k, variables[v]))]);
         var goesOver = step is Join or Expand or Members;
+        if (step is Join { LeftKeys: var all }) input.JoinKey.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new JoinKey(place, k))]);
         input.WalkStep[place] = new(of, number, goesOver, other?.At, used.Count);
         if (step switch { Let let => let.Variable, Present present => present.Value, Expand expand => expand.Row, Members members => members.Member, _ => null } is { } given)
             variables[given.Id] = input.WalkVariable.Add(new(of, place));
@@ -168,7 +169,7 @@ sealed class Joins
             Members members => members with { Input = rows },
             Fewer fewer => fewer with { Input = rows, One = Built(others[fewer.One]), Two = Built(others[fewer.Two]) },
             _ => throw new NotSupportedException(step.GetType().Name),
-        }, goesOver, step as Join, other);
+        }, step as Join, other);
         links.Add(link);
         return link;
     }
@@ -177,37 +178,26 @@ sealed class Joins
 
     void Learn(JoinPlacing.Output made)
     {
-        var by = links.ToDictionary(l => l.At.Index);
-        asking = [.. made.OnlyAsks.Select(a => a.Join.Index)];
-        var ranks = made.PlaceAmong.ToDictionary(r => r.Step.Index, r => r.Number);
-        places = made.ComesAfter.ToDictionary(c => c.Step.Index, c => (c.Number, ranks[c.Step.Index]));
-        homes = made.HomeOf.Where(h => !by[h.Step.Index].GoesOver || asking.Contains(h.Step.Index)).ToLookup(h => h.Walk.Index, h => by[h.Step.Index]);
+        by = links.ToDictionary(l => l.At.Index);
+        builtLines = made.BuiltLine.OrderBy(l => l.After).ThenBy(l => l.Phase).ThenBy(l => l.Rank).ThenBy(l => l.Step.Index).ToLookup(l => l.Of.Index);
+        plainLines = made.PlainLine.OrderBy(l => l.Phase).ThenBy(l => l.Step.Index).ToLookup(l => l.Of.Index);
         meeting = made.KeepsWhatMeets.Where(k => k.Join is not null).ToLookup(k => k.Join!.Index, k => by[k.Later.Index]);
-        begin = made.KeepsWhatMeets.Where(k => k.Join is null).ToLookup(k => input.WalkStep[by[k.Later.Index].At].Of.Index, k => by[k.Later.Index]);
     }
 
     static Exists Asks(Relation rows, Link join, Relation other) => new(rows, other, join.Join!.LeftKeys, join.Join.RightKeys);
 
     /// <summary>Rows with their steps in order.</summary>
-    Relation Built(Rows rows)
-    {
-        if (built.TryGetValue(rows, out var known)) return known;
-
-        // What takes a look into other rows comes after what is known at once.
-        var between = homes[rows.At.Index].Concat(begin[rows.At.Index])
-            .OrderBy(l => places[l.At.Index].After).ThenBy(l => places[l.At.Index].Rank).ThenBy(l => l.At.Index).ToLookup(l => places[l.At.Index].After);
-        var result = between[-1].Aggregate(rows.First(), Between);
-        foreach (var (number, step) in rows.Steps.Index())
+    Relation Built(Rows rows) => built.TryGetValue(rows, out var known) ? known
+        : built[rows] = Same(builtLines[rows.At.Index].Aggregate(rows.First(), (on, line) =>
         {
-            if (!step.GoesOver || asking.Contains(step.At.Index)) continue;
-            result = step.Join is { } join ? join with { Left = result, Right = Kept(step) } : step.On(result);
-            result = between[number].Aggregate(result, Between);
-        }
-
-        return built[rows] = Same(result);
-
-        Relation Between(Relation on, Link step) => step.Join is null ? step.On(on) : Asks(on, step, Kept(step));
-    }
+            var step = by[line.Step.Index];
+            return line.Do switch
+            {
+                WalkDeed.Over => step.Join is { } join ? join with { Left = on, Right = Kept(step) } : step.On(on),
+                WalkDeed.Ask => Asks(on, step, Kept(step)),
+                _ => step.On(on),
+            };
+        }));
 
     /// <summary>The other rows of a join, without those that will meet none.</summary>
     Relation Kept(Link join) => kept.TryGetValue(join, out var known) ? known
@@ -215,55 +205,30 @@ sealed class Joins
 
     /// <summary>Rows as they were given, with the steps that belong to them now.</summary>
     Relation Plain(Rows rows) => plain.TryGetValue(rows, out var known) ? known
-        : plain[rows] = homes[rows.At.Index].Where(l => !l.GoesOver && !rows.Steps.Contains(l)).OrderBy(l => l.At.Index)
-            .Aggregate(rows.Steps.Where(l => StaysIn(rows, l)).Aggregate(rows.First(), PlainOn), (on, step) => step.On(on));
+        : plain[rows] = plainLines[rows.At.Index].Aggregate(rows.First(), (on, line) => PlainOn(on, by[line.Step.Index]));
 
     Relation PlainOn(Relation rows, Link step) => step.Join is { } join ? join with { Left = rows, Right = Plain(step.Other!) } : step.On(rows);
 
-    bool StaysIn(Rows rows, Link step) => step.GoesOver || homes[rows.At.Index].Contains(step);
-
-    /// <summary>
-    /// The rules that take some joins one way and the other way round, or none if there is no gain. Where a join looks for rows by what two
-    /// tables have, one of which was just joined, some rows had better meet the other table first. Each row takes the way that is shorter for it.
-    /// </summary>
+    /// <summary>The rules that take some joins one way and the other way round, or none if there is no gain. See <see cref="Recipes"/>.</summary>
     IReadOnlyList<Rule> Turned(Rule rule, Rows rows, JoinPlacing.Output made)
     {
-        var numbers = rows.Steps.Index().ToDictionary(s => s.Item.At.Index, s => s.Index);
-        var pairs = made.Circle.Where(c => numbers.ContainsKey(c.Near.Index)).OrderBy(c => c.Place).Select(c => (Near: numbers[c.Near.Index], Far: numbers[c.Far.Index])).ToList();
-        if (pairs.Count == 0) return [];
-        var early = made.IsEarlyKey.ToLookup(k => k.Join.Index, k => k.Key);
-        var ways = made.WayTake.Where(t => t.Walk.Index == rows.At.Index).GroupBy(t => t.Way, t => (t.Place, t.IsFirst)).OrderBy(w => w.Key);
-        return [.. ways.Select(way =>
+        var lines = made.TurnedLine.Where(l => l.Of.Index == rows.At.Index).GroupBy(l => l.Way).OrderBy(w => w.Key).ToList();
+        if (lines.Count == 0) return [];
+        var keys = made.TurnedKey.Where(k => k.Of.Index == rows.At.Index).OrderBy(k => k.Group).ThenBy(k => k.Key).ToLookup(k => (k.Way, k.At, k.Sub));
+        return [.. lines.Select(way => rule with { Rows = way.OrderBy(l => l.At).ThenBy(l => l.Sub).Aggregate(rows.First(), On) })];
+
+        Relation On(Relation result, TurnedLine line)
         {
-            var firstAt = way.ToDictionary(t => t.Place, t => t.IsFirst);
-            var result = rows.First();
-            foreach (var (number, step) in rows.Steps.Index())
-            {
-                // Nothing between the two joins needs the first, so both can be done where the second is.
-                if (pairs.Any(p => p.Near == number) || !StaysIn(rows, step)) continue;
-                var at = pairs.FindIndex(p => p.Far == number);
-                if (at < 0)
-                {
-                    result = PlainOn(result, step);
-                    continue;
-                }
+            var step = by[line.Step.Index];
+            if (line.What == TurnKind.Plain) return PlainOn(result, step);
+            var its = keys[(line.Way, line.At, line.Sub)].ToList();
+            if (line.What == TurnKind.Join) return step.Join! with { Left = result, Right = Plain(step.Other!), LeftKeys = Keys(its, false), RightKeys = Keys(its, true) };
+            var near = by[line.Other!.Value.Index];
+            var (one, two) = (its.Where(k => k.Group == 0).ToList(), its.Where(k => k.Group == 1).ToList());
+            return new Fewer(result, Plain(near.Other!), Keys(one, false), Keys(one, true), Plain(step.Other!), Keys(two, false), Keys(two, true), line.IsFirst);
+        }
 
-                Join JoinOf(Link link) => link.Join! with { Right = Plain(link.Other!) };
-                var (near, far, isFirst) = (JoinOf(rows.Steps[pairs[at].Near]), JoinOf(step), firstAt[at]);
-                var isEarly = early[step.At.Index].ToHashSet();
-                Seq<Expr> Some(Seq<Expr> keys, bool areEarly) => keys.Where((_, k) => isEarly.Contains(k) == areEarly).ToSeq();
-                result = new Fewer(result, near.Right, near.LeftKeys, near.RightKeys, far.Right, Some(far.LeftKeys, true), Some(far.RightKeys, true), isFirst);
-                result = isFirst
-                    ? far with { Left = near with { Left = result } }
-                    : near with
-                    {
-                        Left = far with { Left = result, LeftKeys = Some(far.LeftKeys, true), RightKeys = Some(far.RightKeys, true) },
-                        LeftKeys = near.LeftKeys.Concat(Some(far.RightKeys, false)).ToSeq(),
-                        RightKeys = near.RightKeys.Concat(Some(far.LeftKeys, false)).ToSeq(),
-                    };
-            }
-
-            return rule with { Rows = result };
-        })];
+        Seq<Expr> Keys(List<TurnedKey> of, bool isRight) =>
+            of.Select(k => by[k.From.Index].Join!).Zip(of).Select(j => isRight != j.Second.IsSwapped ? j.First.RightKeys[j.Second.Key] : j.First.LeftKeys[j.Second.Key]).ToSeq();
     }
 }

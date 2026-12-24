@@ -702,7 +702,7 @@ public static class SpreadTelling
         where link.IsPassing
         join change in changes.Rows on link.Wait.Wait.Rule equals change.Value.Owner
         join node in nodes.Rows on change.Value equals node.Second
-        where node.Kind == NodeKind.Let
+        where node.Kind == NodeKind.Let && change.Value.StaysOpen
         from value in node.Third
         from slot in link.Wait.In.In.Slots.Part(0, 3).Rows
         let at = slot.Number
@@ -714,7 +714,7 @@ public static class SpreadTelling
         where link.IsPassing
         join change in changes.Rows on link.Wait.Wait.Rule equals change.Value.Owner
         join node in nodes.Rows on change.Value equals node.Third
-        where node.Kind == NodeKind.Present
+        where node.Kind == NodeKind.Present && change.Value.StaysOpen
         from optional in node.Second
         from slot in link.Wait.In.In.Slots.Part(0, 3).Rows
         let at = slot.Number
@@ -842,6 +842,7 @@ public static class SpreadTelling
         join part in parts.Rows on change.Value equals part.Of
         where !part.Part.StaysOpen && !IsUnsigned(part.Part)
         from slot in link.Wait.In.In.Slots.Part(0, 10).Rows
+        where slot.Number != 5
         let node = change.Value
         let at = slot.Number
         let isAdded = (BinaryKind)node.Operator == BinaryKind.AddSaturating

@@ -167,7 +167,9 @@ public static class Assembling
         GrowthProblem.WritesBytes => FaultKind.WritesBytes,
         GrowthProblem.IsTotal => FaultKind.IsTotal,
         GrowthProblem.ComparesPlaces => FaultKind.ComparesPlaces,
-        GrowthProblem.KeyWithoutEnd => FaultKind.KeyWithoutEnd,
+        GrowthProblem.KeyWithoutCeiling => FaultKind.KeyWithoutCeiling,
+        GrowthProblem.KeyWithoutFloor => FaultKind.KeyWithoutFloor,
+        GrowthProblem.KeyWithoutEither => FaultKind.KeyWithoutEither,
         _ => FaultKind.ColumnMayChange,
     };
 

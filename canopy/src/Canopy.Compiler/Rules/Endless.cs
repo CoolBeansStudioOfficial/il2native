@@ -8,6 +8,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Which way a computed value may move away from the value that it is computed from, without an end.</summary>
 public enum Drift { Same, Up, Down, Either }
 
+/// <summary>The end of a computed value that nothing keeps it from going past.</summary>
+public enum OpenEnd { Above, Below, Either }
+
 /// <summary>A value that comes from a row of an unfinished table, itself or through others.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsTouched(Ref<Node> Node);
 
@@ -44,7 +47,7 @@ public enum Drift { Same, Up, Down, Either }
 [Fact(Combine.Any)] public readonly partial record struct Feeds(Ref<Declared> From, Ref<Name> Column, Ref<Declared> To, Ref<Name> Into, bool IsKey);
 
 /// <summary>The same, by a rule that computes new values there and does not limit them.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Invents(Ref<Owner> Rule, Ref<Declared> From, Ref<Name> Column, Ref<Declared> To, Ref<Name> Into);
+[Fact(Combine.Any)] public readonly partial record struct Invents(Ref<Owner> Rule, Ref<Declared> From, Ref<Name> Column, Ref<Declared> To, Ref<Name> Into, OpenEnd Open);
 
 /// <summary>That new values in a column make new rows: it is a key, or keys are computed from it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct ReachesKey(Ref<Declared> Table, Ref<Name> Column);
@@ -296,6 +299,9 @@ public static class Endless
     static bool IsUnlimited(Ref<Node> source, Drift how) =>
         (how == Drift.Up && !source.HasCeiling) || (how == Drift.Down && !source.HasFloor) || (how == Drift.Either && !(source.HasCeiling && source.HasFloor));
 
+    static OpenEnd EndOf(Ref<Node> source, Drift how) =>
+        how == Drift.Up || (how == Drift.Either && source.HasFloor) ? OpenEnd.Above : how == Drift.Down || source.HasCeiling ? OpenEnd.Below : OpenEnd.Either;
+
     [Rule]
     static Facts<Invents> Invented(Table<Owner> owners, Table<Inside> parts, Table<Derives> carried, Table<Origin> origins) =>
         from owner in owners.Rows
@@ -309,7 +315,7 @@ public static class Endless
         join carries in carried on part.Part equals carries.Node
         where IsUnlimited(carries.Source, carries.How)
         join origin in origins on carries.Source equals origin.Source
-        select new Invents(owner, origin.Table, origin.Column, fact, target);
+        select new Invents(owner, origin.Table, origin.Column, fact, target, EndOf(carries.Source, carries.How));
 }
 
 /// <summary>

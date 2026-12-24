@@ -5,7 +5,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What is wrong with a rule of a repeat, the first thing to say first.</summary>
 public enum GrowthProblem
 {
-    RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSetOfUnfinished, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange, KeyWithoutEnd,
+    RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSetOfUnfinished, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange, KeyWithoutCeiling, KeyWithoutFloor, KeyWithoutEither,
 }
 
 /// <summary>The tables that a repeat still adds to.</summary>
@@ -290,11 +290,12 @@ public static class Growing
     [Rule] static Facts<GrowthFault> ColumnsChange(Table<ChangingColumn> columns) => from one in columns select new GrowthFault(one.Rule, GrowthProblem.ColumnMayChange);
 
     [Rule]
-    static Facts<GrowthFault> WithoutEnd(Table<LeadsTo> all, Table<ReachesKey> keys) =>
+    static Facts<GrowthFault> WithoutEnd(Table<LeadsTo> all, Table<ReachesKey> keys, Table<Invents> invented) =>
         from one in all
         where one.At == one.Goal && one.Column == one.Back
         join key in keys on new { Table = one.Goal, Column = one.Back } equals new { key.Table, key.Column }
-        select new GrowthFault(one.Rule, GrowthProblem.KeyWithoutEnd);
+        join edge in invented on new { one.Rule, From = one.Goal, Column = one.Back } equals new { edge.Rule, edge.From, edge.Column }
+        select new GrowthFault(one.Rule, edge.Open == OpenEnd.Above ? GrowthProblem.KeyWithoutCeiling : edge.Open == OpenEnd.Below ? GrowthProblem.KeyWithoutFloor : GrowthProblem.KeyWithoutEither);
 
     // What is looked at.
 
