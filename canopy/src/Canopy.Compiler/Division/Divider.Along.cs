@@ -2,6 +2,7 @@ using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
 using AlongResult = Canopy.Parallel.AlongResult;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using Landing = Canopy.Compiler.Rules.Landing;
 
 namespace Canopy.Compiler.Division;
 
@@ -10,80 +11,95 @@ sealed partial class Divider
 {
     void Run(Solved solved)
     {
-        var (owner, along) = solved.Rows is Expand expand ? ((Scan)expand.Input, expand) : ((Scan)solved.Rows, null);
-        var rows = Rows(owner, VariablesOf([solved.Rows, .. solved.Parts, .. solved.Results]));
-
-        // Where rows are gone over range by range, what trees gave them is looked up by row.
+        var owner = (Scan)(solved.Rows is Expand expand ? expand.Input : solved.Rows);
         var given = Climb(solved);
-        if (along is null)
-            foreach (var value in given) rows.Variables[value.Key] = value.Value;
-
-        // A state that begins again with each range is never carried from one block of rows to another.
-        var states = solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts).ToList();
-        var totals = solved.Parts.OfType<CarriedTotal>().ToList();
-        var kinds = states.SelectMany(s => layouts.Leaves(s.Before.Type)).Concat(totals.Select(_ => Primitive.I64)).ToList();
-        var writes = new List<IReadOnlyList<int>?>();
-        var made = new List<AlongResult>();
-        var (inPlace, once) = (new HashSet<int>(), new HashSet<int>());
-        var toPlaces = new Dictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)>();
         var row = RowOf(solved);
+        var (puts, made) = (new List<(Landing Goes, IReadOnlyList<int> Columns)>(), new List<AlongResult>());
         foreach (var result in solved.Results)
         {
             var count = Count();
-            if (result.Output is Emit emit)
+            if (result.Output is not Emit emit)
             {
-                var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
-                var isOnce = IsOnlyRule(emit.Fact) && emit.Columns[0].Equals(row);
-                if (IsDirect(fact) || (GoesToPlaces(fact) && !isOnce))
-                {
-                    if (isOnce) once.Add(writes.Count);
-                    toPlaces.Add(writes.Count, ReducedOf(fact));
-                    writes.Add([]);
-                    made.Add(new(count, [], -1, One));
-                    rules.Add((result.Rule, -1, RowNumber, One));
-                    continue;
-                }
-
-                List<int> columns = [.. ColumnsFor(fact).SelectMany(c => c)];
-                writes.Add(columns);
-                var isEvery = row is not null && result.Condition.Equals(General.True) && emit.Columns[0].Equals(row);
-                if (isEvery) inPlace.Add(writes.Count - 1);
-                made.Add(new(count, [.. columns], -1, isEvery ? layouts.Tables[((RefType)row!.Type).Table].Rows : -1));
-                produced[emit.Fact].Add((count, columns));
-                if (row is not null && emit.Columns[0].Equals(row) && IsOnlyRule(emit.Fact) && fact.Combine != Combining.Union) finished.Add(emit.Fact);
-                else finished.Remove(emit.Fact);
-                rules.Add((result.Rule, count, RowNumber, One));
+                puts.Add((Landing.Bytes, []));
+                made.Add(new(count, [], Column('b'), -1));
                 continue;
             }
 
-            var output = Column('b');
-            writes.Add(null);
-            made.Add(new(count, [], output, -1));
-            rules.Add((result.Rule, count, output, One));
+            var fact = Fact(emit.Fact);
+            var isOnce = IsOnlyRule(emit.Fact) && emit.Columns[0].Equals(row);
+            if (IsDirect(fact) || (GoesToPlaces(fact) && !isOnce))
+            {
+                puts.Add((isOnce ? Landing.OwnPlace : Landing.Place, []));
+                made.Add(new(count, [], -1, One));
+                continue;
+            }
+
+            int[] columns = [.. ColumnsFor(fact).SelectMany(c => c)];
+            var isEvery = row is not null && result.Condition.Equals(General.True) && emit.Columns[0].Equals(row);
+            puts.Add((isEvery ? Landing.Every : Landing.Next, columns));
+            made.Add(new(count, columns, -1, isEvery ? layouts.Tables[((RefType)row!.Type).Table].Rows : -1));
         }
 
-        List<int> changes = [.. toPlaces.Values.SelectMany(p => ChangedBy(p.IsThere, p.Values))];
-        var (reads, looked) = Add(solved.Results);
+        List<int> changes = [.. solved.Results.Zip(puts).Where(r => r.Second.Goes is Landing.Place or Landing.OwnPlace).SelectMany(r => ReducedOf(Fact(((Emit)r.First.Output).Fact)) is var (isThere, places) ? ChangedBy(isThere, places) : [])];
+        var (reads, looked) = AddAlong(solved, puts, given, changes, isMeasure: false);
         var (kernel, measure) = (kernels++, -1);
-        if (kinds.Count > 0)
+        if (solved.Parts.Any(p => p is CarriedTotal or CarriedState { Restarts: false }))
         {
-            var (more, others) = Add([]);
+            var (more, others) = AddAlong(solved, puts, given, changes, isMeasure: true);
             (reads, looked, measure) = (reads.With(more), looked.With(others), kernels++);
         }
 
-        var all = states.Aggregate((List<IReadOnlyList<string>>)[[]], (before, state) =>
+        Command(CommandKind.Along, kernel, measure, layouts.Tables[owner.Table].Rows, reads, looked, ValuesOf(solved), solved.Parts.OfType<CarriedTotal>().Count(), made, changes);
+        for (var i = 0; i < puts.Count; i++)
+            Keep(solved.Results[i], puts[i].Goes, made[i].Rows, puts[i].Goes == Landing.Bytes ? made[i].Bytes : RowNumber, puts[i].Columns, row is not null && solved.Results[i].Output is Emit emit && emit.Columns[0].Equals(row) && IsOnlyRule(emit.Fact) && Fact(emit.Fact).Combine != Combining.Union);
+    }
+
+    /// <summary>Remembers where a result of the general form is.</summary>
+    /// <param name="isFinal">Whether its facts are in their order, and nothing else makes any.</param>
+    void Keep(Result result, Landing goes, int count, int bytes, IReadOnlyList<int> columns, bool isFinal)
+    {
+        rules.Add((result.Rule, goes is Landing.Place or Landing.OwnPlace ? -1 : count, bytes, One));
+        if (goes is Landing.Bytes or Landing.Place or Landing.OwnPlace) return;
+        var fact = ((Emit)result.Output).Fact;
+        produced[fact].Add((count, columns));
+        if (isFinal) finished.Add(fact);
+        else finished.Remove(fact);
+    }
+
+    /// <summary>Every value that the states can have that are carried from one block of rows to another. One that begins again with each range never is.</summary>
+    IReadOnlyList<IReadOnlyList<string>> ValuesOf(Solved solved) =>
+        solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts).Aggregate((List<IReadOnlyList<string>>)[[]], (before, state) =>
         {
             var values = new States(layouts, state.Before.Type).Values;
             return [.. before.SelectMany(b => values.Select(v => (IReadOnlyList<string>)[.. b, .. v]))];
         });
-        Command(CommandKind.Along, kernel, measure, rows.Rows, reads, looked, all, totals.Count, made, changes);
 
-        KernelReads Add(IReadOnlyList<Result> results) => cpu.AddAlong(
+    /// <summary>Adds the kernel that goes along the rows, or the one that only finds what is carried on.</summary>
+    /// <param name="puts">Where each result goes, and its columns.</param>
+    /// <param name="given">What trees gave the rows.</param>
+    /// <param name="changes">The columns of places that results go to.</param>
+    KernelReads AddAlong(Solved solved, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyDictionary<int, Source> given, IReadOnlyList<int> changes, bool isMeasure)
+    {
+        var (owner, along) = solved.Rows is Expand expand ? ((Scan)expand.Input, expand) : ((Scan)solved.Rows, null);
+        var variables = new Dictionary<int, Source> { [owner.Row.Id] = new(owner.Row.Type, []) };
+
+        // Where rows are gone over range by range, what trees gave them is looked up by row.
+        if (along is null)
+            foreach (var value in given) variables[value.Key] = value.Value;
+        var states = solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts).ToList();
+        var totals = solved.Parts.OfType<CarriedTotal>().ToList();
+        var kinds = states.SelectMany(s => layouts.Leaves(s.Before.Type)).Concat(totals.Select(_ => Primitive.I64)).ToList();
+        IReadOnlyList<Result> results = isMeasure ? [] : solved.Results;
+        List<IReadOnlyList<int>?> writes = [.. puts.Select(p => p.Goes == Landing.Bytes ? null : p.Columns)];
+        HashSet<int> Those(Landing goes) => [.. puts.Index().Where(p => p.Item.Goes == goes).Select(p => p.Index)];
+        var (inPlace, once) = (Those(Landing.Every), Those(Landing.OwnPlace));
+        var toPlaces = Those(Landing.Place).Concat(once).ToDictionary(i => i, i => ReducedOf(Fact(((Emit)solved.Results[i].Output).Fact)));
+        return cpu.AddAlong(
             kinds,
             w => [.. states.SelectMany(s => w.Evaluate(s.Start).Leaves).Select(w.Keep)],
             (w, carried) =>
             {
-                w.Bind(rows.Variables);
+                w.Bind(variables);
                 var restarting = new Dictionary<CarriedState, IReadOnlyList<Leaf>>();
                 if (along is not null)
                 {
@@ -97,10 +113,10 @@ sealed partial class Divider
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
                     ? own
                     : [.. carried.Skip(states.TakeWhile(s => s != state).Sum(s => layouts.Leaves(s.Before.Type).Count)).Take(layouts.Leaves(state.Before.Type).Count)],
-                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, row);
+                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, RowOf(solved));
             },
-            results.Count == 0 ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
-            results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes]);
+            isMeasure ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
+            isMeasure ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes]);
     }
 
     /// <summary>What each tree or graph gave the rows of its table. Several steps may use one.</summary>
@@ -140,17 +156,9 @@ sealed partial class Divider
         }
     }
 
-    /// <summary>The variable that goes through each row of a table once and in order, if there is one.</summary>
-    Local? RowOf(Solved solved) => solved.Rows switch
-    {
-        Scan scan => scan.Row,
-        Expand { Input: Scan owner, Range: ColumnOf { Type: RangeType { Table: var table } } column } expand
-            when plan.Assumes.Contains(new(owner.Table, column.Name, table)) => expand.Row,
-        _ => null,
-    };
+    Local? RowOf(Solved solved) => uses.RowOf(solved);
 
-    bool IsOnlyRule(string fact) =>
-        plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Reading.Model.RulesOf).Count(r => r.Output is Emit e && e.Fact == fact) == 1;
+    bool IsOnlyRule(string fact) => uses.IsOnlyRule(fact);
 
     static void Write(
         KernelWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,

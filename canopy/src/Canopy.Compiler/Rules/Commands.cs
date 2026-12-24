@@ -120,6 +120,9 @@ static class Labels
 
     /// <summary>The place in a list of a part of one of several things, such as a variable of some rows and one of the columns that its type needs.</summary>
     public static int PartOf(int number, int leaf) => number * 64 + leaf + 1;
+
+    /// <summary>The same for a field of one of several records, or for the place in a list that is such a field.</summary>
+    public static int InRecord(int item, int field, int place) => (item * 8 + field) * (1 << 14) + place;
 }
 
 /// <summary>When something happens in a run. What is less in the first of these that differs comes first.</summary>

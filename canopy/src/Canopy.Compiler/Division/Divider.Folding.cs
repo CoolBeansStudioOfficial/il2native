@@ -21,7 +21,7 @@ sealed partial class Divider
 
     /// <summary>Whether what a result says of each row stays at that row. Then nothing has to be put next to each other.</summary>
     bool StaysInPlace(Solved solved, Result result) =>
-        result.Output is Emit emit && (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact) is var fact && IsDirect(fact) && IsDecidedByRow(solved, result, fact);
+        result.Output is Emit emit && (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact) is var fact && IsDirect(fact) && uses.IsDecidedByRow(solved, result, fact);
 
     bool IsForPlaces(Solved solved, Result result, Local? row)
     {

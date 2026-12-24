@@ -22,7 +22,7 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Slots">All numbers there are, so that a rule can make as many of something as it needs.</param>
 [Table] public readonly partial record struct Partition(Target Target, bool IsMerged, bool IsSolved, Range<Slot> Slots);
 
-/// <summary>A step of the plan that is a rule, and is divided by rules and not by C#.</summary>
+/// <summary>A step of the plan that is a rule or the general form of several, and is divided by rules and not by C#.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
 [Table] public readonly partial record struct DividedRule(Ref<Partition> In, int Step, Ref<Owner> Rule);
 
@@ -103,6 +103,9 @@ public enum Giving
 
     /// <summary>What is said to whoever wrote the rules if something is wrong: that there are two values for a key of the table, that references between its rows form a loop, or that a row is nested too deep.</summary>
     TwoValues, FormsLoop, TooDeep,
+
+    /// <summary>Every value that what is carried by the command can have.</summary>
+    States,
 }
 
 /// <summary>What is given to a parameter, or is one of the items of what is given.</summary>
@@ -130,6 +133,8 @@ static class Hand
     public static Handed NewCount() => new(Giving.NewCount, Labels.One(), Stored.Narrow, 0);
 
     public static Handed Kernel(KernelForm form, Label body) => new(Giving.Kernel, body, Stored.Narrow, (int)form);
+
+    public static Handed States() => new(Giving.States, Labels.One(), Stored.Narrow, 0);
 
     /// <summary>What the kernels of the command read.</summary>
     public static Handed ColumnsRead() => new(Giving.ColumnsRead, Labels.One(), Stored.Narrow, 0);
@@ -172,6 +177,12 @@ public enum KernelForm
 
     /// <summary>The numbers of rows that something is true of, for each part of the body.</summary>
     Count,
+
+    /// <summary>Goes along rows with what is carried to each, and makes the results of the general form, or only finds what is carried on.</summary>
+    Along, Measure,
+
+    /// <summary>Goes along chains, where what a row gets depends on others.</summary>
+    Tree,
 }
 
 /// <summary>One thing that a body does for its row.</summary>
@@ -200,6 +211,12 @@ public enum Task
 
     /// <summary>Gives the columns of the fact that the node emits.</summary>
     GiveFact,
+
+    /// <summary>Does what the solution that is the node does for a row, with what is carried to it.</summary>
+    Carry,
+
+    /// <summary>Does what the command with a number does for the tree that is the node. See <see cref="Climbing"/>.</summary>
+    Solve,
 }
 
 /// <summary>What the body of a kernel does.</summary>

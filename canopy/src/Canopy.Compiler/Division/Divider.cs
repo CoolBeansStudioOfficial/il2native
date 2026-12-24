@@ -37,7 +37,7 @@ sealed partial class Divider
     List<MadeCommand> commands = [];
     readonly List<(string Name, int Rows, int Bytes, int Rounds)> rules = [];
     readonly Dictionary<string, List<(int Rows, IReadOnlyList<int> Columns)>> produced = [];
-    readonly HashSet<string> readThroughRow, needsTable;
+    readonly HashSet<string> readThroughRow;
     readonly CSharpKernels cpu;
     readonly Bodies bodies;
 
@@ -64,7 +64,7 @@ sealed partial class Divider
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
-        needsTable = NeedingTable(plan);
+        uses = new(plan, layouts, isGpu);
         readThroughRow = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
     }
 
@@ -114,7 +114,8 @@ sealed partial class Divider
             }
             else if (step is Solved solved)
             {
-                if (isGpu) Fold(solved);
+                if (divided?[plan, target, number] is { } made) Take(made, solved);
+                else if (isGpu) Fold(solved);
                 else Run(solved);
             }
             else
@@ -176,7 +177,7 @@ sealed partial class Divider
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
-    bool IsSolved => plan.Contents.Stages is [{ Name: Solving.Solver.StageName }];
+    bool IsSolved => uses.IsSolved;
 
     // Columns and commands.
 

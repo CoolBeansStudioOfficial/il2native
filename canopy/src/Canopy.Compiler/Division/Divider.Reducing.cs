@@ -17,18 +17,9 @@ sealed partial class Divider
         public IReadOnlyList<int> Columns => Stored ?? (Column < 0 ? [] : [Column]);
     }
 
-    /// <summary>Whether values of a type can be combined in place, because one word orders them.</summary>
-    bool IsReducible(Combining combine, PlanType? type) => combine switch
-    {
-        Combining.Sum => true,
-        Combining.Any when type is null => true,
-        Combining.Any or Combining.All or Combining.Min or Combining.Max =>
-            type is not null and not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)],
-        _ => false,
-    };
+    bool IsReducible(Combining combine, PlanType? type) => uses.IsReducible(combine, type);
 
-    bool IsReducible(FactTable fact) =>
-        isMerged && fact.AtMostOnePerRow && fact.Nesting == 0 && IsReducible(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null);
+    bool IsReducible(FactTable fact) => isMerged && uses.IsReducible(fact);
 
     /// <summary>Makes a place for each value of each row, and one that says whether the row has any.</summary>
     (int IsThere, IReadOnlyList<Reduced> Values) Places(int rows, IReadOnlyList<(Combining Combine, PlanType? Type)> values)
@@ -72,6 +63,13 @@ sealed partial class Divider
         return w.FromWord(place.Type, w.ColumnAt(place.Column, row, Primitive.U32));
     }
 
+    /// <summary>What the plan does with its facts.</summary>
+    readonly FactUses uses;
+
+    bool IsDirect(FactTable fact) => uses.IsDirect(fact);
+
+    bool GoesToPlaces(FactTable fact) => uses.GoesToPlaces(fact);
+
     /// <summary>The places of facts that some rules have already given something.</summary>
     readonly Dictionary<string, (int IsThere, IReadOnlyList<Reduced> Values)> reduced = [];
 
@@ -91,58 +89,6 @@ sealed partial class Divider
         foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command(CommandKind.Scatter, RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
         return (isThere, [new(Combining.Only, type, -1, columns, $"\"{OnlyOne(fact)}\"")]);
     }
-
-    /// <summary>
-    /// Whether a fact needs no table, because rules only ask for that of a row they have. Then it stays at that row's place, and
-    /// is read with one look.
-    /// </summary>
-    bool IsDirect(FactTable fact) =>
-        IsSolved && isMerged && fact.AtMostOnePerRow && fact.Nesting == 0 && !needsTable.Contains(fact.Name)
-        && (IsReducible(fact) || (fact.Combine == Combining.Only && (!isGpu || IsDecidedByRow(fact))))
-        && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
-
-    /// <summary>
-    /// Whether one rule goes over a table once and says for each of its rows what the fact is. Then each row has its place, and
-    /// no other row has anything to do with it.
-    /// </summary>
-    bool IsDecidedByRow(FactTable fact) => IsOnlyRule(fact.Name) && plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>().Any(s => s.Results.Any(r => IsDecidedByRow(s, r, fact)));
-
-    bool IsDecidedByRow(Solved solved, Result result, FactTable fact) =>
-        result.Output is Emit emit && emit.Fact == fact.Name && RowOf(solved) is { } row && emit.Columns[0].Equals(row) && IsOnlyRule(fact.Name);
-
-    /// <summary>The tables whose rows something goes over, refers to or puts out.</summary>
-    static HashSet<string> NeedingTable(Pipeline plan)
-    {
-        var types = plan.Contents.Types.OfType<StructDeclaration>().SelectMany(s => s.Fields.Select(f => f.Type)).Concat(plan.Contents.Tables.SelectMany(t => t.Columns.Select(c => c.Type))).ToList();
-        var needed = new HashSet<string>(plan.Outputs);
-        foreach (var node in Nodes.All(plan.Contents))
-        {
-            if (node is Expr expr) types.Add(expr.Type);
-            if (node switch { Scan scan => scan.Table, ColumnOf column => column.Table, SolveDown down => down.Table, SolveUp up => up.Table, Follow follow => follow.Table, Visit visit => visit.Table, Collapse collapse => collapse.Table, _ => null } is { } table) needed.Add(table);
-            if (node is Collapse links) needed.Add(links.Links);
-        }
-
-        foreach (var type in types) Learn(type);
-        return needed;
-
-        void Learn(PlanType type)
-        {
-            switch (type)
-            {
-                case RefType row: needed.Add(row.Table); break;
-                case RangeType range: needed.Add(range.Table); break;
-                case SetType set: Learn(set.Of); break;
-                case OptionalType optional: Learn(optional.Of); break;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Whether rules give what they make of a fact straight to its places. In a program that is not solved they do not, so
-    /// that how much each rule made can be counted.
-    /// </summary>
-    bool GoesToPlaces(FactTable fact) =>
-        IsDirect(fact) || IsSolved && IsReducible(fact) && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
 
     /// <summary>Runs a rule whose fact has places.</summary>
     void RunToPlaces(Rule step, FactTable fact)

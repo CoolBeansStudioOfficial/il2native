@@ -265,7 +265,7 @@ static class Following
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(TypeColumn),
-        typeof(TableColumn), typeof(byte)],
-    Stages = [typeof(Routing)],
-    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(MadeFacts)])]
+        typeof(TableColumn), typeof(FactIn), typeof(CoveredBy), typeof(AnyOrderOf), typeof(ClimbedBy), typeof(byte)],
+    Stages = [typeof(Routing), typeof(Climbing), typeof(Carrying)],
+    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(MadeFacts), typeof(ResultAlong), typeof(KeptAt)])]
 public static partial class RuleDividing;

@@ -269,7 +269,7 @@ sealed partial class Divider
     /// The states if there are so few that several cores may divide a chain, by making every step for each of them. With any
     /// more, one core that goes along the chain is as fast.
     /// </summary>
-    States? StatesInParts(PlanType type)
+    static States? StatesInParts(Layouts layouts, PlanType type)
     {
         const int Most = 8;
         var states = new States(layouts, type);
@@ -301,7 +301,7 @@ sealed partial class Divider
                 w.Store(after, next);
                 return next.Leaves;
             });
-        var states = StatesInParts(down.Start.Type);
+        var states = StatesInParts(layouts, down.Start.Type);
         var left = states is null ? -1 : Count();
         Command(CommandKind.Climb, kernels++, rows.Rows, reads, looked, link, done, before.Concat(after), loops, left);
         RequireNoLoops(down.Table, loops);
@@ -343,8 +343,9 @@ sealed partial class Divider
     /// What two states of children are together, by their numbers, and the number of the start. But only if children may be
     /// combined in any order and grouping, which is tried for all states there are.
     /// </summary>
-    (IReadOnlyList<int> Combined, int Start)? AnyOrder(SolveUp up, States states)
+    internal static (IReadOnlyList<int> Combined, int Start)? AnyOrder(Layouts layouts, SolveUp up)
     {
+        if (StatesInParts(layouts, up.Start.Type) is not { } states) return null;
         var finite = new Solving.Finite(layouts);
         if (states.Known(layouts) is not { } values || finite.Of(up.Start) is not { } first) return null;
         int NumberOf(object? value) => value is null ? -1 : values.ToList().FindIndex(v => Solving.Finite.AreEqual(v, value));
@@ -361,7 +362,7 @@ sealed partial class Divider
     {
         var rows = Table(up.Table, up.ParentRow, up.Step.Row, up.Row);
         var link = Links(rows, up.Parent);
-        if (StatesInParts(up.Start.Type) is { } few && AnyOrder(up, few) is { } laws)
+        if (StatesInParts(layouts, up.Start.Type) is { } few && AnyOrder(layouts, up) is { } laws)
         {
             var (first, second) = StatesOf(rows, needed, up.Before, up.After);
             var (words, inLoop) = (Column(), Count());
