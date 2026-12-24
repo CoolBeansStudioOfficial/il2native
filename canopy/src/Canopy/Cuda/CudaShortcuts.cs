@@ -73,25 +73,25 @@ static class CudaShortcuts
     /// <summary>For the kernel in which values spread: goes along the shortcuts of a row.</summary>
     /// <param name="script">Where in its script are the first shortcut of each row, all of them, each with where it leads and three words, how many there are, and the numbers of the facts' first rows.</param>
     /// <param name="arrive">What to do with a <c>word</c> that comes <c>to</c> a row of any fact.</param>
-    public static string Along(int script, string arrive) => $$"""
+    public static string Along(string script, string arrive) => $$"""
         own uint* shortcut_starts;
         own uint* shortcuts;
         own bool has_shortcuts;
         void find_shortcuts() {
-            has_shortcuts = state[arg({{script + 2}}u)] != 0ul;
-            shortcut_starts = (uint*)state[arg({{script}}u)];
-            shortcuts = (uint*)state[arg({{script + 1}}u)];
+            has_shortcuts = state[arg({{script}} + 2u)] != 0ul;
+            shortcut_starts = (uint*)state[arg({{script}})];
+            shortcuts = (uint*)state[arg({{script}} + 1u)];
         }
         uint shortcuts_of(uint part, uint row) {
             if (!has_shortcuts) { return 0u; }
-            var place = (uint)state[arg({{script + 3}}u + part)] + row;
+            var place = (uint)state[arg({{script}} + 3u + part)] + row;
             return shortcut_starts[place + 1u] - shortcut_starts[place];
         }
         void arrive(uint to, uint word) {
         {{arrive}}
         }
         void go_far(uint part, uint row, uint number, uint word) {
-            var shortcut = shortcuts + 4ul * (shortcut_starts[(uint)state[arg({{script + 3}}u + part)] + row] + number);
+            var shortcut = shortcuts + 4ul * (shortcut_starts[(uint)state[arg({{script}} + 3u + part)] + row] + number);
             var further = word > shortcut[1] ? word - shortcut[1] : 0u;
             arrive(shortcut[0], further >= shortcut[3] - shortcut[2] ? shortcut[3] : shortcut[2] + further);
         }
@@ -100,7 +100,7 @@ static class CudaShortcuts
 
     /// <summary>For the same kernel: whether of some rows that something waits for, at least half have no more than two such links.</summary>
     /// <param name="rows">Gives the number of <c>rows</c> of a <c>part</c>.</param>
-    public static string HasChains(int parts, string rows) => $$"""
+    public static string HasChains(string parts, string rows) => $$"""
         bool has_chains() {
             uint few = 0u;
             uint many = 0u;

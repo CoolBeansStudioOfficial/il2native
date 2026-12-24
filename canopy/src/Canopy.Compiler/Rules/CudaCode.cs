@@ -4,26 +4,67 @@ namespace Canopy.Compiler.Rules;
 
 // The kernels of the CUDA back end, in the C that CudaText reads. Numbers with 64 bits and double are the card's own.
 
-[Stage(Reads = [typeof(CardKernel), typeof(Instruction), typeof(Operand), typeof(byte)])]
-public static class CudaCode
+static class CudaCode
 {
-    [Rule]
-    static Facts<KernelSize> Sizes(Table<CardKernel> kernels) => from kernel in kernels.Rows from line in kernel.Lines.Rows select new KernelSize(kernel, Code(line).Size);
+    /// <summary>What a place of a kernel says, or a line of the body that belongs there.</summary>
+    internal static Write Text(Ref<Filled> place, Ref<Instruction> line) =>
+        place.Spot.Filling == Filling.Lines ? Code(line, place.Spot.Depth + line.Depth) : Write.Bytes(place.Spot.Text) + Fill(place);
 
-    [Rule]
-    static Bytes Kernels(Table<CardKernel> kernels) => (from kernel in kernels.Rows from line in kernel.Lines.Rows orderby kernel, line select line).WriteBytes(line => Code(line));
+    // Columns. The state says where each begins, and how many bytes it has.
+
+    /// <summary>Of how many columns a thread keeps the places in registers. There are not enough for very many, and reading again where one is takes less than putting that aside.</summary>
+    const int MostKept = 40;
+
+    static bool AreKept(Ref<Filled> place) => place.Kernel.Whole.NameCount <= MostKept;
+
+    static Primitive StoredAs(Ref<Filled> place) => place.Kernel.In.Columns.At(place.Value) is { } column ? column.Kind : Primitive.I32;
+
+    static Write Pointer(Ref<Filled> place) =>
+        (place.Kernel.Whole.LiveIn.Contains(place.Value) ? Write.Text("live ") : Write.Nothing)
+        + StoredAs(place) switch { Primitive.I64 => Write.Text("ulong*"), Primitive.U8 => Write.Text("byte*"), _ => Write.Text("uint*") };
+
+    static Write PlaceOf(Ref<Filled> place) => Write.Text("(") + Pointer(place) + Write.Text(")state[slots + ") + Number(2 * place.Value) + Write.Text("u]");
+
+    static Write SizeOf(Ref<Filled> place) =>
+        Write.Text("(uint)(state[slots + ") + Number(2 * place.Value + 1) + Write.Text("u] >> ")
+        + StoredAs(place) switch { Primitive.I64 => Write.Text("3u)"), Primitive.U8 => Write.Text("0u)"), _ => Write.Text("2u)") };
+
+    static Write Declare(Ref<Filled> place) => place.Spot.Outer == Role.Size
+        ? (AreKept(place) ? Write.Text("own uint n") + Number(place.Value) : Write.Text("const uint n") + Number(place.Value) + Write.Text(" = ") + SizeOf(place)) + Write.Text(";\n")
+        : (AreKept(place) ? Write.Text("own ") + Pointer(place) + Write.Text(" c") + Number(place.Value) : Write.Text("const ulong c") + Number(place.Value) + Write.Text(" = ") + PlaceOf(place)) + Write.Text(";\n");
+
+    static Write Find(Ref<Filled> place) =>
+        !AreKept(place) ? Write.Nothing
+        : place.Spot.Outer == Role.Size ? Write.Text("    n") + Number(place.Value) + Write.Text(" = ") + SizeOf(place) + Write.Text(";\n")
+        : Write.Text("    c") + Number(place.Value) + Write.Text(" = ") + PlaceOf(place) + Write.Text(";\n");
+
+    /// <summary>Row counts come after what the state always has.</summary>
+    static Write Fill(Ref<Filled> place) => place.Spot.Filling switch
+    {
+        Filling.Number or Filling.Kernel => Number(place.Value),
+        Filling.Column => Write.Text("c") + Number(place.Value),
+        Filling.Size => Write.Text("n") + Number(place.Value),
+        Filling.Rows => Write.Text("state[") + Number(16 + place.Value) + Write.Text("u]"),
+        Filling.Slots => Number(place.Kernel.In.Slots),
+        Filling.Pointer => Pointer(place),
+        Filling.Kind => place.Of is { } of ? Type(of.Kind) : Write.Nothing,
+        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Write.Bytes(text.Text) : Write.Nothing,
+        Filling.Declare => Declare(place),
+        Filling.Find => Find(place),
+        _ => Write.Nothing,
+    };
 
     static bool IsStatement(Act act) => act is >= Act.Forever and <= Act.Continue;
 
     static bool IsValue(Act act) => act is Act.Copy or Act.Vary or >= Act.Load and <= Act.LoadArray and not Act.Await;
 
-    static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or >= Act.Put and <= Act.EndOfLine or Act.ReturnField;
+    static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or Act.HashedKey or Act.EndOfLine or Act.ReturnField;
 
-    static Write Code(Ref<Instruction> line) =>
-        IsPiece(line.Do) ? Piece(line)
-        : IsStatement(line.Do) ? Texts.Indent(line.Depth) + Statement(line) + Write.Text("\n")
-        : IsValue(line.Do) ? Texts.Indent(line.Depth) + Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line) + Write.Text(";\n")
-        : Texts.Indent(line.Depth) + Other(line) + Write.Text("\n");
+    static Write Code(Ref<Instruction> line, int depth) =>
+        IsPiece(line.Do) ? Piece(line, depth)
+        : IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line) + Write.Text("\n")
+        : IsValue(line.Do) ? Texts.Indent(depth) + Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line) + Write.Text(";\n")
+        : Texts.Indent(depth) + Other(line) + Write.Text("\n");
 
     static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Write.Bytes(operand.Text) : Write.Nothing;
 
@@ -195,16 +236,13 @@ public static class CudaCode
         _ => Word(line, 0),
     };
 
-    static Write Begin(Ref<Instruction> line) => Texts.Indent(line.Depth) + Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = ");
+    static Write Begin(Ref<Instruction> line, int depth) => Texts.Indent(depth) + Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = ");
 
-    static Write Piece(Ref<Instruction> line) => line.Do switch
+    static Write Piece(Ref<Instruction> line, int depth) => line.Do switch
     {
-        Act.Put => Of(line, 0),
-        Act.PutType => Type(line.Kind),
-        Act.PutNumber => Number(line.A),
-        Act.Has => Begin(line) + Write.Text("has") + Number(line.A) + Write.Text("("),
-        Act.Call => Texts.Indent(line.Depth) + (line.B == 1 ? Write.Text("R") + Number(line.A) : Type(line.Kind)) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = F") + Number(line.A) + Write.Text("("),
-        Act.ReturnAll => Texts.Indent(line.Depth) + Write.Text("{ R") + Number(line.A) + Write.Text(" result_; "),
+        Act.Has => Begin(line, depth) + Write.Text("has") + Number(line.A) + Write.Text("("),
+        Act.Call => Texts.Indent(depth) + (line.B == 1 ? Write.Text("R") + Number(line.A) : Type(line.Kind)) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = F") + Number(line.A) + Write.Text("("),
+        Act.ReturnAll => Texts.Indent(depth) + Write.Text("{ R") + Number(line.A) + Write.Text(" result_; "),
         Act.ReturnField => Write.Text("result_.v") + Number(line.A) + Write.Text(" = ") + Of(line, 0) + Write.Text("; "),
         Act.EndOfLine => line.A == 1 ? Write.Text("return result_; }\n") : Write.Text(";\n"),
         Act.FirstOperand => Of(line, 0),
@@ -212,16 +250,16 @@ public static class CudaCode
         Act.FirstWord => Word(line, 0),
         Act.NextWord => Write.Text(", ") + Word(line, 0),
         Act.EndOfCall => Write.Text(");\n"),
-        Act.Bucket => Begin(line) + Write.Text("(int)("),
-        Act.HashedKey => Begin(line),
+        Act.Bucket => Begin(line, depth) + Write.Text("(int)("),
+        Act.HashedKey => Begin(line, depth),
         Act.Hash => Write.Text("hash_word("),
         Act.NoHash => Write.Text("0u"),
         Act.Hashed => Write.Text(", ") + Word(line, 0) + Write.Text(")"),
         Act.EndOfBucket => Write.Text(" % max((uint)") + Of(line, 0) + Write.Text(", 1u));\n"),
-        Act.OverChain => Texts.Indent(line.Depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = (int)") + Column(line) + Write.Text("["),
+        Act.OverChain => Texts.Indent(depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = (int)") + Column(line) + Write.Text("["),
         Act.EndOfChain => Write.Text(" % n") + Number(line.A) + Write.Text("]; ") + Write.Bytes(line.Result) + Write.Text(" >= 0; ") + Write.Bytes(line.Result) + Write.Text(" = (int)c") + Number(line.B) + Write.Text("[")
             + Write.Bytes(line.Result) + Write.Text("])\n"),
-        _ => Texts.Indent(line.Depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = ") + Of(line, 0) + Write.Text("; ") + Write.Bytes(line.Result) + Write.Text(" >= 0; ") + Write.Bytes(line.Result)
+        _ => Texts.Indent(depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = ") + Of(line, 0) + Write.Text("; ") + Write.Bytes(line.Result) + Write.Text(" >= 0; ") + Write.Bytes(line.Result)
             + Write.Text(" = (") + Of(line, 1) + Write.Text(" ? (") + Write.Bytes(line.Result) + Write.Text(" + 1 < ") + Of(line, 2) + Write.Text(" ? ") + Write.Bytes(line.Result) + Write.Text(" + 1 : -1) : (int)")
             + Column(line) + Write.Text("[") + Write.Bytes(line.Result) + Write.Text("]))\n"),
     };
@@ -251,7 +289,3 @@ public static class CudaCode
         _ => Write.Text("return;"),
     };
 }
-
-/// <summary>Writes the kernels of the CUDA back end.</summary>
-[Pipeline(Inputs = [typeof(CardKernel), typeof(Instruction), typeof(Operand), typeof(byte)], Stages = [typeof(CudaCode)], Outputs = [typeof(KernelSize)])]
-public static partial class CudaWriting;
