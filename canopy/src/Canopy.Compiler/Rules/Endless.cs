@@ -26,13 +26,19 @@ public enum Drift { Same, Up, Down, Either }
 [Fact(Combine.Any)] public readonly partial record struct HasFloor(Ref<Node> Source);
 
 /// <summary>That a column of a table is computed, by some rule of its repeat, from a column of another.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Feeds(Ref<Declared> From, Ref<Name> Column, Ref<Declared> To, Ref<Name> Into);
+[Fact(Combine.Any)] public readonly partial record struct Feeds(Ref<Declared> From, Ref<Name> Column, Ref<Declared> To, Ref<Name> Into, bool IsKey);
 
 /// <summary>The same, by a rule that computes new values there and does not limit them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Invents(Ref<Owner> Rule, Ref<Declared> From, Ref<Name> Column, Ref<Declared> To, Ref<Name> Into);
 
+/// <summary>That new values in a column make new rows: it is a key, or keys are computed from it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ReachesKey(Ref<Declared> Table, Ref<Name> Column);
+
 /// <summary>A column that what a rule invents leads to, and the column that it was invented from.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LeadsTo(Ref<Owner> Rule, Ref<Declared> At, Ref<Name> Column, Ref<Declared> Goal, Ref<Name> Back);
+
+/// <summary>That a key of a fact can take values without end: it is no row and no type with few values.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasOpenKey(Ref<Declared> Fact);
 
 /// <summary>A row that holds the row it was made from is one deeper, and a nested fact states how deep its rows may be.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Deepens(Ref<Node> Output);
@@ -45,8 +51,20 @@ public static class Endless
 {
     static bool IsUnfinished(Ref<Node> node) => node.Declared is { } table && Growing.IsUnfinishedIn(node, table);
 
-    static bool IsFinite(Ref<Node> node) =>
-        node.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive is Primitive.Bool or Primitive.I8 or Primitive.U8 or Primitive.I16 or Primitive.U16;
+    /// <summary>
+    /// Whether a type has only so many values: a bool, a number of at most 16 bits, an enum, or a row, of which every table has only so many.
+    /// </summary>
+    internal static bool IsFinite(Ref<Node> node) => node.Type is { } type && IsFew(type);
+
+    static bool IsFew(Ref<Typed> type) => type.Form switch
+    {
+        TypeForm.Primitive => type.Primitive is Primitive.Bool or Primitive.I8 or Primitive.U8 or Primitive.I16 or Primitive.U16,
+        TypeForm.Named => type.Fields.Count == 0,
+        TypeForm.Ref => true,
+        TypeForm.Optional => type.Of is { } inside && inside.Form == TypeForm.Ref,
+        _ => false,
+    };
+
 
     static bool IsRow(Ref<Node> node) => node.Type is { } type && type.Form == TypeForm.Ref && type.Declared is { } table && Growing.IsUnfinishedIn(node, table);
 
@@ -61,9 +79,9 @@ public static class Endless
 
     [Rule]
     static Facts<Derives> Columns(Table<Node> nodes) =>
-        from node in nodes.Rows where node.Kind == NodeKind.ColumnOf && IsUnfinished(node) && !IsFinite(node) select new Derives(node, node, Drift.Same);
+        from node in nodes.Rows where node.Kind == NodeKind.ColumnOf && IsUnfinished(node) && !Endless.IsFinite(node) select new Derives(node, node, Drift.Same);
 
-    [Rule] static Facts<Derives> Values(Table<Node> nodes) => from node in nodes.Rows where Asks(node) && !IsFinite(node) select new Derives(node, node, Drift.Same);
+    [Rule] static Facts<Derives> Values(Table<Node> nodes) => from node in nodes.Rows where Asks(node) && !Endless.IsFinite(node) select new Derives(node, node, Drift.Same);
 
     [Rule]
     static Facts<Derives> AtVariables(Table<Node> nodes) =>
@@ -72,14 +90,14 @@ public static class Endless
         from fact in node.Second
         where fact.Kind == NodeKind.FactOf && IsUnfinished(fact)
         from variable in node.Third
-        where !IsFinite(variable)
+        where !Endless.IsFinite(variable)
         select new Derives(variable, fact, Drift.Same);
 
     // A row of a nested table that is given to a function may be asked for any of its columns there.
     [Rule]
     static Facts<Derives> InCalls(Table<Node> nodes, Table<Inside> parts) =>
         from node in nodes.Rows
-        where node.Kind == NodeKind.Call && !IsFinite(node)
+        where node.Kind == NodeKind.Call && !Endless.IsFinite(node)
         join part in parts.Rows on node equals part.Of
         where part.Part.Kind == NodeKind.Local && IsRow(part.Part)
         select new Derives(node, part.Part, Drift.Either);
@@ -183,12 +201,46 @@ public static class Endless
         join carries in carried on one.Part equals carries.Node
         select new HasFloor(carries.Source);
 
+    // What a range has at a place is there only for places inside it, so a place that must have something is limited both ways.
+
+    [Rule]
+    static Facts<HasCeiling> CeilingOfPlaces(Table<Node> nodes, Table<Derives> carried) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.Present && node.IsFollowed
+        from at in node.Second
+        where at.Kind == NodeKind.RangeAt && at.First is { } range && IsFixed(range)
+        from index in at.Second
+        join carries in carried on index equals carries.Node
+        select new HasCeiling(carries.Source);
+
+    [Rule]
+    static Facts<HasFloor> FloorOfPlaces(Table<Node> nodes, Table<Derives> carried) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.Present && node.IsFollowed
+        from at in node.Second
+        where at.Kind == NodeKind.RangeAt && at.First is { } range && IsFixed(range)
+        from index in at.Second
+        join carries in carried on index equals carries.Node
+        select new HasFloor(carries.Source);
+
     // Which columns are computed from which.
 
     static Ref<Name>? NameAt(Ref<Declared> fact, int place) => fact.Columns.At(place) is { } field ? field.Name : null;
 
-    /// <summary>Whether the column of a fact makes rows that differ: a key, or the one value of a key, which may become part of one.</summary>
-    static bool IsKey(Ref<Declared> fact, int place) => place < fact.Keys || (fact.Combine == Combining.Only && place == fact.Keys);
+    /// <summary>
+    /// Whether a column of a fact can lead to rows that differ: a key, or the one value of a key, which may become part of one. A value alone
+    /// makes no row, so only what comes back through a key has no end.
+    /// </summary>
+    static bool IsKey(Ref<Declared> fact, int place) => place < fact.Keys || (fact.Combine == Combining.Only && place == fact.Keys && fact.HasOpenKey);
+
+    // One value of each key makes no more rows than there are keys, so it leads to new ones only if a key of its fact can itself take new values.
+    [Rule]
+    static Facts<HasOpenKey> OpenKeys(Table<Declared> tables) =>
+        from fact in tables.Rows
+        where fact.Combine == Combining.Only
+        from column in fact.Columns.Rows
+        where (fact.Columns.IndexOf(column) ?? 0) < fact.Keys && !IsFew(column.Type)
+        select new HasOpenKey(fact);
 
     [Rule]
     static Facts<Feeds> Passed(Table<Owner> owners, Table<Inside> parts, Table<Derives> carried, Table<Origin> origins) =>
@@ -202,7 +254,7 @@ public static class Endless
         from target in NameAt(fact, part.Place)
         join carries in carried on part.Part equals carries.Node
         join origin in origins on carries.Source equals origin.Source
-        select new Feeds(origin.Table, origin.Column, fact, target);
+        select new Feeds(origin.Table, origin.Column, fact, target, part.Place < fact.Keys);
 
     [Rule]
     static Facts<Deepens> Deeper(Table<Inside> parts) =>
@@ -276,8 +328,6 @@ static class Touching
 [Repeat(BoundedBy = "how deep expressions are nested and variables follow each other")]
 static class Drifting
 {
-    static bool IsFinite(Ref<Node> node) =>
-        node.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive is Primitive.Bool or Primitive.I8 or Primitive.U8 or Primitive.I16 or Primitive.U16;
 
     static bool Passes(Ref<Node> node, int role) =>
         node.Kind is NodeKind.Make or NodeKind.FieldOf or NodeKind.Some or NodeKind.ValueOf or NodeKind.Convert || (node.Kind == NodeKind.Choose && role != 0);
@@ -286,7 +336,7 @@ static class Drifting
     static Facts<Derives> Passed(Table<Inside> parts, Table<Derives> carried) =>
         from one in carried
         join part in parts.Rows on one.Node equals part.Part
-        where Passes(part.Of, part.Role) && !IsFinite(part.Of)
+        where Passes(part.Of, part.Role) && !Endless.IsFinite(part.Of)
         select new Derives(part.Of, one.Source, one.How);
 
     // What is computed in a way that is not known may go anywhere.
@@ -294,7 +344,7 @@ static class Drifting
     static Facts<Derives> Unknown(Table<Inside> parts, Table<Derives> carried) =>
         from one in carried
         join part in parts.Rows on one.Node equals part.Part
-        where part.Of.Kind is NodeKind.Unary or NodeKind.Call && !IsFinite(part.Of)
+        where part.Of.Kind is NodeKind.Unary or NodeKind.Call && !Endless.IsFinite(part.Of)
         select new Derives(part.Of, one.Source, Drift.Either);
 
     /// <summary>Whether a value that no round changes is written as a number that is not below zero.</summary>
@@ -324,7 +374,7 @@ static class Drifting
         _ => false,
     };
 
-    static bool IsOperator(Ref<Node> node) => node.Kind == NodeKind.Binary && !IsFinite(node);
+    static bool IsOperator(Ref<Node> node) => node.Kind == NodeKind.Binary && !Endless.IsFinite(node);
 
     static bool IsBoundary(Ref<Node> node) => node.Kind == NodeKind.Binary && (BinaryKind)node.Operator is BinaryKind.Min or BinaryKind.Max;
 
@@ -373,4 +423,12 @@ static class Returning
         from one in all
         join feed in feeds on new { Table = one.At, one.Column } equals new { Table = feed.From, feed.Column }
         select new LeadsTo(one.Rule, feed.To, feed.Into, one.Goal, one.Back);
+
+    [Rule] static Facts<ReachesKey> Keys(Table<Feeds> all) => from one in all where one.IsKey select new ReachesKey(one.From, one.Column);
+
+    [Rule]
+    static Facts<ReachesKey> Before(Table<ReachesKey> all, Table<Feeds> feeds) =>
+        from one in all
+        join feed in feeds on new { Table = one.Table, one.Column } equals new { Table = feed.To, Column = feed.Into }
+        select new ReachesKey(feed.From, feed.Column);
 }

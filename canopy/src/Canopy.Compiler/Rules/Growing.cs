@@ -290,8 +290,11 @@ public static class Growing
     [Rule] static Facts<GrowthFault> ColumnsChange(Table<ChangingColumn> columns) => from one in columns select new GrowthFault(one.Rule, GrowthProblem.ColumnMayChange);
 
     [Rule]
-    static Facts<GrowthFault> WithoutEnd(Table<LeadsTo> all) =>
-        from one in all where one.At == one.Goal && one.Column == one.Back select new GrowthFault(one.Rule, GrowthProblem.KeyWithoutEnd);
+    static Facts<GrowthFault> WithoutEnd(Table<LeadsTo> all, Table<ReachesKey> keys) =>
+        from one in all
+        where one.At == one.Goal && one.Column == one.Back
+        join key in keys on new { Table = one.Goal, Column = one.Back } equals new { key.Table, key.Column }
+        select new GrowthFault(one.Rule, GrowthProblem.KeyWithoutEnd);
 
     // What is looked at.
 
