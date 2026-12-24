@@ -138,7 +138,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var (starts, members) = Lists(keys, rows, places);
                 Store(lookup.Start, -1, starts);
                 var kept = NewNarrow(lookup.Members, size * members.Length);
-                all.Apply(kept.Length, i => kept[i] = i % size == size - 1 ? members[i / size] : i % size < words.Length ? words[i % size][members[i / size]] : 0);
+                all.Apply(size * members.Length, i => kept[i] = i % size == size - 1 ? members[i / size] : i % size < words.Length ? words[i % size][members[i / size]] : 0);
                 break;
             }
 
