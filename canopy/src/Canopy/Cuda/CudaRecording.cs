@@ -1438,16 +1438,16 @@ sealed class CudaRecording
 
             case Divide divide:
                 PlaceColumn(divide.Start, Rows(divide.Rows), more: 1);
-                var isSorted = sortedKeys.Remove(SlotOrNone(divide.Order), out var sorted);
-                if (!isSorted)
+                var isLeft = sortedKeys.Remove(SlotOrNone(divide.Order), out var left);
+                if (!isLeft)
                 {
-                    sorted = (Slot(divide.Start), NewCount());
-                    Add(Step.Subtract, sorted.Flag, Rows(Schedule.One), Rows(Schedule.One));
+                    left = (Slot(divide.Start), NewCount());
+                    Add(Step.Subtract, left.Flag, Rows(Schedule.One), Rows(Schedule.One));
                 }
 
-                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot), sorted.Keys, sorted.Flag], total: Rows(divide.Groups), last: Slot(divide.Start), each: 2048);
+                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot), left.Keys, left.Flag], total: Rows(divide.Groups), last: Slot(divide.Start), each: 2048);
                 yield return default;
-                if (isSorted) finished.Add(sorted.Keys);
+                if (isLeft) finished.Add(left.Keys);
                 TrimColumn(divide.Start, Rows(divide.Groups), more: 1);
                 break;
 
