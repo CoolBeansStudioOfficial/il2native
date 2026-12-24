@@ -19,17 +19,17 @@ sealed record Grouping(Sort Sort, Divide Divide, Command[] Body) : Command
     /// The division of a sort's rows into groups, and what is wanted of each group, if nothing else needs the order of the rows. So it
     /// need not be found by sorting.
     /// </summary>
-    public static (Divide Divide, List<Command> Parts)? PartsOf(IReadOnlyList<Command> commands, Sort sort)
+    public static (Divide Divide, List<Command> Parts)? PartsOf(IReadOnlyList<Command> commands, Sort sort, bool lasts = false)
     {
         if (commands.OfType<Divide>().Where(d => d.Order == sort.Order).ToList() is not [var divide] || divide.Rows != sort.Rows || !divide.Words.AsSpan().SequenceEqual(sort.Words)) return null;
-        var parts = commands.Where(c => Of(c) == (sort.Order, divide.Start)).ToList();
+        var parts = commands.Where(c => Of(c, lasts) == (sort.Order, divide.Start)).ToList();
         var others = commands.Where(c => c != sort && c != divide && !parts.Contains(c));
         return parts.Count == 0 || others.SelectMany(Liveness.ColumnsOf).Any(c => c == sort.Order || c == divide.Start) ? null : (divide, parts);
 
-        // The last row of a group is no use to anybody yet, so a table does not find it.
-        static (int Order, int Start)? Of(Command command) => command switch
+        // The last row of a group is found only where the one who asks can find it.
+        static (int Order, int Start)? Of(Command command, bool lasts) => command switch
         {
-            Pick { Last: false } c => (c.Order, c.Start),
+            Pick c when lasts || !c.Last => (c.Order, c.Start),
             GroupTotal c => (c.Order, c.Start),
             PickBest c => (c.Order, c.Start),
             _ => null,
