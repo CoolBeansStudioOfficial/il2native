@@ -18,7 +18,7 @@ sealed partial class Divider
     sealed record Wait(string Fact, FactOf? Read);
 
     /// <summary>What each rule waits for, or null if a rule must know one growing fact to find out which other it needs.</summary>
-    Dictionary<Rule, IReadOnlyList<Wait>>? WaitsOf(Repeat repeat, Dictionary<string, Growing> growing)
+    static Dictionary<Rule, IReadOnlyList<Wait>>? WaitsOf(Repeat repeat, Dictionary<string, Growing> growing)
     {
         var all = new Dictionary<Rule, IReadOnlyList<Wait>>();
         foreach (var step in repeat.Rules)

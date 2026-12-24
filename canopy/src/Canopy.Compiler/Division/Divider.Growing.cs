@@ -19,7 +19,7 @@ sealed partial class Divider
 
     void Grow(Repeat given)
     {
-        var repeat = Separated(given);
+        var repeat = Separated(given, helpers);
         foreach (var helper in repeat.Grows.Where(helpers.ContainsKey)) produced.Add(helper, []);
 
         // Repeats have no other form, so without merging only everything else is a kernel for each step.

@@ -22,13 +22,17 @@ sealed partial class Divider
         }
     }
 
-    /// <summary>Divides a repeat into groups, if its rules are like that.</summary>
-    bool Unite(Repeat repeat, Dictionary<string, Growing> growing)
-    {
-        if (!IsSolved || !isMerged || growing.Count != 1 || growing.Values.Single() is not { Fact: var fact } known || !(known.IsFlag || HasWord(fact))) return false;
-        var starts = repeat.Rules.Where(r => !Reads(r, growing)).ToList();
-        if (repeat.Rules.Except(starts).Select(r => HandingOf(r, fact.Name)).ToList() is not [{ } there, { } back] || !back.IsBackOf(there)) return false;
+    /// <summary>How a repeat hands its one fact on, if it does so both ways along the same links and nothing else. Otherwise null.</summary>
+    static Handing? LinkedBothWays(Repeat repeat, Dictionary<string, Growing> growing, bool isSolved, Layouts layouts) =>
+        isSolved && growing.Count == 1 && growing.Values.Single() is { Fact: var fact } known && (known.IsFlag || HasWord(fact, layouts))
+        && repeat.Rules.Where(r => Reads(r, growing)).Select(r => HandingOf(r, fact.Name)).ToList() is [{ } there, { } back] && back.IsBackOf(there) ? there : null;
 
+    /// <summary>Divides such a repeat into groups.</summary>
+    void Unite(Repeat repeat, Dictionary<string, Growing> growing, Handing there)
+    {
+        var known = growing.Values.Single();
+        var fact = known.Fact;
+        var starts = repeat.Rules.Where(r => !Reads(r, growing)).ToList();
         var (links, rows, group) = (Table(there.Links, there.Link), KeyRows(fact), Column());
         Command(CommandKind.Collapse, Links(links, End(there.From)), Links(links, End(there.To)), links.Rows, rows, group, true);
         var key = fact.Columns[0].Type;
@@ -56,7 +60,6 @@ sealed partial class Divider
         produced[fact.Name] = [(count, [index, .. values])];
         finished.Add(fact.Name);
         foreach (var rule in repeat.Rules) rules.Add((rule.Name, -1, RowNumber, One));
-        return true;
 
         // A link that does not count has no ends.
         Expr End(Expr end)

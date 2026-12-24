@@ -18,7 +18,9 @@ sealed partial class Divider
     }
 
     /// <summary>Whether values of a type can be combined in place, because one word orders them.</summary>
-    bool IsReducible(Combining combine, PlanType? type) => combine switch
+    bool IsReducible(Combining combine, PlanType? type) => IsReducible(layouts, combine, type);
+
+    static bool IsReducible(Layouts layouts, Combining combine, PlanType? type) => combine switch
     {
         Combining.Sum => true,
         Combining.Any when type is null => true,

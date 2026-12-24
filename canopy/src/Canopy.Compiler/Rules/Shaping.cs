@@ -18,7 +18,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct LeavesOut(Ref<Node> Relation);
 
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsStored)],
     Rules = [typeof(Following), typeof(HandingDown)])]
 public static class Shaping
 {
@@ -68,13 +68,17 @@ static class Following
 
     [Rule]
     static Facts<RouteOf> StepsBefore(Table<Node> nodes) =>
-        from node in nodes.Rows where Shaping.IsStep(node.Kind) from input in node.First from step in input.RouteOf select new RouteOf(node, step);
+        from node in nodes.Rows where Shaping.IsStep(node.Kind) from input in node.First where !input.IsStored from step in input.RouteOf select new RouteOf(node, step);
 
     [Rule] static Facts<RouteFrom> FromItself(Table<Node> nodes) => from node in nodes.Rows where Shaping.IsRelation(node.Kind) && !Shaping.IsStep(node.Kind) select new RouteFrom(node, node);
 
     [Rule]
     static Facts<RouteFrom> FromInput(Table<Node> nodes) =>
-        from node in nodes.Rows where Shaping.IsStep(node.Kind) from input in node.First from first in input.RouteFrom select new RouteFrom(node, first);
+        from node in nodes.Rows where Shaping.IsStep(node.Kind) from input in node.First where !input.IsStored from first in input.RouteFrom select new RouteFrom(node, first);
+
+    [Rule]
+    static Facts<RouteFrom> FromStored(Table<Node> nodes) =>
+        from node in nodes.Rows where Shaping.IsStep(node.Kind) from input in node.First where input.IsStored select new RouteFrom(node, input);
 
     // Variables.
 

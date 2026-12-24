@@ -31,6 +31,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a join may leave out rows that it goes over.</summary>
 [Fact(Combine.Any)] public readonly partial record struct MeetsSome(Ref<Node> Join);
 
+/// <summary>The same for one that looks for rows of its first side.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MeetsSomeOfFirst(Ref<Node> Join);
+
+/// <summary>That a side is looked for in a repeat. The other side of a join may only ever be come from.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsLookedFor(Ref<Seek> Side);
+
 /// <summary>That a route may leave out rows after the last step that goes over others.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LeavesOutLast(Ref<Node> Relation);
 
@@ -48,7 +54,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(Slot),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsStored), typeof(IsInForeign), typeof(ComesFrom), typeof(ComesFromSecond)])]
 public static class Meeting
 {
     /// <summary>Which side a part of a step is, or -1.</summary>
@@ -56,9 +62,15 @@ public static class Meeting
 
     [Rule] static Facts<Seek> Sides(Table<Inside> parts) => from part in parts.Rows where SideOf(part.Of.Kind, part.Role) >= 0 select new Seek(part.Of, SideOf(part.Of.Kind, part.Role), part.Part);
 
+    // Where a rule comes to a join from its second side, it looks for rows of the first.
+    [Rule] static Facts<Seek> Turned(Table<ComesFromSecond> ways) => from way in ways from first in way.Join.First select new Seek(way.Join, 1, first);
+
+    /// <summary>Which part of a step has the keys of a side.</summary>
+    static int RoleOfKeys(Ref<Seek> side) => side.User.Kind == NodeKind.Join ? 3 - side.Number : 3 + 3 * side.Number;
+
     [Rule]
     static Facts<SideKey> Keys(Table<Seek> sides, Table<Inside> parts) =>
-        from side in sides.Rows join part in parts.Rows on new { Of = side.User, Role = 3 + 3 * side.Number } equals new { part.Of, part.Role } select new SideKey(side, part.Place, part.Part);
+        from side in sides.Rows join part in parts.Rows on new { Of = side.User, Role = RoleOfKeys(side) } equals new { part.Of, part.Role } select new SideKey(side, part.Place, part.Part);
 
     [Rule] static Facts<KeysOfSide> CountKeys(Table<SideKey> keys) => from key in keys select new KeysOfSide(key.Side, 1);
 
@@ -76,7 +88,7 @@ public static class Meeting
         from key in keys
         where key.Key.Kind == NodeKind.ColumnOf && key.Side.Relation.LastOver is null
         from first in key.Side.Relation.RouteFrom
-        where first.Kind == NodeKind.Scan && key.Key.First == first.First
+        where first.Kind == NodeKind.Scan && !first.StillGrows && key.Key.First == first.First
         from table in first.Declared
         where IsInOrder(table)
         from field in table.Columns.Rows
@@ -100,7 +112,11 @@ public static class Meeting
     // What is left out.
 
     [Rule]
-    static Facts<MeetsSome> Meets(Table<Seek> sides) => from side in sides.Rows where side.User.Kind == NodeKind.Join && (!side.IsSearched || side.Relation.LeavesOut) select new MeetsSome(side.User);
+    static Facts<MeetsSome> Meets(Table<Seek> sides) => from side in sides.Rows where side.User.Kind == NodeKind.Join && side.Number == 0 && (!side.IsSearched || side.Relation.LeavesOut) select new MeetsSome(side.User);
+
+    [Rule]
+    static Facts<MeetsSomeOfFirst> MeetsOfFirst(Table<Seek> sides) =>
+        from side in sides.Rows where side.User.Kind == NodeKind.Join && side.Number == 1 && (!side.IsSearched || side.Relation.LeavesOut) select new MeetsSomeOfFirst(side.User);
 
     [Rule]
     static Facts<LeavesOutLast> Leaving(Table<Node> nodes) =>
@@ -111,7 +127,7 @@ public static class Meeting
     // For the kernels.
 
     /// <summary>Whether the rows are stored first, because a step of theirs goes over others.</summary>
-    static bool IsStored(Ref<Seek> side) => side.Relation.LastOver is not null;
+    static bool IsStored(Ref<Seek> side) => side.Relation.IsStored || side.Relation.LastOver is not null;
 
     [Rule]
     static Facts<SideRows> Rows(Table<Seek> sides) =>
@@ -129,6 +145,31 @@ public static class Meeting
         where !side.IsSearched
         from first in side.Relation.RouteFrom
         select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
+
+    // In a repeat.
+
+    // What is known before is come to from its first side.
+    [Rule]
+    static Facts<IsLookedFor> ByAll(Table<Seek> sides) =>
+        from side in sides.Rows
+        where side.User.Owner.In.IsRepeat && !(side.User.Kind == NodeKind.Join && side.Number == 1) && !side.User.StillGrows && !side.User.IsInForeign
+        select new IsLookedFor(side);
+
+    [Rule]
+    static Facts<IsLookedFor> FromNew(Table<Seek> sides) =>
+        from side in sides.Rows
+        from leaf in side.User.ComesFrom
+        where side.User.ComesFromSecond.Contains(leaf) == (side.User.Kind == NodeKind.Join && side.Number == 1)
+        select new IsLookedFor(side);
+
+    [Rule]
+    static Facts<Bucketing> BucketsOfRepeats(Table<DividedRepeat> repeats, Table<Seek> sides) =>
+        from repeat in repeats.Rows
+        join side in sides.Rows on repeat.Rules equals side.User.Owner.In
+        where side.IsLookedFor && !side.IsSearched && !side.Relation.StillGrows
+        from first in side.Relation.RouteFrom
+        select new Bucketing(
+            repeat.In, repeat.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, side.User.Owner);
 
     [Rule]
     static Facts<Running> Storing(Table<Bucketing> all) =>

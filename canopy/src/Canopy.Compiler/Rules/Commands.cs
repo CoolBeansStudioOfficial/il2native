@@ -100,6 +100,15 @@ public enum Parameter
     /// <summary>The count of the rows of a relation that are stored. The number is that of its node, and not of a table.</summary>
     RelationRows,
 
+    /// <summary>A row count that several commands add to. It begins with zero, and the number is a place.</summary>
+    Total,
+
+    /// <summary>A column of the table that a repeat leaves. The number is that of the growing fact.</summary>
+    Left,
+
+    /// <summary>How many rows a rule of a repeat made, and in how many rounds it ran. The number is that of the rule's node.</summary>
+    RuleRows, RuleRounds,
+
     /// <summary>For facts that have a place for each row that they could be about: whether it has one, and the value or the word that orders it.</summary>
     PlaceIsThere, PlaceValue,
 }
@@ -144,12 +153,28 @@ static class Times
     /// <summary>No node of a plan has as many commands.</summary>
     const int Most = 2048;
 
+    /// <summary>The place of the first command for a node. What comes before all nodes has places below.</summary>
+    const int FirstOfNodes = 1 << 26;
+
     /// <summary>The place of one of the commands for a node of the plan.</summary>
     /// <param name="node">The number of the node.</param>
-    public static int Of(int node, int number) => node * Most + number;
+    public static int Of(int node, int number) => FirstOfNodes + node * Most + number;
+
+    /// <summary>The place of one of the commands for a growing fact that come before those for nodes, in the order of their phases.</summary>
+    /// <param name="phase">Below 16.</param>
+    /// <param name="fact">The number of the fact.</param>
+    /// <param name="number">Below 16.</param>
+    public static int BeforeNodes(int phase, int fact, int number) => (phase << 22) + (fact << 4) + number + 1;
+
+    /// <summary>The same for commands of a repeat that come after those for nodes.</summary>
+    /// <param name="phase">Below 32.</param>
+    /// <param name="of">The number of a growing fact or a node.</param>
+    /// <param name="number">Below 16.</param>
+    public static int AfterNodes(int phase, int of, int number) => (1 << 30) + (1 << 29) + (phase << 24) + (of << 4) + number;
 
     /// <summary>The place of one of the commands that finish a table. They come in the order of their numbers, for all tables of a step together.</summary>
     /// <param name="table">The number of the table.</param>
+    /// <param name="number">Below 512.</param>
     public static int OfTable(int table, int number) => (1 << 30) + number * (1 << 20) + table;
 
     /// <summary>The place of something, or after it the end of the loop that it begins.</summary>

@@ -22,6 +22,21 @@ public enum Purpose
 
     /// <summary>The words of the keys by which a step looks for rows, and the bucket that they are put in.</summary>
     Keys,
+
+    /// <summary>For a growing fact: the words of its candidates, and in the end its facts in the order of the rows that they are about.</summary>
+    Words, InOrder,
+
+    /// <summary>For a nested one: how deep its candidates are, which of its facts are as deep as those that get their places now, what place each of these gets, and a column with the final places of the rows that it refers to.</summary>
+    Depth, IsAtDepth, NextPlace, FinalPlace,
+
+    /// <summary>The rows that a step gives each row, where they are found one after another: the row that they are for, and theirs.</summary>
+    Members,
+
+    /// <summary>The row that an expression refers to.</summary>
+    Reference,
+
+    /// <summary>The words of the keys by which a step looks for rows that still come.</summary>
+    KeysInRounds,
 }
 
 /// <summary>Something that a route ends in: the output of a rule, or a relation whose rows are stored.</summary>
@@ -52,10 +67,13 @@ public static class Routing
 {
     // The numbers of the commands for one node. Those of the rows that a step looks for come first: two for each of up to two sides.
 
-    const int RangesOf = 4, ExpandedBy = 5, ResultOf = 8, StoredBy = 9;
+    internal const int RangesOf = 4, ExpandedBy = 5, ResultOf = 8, StoredBy = 9;
 
     /// <summary>No route has as many for one node.</summary>
     const int MostOfRoute = 32;
+
+    /// <summary>In place of the number of a drive: whoever has made the command says itself what its kernel does before it stores something.</summary>
+    internal const int OwnDrive = 63;
 
     // Kernels.
 
@@ -73,12 +91,12 @@ public static class Routing
         select new Ending(one.In, one.Step, 0, 0, Purpose.Variables, side.Relation, side.Relation);
 
     /// <summary>What makes the rows of a route.</summary>
-    static CommandKind EndsWith(Target target, Ref<Node> relation) =>
-        target == Target.Cpu ? (relation.LeavesOut || relation.LastOver is not null ? CommandKind.Produce : CommandKind.Apply)
-        : !relation.LeavesOutLast ? CommandKind.Apply
-        : target == Target.Cuda ? CommandKind.Compact : CommandKind.Emplace;
+    static CommandKind EndsWith(Ref<Ending> one) =>
+        one.In.Target == Target.Cpu ? (one.Relation.LeavesOut || one.Relation.LastOver is not null ? CommandKind.Produce : CommandKind.Apply)
+        : !one.Relation.LeavesOutLast ? CommandKind.Apply
+        : one.In.Target == Target.Cuda ? CommandKind.Compact : CommandKind.Emplace;
 
-    static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, _ => KernelForm.Storing };
+    internal static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, _ => KernelForm.Storing };
 
     /// <summary>The parameter that has the first kernel of a command.</summary>
     static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
@@ -86,7 +104,9 @@ public static class Routing
     internal static Label BodyAt(int place) => new(Parameter.ApplyKernel, place, 0);
 
     /// <summary>The place of one of the commands of a route.</summary>
-    internal static int PlaceOf(Ref<Node> node, int number, int drive) => Times.Of(node.Number, number + drive * MostOfRoute);
+    internal static int PlaceOf(Ref<Node> node, int number, int drive) => Times.Of(node.Number, NumberOf(number, drive));
+
+    internal static int NumberOf(int number, int drive) => number + drive * MostOfRoute;
 
     static Time TimeOf(Ref<Ending> ending, int place) => ending.Loop > 0 ? new(ending.Step, ending.Loop, place) : new(ending.Step, place, 0);
 
@@ -99,7 +119,7 @@ public static class Routing
     static Facts<Running> Ends(Table<Ending> endings) =>
         from one in endings.Rows
         from first in one.Relation.RouteFrom
-        let kind = EndsWith(one.In.Target, one.Relation)
+        let kind = EndsWith(one)
         let place = PlaceOf(one.Output, StoredBy, one.Drive)
         let over = OverOf(one.In.Target, one.Relation)
         select new Running(
@@ -109,7 +129,7 @@ public static class Routing
     [Rule]
     static Facts<Running> Counts(Table<Ending> endings) =>
         from one in endings.Rows
-        where EndsWith(one.In.Target, one.Relation) == CommandKind.Emplace
+        where EndsWith(one) == CommandKind.Emplace
         from first in one.Relation.RouteFrom
         let over = OverOf(one.In.Target, one.Relation)
         select new Running(
@@ -133,20 +153,21 @@ public static class Routing
     internal static int PlaceOf(Ref<Running> run) => run.At.Inside > 0 ? run.At.Inside : run.At.At;
 
     /// <summary>The rows that it makes.</summary>
-    internal static Label RowsMadeBy(Ref<Running> run) => run.Do switch
-    {
-        CommandKind.Apply => run.Rows,
-        CommandKind.Produce => new(Parameter.ProduceMade, PlaceOf(run), 0),
-        CommandKind.Compact => new(Parameter.CompactMade, PlaceOf(run), 0),
-        _ => new(Parameter.EmplaceMade, PlaceOf(run), 0),
-    };
+    internal static Label RowsMadeBy(Ref<Running> run) => run.Do == CommandKind.Apply ? run.Rows : MadeBy(run.Do, PlaceOf(run));
+
+    /// <summary>The same for a command that finds how many it makes.</summary>
+    internal static Label MadeBy(CommandKind kind, int place) =>
+        new(kind switch { CommandKind.Produce => Parameter.ProduceMade, CommandKind.Compact => Parameter.CompactMade, _ => Parameter.EmplaceMade }, place, 0);
 
     /// <summary>The time of the command after one.</summary>
-    static Time After(Time time) => time.Inside > 0 ? new(time.Step, time.At, time.Inside + 1) : new(time.Step, time.At + 1, 0);
+    internal static Time After(Time time) => time.Inside > 0 ? new(time.Step, time.At, time.Inside + 1) : new(time.Step, time.At + 1, 0);
 
     // What they do.
 
-    [Rule] static Facts<Doing> Binds(Table<Running> runs) => from run in runs.Rows where run.Drive == 0 select new Doing(run.In, run.Body, -1, Task.Bind, run.From, 0);
+    /// <summary>Whether what a kernel makes is about a rule, and not about what a repeat keeps.</summary>
+    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.Words or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace);
+
+    [Rule] static Facts<Doing> Binds(Table<Running> runs) => from run in runs.Rows where run.Drive != OwnDrive && IsOfRule(run.Makes) select new Doing(run.In, run.Body, -1, Task.Bind, run.From, 0);
 
     static Task TaskFor(Ref<Running> run, Ref<Node> step) =>
         run.In.Target == Target.Cpu ? (Shaping.GoesOver(step.Kind) ? Task.GoOver : Task.Run)
@@ -157,16 +178,30 @@ public static class Routing
     [Rule]
     static Facts<Doing> Steps(Table<Running> runs) =>
         from run in runs.Rows
-        where run.Drive == 0
+        where run.Drive != OwnDrive
         from route in run.Route
         from step in route.RouteOf
         let task = TaskFor(run, step)
         select new Doing(run.In, run.Body, step.Number, task, step, task is Task.Enter or Task.At ? PlaceOf(step, ExpandedBy, run.Drive) : 0);
 
-    static Task TaskFor(Purpose purpose) => purpose switch { Purpose.Ranges => Task.StoreRange, Purpose.Keys => Task.GiveKeys, _ => Task.GiveFact };
+    static Task TaskFor(Purpose purpose) => purpose switch
+    {
+        Purpose.Ranges => Task.StoreRange,
+        Purpose.Keys => Task.GiveKeys,
+        Purpose.Words => Task.GiveWords,
+        Purpose.InOrder => Task.GiveInOrder,
+        Purpose.Depth => Task.GiveDepth,
+        Purpose.IsAtDepth => Task.GiveIsAtDepth,
+        Purpose.NextPlace => Task.GiveNextPlace,
+        Purpose.FinalPlace => Task.GiveFinalPlace,
+        Purpose.Members => Task.GiveMembers,
+        Purpose.Reference => Task.GiveReference,
+        Purpose.KeysInRounds => Task.GiveWordsOfKeys,
+        _ => Task.GiveFact,
+    };
 
     /// <summary>The place of what comes after all steps.</summary>
-    const int AfterSteps = 1 << 30;
+    internal const int AfterSteps = 1 << 30;
 
     [Rule]
     static Facts<Doing> Results(Table<Running> runs) =>
@@ -182,7 +217,7 @@ public static class Routing
 
     // Commands and their arguments.
 
-    [Rule] static Facts<Command> Commands(Table<Running> runs) => from run in runs.Rows select new Command(run.In, run.At, run.Do, run.For.Owner);
+    [Rule] static Facts<Command> Commands(Table<Running> runs) => from run in runs.Rows select new Command(run.In, run.At, run.Do, IsOfRule(run.Makes) ? run.For.Owner : null);
 
     /// <summary>What a command with a kernel is given besides what it writes. The rows always come after the kernel.</summary>
     static Handed ArgumentOf(Ref<Running> run, int number) => number switch
@@ -191,15 +226,16 @@ public static class Routing
         1 => Hand.Count(run.Rows),
         2 => run.Do == CommandKind.Apply ? Hand.Number(1) : Hand.ColumnsRead(),
         3 => run.Do == CommandKind.Apply ? Hand.ColumnsRead() : Hand.CountsRead(),
-        4 => run.Do == CommandKind.Apply ? Hand.CountsRead() : run.Do == CommandKind.Emplace ? Hand.Column(new Label(Parameter.ApplyWrites, PlaceOf(run) - 1, 1)) : Hand.NewCount(),
-        5 => run.Do == CommandKind.Emplace ? Hand.NewCount() : Hand.Nothing(),
-        7 => run.Do == CommandKind.Emplace ? Hand.Flag(false) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
+        4 => run.Do == CommandKind.Apply ? Hand.CountsRead() : run.Do == CommandKind.Emplace ? (run.Form == KernelForm.CountingAndStoring ? Hand.NewColumn(Stored.Narrow) : Hand.Column(new Label(Parameter.ApplyWrites, PlaceOf(run) - 1, 1))) : run.Do == CommandKind.Chain ? Hand.Nothing() : Hand.NewCount(),
+        5 => run.Do == CommandKind.Emplace ? Hand.NewCount() : run.Do == CommandKind.Chain ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
+        6 => run.Do == CommandKind.Chain ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
+        7 => run.Do == CommandKind.Emplace ? Hand.Flag(run.Form == KernelForm.CountingAndStoring) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
         _ => Hand.Nothing(),
     };
 
     /// <summary>Whether a row that is made twice counts once, because what is made of all of them says no more.</summary>
     static bool IsSet(Ref<Running> run) =>
-        run.In.IsSolved && run.Makes == Purpose.Fact && run.Route is { } route && route.LastOver is not null && run.For.Declared is { } fact && fact.Combine != Combining.Sum;
+        run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum;
 
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>
@@ -209,18 +245,19 @@ public static class Routing
         where value.Is != Giving.Nothing
         select new Argument(run.In, run.At, KernelOf(run.Do) + slot.Number, 0, 0, 0, value, null);
 
-    static Parameter WritesOf(CommandKind kind) => kind switch
+    internal static Parameter WritesOf(CommandKind kind) => kind switch
     {
         CommandKind.Apply => Parameter.ApplyWrites,
         CommandKind.Produce => Parameter.ProduceWrites,
         CommandKind.Compact => Parameter.CompactWrites,
+        CommandKind.Chain => Parameter.ChainWords,
         _ => Parameter.EmplaceWrites,
     };
 
     [Rule]
     static Facts<Argument> FactsWritten(Table<Running> runs, Table<TableColumn> columns) =>
         from run in runs.Rows
-        where run.Makes == Purpose.Fact && run.Form != KernelForm.Counting
+        where run.Makes is Purpose.Fact or Purpose.InOrder && run.Form != KernelForm.Counting
         from fact in run.For.Declared
         join column in columns.Rows on fact equals column.Table
         select new Argument(run.In, run.At, WritesOf(run.Do), 0, 0, Labels.PartOf(column.Column, column.Leaf), Hand.NewColumn(column.As), null);
@@ -234,6 +271,13 @@ public static class Routing
         from type in variable.Type
         join column in columns.Rows on type equals column.Type
         select new Argument(run.In, run.At, WritesOf(run.Do), 0, 0, Labels.PartOf(variable.Operator, column.Leaf), Hand.NewColumn(column.As), null);
+
+    [Rule]
+    static Facts<Argument> MembersWritten(Table<Running> runs) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Members && run.Form != KernelForm.Counting
+        from slot in run.In.Slots.Part(1, 2).Rows
+        select new Argument(run.In, run.At, Parameter.EmplaceWrites, 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
 
     // Where the rows of each begin and how many there are, or only that.
     [Rule]
@@ -284,8 +328,8 @@ public static class Routing
 /// <summary>Divides the rules of plans.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(TypeColumn),
-        typeof(TableColumn), typeof(byte)],
-    Stages = [typeof(Shaping), typeof(Meeting), typeof(Routing)],
-    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(KeptAt), typeof(MadeFacts), typeof(SideRows), typeof(SideStep)])]
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact),
+        typeof(TypeColumn), typeof(TableColumn), typeof(byte)],
+    Stages = [typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(Repeating), typeof(Unfolding), typeof(Routing), typeof(Collecting)],
+    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(KeptAt), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(CountedPart), typeof(FactRead), typeof(ReferenceList), typeof(MadeTable), typeof(HandedTo), typeof(IsForeign)])]
 public static partial class RuleDividing;

@@ -31,6 +31,9 @@ sealed partial class Divider
         Parameter.Never => never,
         Parameter.RowNumber => RowNumber,
         Parameter.TableRows => layouts.Tables[divided.Tables[label.Of]].Rows,
+        Parameter.Total => named.TryGetValue(label, out var total) ? total : named[label] = Count(),
+        Parameter.RuleRows => rules[costs[label.Of]].Rows,
+        Parameter.RuleRounds => rules[costs[label.Of]].Rounds,
         _ => named[label],
     };
 
@@ -39,7 +42,7 @@ sealed partial class Divider
 
     /// <summary>The rows of a relation that are stored, or those of a table.</summary>
     /// <param name="number">The number of its node.</param>
-    Frame FrameOf(int partition, int number) => divided!.Parts[number] switch
+    Frame FrameOf(int partition, int number) => foreign.TryGetValue(number, out var known) ? known : divided!.Parts[number] switch
     {
         Unit => new(One, []),
         Scan scan => new(layouts.Tables[scan.Table].Rows, new() { [scan.Row.Id] = new(scan.Row.Type, []) }),
@@ -51,11 +54,13 @@ sealed partial class Divider
 
     /// <summary>What a relation does with each row of its input.</summary>
     /// <param name="number">The number of its node.</param>
-    Step StepOf(int partition, Relation relation, int number)
+    /// <param name="isTurned">For a join: whether rows of its second side look for some of the first.</param>
+    Step StepOf(int partition, Relation relation, int number, bool isTurned = false)
     {
         switch (relation)
         {
             case Members members: return new(GoOver(members));
+            case Join join when isTurned: return new(Found(partition, number, join.LeftKeys, join.RightKeys, 1));
             case Join join: return new(Found(partition, number, join.RightKeys, join.LeftKeys));
             case Exists exists when divided!.Sides[(number, 0)].IsSearched: return HasSome(Found(partition, number, exists.OtherKeys, exists.Keys));
             case Exists exists: return HasSome(SideOf(partition, number, 0, exists.OtherKeys), exists.Keys);
@@ -89,6 +94,10 @@ sealed partial class Divider
     {
         if (bucketed.TryGetValue((number, side), out var known)) return known;
         var place = Times.Of(number, 2 * side);
+        if (named.TryGetValue(new(Parameter.ChainHeads, place, 0), out var heads))
+            return bucketed[(number, side)] = new(
+                RouteOf(partition, divided!.Sides[(number, side)]), [.. Enumerable.Range(1, keys.Sum(k => WordCount(k.Type))).Select(word => named[new(Parameter.ChainWords, place, word)])], heads,
+                named[new(Parameter.ChainNext, place, 0)]);
         return bucketed[(number, side)] = new(
             RouteOf(partition, divided!.Sides[(number, side)]), [.. Enumerable.Range(1, keys.Sum(k => WordCount(k.Type))).Select(word => named[new(Parameter.ApplyWrites, place, word)])], -1, -1,
             named[new(Parameter.GatherStart, place + 1, 0)], named[new(Parameter.GatherMembers, place + 1, 0)]);
@@ -97,8 +106,17 @@ sealed partial class Divider
     /// <summary>Adds the commands of a rule, and says what they make of its fact.</summary>
     (int Rows, IReadOnlyList<int> Columns) Take(PlanDivision.Step step, Rule rule, FactTable fact)
     {
-        var partition = step.Partition;
         FindEnough(rule, fact);
+        Add(step);
+        enough.Clear();
+        var made = step.Made.Single();
+        return (NumberOf(step.Partition, made.Rows), ColumnsAt(step.Partition, made.First, fact));
+    }
+
+    /// <summary>Adds the commands of a step.</summary>
+    void Add(PlanDivision.Step step)
+    {
+        var partition = step.Partition;
         foreach (var table in step.Searched)
             if (layouts.Tables[table] is { First: < 0 } layout) Begin(layout, KeyRows((FactTable)layout.Table));
 
@@ -106,9 +124,14 @@ sealed partial class Divider
         foreach (var argument in step.Commands.SelectMany(c => step.Arguments[c.At]))
             if (argument.Value.Is is Giving.NewColumn or Giving.NewCount)
                 named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', _ => 'n' }));
+        foreach (var command in step.Commands.Where(c => c is { Do: CommandKind.Merge, At.Inside: 0 })) PlaceGrown(step.Arguments[command.At].ToLookup(a => a.As));
         var storing = new Dictionary<Label, KernelReads>();
+        var (all, one, loops) = (commands, rule, new Dictionary<int, List<MadeCommand>>());
         foreach (var command in step.Commands)
         {
+            if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf[of.Index] : -1;
+            if (step.Rules.Count > 0 && command.Rule is { } owner && step.Rules.First(r => r.Owner == owner.Index).Rule is var now_) FindEnough(now_, Fact(((Emit)now_.Output).Fact));
+            commands = command.At.Inside > 0 ? loops[command.At.At] : all;
             var (_, count, lists) = CommandTables.Forms[(int)command.Do];
             var arguments = new object?[count];
             foreach (var list in lists) arguments[(int)list % 32] = new List<int>();
@@ -116,10 +139,12 @@ sealed partial class Divider
             foreach (var argument in step.Arguments[command.At])
             {
                 var (value, place) = (argument.Value, (int)argument.As % 32);
-                if (value.Is == Giving.LastList)
+                switch (value.Is)
                 {
-                    arguments[place] = new List<int>();
-                    continue;
+                    case Giving.LastList: arguments[place] = new List<int>(); continue;
+                    case Giving.List: ListsOf(arguments, place).Add(new List<int>()); continue;
+                    case Giving.Earlier when argument.As == Parameter.ConcatRows: ((List<int>)arguments[place]!).AddRange(produced[TableOf(argument).Name].Select(p => p.Rows)); continue;
+                    case Giving.Earlier: ListsOf(arguments, place).AddRange(produced[TableOf(argument).Name].Select(p => p.Columns)); continue;
                 }
 
                 object? given = value.Is switch
@@ -130,31 +155,42 @@ sealed partial class Divider
                     Giving.True => true,
                     Giving.False => false,
                     Giving.Null => null,
+                    Giving.Combine => (Parallel.GrownCombine)value.Number,
+                    Giving.Rounds => (Parallel.Rounds)value.Number,
+                    Giving.Grown => GrownAs(value.Number),
+                    Giving.TwoValues => OnlyOne(TableOf(argument)),
+                    Giving.TooDeep => TooDeep(TableOf(argument)),
                     Giving.Kernel => Kernel(command, value, out reads),
                     Giving.ColumnsRead => reads.Columns,
                     Giving.CountsRead => reads.Counts,
                     _ => throw new NotSupportedException(value.Is.ToString()),
                 };
-                if (argument.Place > 0) ((List<int>)arguments[place]!).Add((int)given!);
+                if (argument.Place > 0) (arguments[place] as List<int> ?? (List<int>)((List<IReadOnlyList<int>>)arguments[place]!)[^1]).Add((int)given!);
                 else arguments[place] = given;
             }
 
-            Command(command.Do, arguments);
+            if (command.Do == CommandKind.Loop) commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
+            else Command(command.Do, arguments);
         }
 
-        enough.Clear();
-        var made = step.Made.Single();
-        return (
-            NumberOf(partition, made.Rows),
-            [.. fact.Columns.SelectMany((_, column) => layouts.Storage(fact, column).Select((_, leaf) => named[made.First with { Part = Labels.PartOf(column, leaf) }]))]);
+        (commands, rule) = (all, one);
+
+        FactTable TableOf(Argument argument) => (FactTable)divided!.Declared[argument.Table!.Index];
+
+        static List<IReadOnlyList<int>> ListsOf(object?[] arguments, int place)
+        {
+            if (arguments[place] is not List<IReadOnlyList<int>> lists) arguments[place] = lists = [];
+            return lists;
+        }
 
         int Kernel(Command command, Handed kernel, out KernelReads reads)
         {
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
+            List<int> handed = [.. divided.Handed[(partition, kernel.Label)].Select(l => NumberOf(partition, l))];
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
             var writes = Writes(command);
             var rows = step.Arguments[command.At].Where(a => a.Value.Is == Giving.Count).Select(a => NumberOf(partition, a.Value.Label)).First();
-            void Store(KernelWriter w) => w.StoreAt(writes, Do(w, tasks), w.Current);
+            void Store(KernelWriter w) => w.StoreAt(writes, Do(w, tasks, handed), w.Current);
             reads = (KernelForm)kernel.Number switch
             {
                 KernelForm.Each when isGpu => card.Add(Store, writes, rows),
@@ -162,13 +198,26 @@ sealed partial class Divider
                 KernelForm.Stage => card.AddStage(Store, writes, rows),
                 KernelForm.Some when isGpu => card.AddStage(StoreSome, writes, rows),
                 KernelForm.Some => cpu.Add(StoreSome, writes, isUpdate: true),
-                KernelForm.Stream => cpu.AddStream(w => Do(w, tasks), writes, []),
-                KernelForm.Compact => cuda!.AddCompact(w => Do(w, tasks), writes, rows),
+                KernelForm.Stream => cpu.AddStream(w => Do(w, tasks, handed), writes, []),
+                KernelForm.Count => CountParts(partition, kernel.Label, named[new(Parameter.CountNumbers, kernel.Label.Of, 0)], rows, (w, does, given) => Do(w, does, given)),
+                KernelForm.Chain when isGpu => card.AddChain(w => Do(w, tasks, handed), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
+                KernelForm.Chain => cpu.Add(Store, writes),
+                KernelForm.Compact => cuda!.AddCompact(w => Do(w, tasks, handed), writes, rows),
                 KernelForm.Counting => Emplace(writes[0]),
+                KernelForm.CountingAndStoring => EmplaceAtOnce(),
                 KernelForm.Storing => storing[kernel.Label],
                 _ => throw new NotSupportedException(((KernelForm)kernel.Number).ToString()),
             };
-            return kernels++;
+            return kernel.Number == (int)KernelForm.CountingAndStoring ? (kernels += 2) - 2 : kernels++;
+
+            // The first kernel finds where the rows of each begin, and not only how many there are.
+            KernelReads EmplaceAtOnce()
+            {
+                var (counting, stores) = card.AddEmplace(w => Do(w, tasks, handed), writes, Own(Parameter.EmplaceSizes), rows);
+                return new(stores.Columns.With(counting.Columns), stores.Counts.With(counting.Counts));
+            }
+
+            int Own(Parameter parameter) => named[new(parameter, command.At.Inside > 0 ? command.At.Inside : command.At.At, 0)];
 
             void StoreSome(KernelWriter w)
             {
@@ -180,22 +229,23 @@ sealed partial class Divider
             KernelReads Emplace(int sizes)
             {
                 var other = step.Commands.First(c => step.Arguments[c.At].Any(a => a.Value.Is == Giving.Kernel && a.Value.Number == (int)KernelForm.Storing && a.Value.Label == kernel.Label));
-                var (counting, stores) = card.AddEmplace(w => Do(w, tasks), Writes(other), sizes, rows);
+                var (counting, stores) = card.AddEmplace(w => Do(w, tasks, handed), Writes(other), sizes, rows);
                 storing.Add(kernel.Label, stores);
                 return counting;
             }
         }
 
         // What a body does, and what it gives.
-        IReadOnlyList<Leaf> Do(KernelWriter w, IReadOnlyList<PlanDivision.Does> tasks)
+        IReadOnlyList<Leaf> Do(KernelWriter w, IReadOnlyList<PlanDivision.Does> tasks, IReadOnlyList<int> handed)
         {
             // Finds the row that this one came from.
             var members = new Dictionary<int, Leaf>();
             var row = w.Current;
             foreach (var over in tasks.Where(t => t.Do is Task.Enter or Task.At).Reverse())
             {
-                members.Add(over.Of, w.ColumnAt(named[new(Parameter.ExpandRow, over.Number, 0)], row));
-                row = w.ColumnAt(named[new(Parameter.ExpandOwner, over.Number, 0)], row);
+                var place = over.Number < 0 ? -1 - over.Number : over.Number;
+                members.Add(over.Of, w.ColumnAt(NumberOf(partition, new(Parameter.ExpandRow, place, 0)), row));
+                row = w.ColumnAt(NumberOf(partition, new(Parameter.ExpandOwner, place, 0)), row);
             }
 
             if (members.Count > 0) w.Origin = row;
@@ -203,18 +253,34 @@ sealed partial class Divider
             foreach (var (task, node, of, number) in tasks)
                 switch (task)
                 {
+                    case Task.BindNew: BindNew(w, node, of); break;
+                    case Task.DefineMember: DefineMember(w, (Members)node); break;
+                    case Task.RequireNew: w.Require(w.Op(BinaryKind.Less, w.ColumnAt(layouts.Tables[((Emit)node).Fact].Index, w.Evaluate(((Emit)node).Columns[0]).Only), w.Int(0))); break;
+                    case Task.GiveWords: given.AddRange(SourcesOf(FactOf(node), handed).SelectMany(s => w.Words(w.Read(s)))); break;
+                    case Task.GiveDepth: given.Add(Nesting(w, FactOf(node), [.. SourcesOf(FactOf(node), handed).Select(w.Read)])); break;
+                    case Task.GiveIsTooDeep: given.Add(w.Op(BinaryKind.Greater, w.Column(handed[0]), w.Int(FactOf(node).Nesting))); break;
+                    case Task.GiveIsAtDepth: given.Add(w.Op(BinaryKind.Equal, w.Column(handed[0]), w.RowCount(handed[1]))); break;
+                    case Task.GiveNextPlace: given.Add(w.Op(BinaryKind.Add, w.RowCount(handed[0]), w.Here)); break;
+                    case Task.GiveFinalPlace: given.Add(w.If(IsRow(w, w.Column(handed[0])), w.ColumnAtOrNothing(handed[1], w.Column(handed[0])), w.Int(-1))); break;
+                    case Task.GiveMembers:
+                        var walked = GoesOf(node, of, number);
+                        var found = walked.Range is { } among ? among(w) is var (first, all) ? w.Over(first, all) : default : walked.Walk!(w);
+                        walked.Enter(w, found);
+                        given.AddRange([w.Current, found]);
+                        break;
+                    case Task.GiveInOrder: given.AddRange(FactInOrder(w, ((Emit)node).Fact)); break;
+                    case Task.GiveReference: given.Add(ReferenceOf(w, partition, (Expr)node, of)); break;
                     case Task.Bind: w.Bind(FrameOf(partition, of).Variables); break;
                     case Task.Run: StepOf(partition, (Relation)node, of).Run!(w); break;
                     case Task.Define: StepOf(partition, (Relation)node, of).Define!(w); break;
                     case Task.GoOver:
-                        var goes = StepOf(partition, (Relation)node, of).Goes!;
-                        var (from, most) = goes.Range!(w);
-                        goes.Enter(w, w.Over(from, most));
+                        var goes = GoesOf(node, of, number);
+                        goes.Enter(w, goes.Range is { } range ? range(w) is var (from, most) ? w.Over(from, most) : default : goes.Walk!(w));
                         break;
-                    case Task.Enter: StepOf(partition, (Relation)node, of).Goes!.Enter(w, members[of]); break;
-                    case Task.At: StepOf(partition, (Relation)node, of).Goes!.Define(w, members[of]); break;
+                    case Task.Enter: GoesOf(node, of, number).Enter(w, members[of]); break;
+                    case Task.At: GoesOf(node, of, number).Define(w, members[of]); break;
                     case Task.StoreRange:
-                        var (start, count) = StepOf(partition, (Relation)node, of).Goes!.Range!(w);
+                        var (start, count) = GoesOf(node, of, number).Range!(w);
                         given.AddRange([start, count]);
                         break;
                     case Task.GiveFact: given.AddRange(((Emit)node).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))); break;
@@ -223,8 +289,10 @@ sealed partial class Divider
                         foreach (var kept in divided!.Kept[(partition, number)].Where(k => k.Variable.Equals(node))) setsOf[kept.At.First] = value.Set;
                         given.AddRange(w.Parts(value));
                         break;
+                    case Task.GiveIsNegative: given.Add(IsNegative(w, (Expr)node, of, number)); break;
+                    case Task.GiveWordsOfKeys: given.AddRange(WordsOf(w, KeysOf(node, number))); break;
                     case Task.GiveKeys:
-                        var keys = node switch { Join join => join.RightKeys, Exists exists => exists.OtherKeys, _ => number == 0 ? ((Fewer)node).KeysOfOne : ((Fewer)node).KeysOfTwo };
+                        var keys = KeysOf(node, number);
                         var side = SideOf(partition, of, number, keys);
 
                         // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
@@ -238,5 +306,12 @@ sealed partial class Divider
 
             return given;
         }
+
+        FactTable FactOf(object output) => (FactTable)layouts.Tables[((Emit)output).Fact].Table;
+
+        static Seq<Expr> KeysOf(object node, int side) =>
+            node switch { Join join => side == 0 ? join.RightKeys : join.LeftKeys, Exists exists => exists.OtherKeys, _ => side == 0 ? ((Fewer)node).KeysOfOne : ((Fewer)node).KeysOfTwo };
+
+        Goes GoesOf(object node, int of, int number) => node is FactOf read ? RowsFor(partition, read, of) : StepOf(partition, (Relation)node, of, isTurned: number < 0).Goes!;
     }
 }
