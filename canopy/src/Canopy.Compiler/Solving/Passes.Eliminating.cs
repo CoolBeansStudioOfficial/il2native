@@ -81,8 +81,7 @@ sealed partial class Passes
             contents, [.. plain.SelectMany(ExpressionsOf), .. direct.OfType<General>().SelectMany(ExpressionsOf), .. makers.Select(m => new None(new OptionalType(TypeOfValue(facts[m.Key])))), .. names.Values, .. rowOf.Values], makers.Select(m => m.Key));
         var input = solving.input;
         var routePlaces = input.Route.AddRange([.. routes.Select(r => new Route(r.Whole is { } row ? solving.Of(row) : null))]);
-        foreach (var law in plain.Concat(direct.OfType<General>()))
-            foreach (var part in law.Parts) solving.Define(part);
+        solving.Define([.. plain.Concat(direct.OfType<General>()).SelectMany(law => law.Parts)]);
         var places = input.Law.Reserve(laws.Count);
         for (var i = 0; i < laws.Count; i++)
         {

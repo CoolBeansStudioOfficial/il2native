@@ -10,9 +10,18 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a step reads what another one makes.</summary>
 [Table] public readonly partial record struct Need(Ref<Equation> Step, Ref<Equation> For);
 
+/// <summary>That a step is the rule of a number, among the rules that compute facts again.</summary>
+[Table] public readonly partial record struct StepRule(Ref<Equation> Step, int Rule);
+
+/// <summary>That a step makes the fact of a number.</summary>
+[Table] public readonly partial record struct StepFact(Ref<Equation> Step, int Fact);
+
+/// <summary>That a rule computes a fact that other steps make for others too.</summary>
+[Table] public readonly partial record struct Again(int Number, int Rule, int Fact);
+
 /// <summary>That a step computes a fact itself that another step makes for others too.</summary>
 /// <param name="Number">The same for all steps that make the fact or compute it for the same rule.</param>
-[Table] public readonly partial record struct Recomputed(int Number, Ref<Equation> Step, Ref<Equation> Maker);
+[Fact(Combine.Any)] public readonly partial record struct Recomputed(int Number, Ref<Equation> Step, Ref<Equation> Maker);
 
 /// <summary>All steps of a pipeline.</summary>
 /// <param name="IsExact">Whether every order is tried that could take the fewest passes. Otherwise it is one that is good.</param>
@@ -78,8 +87,8 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>The first step that is in one pass with a step: over the same rows, and as many steps are finished before both.</summary>
 [Fact(Combine.Min)] public readonly partial record struct PassWith(Ref<Equation> Step, Ref<Equation> First);
 
-/// <summary>That a fact which is computed again is not finished before the pass that does so, so that reading it would take one pass more.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsWorthIt(int Number);
+/// <summary>Whether all steps that compute a fact again come after those that make it, so that it had better be read.</summary>
+[Fact(Combine.All)] public readonly partial record struct ReadBetter(int Number, bool Is);
 
 /// <summary>
 /// Puts steps into passes, as few as possible. A pass goes over its rows once for any number of steps, none of which needs another. To find
@@ -91,7 +100,7 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// over other rows alone: whatever the first pass over them is in the best order, all of it is ready now, so it can as well come first.
 /// The same holds for a few kinds of rows together that wait only for each other. One of them comes first, so only these are tried.
 /// </remarks>
-[Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
+[Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
 public static class Fusing
 {
     /// <summary>
@@ -352,7 +361,14 @@ public static class Fusing
     static bool IsNew(Ref<Equation> place, Ref<Reachable> state, Ref<Reachable> before) =>
         state.In.All.IndexOf(place) is { } at && (at >> 8) == state.Window && Has(Except(state.Done, before.Done), at & 255);
 
-    [Rule] static Facts<IsWorthIt> Worth(Table<Recomputed> all) => from one in all where one.Maker.Level >= one.Step.Level select new IsWorthIt(one.Number);
+    [Rule]
+    static Facts<Recomputed> Computing(Table<Again> all, Table<StepRule> readers, Table<StepFact> makers) =>
+        from one in all.Rows
+        join reader in readers.Rows on one.Rule equals reader.Rule
+        join maker in makers.Rows on one.Fact equals maker.Fact
+        select new Recomputed(one.Number, reader.Step, maker.Step);
+
+    [Rule] static Facts<ReadBetter> Worth(Table<Recomputed> all) => from one in all select new ReadBetter(one.Number, one.Maker.Level < one.Step.Level);
 
     [Rule]
     static Facts<PassOf> Sharing(Table<Equation> steps) =>
@@ -441,5 +457,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(IsWorthIt), typeof(PassWith)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith)])]
 public static partial class PassPlacing;

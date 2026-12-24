@@ -13,6 +13,9 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Needs">How many variables it uses that it does not define. For a join those are the ones in the keys that look for other rows.</param>
 [Table] public readonly partial record struct WalkStep(Ref<Walk> Of, int Number, bool GoesOver, Ref<Walk>? Other, int Needs);
 
+/// <summary>One of the keys of a join.</summary>
+[Table] public readonly partial record struct JoinKey(Ref<WalkStep> Join, int Key);
+
 /// <summary>A variable, and where it is defined: by a step, or by the rows that all begins with.</summary>
 [Table] public readonly partial record struct WalkVariable(Ref<Walk> Of, Ref<WalkStep>? By);
 
@@ -116,9 +119,48 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Which way a way takes each circle. There is one for each choice of all of them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct WayTake(Ref<Walk> Walk, int Way, int Place, bool IsFirst);
 
+/// <summary>What is done with the rows at a step: they go over more, keep those that meet some of them, or a test or value of its own.</summary>
+public enum WalkDeed { Over, Ask, Apply }
+
+/// <summary>
+/// A step of rows in the order found. After is the number of the step that goes over rows that it comes after. Those that go over rows come at
+/// their own number, and the others after them, by rank.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct BuiltLine(Ref<Walk> Of, int After, int Phase, int Rank, WalkDeed Do, Ref<WalkStep> Step);
+
+/// <summary>A step of rows as they were given, with the steps that belong to them now: first those written there, then those that moved there.</summary>
+[Fact(Combine.Any)] public readonly partial record struct PlainLine(Ref<Walk> Of, int Phase, Ref<WalkStep> Step);
+
+[Fact(Combine.Any)] public readonly partial record struct IsNear(Ref<WalkStep> Step);
+
+/// <summary>What a way does at a step of rows that are taken round a circle.</summary>
+public enum TurnKind
+{
+    /// <summary>The step as it is.</summary>
+    Plain,
+
+    /// <summary>Rows go over the shorter of two lists and look up in the other.</summary>
+    Fewer,
+
+    /// <summary>A join with some keys.</summary>
+    Join,
+}
+
+/// <param name="At">The number of the step where this is done, and the order of what is done there.</param>
+/// <param name="Other">For the circle of the two, the other join.</param>
+[Fact(Combine.Any)] public readonly partial record struct TurnedLine(Ref<Walk> Of, int Way, int At, int Sub, TurnKind What, Ref<WalkStep> Step, Ref<WalkStep>? Other, bool IsFirst);
+
+/// <summary>A key of what is done there, by the join that it is of and its place among its keys.</summary>
+/// <param name="Group">The keys of the first join come first.</param>
+/// <param name="IsSwapped">Whether its sides are taken the other way round.</param>
+[Fact(Combine.Any)] public readonly partial record struct TurnedKey(Ref<Walk> Of, int Way, int At, int Sub, int Group, int Key, Ref<WalkStep> From, bool IsSwapped);
+
+/// <summary>A key of a join that is early, as one of a set.</summary>
+[Fact(Combine.Union)] public readonly partial record struct EarlyAmong(Ref<WalkStep> Join, int Key);
+
 [Stage(
-    Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
-    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting), typeof(CircleWays)])]
+    Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey)],
+    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting), typeof(CircleWays), typeof(Recipes)])]
 public static class Joining
 {
     [Rule]
@@ -306,15 +348,18 @@ static class Splitting
 [Repeat(BoundedBy = "how many circles a rule may have")]
 static class CircleWays
 {
+    /// <summary>How many rules one may become: each circle doubles them.</summary>
+    const int MostWays = 1 << Splitting.Most;
+
     [Rule] static Facts<WayUpTo> None(Table<CircleCount> all) => from one in all select new WayUpTo(one.Walk, 0, 0);
 
     [Rule]
     static Facts<WayUpTo> Early(Table<WayUpTo> all, Table<CircleCount> counts) =>
-        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number >= 0 && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
 
     [Rule]
     static Facts<WayUpTo> Late(Table<WayUpTo> all, Table<CircleCount> counts) =>
-        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number >= 0 && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
 
     [Rule]
     static Facts<WayTake> Takes(Table<WayUpTo> all, Table<CircleCount> counts, Table<Circle> circles) =>
@@ -418,7 +463,120 @@ static class Tabling
 
 /// <summary>Puts the joins of rules in order.</summary>
 [Pipeline(
-    Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
+    Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey)],
     Stages = [typeof(Joining)],
-    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(PlaceAmong), typeof(KeepsWhatMeets), typeof(Circle), typeof(IsEarlyKey), typeof(WayTake)])]
+    Outputs = [typeof(KeepsWhatMeets), typeof(BuiltLine), typeof(PlainLine), typeof(TurnedLine), typeof(TurnedKey), typeof(WayTake)])]
 public static partial class JoinPlacing;
+
+/// <summary>Says how rows are written again: in the order found, as they were, and each way round a circle.</summary>
+static class Recipes
+{
+    // Those that go over rows, in their order, and after each of them those that are tests or only ask there.
+
+    [Rule]
+    static Facts<BuiltLine> Going(Table<WalkStep> steps) =>
+        from step in steps.Rows where Joining.Goes(step) select new BuiltLine(step.Of, step.Number, 0, 0, WalkDeed.Over, step);
+
+    [Rule]
+    static Facts<BuiltLine> Between(Table<WalkStep> steps) =>
+        from step in steps.Rows
+        where !Joining.Goes(step)
+        from home in step.HomeOf
+        from after in step.ComesAfter
+        from rank in step.PlaceAmong
+        select new BuiltLine(home, after, 1, rank, step.Other != null ? WalkDeed.Ask : WalkDeed.Apply, step);
+
+    // Rows that will meet none are dropped at the start.
+    [Rule]
+    static Facts<BuiltLine> Begins(Table<KeepsWhatMeets> all) =>
+        from one in all
+        where one.Join == null
+        from after in one.Later.ComesAfter
+        from rank in one.Later.PlaceAmong
+        select new BuiltLine(one.Later.Of, after, 1, rank, WalkDeed.Ask, one.Later);
+
+    static bool Stays(Ref<WalkStep> step) => step.GoesOver || step.HomeOf is { } home && home == step.Of;
+
+    [Rule] static Facts<PlainLine> Written(Table<WalkStep> steps) => from step in steps.Rows where Stays(step) select new PlainLine(step.Of, 0, step);
+
+    [Rule]
+    static Facts<PlainLine> Moved(Table<WalkStep> steps) =>
+        from step in steps.Rows where !step.GoesOver from home in step.HomeOf where home != step.Of select new PlainLine(home, 1, step);
+
+    // Ways round circles. Nothing between the two joins needs the first, so both can be done where the second is.
+
+    [Rule] static Facts<IsNear> Near(Table<Circle> all) => from one in all select new IsNear(one.Near);
+
+    [Rule] static Facts<IsFar> Far(Table<Circle> all) => from one in all select new IsFar(one.Far);
+
+    [Rule]
+    static Facts<TurnedLine> Untouched(Table<WayTake> ways, Table<WalkStep> steps) =>
+        from way in ways
+        where way.Place == 0
+        join step in steps.Rows on way.Walk equals step.Of
+        where !step.IsNear && !step.IsFar && Stays(step)
+        select new TurnedLine(way.Walk, way.Way, step.Number, 0, TurnKind.Plain, step, null, false);
+
+    [Rule]
+    static Facts<TurnedLine> Shorter(Table<WayTake> ways, Table<Circle> circles) =>
+        from way in ways join circle in circles on new { way.Walk, way.Place } equals new { Walk = circle.Near.Of, circle.Place }
+        select new TurnedLine(way.Walk, way.Way, circle.Far.Number, 0, TurnKind.Fewer, circle.Far, circle.Near, way.IsFirst);
+
+    // The side that the rows take first is joined first, with all its keys.
+    [Rule]
+    static Facts<TurnedLine> Then(Table<WayTake> ways, Table<Circle> circles) =>
+        from way in ways join circle in circles on new { way.Walk, way.Place } equals new { Walk = circle.Near.Of, circle.Place }
+        select new TurnedLine(way.Walk, way.Way, circle.Far.Number, 1, TurnKind.Join, way.IsFirst ? circle.Near : circle.Far, null, way.IsFirst);
+
+    [Rule]
+    static Facts<TurnedLine> Last(Table<WayTake> ways, Table<Circle> circles) =>
+        from way in ways join circle in circles on new { way.Walk, way.Place } equals new { Walk = circle.Near.Of, circle.Place }
+        select new TurnedLine(way.Walk, way.Way, circle.Far.Number, 2, TurnKind.Join, way.IsFirst ? circle.Far : circle.Near, null, way.IsFirst);
+
+    // Keys of the lists that Fewer looks by: all of the first join, and the early ones of the second.
+
+    [Rule] static Facts<EarlyAmong> EarlySet(Table<IsEarlyKey> all) => from one in all select new EarlyAmong(one.Join, one.Key);
+
+    [Rule]
+    static Facts<TurnedKey> FewerNear(Table<TurnedLine> lines, Table<JoinKey> keys) =>
+        from line in lines where line.What == TurnKind.Fewer
+        from near in line.Other
+        join key in keys on near equals key.Join
+        select new TurnedKey(line.Of, line.Way, line.At, 0, 0, key.Key, near, false);
+
+    [Rule]
+    static Facts<TurnedKey> FewerFar(Table<TurnedLine> lines, Table<IsEarlyKey> keys) =>
+        from line in lines where line.What == TurnKind.Fewer
+        join key in keys on line.Step equals key.Join
+        select new TurnedKey(line.Of, line.Way, line.At, 0, 1, key.Key, line.Step, false);
+
+    // Where the first join of the two is taken first, both are joined as they are. Else the second one has only its early keys, and the first
+    // one has its own and then the others of the second, the other side round.
+
+    [Rule]
+    static Facts<TurnedKey> Whole(Table<TurnedLine> lines, Table<JoinKey> keys) =>
+        from line in lines where line.What == TurnKind.Join && line.IsFirst
+        join key in keys on line.Step equals key.Join
+        select new TurnedKey(line.Of, line.Way, line.At, line.Sub, 0, key.Key, line.Step, false);
+
+    [Rule]
+    static Facts<TurnedKey> Early(Table<TurnedLine> lines, Table<IsEarlyKey> keys) =>
+        from line in lines where line.What == TurnKind.Join && !line.IsFirst && line.Sub == 1
+        join key in keys on line.Step equals key.Join
+        select new TurnedKey(line.Of, line.Way, line.At, line.Sub, 0, key.Key, line.Step, false);
+
+    [Rule]
+    static Facts<TurnedKey> Own(Table<TurnedLine> lines, Table<JoinKey> keys) =>
+        from line in lines where line.What == TurnKind.Join && !line.IsFirst && line.Sub == 2
+        join key in keys on line.Step equals key.Join
+        select new TurnedKey(line.Of, line.Way, line.At, line.Sub, 0, key.Key, line.Step, false);
+
+    [Rule]
+    static Facts<TurnedKey> Late(Table<TurnedLine> lines, Table<TurnedLine> fewer, Table<JoinKey> keys) =>
+        from line in lines where line.What == TurnKind.Join && !line.IsFirst && line.Sub == 2
+        join one in fewer on new { line.Of, line.Way, line.At } equals new { one.Of, one.Way, one.At }
+        where one.What == TurnKind.Fewer
+        join key in keys on one.Step equals key.Join
+        where !one.Step.EarlyAmong.Contains(key.Key)
+        select new TurnedKey(line.Of, line.Way, line.At, line.Sub, 1, key.Key, one.Step, true);
+}
