@@ -34,11 +34,45 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Any)] public readonly partial record struct HasKey(Ref<Node> Group);
 
+/// <summary>That a variable is used by more than what declares it and by more than the values of a fact's row.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsUsedBesides(Ref<Node> Local);
+
+/// <summary>
+/// For members that are only put into a set with a limit: one more than the limit. So many of an unknown set are enough to make that
+/// set unknown too.
+/// </summary>
+/// <param name="Rule">All of the rule that puts them there.</param>
+[Fact(Combine.Only)] public readonly partial record struct CutAt(Ref<Node> Rule, Ref<Node> Member, int Most);
+
 [Stage(
     Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(GrownFact), typeof(Slot)],
     Rules = [typeof(Following), typeof(HandingDown), typeof(Holding)])]
 public static class Shaping
 {
+    // Sets with a limit.
+
+    [Rule]
+    static Facts<IsUsedBesides> Otherwise(Table<Inside> parts) =>
+        from part in parts.Rows
+        where part.Part.Kind == NodeKind.Local && !(part.Of.Kind == NodeKind.Members && part.Role == 2) && part.Of.Kind != NodeKind.Emit
+        select new IsUsedBesides(part.Part);
+
+    [Rule]
+    static Facts<IsUsedBesides> InKeys(Table<Inside> parts) =>
+        from part in parts.Rows where part.Of.Kind == NodeKind.Emit from fact in part.Of.Declared where part.Place < fact.Keys && part.Part.Kind == NodeKind.Local select new IsUsedBesides(part.Part);
+
+    [Rule]
+    static Facts<CutAt> Cuts(Table<Node> nodes, Table<Inside> parts) =>
+        from members in nodes.Rows
+        where members.Kind == NodeKind.Members
+        from member in members.Third
+        where !member.IsUsedBesides
+        join part in parts.Rows on member equals part.Part
+        where part.Of.Kind == NodeKind.Emit
+        from fact in part.Of.Declared
+        where part.Place == fact.Keys && fact.Limit > 0
+        select new CutAt(members.Owner.Root, member, fact.Limit + 1);
+
     internal static bool IsRelation(NodeKind kind) => kind is >= NodeKind.Unit and <= NodeKind.Visit;
 
     /// <summary>Whether a relation does something with the rows of another one, one by one.</summary>

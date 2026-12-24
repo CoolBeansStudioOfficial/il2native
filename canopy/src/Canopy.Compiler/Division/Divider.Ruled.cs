@@ -140,7 +140,7 @@ sealed partial class Divider
     (int Rows, IReadOnlyList<int> Columns) Take(PlanDivision.Step step, Rule rule, FactTable fact)
     {
         setsOf.Clear();
-        FindEnough(rule, fact);
+        FindEnough(rule);
         Add(step);
         enough.Clear();
         if (GoesToPlaces(fact)) return (step.Made.Count == 0 ? -1 : NumberOf(step.Partition, step.Made[0].Rows), []);
@@ -197,7 +197,7 @@ sealed partial class Divider
         foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
         {
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf.GetValueOrDefault(of.Index, -1) : -1;
-            if (step.Rules.Count > 0 && command.Rule is { } owner && step.Rules.First(r => r.Owner == owner.Index).Rule is var current && layouts.Tables.TryGetValue(((Emit)current.Output).Fact, out var at) && at.Table is FactTable made) FindEnough(current, made);
+            if (step.Rules.Count > 0 && command.Rule is { } owner) FindEnough(step.Rules.First(r => r.Owner == owner.Index).Rule);
             // What finds rows is part of that.
             if (isAtOnce && command.Do == CommandKind.Chain && command.At.Inside > 0) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
@@ -247,7 +247,11 @@ sealed partial class Divider
             }
 
             if (command.Do == CommandKind.Loop) commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
-            else Command(command.Do, arguments);
+            else
+            {
+                if (command.Do == CommandKind.Flow) arguments[^1] = closing.ToList();
+                Command(command.Do, arguments);
+            }
 
             // The CPU chooses these buckets when it runs.
             if (command.Do == CommandKind.Lookup) cpu.Indexes.Add((int)arguments[(int)Parameter.LookupStart % 32]!);
@@ -484,6 +488,7 @@ sealed partial class Divider
         {
             var first = commands.Count;
             Place(fact, number);
+            TakeClosed(fact);
             Own(commands, first, "fact " + fact.Name, null, One);
         }
 
