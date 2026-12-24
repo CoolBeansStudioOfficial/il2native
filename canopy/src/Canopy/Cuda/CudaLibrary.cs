@@ -175,7 +175,7 @@ static class CudaLibrary
                 for (uint i = 0u; i < arg({{stop + 2}}u); i++) { looks += state[arg({{stop + 3}}u + i)]; }
                 return ({{(chains == "" ? 200000 : 500000)}}ul + looks) << min((uint)at({{stop + 1}}u), 20u);
             }
-            ulong window_of() { return {{(chains == "" ? "while_of()" : $"100000ul << min((uint)at({stop + 1}u), 20u)")}}; }
+            ulong window_of() { return {{(chains == "" ? "while_of()" : $"while_of() / 8ul + 40000ul")}}; }
             {{chains}}
 
             """ : "")}}
@@ -342,13 +342,15 @@ static class CudaLibrary
                                                 var before_ = atomicExchange(counted(15u), done_);
                                                 var now_ = done_ - before_;
                                                 {{(chains == "" ? "is_slow = now_ < (uint)at(4u) / 8u;" : $$"""
-                                                // After a quarter of that it is plain if only a few rows wait at a time, and not more and more.
+                                                // Where only a few rows wait at a time, and not more and more, that is plain much sooner. And if at this pace less than four such times are left, nothing
+                                                // is worth stopping for. Rows may have been done again, so some may be left although as many as there are were done.
                                                 before_ = atomicExchange(counted(15u) + 1, now_ + 1u);
                                                 var while_ = (ulong*)counted(15u) + 2;
-                                                is_slow = now_ < 100u && now_ <= before_ + before_ / 4u && *while_ != 0ul && *while_ < clock() + while_of() / 4ul;
+                                                is_slow = now_ < (uint)(window_of() / 1000ul) && now_ <= before_ + before_ / 4u && *while_ != 0ul && *while_ < clock() + while_of() / 4ul;
                                                 if (*while_ < clock()) {
                                                     var half = done_ - counted(15u)[4];
-                                                    is_slow = is_slow || (*while_ != 0ul && counted(15u)[5] != 0u && half < {{(isRing ? "all_ * 256u" : "(uint)at(4u)")}} / 16u && half <= counted(15u)[5] / 2u * 3u);
+                                                    var rows_ = {{(isRing ? "all_ * 256u" : "(uint)at(4u)")}};
+                                                    is_slow = is_slow || (*while_ != 0ul && counted(15u)[5] != 0u && half < max(rows_ > done_ ? rows_ - done_ : 0u, rows_ / 16u) / 4u && half <= counted(15u)[5] / 2u * 3u);
                                                     counted(15u)[4] = done_;
                                                     counted(15u)[5] = *while_ == 0ul ? 0u : half + 1u;
                                                     *while_ = clock() + while_of() / 2ul;
