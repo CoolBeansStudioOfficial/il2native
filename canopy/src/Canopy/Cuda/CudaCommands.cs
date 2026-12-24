@@ -260,22 +260,24 @@ static class CudaCommands
         "words(4u)[row] = place;",
         "if (arg(6u) != 0u) { words(4u)[rows] = (uint)min(total, 0xfffffffful); } if (arg(5u) != 0u) { state[arg(5u)] = total; }");
 
-    /// <summary>The same with 64 bits, which the status has no room for: tiles' own sums, then sums so far, are in a column of their own.</summary>
+    /// <summary>
+    /// Its part of an epoch, rows, input, result, sums. The same with 64 bits, which the status has no room for: tiles' own sums, then sums
+    /// so far, are in a column of their own.
+    /// </summary>
     public static readonly string TotalWide = $$"""
         shared ulong sums[8];
-        ulong value_of(uint row) { return arg(3u) == 0u ? wides(2u)[row] : wides(2u)[words(3u)[row]]; }
         kernel(256) {
             if (is_idle()) { return; }
             var rows = (uint)at(1u);
             var epoch = epoch_of(arg(0u));
-            var before_ = wides(5u);
+            var before_ = wides(4u);
             while (true) {
                 var tile = next_tile(rows, 2048u);
                 if (tile == none) { break; }
                 var first = tile * 2048u;
                 var row = first + warp * 256u + lane;
                 ulong total = 0ul;
-                {{CudaLibrary.Each(8, j => $"ulong v{j} = 0ul; if (row + {32 * j}u < rows) {{ v{j} = value_of(row + {32 * j}u); }} var s{j} = total + warp_sum_wide(v{j}); total = shuffle(s{j}, 31u); s{j} -= v{j};\n")}}
+                {{CudaLibrary.Each(8, j => $"ulong v{j} = 0ul; if (row + {32 * j}u < rows) {{ v{j} = wides(2u)[row + {32 * j}u]; }} var s{j} = total + warp_sum_wide(v{j}); total = shuffle(s{j}, 31u); s{j} -= v{j};\n")}}
                 if (lane == 0u) { sums[warp] = total; }
                 sync();
                 ulong all = 0ul;
@@ -305,11 +307,10 @@ static class CudaCommands
                     before_[2u * tile + 1u] = before + all;
                     release(&status[tile], 0x8000000000000000ul | epoch);
                     tile_start = before;
-                    if (first + 2048u >= rows && arg(6u) != 0u) { wides(4u)[rows] = before + all; }
                 }
                 sync();
                 start += tile_start;
-                {{CudaLibrary.Each(8, j => $"if (row + {32 * j}u < rows) {{ wides(4u)[row + {32 * j}u] = start + s{j}; }}\n")}}
+                {{CudaLibrary.Each(8, j => $"if (row + {32 * j}u < rows) {{ wides(3u)[row + {32 * j}u] = start + s{j}; }}\n")}}
             }
         }
         """;
@@ -517,8 +518,29 @@ static class CudaCommands
 
         """);
 
-    /// <summary>Groups, running totals, starts, result.</summary>
-    public static readonly string GroupTotal = CudaLibrary.ForEach("wides(3u)[row] = wides(1u)[words(2u)[row + 1u]] - wides(1u)[words(2u)[row]];");
+    /// <summary>Rows, starts, groups, order or 0, result, values. Before it, all of the result is zero.</summary>
+    public static readonly string GroupTotal = OverGroups("""
+        struct T { ulong sum; };
+        T nothing() {
+            T value;
+            value.sum = 0ul;
+            return value;
+        }
+        T load(uint row) {
+            T value;
+            value.sum = wides(5u)[row];
+            return value;
+        }
+        T plus(T a, T b) {
+            T value;
+            value.sum = a.sum + b.sum;
+            return value;
+        }
+        void give(uint group, T value, bool is_whole) {
+            if (is_whole) { wides(4u)[group] = value.sum; } else { atomicAdd(&wides(4u)[group], value.sum); }
+        }
+
+        """);
 
     /// <summary>Copies one row of a column, whose bytes the script says after both places.</summary>
     const string Copy = """
@@ -554,18 +576,42 @@ static class CudaCommands
         else { words(3u)[place] = arg(2u) != 0u ? words(2u)[row] : row; }
         """);
 
-    /// <summary>Rows, keys, places, counts.</summary>
-    public static readonly string CountKeys = CudaLibrary.ForEach("""
-        var key = words(1u)[row];
-        if (key < (uint)at(2u)) { atomicAdd(&words(3u)[key], 1u); }
-        """);
+    /// <summary>
+    /// A kernel that lets a warp's rows with the same key change its count together. If very many rows have one key, those would otherwise
+    /// change the same number one after another. Its first numbers are rows, keys, places and counts.
+    /// </summary>
+    /// <param name="body">What to do in the lane that is <c>first</c> of those with its <c>key</c>, how many of them are <c>before</c> it, and which are the <c>same</c>.</param>
+    static string OverKeys(string body) => $$"""
+        kernel(256) {
+            var rows = (uint)at(0u);
+            if (is_idle()) { rows = 0u; }
+            var size = share_size(rows);
+            while (true) {
+                var begin = next_share((ulong)rows / size + 1ul) * size;
+                if (begin >= (ulong)rows) { break; }
+                var end = (uint)min(begin + size, (ulong)rows);
+                for (uint row = (uint)begin + lane; row - lane < end; row += 32u) {
+                    var key = none;
+                    if (row < end) { key = words(1u)[row]; }
+                    if (key >= (uint)at(2u)) { key = none; }
+                    var same = match(key);
+                    var first = ctz(same);
+                    var before = popc(same & ((1u << lane) - 1u));
+                    {{body}}
+                }
+            }
+        }
+        """;
 
-    /// <summary>Rows, keys, places, counts, starts, values or 0, members. Each row takes the last place that its key has left.</summary>
-    public static readonly string PlaceKeys = CudaLibrary.ForEach("""
-        var key = words(1u)[row];
-        if (key >= (uint)at(2u)) { return; }
-        var place = words(4u)[key] + atomicAdd(&words(3u)[key], none) - 1u;
-        words(6u)[place] = arg(5u) != 0u ? words(5u)[row] : row;
+    /// <summary>Rows, keys, places, counts.</summary>
+    public static readonly string CountKeys = OverKeys("if (key != none && lane == first) { atomicAdd(&words(3u)[key], popc(same)); }");
+
+    /// <summary>Rows, keys, places, counts, starts, values or 0, members. Rows take the last places that their key has left.</summary>
+    public static readonly string PlaceKeys = OverKeys("""
+        uint left = 0u;
+        if (key != none && lane == first) { left = atomicAdd(&words(3u)[key], 0u - popc(same)); }
+        left = shuffle(left, first);
+        if (key != none) { words(6u)[words(4u)[key] + left - 1u - before] = arg(5u) != 0u ? words(5u)[row] : row; }
         """);
 
     /// <summary>The most steps along pieces and bytes that a warp takes at a time, and from how many bytes on all of a warp copy a range together.</summary>
