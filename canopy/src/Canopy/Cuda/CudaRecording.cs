@@ -30,6 +30,7 @@ sealed class CudaRecording
     enum Step
     {
         End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, GrowExactly, RenewExactly,
+        IfAtMost, PlaceIfAllowed, Part,
     }
 
     readonly Schedule schedule;
@@ -53,7 +54,7 @@ sealed class CudaRecording
     public CudaRecording(Schedule schedule, bool capture)
     {
         this.schedule = schedule;
-        (Blocks, Longest) = (NewCount(), NewCount());
+        (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
         var levels = Levels.Of(schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
@@ -125,6 +126,9 @@ sealed class CudaRecording
     public int Longest { get; }
 
     public int Counters => counters;
+
+    /// <summary>Where the state says how many bytes the host allows.</summary>
+    public int Allowed { get; }
 
     /// <summary>Where in the state the address and the bytes of a column are.</summary>
     public int Slot(int column) => FirstSlot + 2 * column;
@@ -512,21 +516,47 @@ sealed class CudaRecording
             return;
         }
 
-        var (stopped, others) = (NewCount(), NewCount());
+        var (stopped, others, hasShortcuts) = (NewCount(), NewCount(), push.Links[0].Kernel >= 0);
+        var links = push.Links.Select(l => hasShortcuts ? Rows(l.Rows) : NewCount()).ToArray();
+        if (!hasShortcuts)
+            for (var i = 0; i < links.Length; i++) Add(Step.Divide, links[i], Slot(push.Links[i].Members) + 1, 4);
+
+        // Shortcuts are found once. Then nothing stops any more.
+        var (doublings, starts, shortcuts, made) = (Rows(push.Rounds), NewSlot(), 0, NewCount());
+        Add(Step.Release, starts);
+        var firsts = push.Spreads.Select(_ => hasShortcuts ? NewCount() : 0).ToArray();
+        if (hasShortcuts)
+        {
+            Add(Step.Subtract, doublings = NewCount(), one, one);
+            Add(Step.Subtract, made, one, one);
+            shortcuts = NewSlot();
+        }
+
         Go();
+        var needed = new List<int> { starts };
         var outer = nodes;
         nodes = [];
-        Leap(push, room);
+        if (hasShortcuts)
+        {
+            needed.AddRange(FindShortcuts(push, room, starts, shortcuts, made, firsts));
+            Add(Step.Scale, doublings, one, 0, 63);
+        }
+        else
+        {
+            Leap(push, room);
+        }
+
         Go();
         outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
         nodes = outer;
+        finished.AddRange(needed);
         rule = -1;
 
         // Goes on until nothing is left, or until long chains are.
         void Go()
         {
             Add(Step.Subtract, stopped, one, one);
-            RunQueue(null, push.Kernel, room, [stopped, Rows(push.Rounds), push.Links.Length, .. push.Links.Select(l => Slot(l.Members))]);
+            RunQueue(null, push.Kernel, room, [stopped, doublings, links.Length, .. links, .. hasShortcuts ? [starts, shortcuts, made, .. firsts.Where((_, i) => push.Spreads[i].New >= 0)] : Array.Empty<int>()]);
             Add(Step.Add, Rows(push.Rounds), Rows(push.Rounds), one);
             Add(Step.Break, stopped);
             Add(Step.EndRound, 0, others);
@@ -569,16 +599,168 @@ sealed class CudaRecording
         Flush();
     }
 
+    /// <summary>
+    /// Finds shortcuts along chains, and then along the chains of those, as long as each graph has at most half as many links as the one before. If
+    /// the host does not allow the memory for that, there are none.
+    /// </summary>
+    /// <param name="queued">Where the state says how often rows can be put in the queue.</param>
+    /// <param name="starts">Gets where the shortcuts of each row begin, if there are any.</param>
+    /// <param name="made">Gets how many there are.</param>
+    /// <param name="firsts">Get the numbers of the facts' first rows among those of all facts.</param>
+    /// <returns>What must stay until nothing spreads any more.</returns>
+    IReadOnlyList<int> FindShortcuts(Push push, int queued, int starts, int shortcuts, int made, int[] firsts)
+    {
+        const int Link = 4 * 5, Way = 4 * 5, Word = 4, EachPost = 12 * Word + 3 * (Word + Link);
+        var one = Rows(Schedule.One);
+        var (rows, all, before) = (NewCount(), NewCount(), push.Links.Select(_ => NewCount()).ToArray());
+        foreach (var zero in new[] { rows, all, made }) Add(Step.Subtract, zero, one, one);
+        for (var i = 0; i < firsts.Length; i++)
+        {
+            if (push.Spreads[i].New < 0) continue;
+            Add(Step.Scale, firsts[i], rows, 1);
+            Add(Step.Add, rows, rows, Rows(push.Spreads[i].Rows));
+        }
+
+        for (var i = 0; i < before.Length; i++)
+        {
+            Add(Step.Scale, before[i], all, 1);
+            Add(Step.Add, all, all, Rows(push.Links[i].Rows));
+        }
+
+        // The links, what comes before and after each, what leads to each row and the best words are one place, so that there is all of it or nothing.
+        var (first, links, counting, previous, had, into, best) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var bytes = Scaled(all, Link + 2 * Word);
+        Add(Step.Add, bytes, bytes, Scaled(rows, 4 * Word));
+
+        // The kernel in which facts spread needs its queue again after this. So the places that it just had are kept for it.
+        int[] queue = [NewSlot(), NewSlot(), NewSlot()];
+        PlaceQueue(queue[0], queue[1], queue[2], queued);
+        Add(Step.PlaceIfAllowed, first, bytes, 1, 0, Allowed);
+        Add(Step.Part, links, first, one, 0);
+        Add(Step.Part, previous, links, all, Link);
+        Add(Step.Part, had, previous, all, Word);
+        Add(Step.Part, into, had, all, Word);
+        Add(Step.Part, best, into, rows, 3 * Word);
+        Add(Step.Scale, counting, one, 0);
+        var count = NewCount();
+        Add(Step.If, count, all, first + 1);
+        for (var i = 0; i < before.Length; i++)
+        {
+            var (link, those) = (push.Links[i], NewCount());
+            Add(Step.If, those, Rows(link.Rows), first + 1);
+            Run(null, [those, links, before[i], firsts[link.From], firsts[link.To], Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows)], link.Kernel);
+        }
+
+        for (var i = 0; i < firsts.Length; i++)
+        {
+            var (fact, those) = (push.Spreads[i], NewCount());
+            if (fact.New < 0) continue;
+            Add(Step.If, those, Rows(fact.Rows), first + 1);
+            Run(CudaShortcuts.Begin, [those, Slot(fact.Known), SlotOrNone(fact.Words), Turning(fact), firsts[i], best]);
+        }
+
+        // What each graph needs besides is known once the first has been looked at. No later one has more posts, and all together have at most three times as many.
+        var (second, list, ways, next, isEnd, found, more) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        Place(more, one);
+        Repeat(0, () =>
+        {
+            var (counted, ended, posts, room, those) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+            foreach (var zero in new[] { counted, ended, posts }) Add(Step.Subtract, zero, one, one);
+            foreach (var command in new[] { CudaShortcuts.Clear, CudaShortcuts.Arrive, CudaShortcuts.Connect, CudaShortcuts.Tally })
+            {
+                Run(command, [count, links, counting, previous, had, into, counted, ended, posts]);
+                Flush();
+            }
+
+            Add(Step.Scale, ended, ended, 2);
+            Add(Step.IfAtMost, posts, ended, counted, posts);
+            Add(Step.PlaceIfAllowed, second, posts, EachPost, 0, Allowed);
+            Add(Step.If, posts, posts, second + 1);
+            Add(Step.Divide, room, second + 1, EachPost);
+            Add(Step.Part, list, second, one, 0);
+            Add(Step.Part, ways, list, room, Word);
+            Add(Step.Part, next, ways, room, Way);
+            Add(Step.Part, isEnd, second, room, 12 * Word);
+            Add(Step.Part, found, isEnd, room, 3 * Word);
+            Add(Step.If, those, count, posts);
+            RunChain(CudaShortcuts.List, [those, previous, had, list]);
+            Flush();
+            Run(CudaShortcuts.Walk, [posts, list, links, previous, had, best, ways]);
+            var span = NewCount();
+            Add(Step.Scale, span, one, 1);
+            Repeat(0, () =>
+            {
+                Run(CudaCommands.Fill, [one, more, 0, 4]);
+                Flush();
+                Run(CudaShortcuts.Double, [posts, ways, next, more]);
+                Flush();
+
+                // After so many doublings whoever has not come to where its chain begins goes round in a circle.
+                var left = NewCount();
+                Add(Step.Hear, left, more);
+                Add(Step.Exchange, ways, next, one);
+                Add(Step.Scale, span, span, 2);
+                Add(Step.IfAtMost, left, span, posts, left);
+                Add(Step.Break, left);
+            });
+            Run(CudaShortcuts.Give, [posts, list, links, ways, best]);
+            RunChain(CudaShortcuts.Shorten, [posts, list, links, ways, found, isEnd, made, count]);
+            Flush();
+            Add(Step.Part, links, found, made, Link);
+            Add(Step.Part, counting, isEnd, made, Word);
+            Add(Step.Add, made, made, count);
+            Add(Step.Break, count);
+        });
+
+        // Those of each row are put together where the links and the posts were.
+        var (places, rest) = (NewCount(), NewCount());
+        Add(Step.If, places, rows, made);
+        Add(Step.Part, starts, into, rows, Word);
+
+        // What finds where they begin writes one number even for no rows, so there must be room for that in any case.
+        Add(Step.If, starts, starts, first + 1, more);
+        Add(Step.Part, shortcuts, second, one, 0);
+        Run(CudaCommands.Fill, [places, into, 0, 4]);
+        Flush();
+        Run(CudaShortcuts.Count, [made, found, into]);
+        Flush();
+        RunChain(CudaCommands.Total, [places, into, 0, starts, rest, 1]);
+        Flush();
+        Run(CudaShortcuts.Order, [made, found, into, starts, shortcuts]);
+        for (var i = 0; i < firsts.Length; i++)
+        {
+            var (fact, words) = (push.Spreads[i], NewCount());
+            if (fact.New < 0) continue;
+            Add(Step.Divide, words, Rows(fact.Rows), 32);
+            Run(CudaShortcuts.End, [words, Rows(fact.Rows), Slot(fact.Known), Slot(fact.New), Slot(fact.Later), firsts[i], best, SlotOrNone(fact.Words), Turning(fact), first]);
+        }
+
+        Flush();
+        finished.AddRange(queue);
+        ReleaseFinished();
+        return [first, links, counting, previous, had, into, best, second, list, ways, next, isEnd, found, more];
+    }
+
+    /// <summary>What turns the words of a fact round if the largest is the best.</summary>
+    static int Turning(SpreadFact fact) => fact.Words >= 0 && !fact.IsSmallest ? -1 : 0;
+
+    /// <summary>Gives places to what such a kernel needs, and says how many numbers all warps count and how many the jobs have.</summary>
+    (int Counts, int Entries) PlaceQueue(int counted, int jobs, int queue, int room)
+    {
+        var (counts, entries) = (Scaled(Rows(Schedule.One), 17 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
+        Place(counted, counts);
+        Place(jobs, entries);
+        Place(queue, room);
+        return (counts, entries);
+    }
+
     /// <summary>Runs a kernel in which work makes more work. What is being prepared and what has been added are done before.</summary>
     /// <param name="room">Where the state says how often rows can be put in its queue.</param>
     /// <param name="numbers">What the kernel needs besides.</param>
     void RunQueue(string? command, int kernel, int room, int[] numbers)
     {
         var (counted, jobs, queue) = (NewSlot(), NewSlot(), NewSlot());
-        var (counts, entries) = (Scaled(Rows(Schedule.One), 13 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
-        Place(counted, counts);
-        Place(jobs, entries);
-        Place(queue, room);
+        var (counts, entries) = PlaceQueue(counted, jobs, queue, room);
         Run(CudaCommands.Fill, [counts, counted, 0, 4]);
         Run(CudaCommands.Fill, [entries, jobs, 0, 4]);
         Run(CudaCommands.Fill, [room, queue, -1, 4]);
@@ -636,7 +818,7 @@ sealed class CudaRecording
         var (isLong, isLonger, eight, unknown) = (NewCount(), NewCount(), NewCount(), NewCount());
         foreach (var zero in new[] { isLong, isLonger }) Add(Step.Subtract, zero, one, one);
         Add(Step.Scale, eight, one, 3);
-        RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group, isLong, eight, 2, outTo, inFrom]);
+        RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group, isLong, eight, 2, all, all]);
 
         // Everything there and back from one row.
         Place(best, one, 8);
@@ -644,7 +826,7 @@ sealed class CudaRecording
         Run(CudaCommands.Fill, [one, best, 0, 8]);
         Run(CudaCommands.Fill, [rows, marks, 0, 4]);
         Run(CudaComponents.Pivot, [rows, group, outStart, inStart, best]);
-        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group, isLonger, eight, 2, outTo, inFrom]);
+        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group, isLonger, eight, 2, all, all]);
 
         // What was not followed to its end says nothing about who is in the group.
         Add(Step.If, unknown, rows, isLonger);

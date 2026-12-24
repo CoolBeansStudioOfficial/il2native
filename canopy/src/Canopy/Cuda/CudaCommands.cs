@@ -102,8 +102,9 @@ static class CudaCommands
             sync();
         }
 
-        // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
-        void place_column(uint slot, ulong size) {
+        // Every gap between two columns is looked at by one thread, and the first that is large enough is taken. Something that others can do
+        // without is only placed if the host allows so much memory.
+        void place_column(uint slot, ulong size, ulong allowed) {
             var places_ = (uint)state[8];
             var count = (uint)state[5];
             var needs = taken(size);
@@ -121,6 +122,7 @@ static class CudaCommands
             sync();
             var at_ = found[0];
             var used = state[2];
+            if (allowed != 0ul && (size == 0ul || used + needs > allowed || (at_ == none && state[4] >= allowed))) { return; }
             ulong start = state[7];
             if (at_ != none && at_ > 0u) {
                 var before = (uint)state[places_ + at_ - 1u];
@@ -176,6 +178,8 @@ static class CudaCommands
             else if (step == 17u) { state[a] = state[b] - state[c]; }
             else if (step == 18u) { state[a] = state[c] != 0ul ? state[b] : d != 0u ? state[d] : 0ul; }
             else if (step == 19u) { state[a] = state[c] == 0ul ? state[b] : 0ul; }
+            else if (step == 23u) { state[a] = state[b] <= state[c] ? state[d] : 0ul; }
+            else if (step == 25u) { state[a] = state[b] + state[c] * d; }
             else if (step == 20u) { state[a] = state[b] > (ulong)c || state[d] == 0ul ? 1ul : 0ul; }
             else if (step == 12u) {
                 // Whether there is another round.
@@ -198,7 +202,7 @@ static class CudaCommands
                 var c = arg(next + 3u);
                 var d = arg(next + 4u);
                 var e = arg(next + 5u);
-                if (step != 2u && step != 7u && step != 8u && step != 10u && step != 13u && step != 14u && step != 15u && step != 16u && step != 21u && step != 22u) {
+                if (step != 2u && step != 7u && step != 8u && step != 10u && step != 13u && step != 14u && step != 15u && step != 16u && step != 21u && step != 22u && step != 24u) {
                     if (tid == 0u) { if (step == 12u || !is_idle()) { count_step(step, a, b, c, d, e); } }
                     continue;
                 }
@@ -210,7 +214,14 @@ static class CudaCommands
                 sync();
                 if (is_over) { continue; }
                 if (step == 2u) { release_column(a); }
-                else if (step == 7u) { place_column(a, first * c + d); }
+                else if (step == 7u) { place_column(a, first * c + d, 0ul); }
+                else if (step == 24u) {
+                    // Something that others can do without, which stays where it is if it is large enough.
+                    if (first * c > had) {
+                        release_column(a);
+                        place_column(a, first * c, state[e]);
+                    }
+                }
                 else if (step == 8u) {
                     // Gives back what a column has beyond so many rows.
                     var size = first * c + d;
@@ -229,7 +240,7 @@ static class CudaCommands
                     var old = had / d;
                     var is_short = old == 0ul || third > old;
                     var rows = max(max(third, step == 14u ? old * 2ul : 0ul), 64ul);
-                    if (is_short) { place_column(a, rows * d); }
+                    if (is_short) { place_column(a, rows * d, 0ul); }
                     if (tid == 0u) {
                         state[e] = is_short ? rows : 0ul;
                         state[e + 1u] = old;
@@ -243,7 +254,7 @@ static class CudaCommands
                     var rows = max(max(first, step == 16u ? old * 2ul : 0ul), 64ul);
                     if (is_short) {
                         release_column(a);
-                        place_column(a, rows * c);
+                        place_column(a, rows * c, 0ul);
                     }
                     if (tid == 0u) {
                         state[d] = is_short ? rows : 0ul;
@@ -750,6 +761,6 @@ static class CudaCommands
     public static IReadOnlyList<string> All { get; } =
     [
         Prepare, Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
-        CudaSorting.Sort, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All,
+        CudaSorting.Sort, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }

@@ -114,8 +114,9 @@ static class Limits
                 "Adinets and Merrill, arXiv 2206.01784, for the passes"),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
-                "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
-                "Wang, Fussell and Lin, PPoPP 2021, where it was the fastest on graphics cards. " + FewerRounds),
+                "go on with each row once, when its value is final",
+                "near values first, up to a limit that rises when nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
+                "Wang, Fussell and Lin, PPoPP 2021. Queues for threads, warps and the whole card together are faster, 1.9 to 2.7 times on average, by the card: Hu and others, arXiv 2602.10080. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",
