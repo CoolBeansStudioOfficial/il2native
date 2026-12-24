@@ -85,10 +85,8 @@ sealed partial class Divider
         }
     }
 
-    delegate IReadOnlyList<Leaf> Running(KernelWriter w, IReadOnlyList<PlanDivision.Does> tasks, IReadOnlyList<int> handed, IReadOnlyList<Leaf>? met);
-
     /// <summary>Records all parts of rules, and gives the number of the first kernel.</summary>
-    int AddFlow(PlanDivision.Step step, Command command, Running run, out KernelReads reads)
+    int AddFlow(PlanDivision.Step step, Command command, out KernelReads reads)
     {
         var partition = step.Partition;
         var given = step.Arguments[command.At].ToLookup(a => (a.As, a.Item, a.Field));
@@ -125,7 +123,7 @@ sealed partial class Divider
                 if (((Scan)tasks[0].Node).Table != fact.Name) continue;
                 part.Indexes.Add(new(
                     [.. step.Arguments[chain.At].Where(a => a.As == Parameter.ChainWords).Select(a => named[NameOf(a)])], named[new(Parameter.ChainHeads, chain.At.Inside, 0)], named[new(Parameter.ChainNext, chain.At.Inside, 0)],
-                    w => told is null ? run(w, tasks, [], null) : Tell(w, partition, told)));
+                    w => Tell(w, partition, told!)));
             }
 
             all.Add(part);
@@ -161,7 +159,7 @@ sealed partial class Divider
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, use.Body)]];
             var next = divided.Walks.TryGetValue((partition, use.Body), out var walked) ? NumberOf(partition, walked) : -1;
             var told = divided.Tells.GetValueOrDefault((partition, use.Body));
-            return new((w, members) => _ = told is null ? run(w, tasks, [], members) : Tell(w, partition, told, -1, [.. members.Select(m => new Value(new PrimitiveType(Primitive.I32), [m]))]), next);
+            return new((w, members) => Tell(w, partition, told!, -1, [.. members.Select(m => new Value(new PrimitiveType(Primitive.I32), [m]))]), next);
         }
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, bool isBetter, IReadOnlyList<Value> values) => (
@@ -172,12 +170,6 @@ sealed partial class Divider
     static string SpelledNumber(Primitive kind) => kind switch { Primitive.I32 => "int", Primitive.U32 => "uint", Primitive.I64 => "long", _ => "ulong" };
 
     /// <summary>Ends a part of a rule: says for which rows the next one is, or puts in a fact.</summary>
-    void HandOn(KernelWriter w, Goes goes)
-    {
-        if (goes.Range is { } range && range(w) is var (start, count)) w.Go(start, count);
-        else w.Follow(goes.First!(w));
-    }
-
     readonly Dictionary<string, (int Number, Func<KernelWriter, IReadOnlyList<Value>, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Made)> puts = [];
     readonly Dictionary<int, int> countedAs = [];
 

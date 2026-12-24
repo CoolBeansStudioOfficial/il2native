@@ -24,12 +24,4 @@ sealed partial class Divider
         var next = 0;
         return [.. fact.Columns.Select((c, i) => new Source(c.Type, [.. layouts.Storage(fact, i).Select(_ => flat[next++])]))];
     }
-
-    /// <summary>What defines a variable outside the leaves, if it is an expression.</summary>
-    static Expr? DefinitionOf(int variable, Relation rows) => Nodes.All(rows).Select(n => n switch
-    {
-        Let let when let.Variable.Id == variable => let.Value,
-        Present present when present.Value.Id == variable => new ValueOf(present.Value.Type, present.Optional),
-        _ => null,
-    }).FirstOrDefault(e => e is not null);
 }

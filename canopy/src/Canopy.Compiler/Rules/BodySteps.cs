@@ -290,9 +290,6 @@ public enum Happening
 /// <summary>What a variable is in a value that a body computes, if that is not what it is in the rest of the body.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Supposed(Ref<Partition> In, Label Body, Mark Of, Ref<Node> Variable, Mark Is);
 
-/// <summary>That there are no rules yet for something that a body does.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsUntold(Ref<Partition> In, Label Body);
-
 /// <summary>A task of a body, or what is still to be done with a row that one has found.</summary>
 /// <param name="Part">0 for the task itself.</param>
 [Fact(Combine.Any)] public readonly partial record struct BodyTask(Ref<Partition> In, Label Body, int Place, int Part, Task Do, Ref<Node> Node, int Number);
@@ -425,31 +422,6 @@ public static class Arrivals
         where !side.IsSearched && side.IsSharedSide
         join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number }
         select new BucketsAt(side, Times.Of(one.First.Number, 2 * one.FirstNumber));
-}
-
-[Stage(
-    Reads = [
-        typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(BodyTask), typeof(IsInForeign)])]
-public static class Untelling
-{
-    static bool IsPlainStep(NodeKind kind) => kind is NodeKind.Filter or NodeKind.Let or NodeKind.Present;
-
-    static bool LooksForRows(NodeKind kind) => kind is NodeKind.Join or NodeKind.Exists or NodeKind.Fewer;
-
-    /// <summary>Whether there are rules for a task.</summary>
-    static bool IsTold(Ref<BodyTask> one) => one.Do switch
-    {
-        Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide or Task.GiveKeys or Task.GiveReference => true,
-        Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
-        Task.PutIn => true,
-        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || one.Node.Kind == NodeKind.Members || (one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || one.Node.Kind == NodeKind.FactOf)),
-        Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
-        Task.GiveWordsOfKeys or Task.Unite or Task.Spread => true,
-        Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
-        _ => false,
-    };
-
-    [Rule] static Facts<IsUntold> Untold(Table<BodyTask> all) => from one in all.Rows where !IsTold(one) select new IsUntold(one.In, one.Body);
 }
 
 /// <summary>A variable that the rows of a relation keep.</summary>

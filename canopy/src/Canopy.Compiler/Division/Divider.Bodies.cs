@@ -67,11 +67,11 @@ sealed partial class Divider
                 case Happening.Insert: PutIn(w, (Emit)divided.Parts[one.Node!.Index], one.Node.Index); break;
                 case Happening.Search:
                     var (step, side) = (one.Node!.Index, one.Number);
-                    (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side).Range!(w);
+                    (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side)(w);
                     break;
                 case Happening.RequireAny:
                     var exists = (Exists)divided.Parts[one.Node!.Index];
-                    HasSome(SideOf(partition, one.Node.Index, 0, exists.OtherKeys), exists.Keys).Run!(w);
+                    RequireAny(w, SideOf(partition, one.Node.Index, 0, exists.OtherKeys), exists.Keys);
                     break;
                 case Happening.Give: given.Add(Of(one.A)); break;
                 case Happening.GiveValue:
