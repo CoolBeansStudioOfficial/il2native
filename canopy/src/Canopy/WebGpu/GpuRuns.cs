@@ -148,7 +148,8 @@ sealed partial class GpuSession
         if (answered.TryGetValue((program, options.Capture), out var last))
         {
             var expected = (long)(last.Words * Math.Max(1, words / (double)Math.Max(last.Input, 1)));
-            given = Math.Min((long)BitOperations.RoundUpToPowerOf2((ulong)Math.Max(expected + expected / 8, FewestResults)), Math.Max(room, expected));
+            // A little to spare for an answer that grows. Every word of it is copied, so not much.
+            given = Math.Min(Math.Max(expected + expected / 16, FewestResults), Math.Max(room, expected));
         }
         else
         {
