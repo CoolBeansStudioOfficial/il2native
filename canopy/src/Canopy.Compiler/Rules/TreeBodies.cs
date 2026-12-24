@@ -1093,7 +1093,7 @@ static class TreeLines
         Tree.FollowNext => FollowNext(t, i, Made(t, Tree.RoundsOf(t.Number), 1)),
         Tree.FollowJoin => FollowJoin(t, i),
         Tree.Give => GiveAlong(t, i),
-        _ => Say.Nothing(),
+        _ => Counts(t.Number) ? Count(t, i) : Say.Nothing(),
     };
 
     /// <summary>The role of what a row links to, and what a visit or groups of rows ask besides.</summary>

@@ -28,10 +28,13 @@ static class Say
     /// <summary>What a kernel that goes along rows is given.</summary>
     public const int Given = 1 << 18;
 
+    /// <summary>What marks have before the number of their line, so that they are none of those that steps have.</summary>
+    const int Lines = 1 << 12;
+
     public static int Number(int value) => Numbers + value;
 
     public static Mark MarkOf(int of, int line, int own) =>
-        line == Here ? Marks.Kernel() : line == Itself ? new Mark(of, own) : line >= Numbers - 16 ? new Mark(Marks.Literal, line - Numbers) : new Mark(of, line);
+        line == Here ? Marks.Kernel() : line == Itself ? new Mark(of, Lines + own) : line >= Numbers - 16 ? new Mark(Marks.Literal, line - Numbers) : new Mark(of, Lines + line);
 
     static Label Nowhere() => new(Parameter.RowNumber, 0, 0);
 

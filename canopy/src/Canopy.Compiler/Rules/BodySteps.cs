@@ -100,6 +100,9 @@ public enum Reckoned
 
     /// <summary>The number of the state that the first operand is, and the state that has the first operand as its number. It is of the same type as the node.</summary>
     NumberOfState, State,
+
+    /// <summary>The first operand itself.</summary>
+    Same,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -118,6 +121,12 @@ public enum BoundAs
 
     /// <summary>What there is in the node, which has something.</summary>
     Inner,
+
+    /// <summary>What a row of the solution that the node is finds of it, which is said by <see cref="HeldFor"/>.</summary>
+    Held,
+
+    /// <summary>What the mark is.</summary>
+    Marked,
 }
 
 /// <summary>When something is said in a body: the number of its step, then what the step goes on with, and then the order of what is said for one.</summary>
@@ -178,6 +187,9 @@ public enum Happening
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     Vary, Set, Look,
 
+    /// <summary>The same for each leaf of a value.</summary>
+    VaryAll, SetAll, LookAll,
+
     /// <summary>Room for as many numbers as the number says, one of them, and what one is from now on.</summary>
     Room, From, Into,
 
@@ -186,6 +198,15 @@ public enum Happening
 
     /// <summary>What follows up to its end is only done if the mark holds.</summary>
     When, End,
+
+    /// <summary>
+    /// What the node, an output, emits goes after what the rows before gave the result with that number, or is stored in any case and only counts if
+    /// the first mark holds. And the bytes that it writes go there.
+    /// </summary>
+    Make, MakeIf, Write,
+
+    /// <summary>The pieces that the node writes are stored for the row that is the first mark. If the number is 1 and the second mark does not hold, they have no length.</summary>
+    PutPieces,
 
     /// <summary>The kernel is done with the row.</summary>
     Stop,
@@ -278,7 +299,7 @@ public static class Untelling
     /// <summary>Whether there are rules for a task.</summary>
     static bool IsTold(Ref<BodyTask> one) => one.Do switch
     {
-        Task.Bind or Task.Solve => true,
+        Task.Bind or Task.Solve or Task.Carry or Task.Fold => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || (LooksForRows(one.Node.Kind) && !IsInRounds(one.Node)),
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.Join && !IsInRounds(one.Node))),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
