@@ -179,6 +179,29 @@ public class SpreadTests
         }
     }
 
+    /// <summary>A round goes one link further, so along a long way only shortcuts keep the rounds few. A run that needs more rounds begins again.</summary>
+    [Fact]
+    public void Distances_along_a_comb_take_few_tries()
+    {
+        const int Size = 200_000;
+        var type = Program.Value.GetType("FarRun")!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, Links("comb, both ways", Size, new Random(3), 0), 3, 100, 1])!;
+        var expected = Agreement.Run(type, input, Device.SingleCore);
+        foreach (var device in Devices.Parallel)
+        {
+            object result;
+            var tries = 0;
+            do result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions()])!;
+            while (RunStatus.NeedsMoreRounds.Equals(Get(result, "Status")) && ++tries < 3);
+            Assert.True(RunStatus.Done.Equals(Get(result, "Status")), $"{device.Name}, {tries + 1} tries: {Get(result, "Status")}");
+            Assert.Equal(Rows(expected), Rows(result));
+        }
+
+        static object? Get(object of, string name) => of.GetType().GetProperty(name)!.GetValue(of);
+
+        static IEnumerable<string> Rows(object result) => ((System.Collections.IEnumerable)Get(Get(result, "Output")!, "Far")!).Cast<object>().Select(f => f.ToString()!);
+    }
+
     /// <summary>What makes long ways faster takes memory. If the host does not allow that much, the run does without.</summary>
     [Theory]
     [InlineData("FarRun", "Far", "line, any order")]
