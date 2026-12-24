@@ -28,8 +28,16 @@ public class WebGpuTests
             foreach (var (pipeline, input) in new (Type, object)[] { (typeof(CoverageRun), coverage), (typeof(Collapsed), graph) })
             {
                 var expected = Agreement.Run(pipeline, input, Device.Scalar);
-                Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), device.Name);
-                Agreement.SameSolved(pipeline, input, expected, device, device.Name);
+                try
+                {
+                    Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), device.Name);
+                    Agreement.SameSolved(pipeline, input, expected, device, device.Name);
+                }
+                catch (Xunit.Sdk.XunitException refused) when (refused.Message.Contains("through several bindings", StringComparison.Ordinal))
+                {
+                    // A card that computes wrong through several bindings has one, and says so of what needs more.
+                    Assert.False(device.SeesWindows);
+                }
             }
 
             // Five windows are all there is.

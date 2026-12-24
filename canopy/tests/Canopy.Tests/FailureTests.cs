@@ -81,6 +81,23 @@ public class FailureTests
 
     [Fact]
     [Trait("Needs", "Cards")]
+    public void A_card_that_computes_wrong_through_several_bindings_has_one()
+    {
+        using var library = Open();
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+        {
+            (device.WindowBits, device.FailsProbe) = (19, true);
+            var below = Flat.Run(Input(40), device);
+            Assert.True(below.Status == RunStatus.Done, below.Problem);
+            Assert.False(device.SeesWindows);
+            var above = Flat.Run(Input(200_000), device);
+            Assert.Equal(RunStatus.NeedsMoreRoom, above.Status);
+            Assert.Contains("through several bindings", above.Problem, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    [Trait("Needs", "Cards")]
     public void A_device_taken_away()
     {
         using var library = Open();
