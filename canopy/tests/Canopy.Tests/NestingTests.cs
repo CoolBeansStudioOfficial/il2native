@@ -82,6 +82,53 @@ public class NestingTests
         Assert.All(Devices.For(100), device => Assert.Equal(expected, Run(device)));
     }
 
+    /// <summary>
+    /// A fact that comes rounds later than the nested row that asks for it is met by that row all the same, along whichever reference a rule
+    /// finds it.
+    /// </summary>
+    [Fact]
+    public void A_nested_row_meets_a_fact_that_comes_later()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(Ref<N>? Before, Ref<N>? Other, int Kind);
+            [Fact(Combine.Any, Nesting = 4)] public readonly partial record struct Made(Ref<N> By, int Slot, Ref<Made>? In);
+            [Fact(Combine.Only)] public readonly partial record struct RowsOf(Ref<N> N, Ref<Made> Rows);
+            [Fact(Combine.Any)] public readonly partial record struct Holds(Ref<Made> Of, Ref<Made> Part);
+            [Fact(Combine.Any)] public readonly partial record struct HoldsToo(Ref<Made> Of, Ref<Made> Part);
+            [Repeat(BoundedBy = "how long chains are")] static class Chains
+            {
+                [Rule] static Facts<Made> AtOnce(Table<N> ns) => from n in ns.Rows select new Made(n, n.Kind, null);
+                [Rule] static Facts<RowsOf> First(Table<Made> made) => from one in made.Rows where one.Slot == 0 select new RowsOf(one.By, one);
+                [Rule] static Facts<RowsOf> Next(Table<N> ns) => from n in ns.Rows where n.Kind != 0 from before in n.Before from rows in before.RowsOf select new RowsOf(n, rows);
+                [Rule] static Facts<Holds> Inputs(Table<Made> made) => from one in made.Rows where one.Slot != 0 from before in one.By.Before from rows in before.RowsOf select new Holds(one, rows);
+                [Rule] static Facts<HoldsToo> Others(Table<Made> made) => from one in made.Rows where one.Slot != 0 from other in one.By.Other from rows in other.RowsOf select new HoldsToo(one, rows);
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Chains)])] public static class S;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Holds), typeof(HoldsToo), typeof(Made)])] public static partial class P;
+            public static class Host
+            {
+                public static string Run(Device device)
+                {
+                    var input = new P.Input();
+                    Ref<N>? last = null;
+                    Ref<N>? first = null;
+                    for (var i = 0; i < 40; i++)
+                    {
+                        last = input.N.Add(new(last, i % 3 == 0 ? first : last, i % 8));
+                        if (i == 5) first = last;
+                    }
+
+                    var result = P.Run(input, device);
+                    return $"{result.Status} {result.Problem} {result.Output!.Holds.Count} {string.Join(" ", result.Output!.Holds)} {string.Join(" ", result.Output!.HoldsToo)}";
+                }
+            }
+            """);
+        string Run(Device device) => (string)program.GetType("Host")!.GetMethod("Run")!.Invoke(null, [device])!;
+        var expected = Run(Device.Scalar);
+        Assert.StartsWith("Done  35 ", expected);
+        Assert.All(Devices.For(40), device => Assert.Equal(expected, Run(device)));
+    }
+
     [Fact]
     public void A_row_nested_deeper_than_its_fact_states_is_a_defect()
     {

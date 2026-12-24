@@ -142,6 +142,32 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 break;
             }
 
+            case Compose compose:
+            {
+                // Rows of one side for each row of the other, found by the hash of their keys, and all that meet one after another.
+                var (fromRows, toRows) = (Counts[compose.FromRows], Counts[compose.ToRows]);
+                int[][] fromWords = [.. compose.FromWords.Select(Columns.Narrow)], toWords = [.. compose.ToWords.Select(Columns.Narrow)];
+                var places = Math.Max(toRows, 1);
+                var index = new KeyIndex(0, 0, 0, places, KeyIndex.ShiftFor(toWords.Length));
+                int PlaceOf(int[][] words, int row) => index.PlaceOf(words.Aggregate(0u, (hash, word) => CpuColumns.Hash(hash, word[row])));
+                var keys = new int[toRows];
+                all.Apply(toRows, i => keys[i] = PlaceOf(toWords, i));
+                var (starts, members) = Lists(keys, toRows, places);
+                IEnumerable<int> Meeting(int row) =>
+                    Enumerable.Range(starts[PlaceOf(fromWords, row)], starts[PlaceOf(fromWords, row) + 1] - starts[PlaceOf(fromWords, row)]).Select(at => members[at]).Where(other => fromWords.Zip(toWords).All(w => w.First[row] == w.Second[other]));
+                var sizes = new int[fromRows];
+                all.Apply(fromRows, i => sizes[i] = Meeting(i).Count());
+                var before = all.RunningTotal(fromRows, i => sizes[i]);
+                var made = Counts[compose.Made] = Rows(before[fromRows], 8);
+                var (one, other, from, to) = (NewNarrow(compose.Writes[0], made), NewNarrow(compose.Writes[1], made), Columns.Narrow(compose.From), Columns.Narrow(compose.To));
+                all.Apply(fromRows, i =>
+                {
+                    var at = (int)before[i];
+                    foreach (var row in Meeting(i)) (one[at], other[at++]) = (from[i], to[row]);
+                });
+                break;
+            }
+
             case Chain chain: Execute(chain); break;
             case Merge merge:
                 if (!Columns.Grown.TryGetValue(merge.Fact, out var table)) Columns.Grown.Add(merge.Fact, table = new ReferenceGrown(this, all));

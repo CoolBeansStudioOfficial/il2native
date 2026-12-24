@@ -56,6 +56,10 @@ sealed class Kernels
         if (divisions.All(d => d.Count == 0)) return;
         var only = input.Instruction.AddRange(new Instruction(Act.Blank, default, default, 0, Range<byte>.Empty, Range<Operand>.Empty, 0, 0));
         var fields = input.NumberOf.AddRange([.. Enumerable.Range(0, Roles.Index).Select(i => new NumberOf(i))]);
+
+        // All frames are read together.
+        var made = divisions.Where(d => d.Count > 0).ToDictionary(d => d, d => d.All().ToList());
+        Frames.Read(made.SelectMany(d => d.Value.Concat(d.Key.Recorder.Target == Target.Cpu ? [new(Role.Function), new(Role.Ending)] : []).Select(k => KeyOf(d.Key.Recorder.Target, k, k.Role == Role.Ending ? 0 : d.Key.Depth))));
         foreach (var division in divisions.Where(d => d.Count > 0))
         {
             var recorder = division.Recorder;
@@ -65,7 +69,7 @@ sealed class Kernels
             var whole = input.Divided.Add(new(recorder.Target, input.StoredColumn.AddRange([.. recorder.Columns.Select((c, i) => new StoredColumn(c, recorder.Indexes.Contains(i)))]), functions, sets, fields, FirstCount + recorder.Counts));
             if (recorder.Target == Target.WebGpu && input.LibraryText.Count == 0) AddLibrary(whole);
             var number = 0;
-            foreach (var kernel in division.All()) Add(whole, number++, kernel, input.Filler.Reserve(1)[0], division.Depth);
+            foreach (var kernel in made[division]) Add(whole, number++, kernel, input.Filler.Reserve(1)[0], division.Depth);
             for (var i = 0; i < functions.Count; i++)
                 if (isCpu) Add(whole, i, FunctionOf(recorder.Functions[i]), functions[i], division.Depth);
                 else Put(whole, i, FunctionOf(recorder.Functions[i]), functions[i]);
@@ -91,21 +95,24 @@ sealed class Kernels
 
         void Put(Ref<Divided> whole, int number, Fill fill, Ref<Filler> place) => input.Filler[place] = Row(whole, fill, number, null, Inside(whole, fill.Inner, place));
 
+        static FrameKey KeyOf(Target target, Fill kernel, int depth) => new(target, kernel.Role, target == Target.Cpu ? depth : kernel.Variant);
+
         void Add(Ref<Divided> whole, int number, Fill fill, Ref<Filler> place, int depth)
         {
             Put(whole, number, fill, place);
-            input.Kernel.Add(new(whole, number, FrameOf(input.Divided[whole].Target switch { Target.Cpu => Frames.Cpu(fill.Role, depth), Target.Cuda => Frames.Cuda(fill.Role, fill.Variant), _ => Frames.WebGpu(fill.Role, fill.Variant) }), place));
+            input.Kernel.Add(new(whole, number, FrameOf(Frames.Of(KeyOf(input.Divided[whole].Target, fill, depth))), place));
         }
 
         // The library's functions, by the names that the rules have for them.
         void AddLibrary(Ref<Divided> whole)
         {
-            var parts = WebGpu.WgslLibrary.Parts;
-            var (places, own) = (input.LibraryText.Reserve(parts.Count), input.Filler.Reserve(parts.Count));
-            for (var i = 0; i < parts.Count; i++)
+            var functions = WebGpu.WgslLibrary.Functions;
+            var (places, own) = (input.LibraryText.Reserve(functions.Count), input.Filler.Reserve(functions.Count));
+            var numbers = functions.Index().ToDictionary(f => f.Item.Part, f => f.Index);
+            foreach (var (i, function) in functions.Index())
             {
-                Put(whole, i, new(Role.Library) { Texts = [parts[i].Text, parts[i].Shared] }, own[i]);
-                input.LibraryText[places[i]] = new(parts[i].Part, own[i], input.LibraryNeed.AddRange([.. parts[i].Needs.Select(n => new LibraryNeed(places[n]))]));
+                Put(whole, i, new(Role.Library) { Texts = [function.Text, function.Shared] }, own[i]);
+                input.LibraryText[places[i]] = new(function.Part, own[i], input.LibraryNeed.AddRange([.. function.Needs.Select(n => new LibraryNeed(places[numbers[n]]))]));
             }
         }
 
