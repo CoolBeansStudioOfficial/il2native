@@ -24,6 +24,12 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>From how many rows on, as a power of two, sorting goes by digits and not by merging.</summary>
     internal int DigitsFrom { get; set; } = GpuRecording.UsualDigitsFrom;
 
+    /// <summary>
+    /// From how many rows of the longest input on, as a power of two, totals are found in one pass, see <see cref="GpuRecording"/>. NVIDIA's PCI
+    /// number is 0x10DE.
+    /// </summary>
+    internal int AtOnceFrom { get; set; } = vendor == 0x10DE ? 17 : 0;
+
     /// <summary>For tests: the most words of the heap that a kernel may see through one binding, as a power of two. Set it before the first run.</summary>
     internal int WindowBits { get; set; } = 30;
 
@@ -155,7 +161,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe) = (default, MostBytes, FailsProbe);
-            var result = await session.RunAsync(program, input, options, DigitsFrom, AfterSubmit);
+            var result = await session.RunAsync(program, input, options, DigitsFrom, AtOnceFrom, AfterSubmit);
             Submissions = session.Submissions;
             ready[program] = true;
             return result with { Preparation = opened + session.Preparing, Submissions = Submissions };
