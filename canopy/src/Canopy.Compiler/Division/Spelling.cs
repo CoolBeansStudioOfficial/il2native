@@ -37,7 +37,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
 
     Lines Of(KernelWriter writer, ReadOnlySpan<BodyLine> code, ReadOnlySpan<BodyLine> vectors)
     {
-        var result = new Lines([], null, [], [], [], [], [], [], []);
+        var result = new Lines([], null, [], [], [], [], []);
         var (given, functions) = (new List<Spelled>(), new List<int>());
         var isInFunction = writer.Results is not null;
 
@@ -57,7 +57,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
     /// <summary>What the numbers of the rows themselves are called where there are several.</summary>
     const string Rows = "rows";
 
-    /// <summary>Adds what a line needs to know of columns and counts.</summary>
+    /// <summary>Adds which columns, sets and functions a line needs.</summary>
     static void Learn(CodeLine line, Lines to, List<int> functions, bool isUnnamed, Target target)
     {
         switch (line.Do)
@@ -70,15 +70,12 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
                 break;
             case Act.OverSet or Act.WriteRange: Column(line.Do == Act.OverSet ? line.A : line.B, isRead: true); break;
             case Act.Store or Act.Mark or Act.Lower or Act.Raise or Act.AddTo: Column(line.A, isRead: false); break;
-            case Act.RowCount: to.Counts.Add(line.A); break;
             case Act.Has: to.Sets.Add(line.A); break;
             case Act.Call or Act.WriteCall when !functions.Contains(line.A): functions.Add(line.A); break;
         }
 
         void Column(int column, bool isRead, bool isChecked = false)
         {
-            if (isRead) to.Reads.Add(column);
-
             // Whoever wants columns changed names those itself, except for CUDA.
             if (isUnnamed || (!isRead && target != Target.Cuda)) return;
             to.Names.Add(column);
