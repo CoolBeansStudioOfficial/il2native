@@ -84,7 +84,7 @@ public static class Flowing
     [Rule]
     static Facts<Command> Commands(Table<FlowRepeat> repeats) =>
         from repeat in repeats
-        select new Command(repeat.In, new Time(repeat.Step, Repeating.Loop(), 0), repeat.In.Target == Target.Cuda ? CommandKind.Flow : CommandKind.Advance, null);
+        select new Command(repeat.In, new Time(repeat.Step, Repeating.Loop(repeat.Step), 0), repeat.In.Target == Target.Cuda ? CommandKind.Flow : CommandKind.Advance, null);
 
     /// <summary>In place of the place of a loop: what a rule does is part of the kernels for all.</summary>
     internal const int AtOncePlace = -1;

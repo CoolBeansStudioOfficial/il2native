@@ -146,9 +146,16 @@ sealed class PlanDivision
     /// <summary>The steps of a plan, by their numbers.</summary>
     public static IEnumerable<(int Number, PlanStep Step)> StepsOf(Pipeline plan) => plan.Contents.Stages.SelectMany(s => s.Steps).Index();
 
+    readonly Dictionary<Pipeline, (FactUses Cpu, FactUses Cards)> factUses = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What a plan does with its facts.</summary>
+    public FactUses UsesOf(Pipeline plan, bool onCards) => onCards ? factUses[plan].Cards : factUses[plan].Cpu;
+
     /// <param name="hasCards">Whether there are kernels for graphics cards.</param>
     public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards)
     {
+        foreach (var (plan, found) in plans.Zip(FactUses.Of(plans, isMerged))) factUses[plan.Plan] = found;
+
         // The rules come first among all owners, and then the solutions.
         var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
@@ -228,7 +235,7 @@ sealed class PlanDivision
             {
                 var place = input.Partition.Add(new(target, isMerged, plans[i].IsSolved, slots));
                 partitions[plans[i].Plan].Add(target, place.Index);
-                var uses = new FactUses(plans[i].Plan, contents[i], target != Target.Cpu);
+                var uses = UsesOf(plans[i].Plan, target != Target.Cpu);
                 foreach (var (at, (_, number, step)) in divided.Index().Where(d => d.Item.Plan == i))
                 {
                     input.DividedRule.Add(new(place, 2 * number + 1, owners[at], step is RunRule { Rule.Output: Emit emit } && uses.GoesToPlaces((FactTable)tableOf[emit.Fact])));
@@ -243,10 +250,9 @@ sealed class PlanDivision
 
                 foreach (var fact in plans[i].Plan.Contents.Tables.OfType<FactTable>())
                 {
-                    var (first, last, isGrown, isInOrder) = uses.StepsOf(fact);
+                    var use = uses.Of(fact.Name);
                     input.FactIn.Add(new(
-                        place, tables.TableOf(fact.Name), uses.IsDirect(fact), uses.GoesToPlaces(fact), uses.IsOnlyRule(fact.Name), first, last, isGrown, isInOrder, uses.WayOf(fact, isMerged), uses.IsRead(fact),
-                        !uses.StaysInPlace(fact)));
+                        place, tables.TableOf(fact.Name), use.IsDirect, use.HasPlaces, use.IsOfOneRule, use.First, use.Last, use.GrownAt, use.IsGrownInOrder, use.Way, use.IsRead, use.HasTable));
                 }
 
                 input.LoneTree.AddRange([.. lone.Where(t => t.Plan == i).Select(t => new LoneTree(place, -1 - t.Tree.Index, t.Tree))]);
