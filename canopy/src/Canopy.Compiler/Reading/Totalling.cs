@@ -58,6 +58,14 @@ public static class Totalling
 [Repeat(BoundedBy = "how deep expressions are")]
 static class Comparing
 {
+    [Rule]
+    static Facts<Compared> Arms(Table<Holds> ones, Table<Holds> others) =>
+        from one in ones.Rows
+        where one.Of.Kind == NodeKind.ChoosePiece && one.Role == 1
+        join other in others.Rows on one.Of equals other.Of
+        where other.Role == 2 && other.Part != one.Part
+        select new Compared(one.Part, other.Part);
+
     [Rule] static Facts<Compared> Values(Table<TotalPair> all) => from one in all where one.Value != one.EarlierValue select new Compared(one.Value, one.EarlierValue);
 
     [Rule]

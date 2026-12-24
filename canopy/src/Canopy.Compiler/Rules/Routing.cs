@@ -27,7 +27,7 @@ public enum Purpose
     FactWords, InOrder,
 
     /// <summary>For a nested one: how deep its candidates are, which of its facts are as deep as those that get their places now, what place each of these gets, and a column with the final places of the rows that it refers to.</summary>
-    Depth, IsAtDepth, NextPlace, FinalPlace,
+    Depth, IsAtDepth, NextPlace, FinalPlace, IsLeft,
 
     /// <summary>The rows that a step gives each row, where they are found one after another: the row that they are for, and theirs.</summary>
     Members,
@@ -222,7 +222,7 @@ public static class Routing
     // What they do.
 
     /// <summary>Whether what a kernel makes is about a rule, and not about what a repeat keeps.</summary>
-    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.FactWords or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace);
+    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.FactWords or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace or Purpose.IsLeft);
 
     [Rule] static Facts<Doing> Binds(Table<Running> runs) => from run in runs.Rows where run.Drive != OwnDrive && IsOfRule(run.Makes) && run.Makes is not (Purpose.Start or Purpose.Totals) select new Doing(run.In, run.Body, -1, Task.Bind, run.From, 0);
 
@@ -249,6 +249,7 @@ public static class Routing
         Purpose.InOrder => Task.GiveInOrder,
         Purpose.Depth => Task.GiveDepth,
         Purpose.IsAtDepth => Task.GiveIsAtDepth,
+        Purpose.IsLeft => Task.GiveIsLeft,
         Purpose.NextPlace => Task.GiveNextPlace,
         Purpose.FinalPlace => Task.GiveFinalPlace,
         Purpose.Members => Task.GiveMembers,

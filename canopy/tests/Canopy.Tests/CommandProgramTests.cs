@@ -205,7 +205,7 @@ public class CommandProgramTests
 
     public static TheoryData<string> Names => [.. Programs.Select(p => p.Name)];
 
-    static IEnumerable<Command> Inside(IEnumerable<Command> commands) =>
+    internal static IEnumerable<Command> Inside(IEnumerable<Command> commands) =>
         commands.SelectMany(c => c is Loop loop ? Inside(loop.Body).Prepend(c) : [c]);
 
     /// <summary>Every command of every division that a pipeline has: unsolved and solved, for processors and for both kinds of cards.</summary>

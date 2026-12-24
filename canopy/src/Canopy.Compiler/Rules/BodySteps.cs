@@ -1201,7 +1201,7 @@ public static class BodyTelling
 
     static Mark Column(Ref<Node> node, int column, int role) => Of(node, OfColumn + MostOfColumn * column + role);
 
-    static bool ReadsOne(Task task) => task is Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveFinalPlace;
+    static bool ReadsOne(Task task) => task is Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveIsLeft or Task.GiveFinalPlace;
 
     [Rule]
     static Facts<Reckoning> Handled(Table<BodyTask> all, Table<HandedTo> handed) =>
@@ -1223,17 +1223,17 @@ public static class BodyTelling
             one.In, one.Body, Of(one.Node, isLimit ? Most : Told), isLimit ? Reckoned.Number : Reckoned.Operation, isLimit ? fact.Nesting : (int)BinaryKind.Greater, Nowhere(), Nowhere(), null,
             isLimit ? Marks.Kernel() : Of(one.Node, Read), isLimit ? Marks.Kernel() : Of(one.Node, Most), Marks.Kernel());
 
-    /// <summary>Whether a row is as deep as the kernels go now.</summary>
+    /// <summary>Whether a row is as deep as the kernels go now, or whether it is that deep or deeper.</summary>
     [Rule]
     static Facts<Reckoning> Depth(Table<BodyTask> all, Table<HandedTo> handed) =>
         from one in all.Rows
-        where one.Do == Task.GiveIsAtDepth
+        where one.Do == Task.GiveIsAtDepth || one.Do == Task.GiveIsLeft
         join second in handed.Rows on new { one.In, one.Body } equals new { second.In, second.Body }
         where second.Place == 1
         from slot in one.In.Slots.Part(0, 2).Rows
         let isRows = slot.Number == 0
         select new Reckoning(
-            one.In, one.Body, Of(one.Node, isRows ? Most : Told), isRows ? Reckoned.Rows : Reckoned.Operation, isRows ? 0 : (int)BinaryKind.Equal, isRows ? second.Is : Nowhere(), Nowhere(), null,
+            one.In, one.Body, Of(one.Node, isRows ? Most : Told), isRows ? Reckoned.Rows : Reckoned.Operation, isRows ? 0 : (int)(one.Do == Task.GiveIsLeft ? BinaryKind.GreaterOrEqual : BinaryKind.Equal), isRows ? second.Is : Nowhere(), Nowhere(), null,
             isRows ? Marks.Kernel() : Of(one.Node, Read), isRows ? Marks.Kernel() : Of(one.Node, Most), Marks.Kernel());
 
     /// <summary>The place that a row gets after those of rows that are less deep.</summary>
@@ -1263,7 +1263,7 @@ public static class BodyTelling
             role == 2 ? second.Is : Nowhere(), Nowhere(), null, role == 1 || role == 2 ? Of(one.Node, Read) : role == 4 ? Of(one.Node, Present) : Marks.Kernel(),
             role == 1 ? Of(one.Node, Nothing) : role == 4 ? Of(one.Node, Looked) : Marks.Kernel(), role == 4 ? Of(one.Node, Missing) : Marks.Kernel());
 
-    static bool GivesOne(Task task) => task is Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace;
+    static bool GivesOne(Task task) => task is Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveIsLeft or Task.GiveNextPlace or Task.GiveFinalPlace;
 
     [Rule]
     static Facts<Happens> GivesHandled(Table<BodyTask> all) =>
