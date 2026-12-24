@@ -146,11 +146,29 @@ static class CudaCommands
         """);
 
     /// <summary>Groups, order or 0, starts, whether to take the last, result.</summary>
-    public static readonly string Pick = CudaLibrary.ForEach("""
+    public static readonly string Pick = Picking();
+
+    /// <summary>The same for few groups, which a preparation picks itself.</summary>
+    public static readonly string PickFew = CudaLibrary.ForEach("""
         var place = arg(3u) != 0u ? words(2u)[row + 1u] - 1u : words(2u)[row];
         if (arg(1u) != 0u) { place = words(1u)[place]; }
         words(4u)[row] = place;
         """);
+
+    static string Picking()
+    {
+        static string All(Func<int, string> text) => CudaLibrary.Each(CudaLibrary.Together, text);
+        return $$"""
+            void each(uint row, uint end) {
+                {{All(j => $"var here{j} = row + {32 * j}u < end;\nvar place{j} = 0u;\nif (here{j}) {{ place{j} = arg(3u) != 0u ? words(2u)[row + {32 * j + 1}u] - 1u : words(2u)[row + {32 * j}u]; }}\n")}}
+                if (arg(1u) != 0u) {
+                    {{All(j => $"if (here{j}) {{ place{j} = words(1u)[place{j}]; }}\n")}}
+                }
+                {{All(j => $"if (here{j}) {{ words(4u)[row + {32 * j}u] = place{j}; }}\n")}}
+            }
+            {{CudaLibrary.RowsTogether("at(0u)")}}
+            """;
+    }
 
     /// <summary>
     /// A kernel that combines what the rows of each group have, in one pass. A warp goes over a share of the sorted rows, 32 at a
@@ -312,26 +330,41 @@ static class CudaCommands
     /// Copies rows of several columns. The numbers after the second say how many columns there are, and for each where it is, where it goes and
     /// the bytes of a row. A block finds all columns at the same time and has them near by. Registers for so many would leave room for fewer threads.
     /// </summary>
-    static string Copy(string source, string target) => $$"""
-        shared ulong found_columns[{{2 * ColumnsInCopy}}];
-        void copy_row(ulong from, ulong to, uint size, uint source, uint target) {
-            if (size == 4u) { ((uint*)to)[target] = ((uint*)from)[source]; }
-            else if (size == 8u) { ((ulong*)to)[target] = ((ulong*)from)[source]; }
-            else { ((byte*)to)[target] = ((byte*)from)[source]; }
-        }
-        void each(uint row) {
-            var source = {{source}};
-            var target = {{target}};
-            {{CudaLibrary.Each(ColumnsInCopy, i => $"if (arg(2u) > {i}u) {{ copy_row(found_columns[{2 * i}], found_columns[{2 * i + 1}], arg({3 * i + 5}u), source, target);\n")}}{{new string('}', ColumnsInCopy)}}
-        }
-        {{CudaLibrary.RowsOf("at(0u)", before: "if (tid < 2u * arg(2u)) { found_columns[tid] = state[given_at(3u + tid / 2u * 3u + (tid & 1u))]; }\nsecond_ = at(1u);\nsync();")}}
-        """;
+    static string Copy(Func<string, string> source, Func<string, string> target)
+    {
+        var rows = Enumerable.Range(0, CudaLibrary.Together).Select(j => $"(row + {32 * j}u)").ToList();
+        string All(Func<int, string> text) => CudaLibrary.Each(CudaLibrary.Together, text);
+        string Move(string type, string from, string to) => $$"""
+            {{All(j => $"var value{j} = 0{to}; if (here{j}) {{ value{j} = (({type}*){from})[from{j}]; }}\n")}}
+            {{All(j => $"if (here{j}) {{ (({type}*)to_)[to{j}] = value{j}; }}\n")}}
+            """;
+        return $$"""
+            shared ulong found_columns[{{2 * ColumnsInCopy}}];
+            void each(uint row, uint end) {
+                {{All(j => $"var here{j} = {rows[j]} < end;\nvar from{j} = 0u;\nvar to{j} = 0u;\nif (here{j}) {{ from{j} = {source(rows[j])}; to{j} = {target(rows[j])}; }}\n")}}
+                for (uint i = 0u; i < arg(2u); i++) {
+                    var from_ = found_columns[2u * i];
+                    var to_ = found_columns[2u * i + 1u];
+                    var size = arg(3u * i + 5u);
+                    if (size == 4u) {
+                        {{Move("uint", "from_", "u")}}
+                    } else if (size == 8u) {
+                        {{Move("ulong", "from_", "ul")}}
+                    } else {
+                        {{All(j => $"var value{j} = 0u; if (here{j}) {{ value{j} = (uint)((byte*)from_)[from{j}]; }}\n")}}
+                        {{All(j => $"if (here{j}) {{ ((byte*)to_)[to{j}] = (byte)value{j}; }}\n")}}
+                    }
+                }
+            }
+            {{CudaLibrary.RowsTogether("at(0u)", before: "if (tid < 2u * arg(2u)) { found_columns[tid] = state[given_at(3u + tid / 2u * 3u + (tid & 1u))]; }\nsecond_ = at(1u);\nsync();")}}
+            """;
+    }
 
     /// <summary>Rows, index, columns, then for each: from, to, bytes of a row.</summary>
-    public static readonly string Take = "own ulong second_;\n" + Copy("((uint*)second_)[row]", "row");
+    public static readonly string Take = "own ulong second_;\n" + Copy(row => $"((uint*)second_)[{row}]", row => row);
 
     /// <summary>Rows, rows before, columns, then for each: from, to, bytes of a row.</summary>
-    public static readonly string Append = "own ulong second_;\n" + Copy("row", "(uint)second_ + row");
+    public static readonly string Append = "own ulong second_;\n" + Copy(row => row, row => $"(uint)second_ + {row}");
 
     /// <summary>Rows, index or 0, rows before, columns, then for each: from, to, bytes of a row. The same as either for few rows, which a preparation copies itself.</summary>
     public static readonly string CopyFew = CudaLibrary.ForEach("""
