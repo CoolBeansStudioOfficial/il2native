@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using Parameter = Canopy.Compiler.Rules.Parameter;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
@@ -75,32 +76,15 @@ sealed partial class Divider
 
     bool GoesToPlaces(FactTable fact) => uses.GoesToPlaces(fact);
 
-    /// <summary>The places of facts that some rules have already given something.</summary>
-    readonly Dictionary<string, (int IsThere, IReadOnlyList<Reduced> Values)> reduced = [];
-
+    /// <summary>The places that a fact has for each row that it could be about.</summary>
     (int IsThere, IReadOnlyList<Reduced> Values) ReducedOf(FactTable fact)
     {
-        if (!reduced.TryGetValue(fact.Name, out var known))
-            reduced.Add(fact.Name, known = fact.Combine == Combining.Only ? PlacesOfOne(fact) : Places(KeyRows(fact), [(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null)]));
-        return known;
-    }
-
-    /// <summary>Makes a place for the one value of each row. A reference says by itself whether it is there.</summary>
-    (int IsThere, IReadOnlyList<Reduced> Values) PlacesOfOne(FactTable fact)
-    {
-        var type = fact.Columns[fact.Keys].Type;
-        var columns = ColumnsFor(type);
-        var isThere = type is RefType ? -1 : Column();
-        foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command(CommandKind.Scatter, RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
-        return (isThere, [new(Combining.Only, type, -1, columns, $"\"{OnlyOne(fact)}\"")]);
-    }
-
-    /// <summary>Runs a rule whose fact has places.</summary>
-    void RunToPlaces(Rule step, FactTable fact)
-    {
-        var emit = (Emit)step.Output;
-        var (isThere, places) = ReducedOf(fact);
-        rules.Add((step.Name, ToPlaces(step.Rows, isThere, places, emit.Columns[0], [.. emit.Columns.Skip(fact.Keys)]), RowNumber, One));
+        var (partition, table) = (divided!.PartitionOf(plan, target), divided.NumberOf(fact.Name));
+        int Of(Parameter parameter, int part) => NumberOf(partition, new(parameter, table, part));
+        var type = fact.HasValue ? fact.Columns[fact.Keys].Type : null;
+        if (fact.Combine == Combining.Only)
+            return (type is RefType ? -1 : Of(Parameter.PlaceIsThere, 0), [new(Combining.Only, type!, -1, [.. layouts.Storage(type!).Select((_, leaf) => Of(Parameter.PlaceValue, leaf + 1))], $"\"{OnlyOne(fact)}\"")]);
+        return (Of(Parameter.PlaceIsThere, 0), [new(fact.Combine, type!, type is null ? -1 : Of(Parameter.PlaceValue, 1))]);
     }
 
     /// <summary>Lets each row of a relation give something to another row's places. Returns the count of rows that do, or -1.</summary>
@@ -134,30 +118,5 @@ sealed partial class Divider
         });
         for (var i = 0; i < totals.Count; i++) result.Variables[totals[i].Result.Id] = new(totals[i].Result.Type, columns[i]);
         return result;
-    }
-
-    /// <summary>Combines what rules made into a fact's table. The rows it is about have an order, and so its own.</summary>
-    void FinishByPlace(FactTable fact)
-    {
-        var keys = KeyRows(fact);
-        var type = fact.HasValue ? fact.Columns[fact.Keys].Type : null;
-        var (isThere, places) = ReducedOf(fact);
-        foreach (var (rows, flat) in produced[fact.Name])
-        {
-            var sources = SourcesOf(fact, flat);
-            Command(CommandKind.Update, AddUpdate(
-                new(rows, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.Read(sources[0]).Only, type is null ? [] : [w.Read(sources[1])]), isShared: true));
-        }
-
-        if (IsDirect(fact))
-        {
-            layouts.Tables.Add(fact.Name, new(fact, never, ColumnsFor(fact)) { Direct = new(isThere, [.. places.SelectMany(p => p.Columns)], IsWord: fact.Combine != Combining.Only) });
-            return;
-        }
-
-        var (count, index) = Keep(isThere, keys);
-        IReadOnlyList<int> values = type is null ? [] : ColumnsFor(fact)[fact.Keys];
-        if (type is not null) Apply(new(count, NoVariables), values, w => w.Store(values, Read(w, places[0], w.Column(index))));
-        Find(Place(fact, count, [index, .. values]), index);
     }
 }

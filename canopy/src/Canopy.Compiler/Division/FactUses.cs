@@ -1,4 +1,6 @@
 using Canopy.Compiler.Plan;
+using FinishingWay = Canopy.Compiler.Rules.FinishingWay;
+using Time = Canopy.Compiler.Rules.Time;
 
 namespace Canopy.Compiler.Division;
 
@@ -6,6 +8,7 @@ namespace Canopy.Compiler.Division;
 sealed class FactUses(Pipeline plan, Layouts layouts, bool isGpu)
 {
     readonly HashSet<string> needsTable = NeedingTable(plan);
+    readonly HashSet<string> read = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
     readonly Dictionary<string, int> rules = plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Reading.Model.RulesOf).Select(r => r.Output).OfType<Emit>().GroupBy(e => e.Fact).ToDictionary(g => g.Key, g => g.Count());
     readonly HashSet<string> grows = [.. plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().SelectMany(r => r.Grows)];
     readonly IReadOnlyList<Solved> solved = [.. plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>()];
@@ -42,6 +45,33 @@ sealed class FactUses(Pipeline plan, Layouts layouts, bool isGpu)
     public bool GoesToPlaces(FactTable fact) => IsDirect(fact) || (IsSolved && IsReducible(fact) && !grows.Contains(fact.Name));
 
     public bool IsOnlyRule(string fact) => rules.GetValueOrDefault(fact) == 1;
+
+    /// <summary>How the table of a fact is made, if what rules make of it is not in order already.</summary>
+    public FinishingWay WayOf(FactTable fact, bool isMerged) =>
+        isMerged && IsDirect(fact) ? FinishingWay.InPlace
+        : isMerged && IsReducible(fact) ? FinishingWay.ByPlace
+        : isMerged && fact.AtMostOnePerRow && fact.Combine != Combining.Sum && fact.Nesting == 0 ? FinishingWay.ByRow
+        : fact.Combine != Combining.Union ? FinishingWay.Sorted
+        : fact.Limit == 0 ? FinishingWay.SortedSet : FinishingWay.LimitedSet;
+
+    /// <summary>Whether a solution stores a fact where it is asked for, so that nothing has to finish it.</summary>
+    public bool StaysInPlace(FactTable fact) => isGpu && IsDirect(fact) && IsDecidedByRow(fact);
+
+    /// <summary>
+    /// The first step that makes a fact, and the one after which it is finished, and that of the last repeat that makes it, or -1. All are as in <see cref="Time.Step"/>.
+    /// With whether that repeat leaves its rows different and in order.
+    /// </summary>
+    public (int First, int Last, int GrownAt, bool IsInOrder) StepsOf(FactTable fact)
+    {
+        var steps = PlanDivision.StepsOf(plan).Where(s => Reading.Model.RulesOf(s.Step).Any(r => r.Output is Emit emit && emit.Fact == fact.Name)).ToList();
+        if (steps.Count == 0) return (0, 0, -1, false);
+        var grown = steps.LastOrDefault(s => s.Step is Repeat);
+        var isNested = grown.Step is Repeat repeat && plan.Contents.Tables.OfType<FactTable>().Any(t => t.Nesting > 0 && repeat.Grows.Contains(t.Name));
+        return (2 * steps[0].Number + 1, 2 * steps[^1].Number + 2, grown.Step is null ? -1 : 2 * grown.Number + 1, isNested ? fact.Nesting > 0 : fact.AtMostOnePerRow);
+    }
+
+    /// <summary>Whether a rule asks for the fact of a row.</summary>
+    public bool IsRead(FactTable fact) => read.Contains(fact.Name);
 
     /// <summary>
     /// Whether one rule goes over a table once and says for each of its rows what the fact is. Then each row has its place, and
