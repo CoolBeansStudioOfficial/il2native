@@ -72,12 +72,10 @@ public class RunningTests
                 var (status, needed, rows) = ((RunStatus, long, int))run.Invoke(null, [device])!;
                 Assert.Equal((RunStatus.NeedsMoreRoom, 0, (1, 1)), (status, rows, Asked(device)));
                 Assert.True(needed > 16 << 20, $"{device.Name}: {needed}");
-                for (var i = 0; i < 4 && status == RunStatus.NeedsMoreRoom; i++)
-                {
-                    (status, needed, rows) = ((RunStatus, long, int))run.Invoke(null, [device])!;
-                    Assert.Equal((1, 1), Asked(device));
-                }
 
+                // One more run is enough, because it gets all that the host allows.
+                (status, needed, rows) = ((RunStatus, long, int))run.Invoke(null, [device])!;
+                Assert.Equal((1, 1), Asked(device));
                 Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {needed}");
                 Assert.Equal((RunStatus.Done, 2_250_000), (status, rows));
             }

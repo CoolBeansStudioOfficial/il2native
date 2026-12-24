@@ -41,6 +41,9 @@ sealed partial class GpuSession
 
     readonly Dictionary<(ParallelProgram, bool, string, int, int, int, int), Prepared> programs = [];
 
+    /// <summary>The programs whose last run had too little memory.</summary>
+    readonly HashSet<ParallelProgram> lacked = [];
+
     /// <summary>How many words the outputs of the last run that finished had, and its input.</summary>
     readonly Dictionary<(ParallelProgram, bool), (long Words, long Input)> answered = [];
 
@@ -99,6 +102,7 @@ sealed partial class GpuSession
             rounds.Remove(other);
             granted.Remove(other);
             learned.Remove(other);
+            lacked.Remove(other);
         }
 
         var made = programs[key] = new(recording, await Make(program, recording, windows)) { LastUse = uses };
@@ -120,49 +124,43 @@ sealed partial class GpuSession
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
         var words = WordsOf(schedule, input);
         var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
-        var guess = Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
+
+        // A program whose last run lacked memory gets all that the host allows: nobody knows what lies beyond the first table that
+        // had no place, and so one more run is enough.
+        var guess = lacked.Contains(program) ? allowed : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.{WhyOneWindow}", words * 4, []);
+        var room = Math.Min(guess, allowed);
 
-        // The outputs are read back through memory of their own, which is part of the allowance. A card cannot say how much a
-        // copy takes, so it is decided now: as much as the last run's answer, or, if there was none, much of what is left.
+        // A card cannot say how much a copy takes, so how much of the outputs is read back is decided now. All of them have their
+        // place among the tables, so as much as those have is always enough. Once a run has shown how large they are, it is less.
         var largest = (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4;
-        var expected = 0L;
         long given;
         if (answered.TryGetValue((program, options.Capture), out var last))
         {
-            expected = (long)(last.Words * Math.Max(1, words / (double)Math.Max(last.Input, 1)));
-            given = (long)BitOperations.RoundUpToPowerOf2((ulong)Math.Max(expected + expected / 8, FewestResults));
-
-            // Where the allowance is tight, only as much as is expected.
-            given = Math.Min(given, Math.Max(expected, allowed - guess));
+            var expected = (long)(last.Words * Math.Max(1, words / (double)Math.Max(last.Input, 1)));
+            given = Math.Min((long)BitOperations.RoundUpToPowerOf2((ulong)Math.Max(expected + expected / 8, FewestResults)), Math.Max(room, expected));
         }
         else
         {
-            var free = Math.Max(allowed - guess, 0);
-            given = Math.Min(free == 0 ? 0 : 1L << BitOperations.Log2((ulong)free), Math.Max(UsualRoom / 4, 4 * words));
-            given = Math.Max(given, Math.Min(FewestResults, allowed / 4));
+            given = lacked.Contains(program) ? Math.Min(room, Math.Max(UsualRoom / 4, 4 * words)) : room;
         }
 
-        given = Math.Clamp(given, 0, Math.Min(largest, allowed - words));
-        var room = Math.Min(guess, allowed - given);
+        given = Math.Max(Math.Min(given, largest), 1);
         var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom);
         var recording = prepared.Recording;
 
         var initial = new uint[recording.StateSize];
         PlaceInputs(schedule, recording, input, initial);
         initial[GpuState.Room] = (uint)room;
-        initial[recording.Allowed] = (uint)(allowed - given);
+        initial[recording.Allowed] = (uint)allowed;
         initial[recording.ResultRoom] = (uint)given;
-
-        // What is lacked besides the tables if the allowance held them back, and otherwise what the answer is expected to take.
-        var besides = guess > allowed - given ? given : expected;
-        return await Execute(prepared, schedule, input, initial, room, Math.Max(given, 1), afterSubmit,
-            (answers, passes) => Finish(program, options, prepared, initial.Length, words, room, besides, answers, passes));
+        return await Execute(prepared, schedule, input, initial, room, given, afterSubmit,
+            (answers, passes) => Finish(program, options, prepared, initial.Length, words, room, answers, passes));
     }
 
     /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs.</summary>
-    unsafe DeviceResult Finish(ParallelProgram program, RunOptions options, Prepared prepared, int stateWords, long words, long room, long besides, nint answers, IReadOnlyList<int> passes)
+    unsafe DeviceResult Finish(ParallelProgram program, RunOptions options, Prepared prepared, int stateWords, long words, long room, nint answers, IReadOnlyList<int> passes)
     {
         var (schedule, recording) = (program.WebGpuSchedule, prepared.Recording);
         var bytes = (byte*)answers;
@@ -176,10 +174,9 @@ sealed partial class GpuSession
         var computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default;
         if (final[GpuState.Failure] == GpuState.NoRoom)
         {
-            // The next run has what this one lacked, and more, because it stopped before it knew everything.
-            var lacking = (long)final[GpuState.Detail];
-            learned[program] = lacking * 2.0 / Math.Max(words, 1);
-            var needed = (lacking + besides) * 4;
+            // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
+            var needed = (long)final[GpuState.Detail] * 4;
+            lacked.Add(program);
             return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room * 4} for its tables.{WhyOneWindow}", needed, costs) { Computation = computation };
         }
 
@@ -196,16 +193,16 @@ sealed partial class GpuSession
         }
 
         learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
+        lacked.Remove(program);
         var enough = new int[recording.LoopRounds.Count];
         for (var i = 0; i < enough.Length; i++) enough[i] = Math.Min(RoundsFor((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), granted.GetValueOrDefault(program, firstRounds));
         rounds[program] = enough;
         var size = 0L;
         foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
         answered[(program, options.Capture)] = (size, words);
-        var total = (most + size) * 4;
         if (final[GpuState.Published] == 0)
-            return new(RunStatus.NeedsMoreRoom, $"The answer takes {size * 4} bytes, more than was kept ready to read it back: the run needs {total}.{WhyOneWindow}", total, costs) { Computation = computation };
-        var done = new DeviceResult(RunStatus.Done, null, total, costs) { Computation = computation };
+            return new(RunStatus.NeedsMoreRoom, $"The answer takes {size * 4} bytes, more than was kept ready to read it back.{WhyOneWindow}", most * 4, costs) { Computation = computation };
+        var done = new DeviceResult(RunStatus.Done, null, most * 4, costs) { Computation = computation };
         return Given(schedule, options, done, Outputs(schedule, recording, final, (nint)outputs));
     }
 

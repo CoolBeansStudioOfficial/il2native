@@ -70,6 +70,9 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>How much of it a run has whatever is known of its answer, if it has that much room.</summary>
     const ulong MostReadAtOnce = 1 << 28;
 
+    /// <summary>The programs whose last run had too little memory.</summary>
+    readonly HashSet<ParallelProgram> lacked = [];
+
     /// <summary>How many bytes the answer of the last run that finished had.</summary>
     readonly Dictionary<(ParallelProgram, bool), ulong> answered = [];
 
@@ -292,6 +295,7 @@ sealed unsafe class CudaSession : IDisposable
 
             // Nothing of that program is left, so its kernels go too, and what was learned of it.
             learned.Remove(key.Program);
+            lacked.Remove(key.Program);
             foreach (var isCaptured in (bool[])[false, true]) answered.Remove((key.Program, isCaptured));
             if (!kernels.Remove(key.Program, out var gone)) continue;
             foreach (var module in gone.Modules) Check(Driver.ModuleUnload(module));
@@ -448,7 +452,9 @@ sealed unsafe class CudaSession : IDisposable
 
         (Submissions, Waits) = (0, 0);
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
-        var room = Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
+        // A program whose last run lacked memory gets all that the host allows: nobody knows what lies beyond the first table that
+        // had no place, and so one more run is enough.
+        var room = lacked.Contains(program) ? allowed : Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
         if (used > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {used} bytes.", (long)used, []);
         var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
         var recording = prepared.Recording;
@@ -553,15 +559,16 @@ sealed unsafe class CudaSession : IDisposable
         var computation = final[CudaState.Last] > final[CudaState.First] ? TimeSpan.FromMicroseconds((final[CudaState.Last] - final[CudaState.First]) / 1000.0) : default;
         if (final[CudaState.Failure] == CudaState.NoRoom)
         {
-            // The next run begins with what this one lacked, and more, because it stopped before it knew everything.
+            // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var needed = final[CudaState.Detail];
-            learned[program] = needed * 2.0 / Math.Max(used, 1);
+            lacked.Add(program);
 
             return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs) { Computation = computation };
         }
 
         if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs) { Computation = computation };
         learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(used, 1));
+        lacked.Remove(program);
         var written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes);
         var total = 0UL;
         foreach (var o in recording.Outputs) total += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
