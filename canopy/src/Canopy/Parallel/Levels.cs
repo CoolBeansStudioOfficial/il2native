@@ -71,7 +71,7 @@ static class Levels
         Carry c => (c.CountsFrom, c.CountsTo),
         Tally c => ([c.Rows], [c.Total]),
         Count c => ([c.Rows, .. c.Counts], c.Results),
-        Push c => ([.. c.Facts, .. c.Counts], [c.News, c.Rounds]),
+        Push c => ([.. c.Facts, .. c.Counts], c.Searches < 0 ? [c.News, c.Rounds] : [c.News, c.Rounds, c.Found]),
         Collapse c => ([c.Links, c.Rows], []),
         Settle c => ([c.Rows, c.KeyRows], [c.Made]),
         Merge c => ([c.Rows, c.KeyRows], [c.KnownRows, c.NewRows, c.ChangedRows]),

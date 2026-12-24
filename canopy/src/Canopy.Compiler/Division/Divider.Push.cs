@@ -37,7 +37,7 @@ sealed partial class Divider
             if (!named.TryGetValue(Spread.BitsOf(number), out var bits)) continue;
             var fact = (FactTable)divided.Declared[divided.Grown[number]];
             var columns = ColumnsFor(fact);
-            if (named.TryGetValue(Spread.RowsAsFacts(number), out var rows)) columns = [[rows], .. columns.Skip(1)];
+            if (named.TryGetValue(Spread.RowsAsFacts(number), out var rows)) columns = [.. columns.Select((column, i) => i == fact.Keys - 1 ? [rows] : column)];
             layouts.Tables.Add(fact.Name, new(fact, KeyRows(fact), columns) { Bits = bits, Words = named.GetValueOrDefault(Spread.ValuesOf(number), -1) });
         }
     }

@@ -15,7 +15,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct SpreadWalk(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule, Ref<Node>? Known, bool OnlyFinished, bool Counts);
 
 /// <summary>That a part of a body marks what a rule's row gives, if it gives something.</summary>
-[Fact(Combine.Any)] public readonly partial record struct SpreadEmit(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule);
+[Fact(Combine.Any)] public readonly partial record struct SpreadEmit(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule, bool IsStart);
 
 /// <summary>Rows that wait for a fact while it spreads, for whoever records the kernels.</summary>
 /// <param name="Step">The number of the repeat among the steps of the plan.</param>
@@ -385,7 +385,17 @@ public static class SpreadTelling
         from one in all.Rows
         where one.What == Spread.Given
         from fact in one.Fact
+        where !WaitFinding.IsSearched(fact)
         select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), Listed(fact), Reckoned.Column, 0, Spread.IndexOf(fact.Number), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    // What searches have found is in the order of the table that is left.
+    [Rule]
+    static Facts<Reckoning> Found(Table<SpreadCommand> all) =>
+        from one in all.Rows
+        where one.What == Spread.Given
+        from fact in one.Fact
+        where WaitFinding.IsSearched(fact)
+        select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), Listed(fact), Reckoned.Here, 0, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
     static Facts<Happens> Best(Table<SpreadCommand> all) =>
@@ -393,7 +403,7 @@ public static class SpreadTelling
         where one.What == Spread.Given
         from fact in one.Fact
         select new Happens(
-            one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 2, 0), Happening.GiveBest, 0, Spread.ValuesOf(fact.Number), Listed(fact), Marks.Kernel(), Marks.Kernel(), null, fact.Fact.Columns.At(fact.Fact.Keys), Nowhere());
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 2, 0), Happening.GiveBest, 0, WaitFinding.IsSearched(fact) ? Spread.FoundWordsOf(fact.Number) : Spread.ValuesOf(fact.Number), Listed(fact), Marks.Kernel(), Marks.Kernel(), null, fact.Fact.Columns.At(fact.Fact.Keys), Nowhere());
 
     // What rules find without knowing anything, and what rows mark when what they wait for is known. A link does that for a fact with no value.
 
@@ -406,7 +416,7 @@ public static class SpreadTelling
 
     static Mark OfSpread(int role) => new(Marks.OfSpread, role);
 
-    const int TheMember = -1, Sure = -2, Nothing = -3, Most = -4, Zero = -5, AtOwn = -6;
+    const int TheMember = -1, Sure = -2, Nothing = -3, Most = -4, Zero = -5, AtOwn = -6, TheParameter = -7;
 
     [Rule]
     static Facts<SpreadWalk> ForStarts(Table<SpreadCommand> all, Table<SpreadsFrom> rules) =>
@@ -422,7 +432,7 @@ public static class SpreadTelling
         where one.What == Spread.Mark
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
         where !rule.Rule.MustWait
-        select new SpreadEmit(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule);
+        select new SpreadEmit(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, true);
 
     [Rule]
     static Facts<SpreadPart> StartRows(Table<SpreadCommand> all, Table<SpreadsFrom> rules) =>
@@ -455,14 +465,32 @@ public static class SpreadTelling
         where one.What == Spread.Mark
         from fact in one.In.Grows.Rows
         select new Reckoning(
-            one.In.In, SpreadDividing.BodyOf(one), new Mark(Marks.OfTableColumn, fact.Number), Reckoned.Column, 0, Made(fact, 0), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+            one.In.In, SpreadDividing.BodyOf(one), new Mark(Marks.OfTableColumn, fact.Number), Reckoned.Column, 0, Made(fact, fact.Fact.Keys - 1), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> EarlierParameter(Table<SpreadCommand> all) =>
+        from one in all.Rows
+        where one.What == Spread.Mark
+        from fact in one.In.Grows.Rows
+        where WaitFinding.IsSearched(fact)
+        select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), OfSpread(TheParameter), Reckoned.Column, 0, Made(fact, 0), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> EarlierStarts(Table<SpreadCommand> all) =>
+        from one in all.Rows
+        where one.What == Spread.Mark
+        from fact in one.In.Grows.Rows
+        where WaitFinding.IsSearched(fact)
+        select new Happens(
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(PartOf(one.In, fact), 2, 0), Happening.Start, 0, Nowhere(), OfSpread(Sure), new Mark(Marks.OfTableColumn, fact.Number),
+            OfSpread(TheParameter), null, fact.Fact.Columns.At(fact.Fact.Keys), Made(fact, fact.Fact.Keys));
 
     [Rule]
     static Facts<Happens> EarlierBits(Table<SpreadCommand> all) =>
         from one in all.Rows
         where one.What == Spread.Mark
         from fact in one.In.Grows.Rows
-        where !WaitFinding.HasValue(fact)
+        where !WaitFinding.HasValue(fact) && !WaitFinding.IsSearched(fact)
         select new Happens(
             one.In.In, SpreadDividing.BodyOf(one), new Moment(PartOf(one.In, fact), 2, 0), Happening.SetBit, 0, Spread.BitsOf(fact.Number), OfSpread(Sure), new Mark(Marks.OfTableColumn, fact.Number),
             Marks.Kernel(), null, null, Nowhere());
@@ -472,7 +500,7 @@ public static class SpreadTelling
         from one in all.Rows
         where one.What == Spread.Mark
         from fact in one.In.Grows.Rows
-        where WaitFinding.HasValue(fact)
+        where WaitFinding.HasValue(fact) && !WaitFinding.IsSearched(fact)
         select new Happens(
             one.In.In, SpreadDividing.BodyOf(one), new Moment(PartOf(one.In, fact), 2, 0), Happening.SetWord, 0, Spread.BitsOf(fact.Number), OfSpread(Sure), new Mark(Marks.OfTableColumn, fact.Number),
             Marks.Kernel(), null, fact.Fact.Columns.At(fact.Fact.Keys), Made(fact, fact.Fact.Keys));
@@ -526,7 +554,7 @@ public static class SpreadTelling
         where one.What == Spread.Push
         join wait in waits.Rows on one.In equals wait.In
         where !wait.IsLast
-        select new SpreadEmit(one.In.In, SpreadDividing.BodyOf(one), wait.Wait.Read.Number, wait.Wait.Rule);
+        select new SpreadEmit(one.In.In, SpreadDividing.BodyOf(one), wait.Wait.Read.Number, wait.Wait.Rule, false);
 
     [Rule]
     static Facts<Reckoning> Waiter(Table<SpreadCommand> all) =>
@@ -551,8 +579,9 @@ public static class SpreadTelling
     static Facts<Reckoning> EmittedRows(Table<SpreadEmit> all, Table<Inside> parts) =>
         from one in all.Rows
         from output in one.Rule.Root.Second
+        from fact in output.GrownOf
         join part in parts.Rows on output equals part.Of
-        where part.Place == 0
+        where part.Place == fact.Fact.Keys - 1
         select new Reckoning(one.In, one.Body, Test(part.Part), Reckoned.Leaf, 0, Nowhere(), Nowhere(), part.Part, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
@@ -571,13 +600,40 @@ public static class SpreadTelling
         from one in all.Rows
         from output in one.Rule.Root.Second
         from fact in output.GrownOf
-        where WaitFinding.HasValue(fact)
+        where WaitFinding.HasValue(fact) && !(one.IsStart && WaitFinding.IsSearched(fact))
         join part in parts.Rows on output equals part.Of
-        where part.Place == 0
+        where part.Place == fact.Fact.Keys - 1
         join value in values.Rows on output equals value.Of
-        where value.Place == 1
+        where value.Place == fact.Fact.Keys
         select new Happens(
             one.In, one.Body, new Moment(one.Part, 2, 0), Happening.SetWord, 0, Spread.BitsOf(fact.Number), Walks(one.Rule), Test(part.Part), Marks.Kernel(), value.Part, null, Nowhere());
+
+    // A rule that searches begin with says for which parameter as well.
+
+    [Rule]
+    static Facts<Reckoning> EmittedParameters(Table<SpreadEmit> all, Table<Inside> parts) =>
+        from one in all.Rows
+        from output in one.Rule.Root.Second
+        from fact in output.GrownOf
+        where one.IsStart && WaitFinding.IsSearched(fact)
+        join part in parts.Rows on output equals part.Of
+        where part.Place == 0
+        select new Reckoning(one.In, one.Body, Test(part.Part), Reckoned.Leaf, 0, Nowhere(), Nowhere(), part.Part, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> EmittedStarts(Table<SpreadEmit> all, Table<Inside> parts, Table<Inside> rows, Table<Inside> values) =>
+        from one in all.Rows
+        from output in one.Rule.Root.Second
+        from fact in output.GrownOf
+        where one.IsStart && WaitFinding.IsSearched(fact)
+        join part in parts.Rows on output equals part.Of
+        where part.Place == 0
+        join row in rows.Rows on output equals row.Of
+        where row.Place == 1
+        join value in values.Rows on output equals value.Of
+        where value.Place == 2
+        select new Happens(
+            one.In, one.Body, new Moment(one.Part, 2, 0), Happening.Start, 0, Nowhere(), Walks(one.Rule), Test(row.Part), Test(part.Part), value.Part, null, Nowhere());
 
     // Those who wait, as whoever records the kernels of the facts lists them.
 

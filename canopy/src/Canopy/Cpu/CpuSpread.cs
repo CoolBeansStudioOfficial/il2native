@@ -32,7 +32,19 @@ public sealed class CpuSpread
     }
 
     /// <summary>What to go on with, in place of what is found. That then waits for the next round.</summary>
-    internal ArraySegment<int> Given { get; init; }
+    internal ArraySegment<int> Given { get; set; }
+
+    /// <summary>Gives it something else to go on with.</summary>
+    internal void Give(ArraySegment<int> facts) => (Given, taken) = (facts, 0);
+
+    /// <summary>For searches from many starts: what each begins with, by its parameter and the row in it, and the word of its value.</summary>
+    internal List<(long Key, uint Word)> Starts { get; } = [];
+
+    /// <summary>Says that the search of a parameter begins with a row.</summary>
+    public void Start(int parameter, int row, uint word) => Starts.Add(((long)parameter << 32 | (uint)row, word));
+
+    /// <summary>Where the rows are noted that get a bit, if anyone wants to know.</summary>
+    internal List<int>? Touched { get; init; }
 
     /// <summary>For facts with values that several cores go on with at once: what this one still has to, the best first.</summary>
     internal BestTogether.Core? Order { get; init; }
@@ -73,6 +85,7 @@ public sealed class CpuSpread
         if ((Volatile.Read(ref word) & bit) != 0) return;
         if (!IsShared) word |= bit;
         else if ((Interlocked.Or(ref word, bit) & bit) != 0) return;
+        Touched?.Add(row);
         Wait(fact, row, 0);
     }
 
@@ -108,6 +121,7 @@ public sealed class CpuSpread
         if ((Volatile.Read(ref word) & bit) != 0) return false;
         if (IsShared) return (Interlocked.Or(ref word, bit) & bit) == 0;
         word |= bit;
+        Touched?.Add(row);
         return true;
     }
 

@@ -7,7 +7,7 @@ using Canopy.Scalar;
 namespace Canopy.Cpu;
 
 /// <summary>One run of a schedule on the processor. Each command finishes before the next begins.</summary>
-class CpuRun
+partial class CpuRun
 {
     readonly ParallelProgram program;
     readonly Schedule schedule;
@@ -420,6 +420,12 @@ class CpuRun
     /// </summary>
     void Execute(Push push)
     {
+        if (push.Searches >= 0)
+        {
+            Search(push);
+            return;
+        }
+
         if (push.Spreads.Any(s => s.Words >= 0))
         {
             Improve(push);

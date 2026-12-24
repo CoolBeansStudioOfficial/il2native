@@ -37,6 +37,66 @@ public class SearchTests
             [Rule] static Facts<Got> On(Table<Got> gots, Table<L> ls) => from g in gots join l in ls on g.N equals l.From where l.By % 5 == 1 select new Got(l.To);
         }
 
+        [Fact(Combine.Min)] public readonly partial record struct Dist(Ref<N> Source, Ref<N> At, int V);
+        [Fact(Combine.Max)] public readonly partial record struct Room(Ref<N> Source, Ref<N> At, uint V);
+
+        // The same from each start: the source is only handed on, so each source has a search of its own.
+        [Repeat(BoundedBy = "paths")]
+        static class Several
+        {
+            [Rule] static Facts<Dist> First(Table<N> ns) => from n in ns.Rows where n.Start select new Dist(n, n, n.X);
+            [Rule] static Facts<Dist> Next(Table<Dist> dists, Table<L> ls) => from d in dists join l in ls on d.At equals l.From select new Dist(d.Source, l.To, Arithmetic.AddSaturating(d.V, l.By));
+        }
+
+        // The larger of two values, two ways to go on of which one has conditions, two starts of one source, and starts that a rule before has made.
+        static class Seeds
+        {
+            [Rule] static Facts<Room> Made(Table<L> ls) => from l in ls where l.From.Start select new Room(l.From, l.To, 4000000000u - l.Up);
+        }
+
+        [Repeat(BoundedBy = "paths")]
+        static class Rooms
+        {
+            [Rule] static Facts<Room> First(Table<N> ns) => from n in ns.Rows where n.Start select new Room(n, n, 4000000000u - (uint)n.X);
+            [Rule] static Facts<Room> Next(Table<Room> rooms, Table<L> ls) => from r in rooms join l in ls on r.At equals l.From where l.By % 7 != 3 && r.V > 1000u select new Room(r.Source, l.To, Arithmetic.SubtractSaturating(r.V, l.Up));
+            [Rule] static Facts<Room> Less(Table<L> ls, Table<Room> rooms) => from l in ls join r in rooms on l.From equals r.At where l.By % 7 == 3 select new Room(r.Source, l.To, Math.Min(r.V, l.Up));
+        }
+
+        // What is not of that shape: the source is asked about, another source is made, and a search begins where another one has come.
+        [Repeat(BoundedBy = "paths")]
+        static class Asked
+        {
+            [Rule] static Facts<Dist> First(Table<N> ns) => from n in ns.Rows where n.Start select new Dist(n, n, n.X);
+            [Rule] static Facts<Dist> Next(Table<Dist> dists, Table<L> ls) => from d in dists join l in ls on d.At equals l.From where d.Source != l.To select new Dist(d.Source, l.To, Arithmetic.AddSaturating(d.V, l.By));
+        }
+
+        [Repeat(BoundedBy = "paths")]
+        static class Other
+        {
+            [Rule] static Facts<Dist> First(Table<N> ns) => from n in ns.Rows where n.Start select new Dist(n, n, n.X);
+            [Rule] static Facts<Dist> Next(Table<Dist> dists, Table<L> ls) => from d in dists join l in ls on d.At equals l.From select new Dist(d.Source, l.To, Arithmetic.AddSaturating(d.V, l.By));
+            [Rule] static Facts<Dist> Turned(Table<Dist> dists, Table<L> ls) => from d in dists join l in ls on d.At equals l.From where l.By % 11 == 1 select new Dist(l.From, l.To, l.By);
+        }
+
+        [Repeat(BoundedBy = "paths")]
+        static class Again
+        {
+            [Rule] static Facts<Dist> First(Table<N> ns) => from n in ns.Rows where n.Start select new Dist(n, n, n.X);
+            [Rule] static Facts<Dist> Next(Table<Dist> dists, Table<L> ls) => from d in dists join l in ls on d.At equals l.From select new Dist(d.Source, l.To, Arithmetic.AddSaturating(d.V, l.By));
+            [Rule] static Facts<Dist> Begins(Table<Dist> dists, Table<L> ls) => from d in dists join l in ls on d.At equals l.From where l.By % 13 == 2 select new Dist(l.To, l.To, 0);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Several)])] static class SeveralStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Seeds), typeof(Rooms)])] static class RoomStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Asked)])] static class AskedStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Other)])] static class OtherStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Again)])] static class AgainStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(SeveralStage)], Outputs = [typeof(Dist)])] public static partial class SeveralRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(RoomStage)], Outputs = [typeof(Room)])] public static partial class RoomRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(AskedStage)], Outputs = [typeof(Dist)])] public static partial class AskedRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(OtherStage)], Outputs = [typeof(Dist)])] public static partial class OtherRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(AgainStage)], Outputs = [typeof(Dist)])] public static partial class AgainRun;
+
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Distances)])] static class FarStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Widths)])] static class WideStage;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(FarStage)], Outputs = [typeof(Far)])] public static partial class FarRun;
@@ -77,6 +137,53 @@ public class SearchTests
                 var random = new Random(size + others);
                 Alike(pipeline, size, SpreadTests.Links(shape, size, random, others), most, starts, $"{pipeline}, {shape}, {size} rows");
             }
+    }
+
+    // Few starts, on which all cores go together, and more than there are cores, of which each core takes one after another.
+    [Theory]
+    [MemberData(nameof(SpreadTests.Shapes), MemberType = typeof(SpreadTests))]
+    public void Searches_from_many_starts_are_right(string shape)
+    {
+        foreach (var pipeline in new[] { "SeveralRun", "RoomRun" })
+            foreach (var (size, others, most, starts) in new[] { (2, 0, 9, 2), (5, 2, 100, 3), (60, 3, 1 << 30, 20), (700, 0, 100, 1), (700, 4, 100, 60), (9000, 12, 100, 2), (9000, 12, 100, 40) })
+            {
+                var random = new Random(size + others);
+                Alike(pipeline, size, SpreadTests.Links(shape, size, random, others), most, starts, $"{pipeline}, {shape}, {size} rows, {starts} starts");
+            }
+    }
+
+    [Theory]
+    [InlineData("AskedRun")]
+    [InlineData("OtherRun")]
+    [InlineData("AgainRun")]
+    public void What_is_no_parameter_is_right_too(string pipeline)
+    {
+        foreach (var shape in new[] { "random,", "comb, any order", "rings, both ways" })
+            foreach (var (size, others, most, starts) in new[] { (5, 2, 100, 3), (60, 3, 100, 20), (700, 4, 100, 9) })
+            {
+                var random = new Random(size + others);
+                Alike(pipeline, size, SpreadTests.Links(shape, size, random, others), most, starts, $"{pipeline}, {shape}, {size} rows");
+            }
+    }
+
+    static List<CommandKind> Commands(string name, bool isSolved)
+    {
+        var read = PlanText.Read<Pipeline>((string)Program.Value.GetType(name)!.GetProperty("Plan")!.GetValue(null)!);
+        var solved = isSolved ? Canopy.Compiler.Solving.Solver.Solve(read) : read;
+        var bodies = new Bodies();
+        var divided = Divider.Divide(solved, Target.Cpu, bodies, new PlanDivision([(solved, isSolved)], isMerged: true, hasCards: true), isMerged: true);
+        bodies.Lower();
+        var commands = divided().Commands;
+        return commands.Concat(commands.SelectMany(c => c.Body ?? [])).Select(c => c.Do).ToList();
+    }
+
+    [Fact]
+    public void A_key_that_is_only_handed_on_is_a_parameter()
+    {
+        foreach (var name in new[] { "SeveralRun", "RoomRun" })
+            Assert.True(Commands(name, true) is var all && all.Contains(CommandKind.Push) && !all.Contains(CommandKind.Merge), $"{name}: {string.Join(" ", all)}");
+        foreach (var name in new[] { "AskedRun", "OtherRun", "AgainRun" })
+            Assert.True(Commands(name, true) is var all && all.Contains(CommandKind.Merge) && !all.Contains(CommandKind.Push), $"{name}: {string.Join(" ", all)}");
     }
 
     [Fact]
