@@ -65,6 +65,21 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct IsOrderedBucket(Ref<Partition> In, int Step, int Place);
 
 /// <summary>For whoever records what kernels do: what the rows are that a step looks for, and how it finds them.</summary>
+/// <summary>How rows that are in order are found by the values of their first columns.</summary>
+public enum Finding
+{
+    /// <summary>By one value: the table has where the rows of each begin, and how many there are.</summary>
+    Directly,
+
+    /// <summary>By more: the ones after the first are searched for among those rows, by halves.</summary>
+    ByHalves,
+
+    /// <summary>By so many that there is one row at most.</summary>
+    ByHalvesForOne,
+}
+
+[Fact(Combine.Any)] public readonly partial record struct SearchedBy(Ref<Node> User, int Number, Finding How);
+
 [Fact(Combine.Any)] public readonly partial record struct SideRows(Ref<Owner> Rule, Ref<Node> User, int Number, Ref<Node> From, bool IsSearched);
 
 /// <summary>What is still to be done with a row of them that was found.</summary>
@@ -126,6 +141,14 @@ public static class Meeting
         from table in first.Declared
         where side.KeysOfSide <= MostKeys(table)
         select new IsSearched(side);
+
+    [Rule]
+    static Facts<SearchedBy> Ways(Table<Seek> sides) =>
+        from side in sides.Rows
+        where side.IsSearched
+        from first in side.Relation.RouteFrom
+        from table in first.Declared
+        select new SearchedBy(side.User, side.Number, side.KeysOfSide == 1 ? Finding.Directly : side.KeysOfSide == MostKeys(table) ? Finding.ByHalvesForOne : Finding.ByHalves);
 
     /// <summary>Rows that meet conditions are found in the order of their table by all but those who only ask whether there are any. So these share with each other alone.</summary>
     internal static bool MustHaveBuckets(Ref<Seek> side) => side.User.Kind == NodeKind.Exists && side.Relation.Kind != NodeKind.Scan;
