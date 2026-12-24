@@ -298,13 +298,15 @@ sealed partial class Divider
         if (step.Output is Emit emit)
         {
             var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
+            var made = divided?[plan, target, (now - 1) / 2];
             if (GoesToPlaces(fact))
             {
-                RunToPlaces(step, fact);
+                if (made is null) RunToPlaces(step, fact);
+                else rules.Add((step.Name, Take(made, step, fact).Rows, RowNumber, One));
                 return;
             }
 
-            var part = divided?[plan, target, (now - 1) / 2] is { } made ? Take(made, step, fact) : Emitted(step, emit);
+            var part = made is null ? Emitted(step, emit) : Take(made, step, fact);
             produced[emit.Fact].Add(part);
             rules.Add((step.Name, part.Rows, RowNumber, One));
             return;

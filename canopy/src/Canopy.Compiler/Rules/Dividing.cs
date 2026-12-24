@@ -7,7 +7,7 @@ namespace Canopy.Compiler.Rules;
 //
 // Every kind of relation has rules of its own. They say
 //   - which variables its input must have (NeededAfter, from the output of a rule down to what it goes over),
-//   - where its rows are, if they are stored (AlsoCalled for how many there are, and KeptAt for each variable that is needed after it),
+//   - where its rows are, if they are stored (AlsoCalled for how many there are, and which columns each variable has, and Keeps in which way),
 //   - which commands make them (Command and Argument), and
 //   - what the kernels of these do (Doing).
 // All facts have the partition that they are for, because back ends may do something in different ways. What is the same for all of them needs
@@ -24,7 +24,8 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>A step of the plan that is a rule, and is divided by rules and not by C#.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
-[Table] public readonly partial record struct DividedRule(Ref<Partition> In, int Step, Ref<Owner> Rule);
+/// <param name="GoesToPlaces">Whether what it makes goes straight to the places that its fact has for each row that it could be about.</param>
+[Table] public readonly partial record struct DividedRule(Ref<Partition> In, int Step, Ref<Owner> Rule, bool GoesToPlaces);
 
 // What is asked for.
 
@@ -45,15 +46,18 @@ public enum Located
     /// <summary>It is the number of the row.</summary>
     Row,
 
-    /// <summary>Each of its stored parts has a column. The label is that of the first, and the others have the next parts.</summary>
+    /// <summary>It has columns.</summary>
     Columns,
 
     /// <summary>The same for a bool whose column counts what makes it false.</summary>
     Inverted,
 }
 
-/// <summary>Where a variable of the rows of a relation is.</summary>
-[Fact(Combine.Any)] public readonly partial record struct KeptAt(Ref<Partition> In, Ref<Node> Relation, Ref<Node> Variable, Located As, Label First);
+/// <summary>
+/// That the rows of a relation have a variable once they are stored, and how it is kept. Its columns are called <see cref="Labels.VariableOf"/>.
+/// It is only there if something needs it.
+/// </summary>
+[Fact(Combine.Only)] public readonly partial record struct Keeps(Ref<Node> Relation, Ref<Node> Variable, Located As);
 
 /// <summary>
 /// That what goes by one name is what another one names. The rows of a relation go by its number, and with this whoever stores them says how
@@ -210,6 +214,20 @@ public enum Task
     /// <summary>Gives the variable that the node is, for the relation that has the number. There is one for each that is stored.</summary>
     GiveVariable,
 
+    /// <summary>
+    /// Gives what the node says of the row that it names, to the places of that row: a rule its fact, and a group its totals.
+    /// </summary>
+    GiveToPlace,
+
+    /// <summary>Gives the value of the node, or the words that order it: of a total its value, and of a relation the keys of its order or its groups.</summary>
+    GiveValue, GiveWords,
+
+    /// <summary>Gives what is added up for the node, with 64 bits. Any counts what is true, and All what is not.</summary>
+    GiveAmount,
+
+    /// <summary>Gives what the places of the node, a group, have before anything is given to them, and what is at the place of a row in the end.</summary>
+    GiveStart, GiveTotals,
+
     /// <summary>Gives the words of the keys that the node, a step, looks for rows by, and their bucket after them. The number says which rows.</summary>
     GiveKeys,
 }
@@ -228,6 +246,19 @@ public enum Task
 
 /// <summary>The same for a column of a table.</summary>
 [Table] public readonly partial record struct TableColumn(Ref<Declared> Table, int Column, int Leaf, Stored As);
+
+/// <summary>
+/// That a step looks for the same rows by the same keys as an earlier one of the plan does, which has put them into buckets.
+/// </summary>
+/// <param name="Number">Which of the rows that it looks for.</param>
+/// <param name="First">The earlier step, and which rows these are for it.</param>
+[Table] public readonly partial record struct SameSide(Ref<Node> User, int Number, Ref<Node> First, int FirstNumber);
+
+/// <summary>A type with one leaf that one word orders.</summary>
+[Table] public readonly partial record struct OneWordType(Ref<Typed> Type);
+
+/// <summary>All numbers there are, for what is no part of a partition. There is one row, with the number 0.</summary>
+[Table] public readonly partial record struct Digits(int Number, Range<Slot> Slots);
 
 /// <summary>What a rule has made of its fact, before that is combined.</summary>
 /// <param name="At">The command that did. In a round there is one for each time that the rule runs.</param>

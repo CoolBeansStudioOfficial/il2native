@@ -28,6 +28,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That the rows are found in the order of their table.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSearched(Ref<Seek> Side);
 
+/// <summary>That another step has put the rows into buckets.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSharedSide(Ref<Seek> Side);
+
 /// <summary>That a join may leave out rows that it goes over.</summary>
 [Fact(Combine.Any)] public readonly partial record struct MeetsSome(Ref<Node> Join);
 
@@ -47,7 +50,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct SideStep(Ref<Node> User, int Number, Ref<Node> Step);
 
 [Stage(Reads = [
-    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(Slot),
+    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SameSide), typeof(Slot),
     typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut)])]
 public static class Meeting
 {
@@ -97,6 +100,10 @@ public static class Meeting
         where side.KeysOfSide <= MostKeys(table)
         select new IsSearched(side);
 
+    [Rule]
+    static Facts<IsSharedSide> Shared(Table<Seek> sides, Table<SameSide> same) =>
+        from side in sides.Rows join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number } select new IsSharedSide(side);
+
     // What is left out.
 
     [Rule]
@@ -124,9 +131,8 @@ public static class Meeting
     [Rule]
     static Facts<Bucketing> Buckets(Table<DividedRule> rules, Table<Seek> sides) =>
         from one in rules.Rows
-        where one.In.IsMerged
         join side in sides.Rows on one.Rule equals side.User.Owner
-        where !side.IsSearched
+        where !side.IsSearched && !side.IsSharedSide
         from first in side.Relation.RouteFrom
         select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
 
