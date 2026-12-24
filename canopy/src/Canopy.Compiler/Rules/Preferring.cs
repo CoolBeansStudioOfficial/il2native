@@ -110,7 +110,7 @@ public static class Preferring
     static bool IsPreferred(Ref<DividedRepeat> repeat) =>
         repeat.In.Target == Target.Cpu && !repeat.Rules.HasNoPreference && !(repeat.Rules.PrefersLargest && repeat.Rules.PrefersSmallest);
 
-    static Time PrefersAt(Ref<DividedRepeat> repeat) => new(repeat.Step, Repeating.Loop(), Times.BeforeNodes(6, 0, 0));
+    static Time PrefersAt(Ref<DividedRepeat> repeat) => new(repeat.Step, Repeating.Loop(repeat.Step), Times.BeforeNodes(6, 0, 0));
 
     [Rule]
     static Facts<Command> Prefers(Table<DividedRepeat> repeats) => from repeat in repeats.Rows where IsPreferred(repeat) select new Command(repeat.In, PrefersAt(repeat), CommandKind.Prefer, null);
