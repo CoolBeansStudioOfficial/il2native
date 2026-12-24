@@ -37,9 +37,12 @@ static class GpuAdvancing
 
     /// <summary>
     /// Whether this is before the first round, how many are new of each fact, how many of these have rows, where the records of each begin in the log, records in the log, how many
-    /// were there before, columns of a source's numbers in the state: before, first row, rows, and facts, sources. Then for each source how many uses it has,
+    /// were there before, columns of a source's numbers in the state: before, first row, rows, and facts, sources. Then columns of the facts' numbers: where new
+    /// rows are put, how many have been gone over, and the most bytes that the run may use. Then for each source how many uses it has,
     /// and for a fact: known, whether its table must grow, one of its columns and how many words a row has there, or for what is there from the beginning, how many rows.
-    /// Every new row is one of the next round. Says how much there is to do before each source, and after the last one in all.
+    /// New rows are gone over in the next round, but no more of a fact than the memory has room for what they lead to, which is as many as there are
+    /// <see cref="BytesForRow"/> in it. The others wait for later rounds, so that memory follows the rows there are and not how many are new at once.
+    /// Says how much there is to do before each source, and after the last one in all.
     /// </summary>
     public static readonly string Settle = """
         @group(0) @binding(0) var<storage, read_write> heap: array<u32>;
@@ -53,7 +56,7 @@ static class GpuAdvancing
             let facts = script[9];
             let sources = script[10];
             if (member < sources) {
-                let about = 11u + 5u * member;
+                let about = 14u + 5u * member;
                 var rows = 0u;
                 var first = 0u;
                 if (member < facts) {
@@ -61,11 +64,15 @@ static class GpuAdvancing
                     rows = select(heap[added], 0u, is_first);
                     heap[added] = 0u;
                     heap[state[script[2]] + member] = 0u;
-                    first = select(state[script[about + 1u]], 0u, is_first);
-                    state[script[about + 1u]] = first + rows;
+                    let total = select(state[script[about + 1u]], 0u, is_first);
+                    state[script[about + 1u]] = total + rows;
+                    state[script[11] + member] = total;
                     let column = script[about + 3u];
-                    state[script[about + 2u]] = select(0u, 1u, is_first || first + rows > state[column + 1u] / script[about + 4u]);
+                    state[script[about + 2u]] = select(0u, 1u, is_first || total + rows > state[column + 1u] / script[about + 4u]);
                     news[member] = rows;
+                    first = select(state[script[12] + member], 0u, is_first);
+                    rows = min(total + rows - first, max(state[script[13]] / BYTES_FOR_ROW, 1024u));
+                    state[script[12] + member] = first + rows;
                 } else if (is_first) {
                     rows = state[script[about + 1u]];
                 }
@@ -95,7 +102,10 @@ static class GpuAdvancing
                 state[script[4]] = logged;
             }
         }
-        """;
+        """.Replace("BYTES_FOR_ROW", $"{BytesForRow}u");
+
+    /// <summary>For how many bytes that a run may use one new row of a fact is gone over in a round.</summary>
+    public const int BytesForRow = 1 << 10;
 
     /// <summary>
     /// Words in all, columns, and for each of these: old, new, what new words are, or that the old ones are there again and again. Goes on in larger columns with what

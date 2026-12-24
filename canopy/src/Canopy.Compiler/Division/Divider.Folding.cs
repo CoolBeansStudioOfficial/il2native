@@ -19,26 +19,25 @@ sealed partial class Divider
         Add(step);
         var n = folded.Solution;
         int Of(Label name) => NumberOf(step.Partition, name);
-        var rows = step.Arguments[new(step.Commands[0].At.Step, Times.Of(n, Fold.All), 0)].Where(a => a.Value.Is == Giving.Count).Select(a => Of(a.Value.Label)).FirstOrDefault();
         foreach (var result in folded.Results.OrderBy(r => r.Goes != Landing.Place))
         {
-            var (made, i, hasFlags) = (solved.Results[result.Number], result.Number, result.HasFlags);
+            var (made, i) = (solved.Results[result.Number], result.Number);
             if (result.Goes == Landing.Bytes)
             {
                 rules.Add((made.Rule, Of(Fold.Size(n, i)), Of(Fold.Bytes(n, i)), One));
                 continue;
             }
 
-            var fact = Fact(((Emit)made.Output).Fact);
-            IReadOnlyList<int> Columns(Func<int, Label> of, int skip = 0) => [.. ColumnsOf(fact, part => part).Where(part => part > skip * 64).Select(part => Of(of(part)))];
+            var (fact, into) = (Fact(((Emit)made.Output).Fact), folded.Into[i]);
+            IReadOnlyList<int> Columns(Func<int, Label> of) => [.. ColumnsOf(fact, part => part).Where(part => part > into.Skipped * 64).Select(part => Of(of(part)))];
             if (result.Goes == Landing.OwnPlace)
                 layouts.Tables.Add(fact.Name, new(fact, never, ColumnsFor(fact))
                 {
-                    Direct = new(result.IsEvery ? Direct.Always : hasFlags ? Of(Fold.Flags(n, folded.HasMaps, i)) : -1, Columns(part => Fold.Column(n, folded.HasMaps, i, part), skip: 1), IsWord: false),
+                    Direct = new(result.IsEvery ? Direct.Always : into.IsFlagged ? Of(into.Flags) : -1, Columns(part => Fold.Column(n, folded.HasMaps, i, part)), IsWord: false),
                 });
             Keep(
-                made, result.Goes, result.Goes != Landing.Next ? -1 : hasFlags ? Of(Fold.Kept(n, i)) : result.IsCounted ? Of(Fold.Counted(n, i)) : rows, RowNumber,
-                result.Goes != Landing.Next ? [] : Columns(part => hasFlags ? Fold.Taken(n, i, part) : Fold.Column(n, folded.HasMaps, i, part)), result.IsFinal);
+                made, result.Goes, into.IsAppended ? Of(into.Rows) : -1, RowNumber,
+                into.IsAppended ? Columns(part => into.IsTaken ? Fold.Taken(n, i, part) : Fold.Column(n, folded.HasMaps, i, part)) : [], result.IsFinal);
         }
     }
 
