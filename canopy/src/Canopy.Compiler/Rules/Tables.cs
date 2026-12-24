@@ -50,7 +50,8 @@ public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
 
 /// <summary>A table of the program. They are in the order of their names.</summary>
 /// <param name="IsBytes">Whether it is the bytes that text is in.</param>
-[Table] public readonly partial record struct Declared(Ref<Name> Name, Range<Field> Columns, bool IsFact, Combining Combine, int Keys, int Limit, int Nesting, bool IsBytes);
+/// <param name="Number">Its place among all.</param>
+[Table] public readonly partial record struct Declared(Ref<Name> Name, Range<Field> Columns, bool IsFact, Combining Combine, int Keys, int Limit, int Nesting, bool IsBytes, int Number);
 
 /// <summary>
 /// An expression, a relation or anything else that a rule or a row function is made of. Equal ones in the same rule are one row, so a
@@ -60,8 +61,9 @@ public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
 /// <param name="Declared">The table it names.</param>
 /// <param name="Name">The column, field or function it names.</param>
 /// <param name="Operator">What it does, for an operation.</param>
+/// <param name="Number">Its place among all. Its parts have lower ones.</param>
 [Table] public readonly partial record struct Node(
-    NodeKind Kind, Ref<Owner> Owner, Ref<Typed>? Type, Ref<Node>? First, Ref<Node>? Second, Ref<Node>? Third, Ref<Declared>? Declared, Ref<Name>? Name, int Operator);
+    NodeKind Kind, Ref<Owner> Owner, Ref<Typed>? Type, Ref<Node>? First, Ref<Node>? Second, Ref<Node>? Third, Ref<Declared>? Declared, Ref<Name>? Name, int Operator, int Number);
 
 /// <summary>That one node is directly inside another.</summary>
 /// <param name="Role">Which of its parts, or which list of them.</param>

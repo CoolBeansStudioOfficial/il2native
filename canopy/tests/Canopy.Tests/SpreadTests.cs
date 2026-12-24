@@ -1,6 +1,7 @@
 using Canopy;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace CanopyTests;
 
@@ -165,10 +166,11 @@ public class SpreadTests
         foreach (var target in Enum.GetValues<Target>())
         {
             var bodies = new Bodies();
-            var divided = Divider.Divide(solved, target, bodies, isMerged: true);
+            var divided = Divider.Divide(solved, target, bodies, null, isMerged: true);
             bodies.Lower();
             var commands = divided().Commands;
-            Assert.True(commands.Count(c => c.Contains("Collapse(") && c.Contains("true)")) == 1 && string.Concat(commands).Split("Push(").Length == 2, $"{target}\n{string.Join("\n", commands)}");
+            List<CommandKind> all = [.. commands.Concat(commands.SelectMany(c => c.Body ?? [])).Select(c => c.Do)];
+            Assert.True(commands.Count(c => c.Do == CommandKind.Collapse && c.Arguments[^1] is true) == 1 && all.Count(c => c == CommandKind.Push) == 1, $"{target}\n{string.Join("\n", all)}");
         }
     }
 

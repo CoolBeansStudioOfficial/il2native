@@ -11,13 +11,15 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
 {
     readonly Range<PartOf> parts = input.PartOf.AddRange([.. Enum.GetValues<SchedulePart>().Select(p => new PartOf(p))]);
 
+    readonly CommandTables commands = new(input, tables);
+
     /// <summary>A pipeline divided for each back end, once the lines of all kernels are there.</summary>
     public sealed record Divisions(Pipeline Plan, Func<DividedPipeline> Cpu, Func<DividedPipeline> WebGpu, Func<DividedPipeline> Cuda);
 
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
     /// <param name="hasCards">Whether there are kernels for graphics cards, as there are unless a project that never uses one leaves them out.</param>
-    public static Divisions Divide(Pipeline plan, Bodies bodies, bool isMerged, bool hasCards) => new(
-        plan, Divider.Divide(plan, Target.Cpu, bodies, isMerged), Divider.Divide(plan, Target.WebGpu, bodies, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, isMerged, hasCards));
+    public static Divisions Divide(Pipeline plan, Bodies bodies, PlanDivision divided, bool isMerged, bool hasCards) => new(
+        plan, Divider.Divide(plan, Target.Cpu, bodies, divided, isMerged), Divider.Divide(plan, Target.WebGpu, bodies, divided, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, divided, isMerged, hasCards));
 
     /// <param name="depth">How deep the class is in others.</param>
     public Ref<ProgramParts> Add(Divisions divided, string name, int depth)
@@ -37,11 +39,15 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
             return new(known.IndexOf(tiling.Owner), layout.Columns.Take(column).Sum(c => c.Count), tiling.Table == Model.Bytes.Name ? -1 : known.IndexOf(tiling.Table));
         }
 
-        Ref<Rules.Division> Divided(DividedPipeline divided) => input.Division.Add(new(
-            tables.Bytes(divided == cpu ? "" : PackedText.Pack(string.Concat(divided.Card.Select(k => k + "\0")))), tables.Bytes(divided.Columns), divided.Counts,
-            Places(divided.Inputs, _ => false), Places(divided.Facts, plan.Outputs.Contains), input.PlacedRule.AddRange([.. divided.Rules.Select(Placed)]),
-            input.Commanding.AddRange([.. divided.Commands.Select(c => new Commanding(tables.Bytes(c)))]),
-            tables.Bytes(divided.Texts.Length == 0 ? "" : Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(divided.Texts, true))));
+        Ref<Rules.Division> Divided(DividedPipeline divided)
+        {
+            var (made, arguments) = commands.Add(divided.Commands);
+            return input.Division.Add(new(
+                tables.Bytes(divided == cpu ? "" : PackedText.Pack(string.Concat(divided.Card.Select(k => k + "\0")))), tables.Bytes(divided.Columns), divided.Counts,
+                Places(divided.Inputs, _ => false), Places(divided.Facts, plan.Outputs.Contains), input.PlacedRule.AddRange([.. divided.Rules.Select(Placed)]),
+                made, arguments,
+                tables.Bytes(divided.Texts.Length == 0 ? "" : Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(divided.Texts, true))));
+        }
 
         // How wide a rule's rows are, how many states it has, and what it became part of.
         PlacedRule Placed((string Name, int Rows, int Bytes, int Rounds) rule)

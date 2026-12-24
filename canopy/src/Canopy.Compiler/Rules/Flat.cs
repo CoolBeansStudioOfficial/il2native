@@ -17,12 +17,16 @@ sealed class Flat
     /// <summary>The rules, functions and orders, by their numbers.</summary>
     public IReadOnlyList<object> Owners { get; }
 
+    /// <summary>What each node is in the plan, by its number.</summary>
+    public List<object> Parts { get; } = [];
+
     /// <summary>The rules that belong together, in the order given.</summary>
     public IReadOnlyList<Ref<Together>> Groups { get; }
 
+    /// <param name="functionOf">The row functions, or null if they are of no interest.</param>
     public Flat(
         FlatTables tables, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
-        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction> functionOf, out Range<Owner> places)
+        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction>? functionOf, out Range<Owner> places)
     {
         this.tables = tables;
         (nodes, insides, var groups, owners) = into;
@@ -30,7 +34,7 @@ sealed class Flat
         for (var i = 0; i < given.Count; i++)
         {
             all.AddRange(given[i].Rules.Select(rule => ((object)rule, i)));
-            all.AddRange(given[i].Rules.SelectMany(r => Checks.Dependencies.FunctionsCalledBy(r, functionOf)).Distinct().OrderBy(f => f, StringComparer.Ordinal).Select(f => ((object)functionOf(f), i)));
+            if (functionOf is not null) all.AddRange(given[i].Rules.SelectMany(r => Checks.Dependencies.FunctionsCalledBy(r, functionOf)).Distinct().OrderBy(f => f, StringComparer.Ordinal).Select(f => ((object)functionOf(f), i)));
         }
 
         all.AddRange(orders.Select(order => ((object)order, given.Count)));
@@ -87,7 +91,8 @@ sealed class Flat
                     case int of when number == 0: number = of; break;
                 }
 
-            nodes[known[node]] = new(shape.Kind, at, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number);
+            nodes[known[node]] = new(shape.Kind, at, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number, known[node].Index);
+            Parts.Add(node);
         }
 
         owners[at] = owner switch

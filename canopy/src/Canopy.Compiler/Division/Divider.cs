@@ -2,15 +2,16 @@ using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Cuda;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.WebGpu;
+using AlongResult = Canopy.Parallel.AlongResult;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
 /// <summary>A pipeline divided into commands for one back end, with its kernels.</summary>
-/// <param name="Commands">Each command as C#.</param>
 /// <param name="Texts">All constant texts that rows write, one after another. They are only there for graphics cards.</param>
 sealed record DividedPipeline(
     string Columns, int Counts, IReadOnlyList<TableLayout> Inputs, IReadOnlyList<TableLayout> Facts,
-    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<string> Commands, int Kernels, IReadOnlyList<CodeLine> Cpu, IReadOnlyList<string> Card, string Texts);
+    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<MadeCommand> Commands, int Kernels, IReadOnlyList<CodeLine> Cpu, IReadOnlyList<string> Card, string Texts);
 
 /// <summary>
 /// Divides a plan the unmerged way: one step, one kernel. What a step gives the next is stored in columns, and only
@@ -24,6 +25,7 @@ sealed partial class Divider
     sealed record Frame(int Rows, Dictionary<int, Source> Variables);
 
     readonly Pipeline plan;
+    readonly Target target;
 
     /// <summary>Whether this is a division for a graphics card, or else the CPU's.</summary>
     readonly bool isGpu;
@@ -32,7 +34,7 @@ sealed partial class Divider
     readonly bool isLeftOut;
     readonly Layouts layouts;
     readonly List<char> storage = [];
-    List<string> commands = [];
+    List<MadeCommand> commands = [];
     readonly List<(string Name, int Rows, int Bytes, int Rounds)> rules = [];
     readonly Dictionary<string, List<(int Rows, IReadOnlyList<int> Columns)>> produced = [];
     readonly HashSet<string> readThroughRow, needsTable;
@@ -49,9 +51,12 @@ sealed partial class Divider
     int kernels;
     int rule = -1;
 
-    Divider(Pipeline plan, Target target, Bodies bodies, bool isMerged, bool isLeftOut)
+    /// <summary>Which step of the plan commands are made for, as <see cref="Time.Step"/>.</summary>
+    int now;
+
+    Divider(Pipeline plan, Target target, Bodies bodies, PlanDivision? divided, bool isMerged, bool isLeftOut)
     {
-        (this.plan, isGpu, this.bodies, this.isMerged, this.isLeftOut) = (plan, target != Target.Cpu, bodies, isMerged, isLeftOut);
+        (this.plan, this.target, isGpu, this.bodies, this.divided, this.isMerged, this.isLeftOut) = (plan, target, target != Target.Cpu, bodies, divided, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
         var recorder = new KernelRecorder(bodies, layouts, storage, target);
@@ -64,7 +69,9 @@ sealed partial class Divider
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
-    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, bool isMerged, bool isWanted = true) => new Divider(plan, target, bodies, isMerged, !isWanted).Divide();
+    /// <param name="divided">What rules made of its steps, or null to divide all of them here.</param>
+    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision? divided, bool isMerged, bool isWanted = true) =>
+        new Divider(plan, target, bodies, divided, isMerged, !isWanted).Divide();
 
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
@@ -92,13 +99,15 @@ sealed partial class Divider
 
         if (Missing(facts) is { } missing)
         {
-            commands = [$"new global::Canopy.Parallel.Unsupported(\"{missing}\")"];
+            commands = [];
+            Command(CommandKind.Unsupported, missing);
             foreach (var fact in facts.Where(f => !layouts.Tables.ContainsKey(f.Name))) layouts.Tables.Add(fact.Name, new(fact, never, ColumnsFor(fact)));
             steps = [];
         }
 
-        foreach (var step in steps)
+        foreach (var (number, step) in steps.Index())
         {
+            now = 2 * number + 1;
             if (step is Repeat repeat)
             {
                 Run(repeat);
@@ -116,6 +125,7 @@ sealed partial class Divider
             }
 
             // Rows in their final places may refer to each other, so all of those tables come first.
+            now++;
             var ended = facts.Where(f => last.TryGetValue(f.Name, out var end) && ReferenceEquals(end, step)).ToList();
             var placed = ended.Where(f => finished.Contains(f.Name) && produced[f.Name].Count == 1).ToList();
             foreach (var fact in placed)
@@ -130,7 +140,7 @@ sealed partial class Divider
 
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, [.. commands.Select(bodies.Finish)], kernels, isGpu ? [] : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
+            rules, commands, kernels, isGpu ? [] : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();
@@ -183,17 +193,9 @@ sealed partial class Divider
     IReadOnlyList<IReadOnlyList<int>> ColumnsFor(TableDeclaration table) =>
         [.. table.Columns.Select((_, i) => (IReadOnlyList<int>)[.. layouts.Storage(table, i).Select(Column)])];
 
-    void Command(string name, params object[] parts) =>
-        commands.Add($"new global::Canopy.Parallel.{name}({string.Join(", ", parts.Select(Text))}){(rule < 0 ? "" : $" {{ Rule = {rule} }}")}");
-
-    static string Text(object part) => part switch
-    {
-        object[] parts => string.Join(", ", parts.Select(Text)),
-        IEnumerable<IReadOnlyList<int>> lists => $"[{string.Join(", ", lists.Select(Text))}]",
-        IEnumerable<int> list => $"[{string.Join(", ", list)}]",
-        bool b => b ? "true" : "false",
-        _ => part.ToString()!,
-    };
+    /// <summary>Adds a command. Lists are taken as they are now, because whoever has them may go on with them.</summary>
+    void Command(CommandKind kind, params object?[] arguments) =>
+        commands.Add(new(kind, rule, now, [.. arguments.Select(a => a switch { IEnumerable<int> list => (int[])[.. list], IEnumerable<IReadOnlyList<int>> lists => (IReadOnlyList<int>[])[.. lists], _ => a })]));
 
     void Apply(Frame rows, IReadOnlyList<int> writes, Action<KernelWriter> body, int scale = 1, IReadOnlyList<int>? scales = null)
     {
@@ -204,8 +206,8 @@ sealed partial class Divider
         }
 
         var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes);
-        if (scales?.Any(s => s != scale) == true) Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes, scales);
-        else Command("Apply", kernels++, rows.Rows, scale, reads, looked, writes);
+        if (scales?.Any(s => s != scale) == true) Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes, scales);
+        else Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes);
     }
 
     static readonly Dictionary<int, Source> NoVariables = [];
@@ -213,21 +215,21 @@ sealed partial class Divider
     int Sort(IReadOnlyList<int> words, int rows)
     {
         var order = Column();
-        Command("Sort", words, rows, order);
+        Command(CommandKind.Sort, words, rows, order);
         return order;
     }
 
     (int Groups, int Start) Groups(IEnumerable<int> words, int order, int rows)
     {
         var (groups, start) = (Count(), Column());
-        Command("Divide", words, order, rows, groups, start);
+        Command(CommandKind.Divide, words, order, rows, groups, start);
         return (groups, start);
     }
 
     int Pick(int order, int start, int groups, bool last)
     {
         var row = Column();
-        Command("Pick", order, start, groups, last, row);
+        Command(CommandKind.Pick, order, start, groups, last, row);
         return row;
     }
 
@@ -235,14 +237,14 @@ sealed partial class Divider
     int PickBest(IReadOnlyList<int> words, int order, int rows, int start, int groups, bool last)
     {
         var row = Column();
-        Command("PickBest", words, order, rows, start, groups, last, row);
+        Command(CommandKind.PickBest, words, order, rows, start, groups, last, row);
         return row;
     }
 
     int Total(int value, int order, int rows, int start, int groups)
     {
         var total = Column('w');
-        Command("GroupTotal", value, order, rows, start, groups, total);
+        Command(CommandKind.GroupTotal, value, order, rows, start, groups, total);
         return total;
     }
 
@@ -250,21 +252,21 @@ sealed partial class Divider
     {
         if (from.Count == 0) return from;
         var to = from.Select(c => Column(storage[c])).ToList();
-        Command("Take", index, rows, from, to);
+        Command(CommandKind.Take, index, rows, from, to);
         return to;
     }
 
     (int Rows, int Index) Keep(int flags, int rows)
     {
         var (kept, index) = (Count(), Column());
-        Command("Keep", flags, rows, kept, index);
+        Command(CommandKind.Keep, flags, rows, kept, index);
         return (kept, index);
     }
 
     (int Rows, int Owner, int Row) Expand(int start, int count, int rows)
     {
         var (expanded, owner, row) = (Count(), Column(), Column());
-        Command("Expand", start, count, rows, expanded, owner, row);
+        Command(CommandKind.Expand, start, count, rows, expanded, owner, row);
         return (expanded, owner, row);
     }
 
@@ -296,13 +298,15 @@ sealed partial class Divider
         if (step.Output is Emit emit)
         {
             var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
+            var made = divided?[plan, target, (now - 1) / 2];
             if (GoesToPlaces(fact))
             {
-                RunToPlaces(step, fact);
+                if (made is null) RunToPlaces(step, fact);
+                else rules.Add((step.Name, Take(made, step, fact).Rows, RowNumber, One));
                 return;
             }
 
-            var part = Emitted(step, emit);
+            var part = made is null ? Emitted(step, emit) : Take(made, step, fact);
             produced[emit.Fact].Add(part);
             rules.Add((step.Name, part.Rows, RowNumber, One));
             return;
@@ -320,7 +324,7 @@ sealed partial class Divider
                 w.Write(0, write.Pieces);
             }, [null], []);
             var (count, output) = (Count(), Column('b'));
-            Command("Along", kernels++, -1, sorted.Rows, reads, looked, "[[]]", 0, $"[new({count}, [], {output}, -1)]", (IReadOnlyList<int>)[]);
+            Command(CommandKind.Along, kernels++, -1, sorted.Rows, reads, looked, (IReadOnlyList<int>[])[[]], 0, (AlongResult[])[new(count, [], output, -1)], (IReadOnlyList<int>)[]);
             rules.Add((step.Name, count, output, One));
             return;
         }
@@ -395,7 +399,7 @@ sealed partial class Divider
     {
         var (bytes, output) = (Count(), Column('b'));
         var input = pieces.Any(p => p.HasRange) ? layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0] : RowNumber;
-        Command("WriteBytes", rows, pieces.Count, parts[0], parts[1], parts[2], parts[3], input, bytes, output);
+        Command(CommandKind.WriteBytes, rows, pieces.Count, parts[0], parts[1], parts[2], parts[3], input, bytes, output);
         rules.Add((name, bytes, output, One));
     }
 
@@ -518,7 +522,7 @@ sealed partial class Divider
                 // Rows of the right side are put into buckets. Then each row of the left goes over one bucket.
                 var (bucket, first, inOrder) = (Column(), Column(), Column());
                 Apply(new(right.Rows, NoVariables), [bucket], w => w.Store(bucket, w.Bucket([.. rightWords.Select(c => w.Column(c))], w.RowCount(right.Rows))));
-                Command("Gather", bucket, RowNumber, right.Rows, right.Rows, first, inOrder);
+                Command(CommandKind.Gather, bucket, RowNumber, right.Rows, right.Rows, first, inOrder);
                 var (start, count, equal) = (Column(), Column(), Column());
                 Apply(new(left.Rows, NoVariables), [start, count], w =>
                     w.StoreAt([start, count], BucketOf(w, first, w.Bucket([.. leftWords.Select(c => w.Column(c))], w.RowCount(right.Rows))) is var (s, c) ? [s, c] : [], w.Here));
@@ -544,7 +548,7 @@ sealed partial class Divider
                 var links = Table(collapse.Links, collapse.Link);
                 var (from, to, group) = (Links(links, collapse.From), Links(links, collapse.To), Column());
                 var rows = Table(collapse.Table, collapse.Row);
-                Command("Collapse", from, to, links.Rows, rows.Rows, group);
+                Command(CommandKind.Collapse, from, to, links.Rows, rows.Rows, group);
                 rows.Variables[collapse.Group.Id] = new(collapse.Group.Type, [group]);
                 return rows;
             }
@@ -564,7 +568,7 @@ sealed partial class Divider
                 var sorted = InOrder(rows, running.Order, With(needed, running.Amount));
                 var (amount, before) = (Column('w'), Column('w'));
                 Apply(sorted, [amount], w => w.Store(amount, w.Evaluate(running.Amount).Only));
-                Command("RunningTotal", amount, sorted.Rows, before);
+                Command(CommandKind.RunningTotal, amount, sorted.Rows, before);
                 sorted.Variables[running.Before.Id] = new(running.Before.Type, [before]);
                 return sorted;
             }
@@ -704,7 +708,7 @@ sealed partial class Divider
         else
         {
             rows = Count();
-            Command("Concat", parts.Select(p => p.Rows), parts.Select(p => p.Columns), rows, flat);
+            Command(CommandKind.Concat, parts.Select(p => p.Rows), parts.Select(p => p.Columns), rows, flat);
         }
 
         if (isMerged && fact.AtMostOnePerRow && fact.Combine != Combining.Sum && fact.Nesting == 0)
@@ -740,7 +744,7 @@ sealed partial class Divider
         if (fact.Combine == Combining.Only)
         {
             var (distinct, _) = Groups(words, order, rows);
-            Command("MustEqual", groups, distinct, $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"");
+            Command(CommandKind.MustEqual, groups, distinct, OnlyOne(fact));
         }
 
         var picked = Pick(order, start, groups, last: fact.Combine is Combining.Max or Combining.Any);
@@ -759,7 +763,7 @@ sealed partial class Divider
     {
         if (!readThroughRow.Contains(layout.Table.Name)) return;
         layout.Index = Column();
-        Command("Scatter", key, RowNumber, layout.Rows, KeyRows((FactTable)layout.Table), layout.Index, -1);
+        Command(CommandKind.Scatter, key, RowNumber, layout.Rows, KeyRows((FactTable)layout.Table), layout.Index, -1);
     }
 
     int KeyRows(FactTable fact) => layouts.Tables[((RefType)fact.Columns[0].Type).Table].Rows;
@@ -818,7 +822,7 @@ sealed partial class Divider
             if (!isRead) return;
 
             var before = Column('w');
-            Command("RunningTotal", amount, sets, before);
+            Command(CommandKind.RunningTotal, amount, sets, before);
             Apply(new(sets, NoVariables), [key, first, count], w =>
             {
                 w.Store(key, w.ColumnAt(columns[0][0], w.ColumnAt(member, w.Column(start))));
@@ -828,7 +832,7 @@ sealed partial class Divider
         }
 
         (layout.First, layout.Count) = (Column(), Column());
-        Command("Scatter", key, first, sets, KeyRows(fact), layout.First, 0);
-        Command("Scatter", key, count, sets, KeyRows(fact), layout.Count, 0);
+        Command(CommandKind.Scatter, key, first, sets, KeyRows(fact), layout.First, 0);
+        Command(CommandKind.Scatter, key, count, sets, KeyRows(fact), layout.Count, 0);
     }
 }

@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -21,10 +22,12 @@ sealed partial class Divider
     {
         Combining.Sum => true,
         Combining.Any when type is null => true,
-        Combining.Any or Combining.All or Combining.Min or Combining.Max =>
-            type is not null and not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)],
+        Combining.Any or Combining.All or Combining.Min or Combining.Max => type is not null && HasOneWord(layouts, type),
         _ => false,
     };
+
+    /// <summary>Whether one word orders the values of a type, which are one number.</summary>
+    public static bool HasOneWord(Layouts layouts, PlanType type) => type is not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)];
 
     bool IsReducible(FactTable fact) =>
         isMerged && fact.AtMostOnePerRow && fact.Nesting == 0 && IsReducible(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null);
@@ -38,10 +41,13 @@ sealed partial class Divider
         {
             w.Store(isThere, w.Int(0));
             foreach (var place in places.Where(p => p.Column >= 0))
-                w.Store(place.Column, place.Combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(place.Combine is Combining.Min or Combining.All ? -1 : 0));
+                w.Store(place.Column, Beginning(w, place.Combine));
         });
         return (isThere, places);
     }
+
+    /// <summary>What a place has before anything is given to it.</summary>
+    static Leaf Beginning(KernelWriter w, Combining combine) => combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(combine is Combining.Min or Combining.All ? -1 : 0);
 
     static int[] ChangedBy(int isThere, IReadOnlyList<Reduced> places) => [.. places.SelectMany(p => p.Columns).Append(isThere).Where(c => c >= 0)];
 
@@ -87,8 +93,8 @@ sealed partial class Divider
         var type = fact.Columns[fact.Keys].Type;
         var columns = ColumnsFor(type);
         var isThere = type is RefType ? -1 : Column();
-        foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command("Scatter", RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
-        return (isThere, [new(Combining.Only, type, -1, columns, OnlyOne(fact))]);
+        foreach (var column in isThere < 0 ? columns : [isThere, .. columns]) Command(CommandKind.Scatter, RowNumber, RowNumber, never, KeyRows(fact), column, isThere < 0 ? -1 : 0);
+        return (isThere, [new(Combining.Only, type, -1, columns, $"\"{OnlyOne(fact)}\"")]);
     }
 
     /// <summary>
@@ -143,6 +149,14 @@ sealed partial class Divider
     bool GoesToPlaces(FactTable fact) =>
         IsDirect(fact) || IsSolved && IsReducible(fact) && !plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().Any(r => r.Grows.Contains(fact.Name));
 
+    /// <summary>The same for a plan that is not divided yet, by the name of a fact.</summary>
+    public static Func<string, bool> GoesToPlaces(Pipeline plan, Target target, bool isMerged)
+    {
+        var divider = new Divider(plan, target, new(), null, isMerged, isLeftOut: false);
+        var facts = plan.Contents.Tables.OfType<FactTable>().ToDictionary(f => f.Name);
+        return name => divider.GoesToPlaces(facts[name]);
+    }
+
     /// <summary>Runs a rule whose fact has places.</summary>
     void RunToPlaces(Rule step, FactTable fact)
     {
@@ -193,7 +207,7 @@ sealed partial class Divider
         foreach (var (rows, flat) in produced[fact.Name])
         {
             var sources = SourcesOf(fact, flat);
-            Command("Update", AddUpdate(
+            Command(CommandKind.Update, AddUpdate(
                 new(rows, NoVariables), ChangedBy(isThere, places), w => Reduce(w, isThere, places, w.Read(sources[0]).Only, type is null ? [] : [w.Read(sources[1])]), isShared: true));
         }
 

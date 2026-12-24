@@ -52,7 +52,7 @@ sealed partial class CudaKernels
     {
         var writers = given.SelectMany(f => f.Uses).Where(u => u.Target < 0).ToDictionary(u => u, u => recorder.Record(u.Body!));
         var reads = Later(IsWithoutRounds(given) ? () => AddSpread(given, writers, passing) : Rounds, writers.Values, given.Select(f => f.Rows));
-        return reads with { Columns = [.. reads.Columns, .. given.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0).Distinct()] };
+        return reads with { Columns = reads.Columns.With(given.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)) };
 
         void Rounds()
         {

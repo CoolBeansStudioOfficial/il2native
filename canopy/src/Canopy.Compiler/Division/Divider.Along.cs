@@ -1,5 +1,7 @@
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
+using AlongResult = Canopy.Parallel.AlongResult;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -21,7 +23,7 @@ sealed partial class Divider
         var totals = solved.Parts.OfType<CarriedTotal>().ToList();
         var kinds = states.SelectMany(s => layouts.Leaves(s.Before.Type)).Concat(totals.Select(_ => Primitive.I64)).ToList();
         var writes = new List<IReadOnlyList<int>?>();
-        var made = new List<string>();
+        var made = new List<AlongResult>();
         var (inPlace, once) = (new HashSet<int>(), new HashSet<int>());
         var toPlaces = new Dictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)>();
         var row = RowOf(solved);
@@ -37,7 +39,7 @@ sealed partial class Divider
                     if (isOnce) once.Add(writes.Count);
                     toPlaces.Add(writes.Count, ReducedOf(fact));
                     writes.Add([]);
-                    made.Add($"new({count}, [], -1, {One})");
+                    made.Add(new(count, [], -1, One));
                     rules.Add((result.Rule, -1, RowNumber, One));
                     continue;
                 }
@@ -46,7 +48,7 @@ sealed partial class Divider
                 writes.Add(columns);
                 var isEvery = row is not null && result.Condition.Equals(General.True) && emit.Columns[0].Equals(row);
                 if (isEvery) inPlace.Add(writes.Count - 1);
-                made.Add($"new({count}, {Text(columns)}, -1, {(isEvery ? layouts.Tables[((RefType)row!.Type).Table].Rows : -1)})");
+                made.Add(new(count, [.. columns], -1, isEvery ? layouts.Tables[((RefType)row!.Type).Table].Rows : -1));
                 produced[emit.Fact].Add((count, columns));
                 if (row is not null && emit.Columns[0].Equals(row) && IsOnlyRule(emit.Fact) && fact.Combine != Combining.Union) finished.Add(emit.Fact);
                 else finished.Remove(emit.Fact);
@@ -56,7 +58,7 @@ sealed partial class Divider
 
             var output = Column('b');
             writes.Add(null);
-            made.Add($"new({count}, [], {output}, -1)");
+            made.Add(new(count, [], output, -1));
             rules.Add((result.Rule, count, output, One));
         }
 
@@ -66,15 +68,15 @@ sealed partial class Divider
         if (kinds.Count > 0)
         {
             var (more, others) = Add([]);
-            (reads, looked, measure) = ([.. reads.Concat(more).Distinct()], [.. looked.Concat(others).Distinct()], kernels++);
+            (reads, looked, measure) = (reads.With(more), looked.With(others), kernels++);
         }
 
-        var all = states.Aggregate(new List<string> { "" }, (before, state) =>
+        var all = states.Aggregate((List<IReadOnlyList<string>>)[[]], (before, state) =>
         {
             var values = new States(layouts, state.Before.Type).Values;
-            return [.. before.SelectMany(b => values.Select(v => b + (b == "" ? "" : ", ") + string.Join(", ", v)))];
+            return [.. before.SelectMany(b => values.Select(v => (IReadOnlyList<string>)[.. b, .. v]))];
         });
-        Command("Along", kernel, measure, rows.Rows, reads, looked, $"[{string.Join(", ", all.Select(s => $"[{s}]"))}]", totals.Count, $"[{string.Join(", ", made)}]", changes);
+        Command(CommandKind.Along, kernel, measure, rows.Rows, reads, looked, all, totals.Count, made, changes);
 
         KernelReads Add(IReadOnlyList<Result> results) => cpu.AddAlong(
             kinds,

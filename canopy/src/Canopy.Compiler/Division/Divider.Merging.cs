@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -54,7 +55,7 @@ sealed partial class Divider
     Dictionary<string, Growing> repeating = [];
 
     /// <summary>The commands before the loop being divided.</summary>
-    List<string>? outside;
+    List<MadeCommand>? outside;
 
     Drive? drive;
     readonly List<(Relation Relation, Seq<Expr> Keys, Side Side)> sides = [];
@@ -82,6 +83,35 @@ sealed partial class Divider
 
     bool Contains(Relation relation, Relation part) => Nodes.All(relation).Any(n => ReferenceEquals(n, part));
 
+    /// <summary>What a relation does with each row of its input.</summary>
+    static Step StepOf(Relation relation)
+    {
+        switch (relation)
+        {
+            case Filter filter: return new(w => w.Require(w.Evaluate(filter.Condition).Only), _ => { });
+
+            case Let let:
+                void Name(KernelWriter w) => w.DefineLater(let.Variable.Id, let.Value);
+                return new(Name, Name);
+
+            case Present present:
+                Value Define(KernelWriter w)
+                {
+                    var optional = w.Evaluate(present.Optional);
+                    w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
+                    return optional;
+                }
+
+                return new(w => w.Require(Define(w).Leaves[0]), w => Define(w));
+
+            case Expand expand:
+                void Row(KernelWriter w, Leaf row) => w.Define(expand.Row.Id, new(expand.Row.Type, [row]));
+                return new(new Goes(w => w.Evaluate(expand.Range).Leaves is var range ? (range[0], range[1]) : default, null, Row, Row));
+
+            default: throw new NotSupportedException(relation.GetType().Name);
+        }
+    }
+
     Route RouteOf(Relation relation, HashSet<int> needed)
     {
         if (drive?.Leaf is { } leaf && ReferenceEquals(leaf, relation)) return drive.Begin();
@@ -91,15 +121,14 @@ sealed partial class Divider
             case Filter filter:
             {
                 var route = RouteOf(filter.Input, With(needed, filter.Condition));
-                route.Steps.Add(new(w => w.Require(w.Evaluate(filter.Condition).Only), _ => { }));
+                route.Steps.Add(StepOf(filter));
                 return route;
             }
 
             case Let let:
             {
                 var route = RouteOf(let.Input, With(needed, let.Value));
-                void Define(KernelWriter w) => w.DefineLater(let.Variable.Id, let.Value);
-                route.Steps.Add(new(Define, Define));
+                route.Steps.Add(StepOf(let));
                 route.Variables.Add(let.Variable);
                 return route;
             }
@@ -107,14 +136,7 @@ sealed partial class Divider
             case Present present:
             {
                 var route = RouteOf(present.Input, With(needed, present.Optional));
-                Value Define(KernelWriter w)
-                {
-                    var optional = w.Evaluate(present.Optional);
-                    w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
-                    return optional;
-                }
-
-                route.Steps.Add(new(w => w.Require(Define(w).Leaves[0]), w => Define(w)));
+                route.Steps.Add(StepOf(present));
                 route.Variables.Add(present.Value);
                 return route;
             }
@@ -122,8 +144,7 @@ sealed partial class Divider
             case Expand expand:
             {
                 var route = RouteOf(expand.Input, With(needed, expand.Range));
-                void Define(KernelWriter w, Leaf row) => w.Define(expand.Row.Id, new(expand.Row.Type, [row]));
-                route.Steps.Add(new(new Goes(w => w.Evaluate(expand.Range).Leaves is var range ? (range[0], range[1]) : default, null, Define, Define)));
+                route.Steps.Add(StepOf(expand));
                 route.Variables.Add(expand.Row);
                 return route;
             }
@@ -153,26 +174,7 @@ sealed partial class Divider
                 }
 
                 var side = SideOf(other, otherKeys, With(needed, [.. otherKeys]));
-                void Attach(KernelWriter w, Leaf row, bool isRun)
-                {
-                    if (side.Start >= 0) row = w.ColumnAt(side.Members, row);
-
-                    // A bucket has only rows that meet their conditions.
-                    if (isRun)
-                    {
-                        var words = WordsOf(w, driverKeys);
-                        for (var i = 0; i < words.Count; i++) w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, words[i])));
-                    }
-
-                    w.Attach(side.Route.From.Variables, row);
-                    foreach (var step in side.Route.Steps) (isRun && side.Start < 0 ? step.Run! : step.Define!)(w);
-                }
-
-                route.Steps.Add(new(new Goes(
-                    side.Start < 0 ? null : w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, driverKeys), w.RowCount(side.Route.From.Rows))),
-                    side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w, driverKeys)),
-                    (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false),
-                    side.Start >= 0 ? null : w => w.FirstOf(side.Heads, WordsOf(w, driverKeys)), side.Next)));
+                route.Steps.Add(new(Meets(side, driverKeys)));
                 route.Variables.AddRange(side.Route.Variables);
                 route.Variables.AddRange(side.Route.From.Variables.Select(v => new Local(v.Value.Type, v.Key)));
                 return route;
@@ -183,24 +185,11 @@ sealed partial class Divider
                 var route = RouteOf(exists.Input, With(needed, [.. exists.Keys]));
                 if (InOrder(exists.Other, exists.OtherKeys, exists.Keys, VariablesOf([exists.Other])) is { Route.Steps.Count: 0 } found)
                 {
-                    route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Greater, found.Goes.Range!(w).Count, w.Int(0))), _ => { }));
+                    route.Steps.Add(HasSome(found.Goes));
                     return route;
                 }
 
-                var side = SideOf(exists.Other, exists.OtherKeys, VariablesOf([exists.Other]));
-                route.Steps.Add(new(w =>
-                {
-                    var words = WordsOf(w, exists.Keys);
-                    var (start, count) = BucketOf(w, side.Start, w.BucketIn(side.Start, words, w.RowCount(side.Route.From.Rows)));
-                    var (at, end, isThere) = (w.Declare(start), w.Keep(w.Op(BinaryKind.Add, start, count)), w.Declare(w.Bool(false)));
-                    w.Repeat(() => w.Op(BinaryKind.And, w.Op(BinaryKind.Less, at, end), w.Not(isThere)), () =>
-                    {
-                        var row = w.ColumnAt(side.Members, w.Keep(at));
-                        w.Assign(isThere, words.Select((word, i) => w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, word))).Aggregate((a, b) => w.Op(BinaryKind.And, a, b)));
-                        w.Assign(at, w.Op(BinaryKind.Add, at, w.Int(1)));
-                    });
-                    w.Require(isThere);
-                }, _ => { }));
+                route.Steps.Add(HasSome(SideOf(exists.Other, exists.OtherKeys, VariablesOf([exists.Other])), exists.Keys));
                 return route;
             }
 
@@ -208,21 +197,65 @@ sealed partial class Divider
             {
                 var route = RouteOf(fewer.Input, With(needed, [.. fewer.OneKeys, .. fewer.TwoKeys]));
                 var (one, two) = (CountOf(fewer.One, fewer.OneKeys, fewer.KeysOfOne), CountOf(fewer.Two, fewer.TwoKeys, fewer.KeysOfTwo));
-                route.Steps.Add(new(w => w.Require(w.Op(fewer.IsFirst ? BinaryKind.LessOrEqual : BinaryKind.Greater, one(w), two(w))), _ => { }));
+                route.Steps.Add(HasFewer(fewer, one, two));
                 return route;
 
                 Func<KernelWriter, Leaf> CountOf(Relation other, Seq<Expr> keys, Seq<Expr> otherKeys)
                 {
                     var used = With(needed, [.. otherKeys]);
                     if (InOrder(other, otherKeys, keys, used) is { } found) return w => found.Goes.Range!(w).Count;
-                    var side = SideOf(other, otherKeys, used);
-                    return w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, keys), w.RowCount(side.Route.From.Rows))).Count;
+                    return CountIn(SideOf(other, otherKeys, used), keys);
                 }
             }
 
             default: return new(Rows(relation, needed), [], []);
         }
     }
+
+    /// <summary>Goes over the rows of a side that have the same keys.</summary>
+    static Goes Meets(Side side, Seq<Expr> keys)
+    {
+        void Attach(KernelWriter w, Leaf row, bool isRun)
+        {
+            if (side.Start >= 0) row = w.ColumnAt(side.Members, row);
+
+            // A bucket has only rows that meet their conditions.
+            if (isRun)
+            {
+                var words = WordsOf(w, keys);
+                for (var i = 0; i < words.Count; i++) w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, words[i])));
+            }
+
+            w.Attach(side.Route.From.Variables, row);
+            foreach (var step in side.Route.Steps) (isRun && side.Start < 0 ? step.Run! : step.Define!)(w);
+        }
+
+        return new(
+            side.Start < 0 ? null : w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, keys), w.RowCount(side.Route.From.Rows))),
+            side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w, keys)),
+            (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false), side.Start >= 0 ? null : w => w.FirstOf(side.Heads, WordsOf(w, keys)), side.Next);
+    }
+
+    static Step HasSome(Goes rows) => new(w => w.Require(w.Op(BinaryKind.Greater, rows.Range!(w).Count, w.Int(0))), _ => { });
+
+    static Step HasSome(Side side, Seq<Expr> keys) => new(w =>
+    {
+        var words = WordsOf(w, keys);
+        var (start, count) = BucketOf(w, side.Start, w.BucketIn(side.Start, words, w.RowCount(side.Route.From.Rows)));
+        var (at, end, isThere) = (w.Declare(start), w.Keep(w.Op(BinaryKind.Add, start, count)), w.Declare(w.Bool(false)));
+        w.Repeat(() => w.Op(BinaryKind.And, w.Op(BinaryKind.Less, at, end), w.Not(isThere)), () =>
+        {
+            var row = w.ColumnAt(side.Members, w.Keep(at));
+            w.Assign(isThere, words.Select((word, i) => w.Op(BinaryKind.Equal, w.ColumnAt(side.Words[i], row), w.As(Primitive.I32, word))).Aggregate((a, b) => w.Op(BinaryKind.And, a, b)));
+            w.Assign(at, w.Op(BinaryKind.Add, at, w.Int(1)));
+        });
+        w.Require(isThere);
+    }, _ => { });
+
+    static Func<KernelWriter, Leaf> CountIn(Side side, Seq<Expr> keys) => w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, keys), w.RowCount(side.Route.From.Rows))).Count;
+
+    static Step HasFewer(Fewer fewer, Func<KernelWriter, Leaf> one, Func<KernelWriter, Leaf> two) =>
+        new(w => w.Require(w.Op(fewer.IsFirst ? BinaryKind.LessOrEqual : BinaryKind.Greater, one(w), two(w))), _ => { });
 
     /// <summary>
     /// How to find rows of a fact by its first columns, in any order. Facts are kept in the order of their columns. So those
@@ -242,10 +275,8 @@ sealed partial class Divider
 
         if (scan is not Scan { Table: var name, Row: var row } || !layouts.Tables.TryGetValue(name, out var layout) || repeating.ContainsKey(name)) return null;
         if (layout.Table is not FactTable { Nesting: 0, Limit: 0 } fact || fact.Columns[0].Type is not RefType about || keys.Distinct().Count() != keys.Count) return null;
-        var isSet = fact.Combine == Combining.Union;
-        var all = isSet ? fact.Columns.Count : fact.Keys;
-        if (keys.Count > all) return null;
-        var order = fact.Columns.Take(keys.Count).Select(c => keys.ToList().IndexOf(new ColumnOf(c.Type, row, name, c.Name))).ToList();
+        if (keys.Count > KeysOf(fact)) return null;
+        var order = OrderOf(fact, row, keys);
         if (order.Contains(-1)) return null;
 
         var begun = drive;
@@ -253,18 +284,32 @@ sealed partial class Divider
         var route = RouteOf(relation, needed);
         drive = begun;
         if (layout.First < 0) Before(() => Begin(layout, layouts.Tables[about.Table].Rows));
+        return (route, InOrder(layout, route, order, values));
+    }
+
+    /// <summary>The most columns by which rows of a fact can be found. All together there is one row for them.</summary>
+    static int KeysOf(FactTable fact) => fact.Combine == Combining.Union ? fact.Columns.Count : fact.Keys;
+
+    /// <summary>For each of the first columns of a fact, which of some keys it is, or -1.</summary>
+    static List<int> OrderOf(FactTable fact, Local row, Seq<Expr> keys) =>
+        [.. fact.Columns.Take(keys.Count).Select(c => keys.ToList().IndexOf(new ColumnOf(c.Type, row, fact.Name, c.Name)))];
+
+    /// <summary>Goes over the rows of a fact that have some values in its first columns.</summary>
+    static Goes InOrder(TableLayout layout, Route route, List<int> order, Seq<Expr> values)
+    {
+        var fact = (FactTable)layout.Table;
         void Attach(KernelWriter w, Leaf at, bool isRun)
         {
             w.Attach(route.From.Variables, at);
             foreach (var step in route.Steps) (isRun ? step.Run! : step.Define!)(w);
         }
 
-        return (route, new(w =>
+        return new(w =>
         {
             var given = order.ConvertAll(i => w.Evaluate(values[i]));
             var (start, count) = (w.ColumnAtOrNothing(layout.First, given[0].Only), w.ColumnAtOrNothing(layout.Count, given[0].Only));
-            return order.Count == 1 ? (start, count) : w.Among(start, count, [.. order.Skip(1).Select((_, i) => new Source(fact.Columns[i + 1].Type, layout.Columns[i + 1]))], [.. given.Skip(1)], isOne: keys.Count == all);
-        }, null, (w, at) => Attach(w, at, true), (w, at) => Attach(w, at, false)));
+            return order.Count == 1 ? (start, count) : w.Among(start, count, [.. order.Skip(1).Select((_, i) => new Source(fact.Columns[i + 1].Type, layout.Columns[i + 1]))], [.. given.Skip(1)], isOne: order.Count == KeysOf(fact));
+        }, null, (w, at) => Attach(w, at, true), (w, at) => Attach(w, at, false));
     }
 
     /// <summary>Finds where the facts about each row begin, and how many there are.</summary>
@@ -280,8 +325,8 @@ sealed partial class Divider
             w.Store(count, w.Op(BinaryKind.Subtract, w.Column(start, after: 1), begin));
         });
         (layout.First, layout.Count) = (Column(), Column());
-        Command("Scatter", row, start, groups, places, layout.First, 0);
-        Command("Scatter", row, count, groups, places, layout.Count, 0);
+        Command(CommandKind.Scatter, row, start, groups, places, layout.First, 0);
+        Command(CommandKind.Scatter, row, count, groups, places, layout.Count, 0);
         return groups;
     }
 
@@ -392,7 +437,7 @@ sealed partial class Divider
                     foreach (var step in route.Steps) step.Define!(w);
                     Store(w);
                 });
-                Command("Gather", bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : "null");
+                Command(CommandKind.Gather, bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : null);
                 return new(route, stored, -1, -1, start, members);
             }
 
@@ -416,7 +461,7 @@ sealed partial class Divider
         }
 
         var (reads, looked) = isGpu ? card.AddStage(Bound, writes, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true);
-        Command("Apply", kernels++, rows.Rows, 1, reads, looked, writes);
+        Command(CommandKind.Apply, kernels++, rows.Rows, 1, reads, looked, writes);
     }
 
     (IReadOnlyList<int> Words, int Heads, int Next) Chain(Frame rows, Func<KernelWriter, IReadOnlyList<Leaf>> words, int count)
@@ -441,7 +486,7 @@ sealed partial class Divider
             var values = Bound(w);
             for (var i = 0; i < values.Count; i++) w.Store(columns[i], values[i]);
         }, columns);
-        Command("Chain", kernels++, rows.Rows, reads, looked, columns, heads, next);
+        Command(CommandKind.Chain, kernels++, rows.Rows, reads, looked, columns, heads, next);
         return (columns, heads, next);
     }
 
@@ -463,7 +508,7 @@ sealed partial class Divider
 
             return [.. values(w)];
         }, writes, changes ?? []);
-        Command("Produce", kernels++, route.From.Rows, reads, looked, made, writes, changes ?? [], isSet);
+        Command(CommandKind.Produce, kernels++, route.From.Rows, reads, looked, made, writes, changes ?? [], isSet);
         return made;
     }
 
@@ -516,7 +561,7 @@ sealed partial class Divider
         if (change is not null)
         {
             var (read, counted) = card.AddStage(w => { Begin(w, route.Steps.Count); change(w); }, [], rows, writes, isShared: true);
-            Command("Update", kernels++, rows, read, counted, writes);
+            Command(CommandKind.Update, kernels++, rows, read, counted, writes);
             return -1;
         }
 
@@ -525,19 +570,19 @@ sealed partial class Divider
         {
             var made = Count();
             var (columns, counts) = cuda.AddCompact(Finish, writes, rows);
-            Command("Compact", kernels++, rows, columns, counts, made, writes);
+            Command(CommandKind.Compact, kernels++, rows, columns, counts, made, writes);
             return made;
         }
 
         if (leavesOut || goesOver) return Emplace(Finish, writes);
         var (reads, looked) = card.Add(w => w.StoreAt(writes, Finish(w), w.Current), writes, rows);
-        Command("Apply", kernels++, rows, 1, reads, looked, writes);
+        Command(CommandKind.Apply, kernels++, rows, 1, reads, looked, writes);
         return rows;
 
         void Stage(Action<KernelWriter> body, IReadOnlyList<int> stored)
         {
             var (columns, counts) = card.AddStage(body, stored, rows);
-            Command("Apply", kernels++, rows, 1, columns, counts, stored);
+            Command(CommandKind.Apply, kernels++, rows, 1, columns, counts, stored);
         }
 
         int Emplace(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> stored)
@@ -547,13 +592,13 @@ sealed partial class Divider
             if (cuda is not null)
             {
                 // Its first kernel finds where the rows of each begin, and not only how many there are.
-                Command("Emplace", kernels, rows, storing.Columns.Union(counting.Columns), storing.Counts.Union(counting.Counts), sizes, made, stored, true);
+                Command(CommandKind.Emplace, kernels, rows, storing.Columns.With(counting.Columns), storing.Counts.With(counting.Counts), sizes, made, stored, true);
                 kernels += 2;
                 return made;
             }
 
-            Command("Apply", kernels++, rows, 1, counting.Columns, counting.Counts, new List<int> { sizes });
-            Command("Emplace", kernels++, rows, storing.Columns, storing.Counts, sizes, made, stored, false);
+            Command(CommandKind.Apply, kernels++, rows, 1, counting.Columns, counting.Counts, new List<int> { sizes });
+            Command(CommandKind.Emplace, kernels++, rows, storing.Columns, storing.Counts, sizes, made, stored, false);
             return made;
         }
 
@@ -675,7 +720,7 @@ sealed partial class Divider
                     w.Store(key, w.Evaluate(reference).Only);
                 });
                 var (start, members) = (Column(), Column());
-                Command("Gather", key, RowNumber, all.Rows, layouts.Tables[((RefType)reference.Type).Table].Rows, start, members);
+                Command(CommandKind.Gather, key, RowNumber, all.Rows, layouts.Tables[((RefType)reference.Type).Table].Rows, start, members);
                 return (start, members);
             }));
         void Attach(KernelWriter w, Leaf row) => w.Attach(all.Variables, w.ColumnAt(lists.Members, row));

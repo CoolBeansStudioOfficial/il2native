@@ -89,10 +89,13 @@ sealed class FlatTables(
         {
             var columns = Fields(Tables[i].Columns);
             declared[places[i]] = Tables[i] is FactTable fact
-                ? new(nameOf[fact.Name], columns, true, fact.Combine, fact.Keys, fact.Limit, fact.Nesting, false)
-                : new(nameOf[Tables[i].Name], columns, false, default, Tables[i].Columns.Count, 0, 0, Tables[i].Name == Model.Bytes.Name);
+                ? new(nameOf[fact.Name], columns, true, fact.Combine, fact.Keys, fact.Limit, fact.Nesting, false, i)
+                : new(nameOf[Tables[i].Name], columns, false, default, Tables[i].Columns.Count, 0, 0, Tables[i].Name == Model.Bytes.Name, i);
         }
     }
+
+    /// <summary>The types, each with its row.</summary>
+    public IReadOnlyDictionary<PlanType, Ref<Typed>> Types => typeOf;
 
     /// <summary>Adds the numbers of all enums that <see cref="TypeOf"/> was asked for so far.</summary>
     public void FillNumbers(TableBuilder<EnumNumber> numbers)

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
@@ -20,7 +19,7 @@ sealed class Bodies
     int most = 8;
 
     /// <summary>What each body reads and which row counts it looks at, with what the functions that it calls do, by its number.</summary>
-    ILookup<int, int> columns = Array.Empty<int>().ToLookup(n => n), counts = Array.Empty<int>().ToLookup(n => n);
+    ILookup<int, int> columnsOf = Array.Empty<int>().ToLookup(n => n), countsOf = Array.Empty<int>().ToLookup(n => n);
 
     /// <summary>Everything that is computed, with what it is called if it has a name or is a constant.</summary>
     readonly List<(Quantity Quantity, string Text)> quantities = [];
@@ -71,28 +70,14 @@ sealed class Bodies
 
     public Ref<FactPlace> Place(FactPlace place) => places.TryGetValue(place, out var known) ? known : places[place] = input.FactPlace.Add(place);
 
-    // What kernels read is known only after that, and their commands are made before. Until then a body's number stands for it.
-
-    const int ColumnsFrom = -1_000_000;
-    const int CountsFrom = -2_000_000;
+    // What kernels read is known only after that, and their commands are made before.
 
     /// <summary>What kernels read that have some bodies, and look at some counts themselves.</summary>
-    public static KernelReads ReadsOf(IEnumerable<KernelWriter> parts, IEnumerable<int> counts)
+    public KernelReads ReadsOf(IEnumerable<KernelWriter> parts, IEnumerable<int> counts)
     {
-        List<int> numbers = [.. parts.Select(p => p.Number).Distinct()];
-        return new([.. numbers.Select(n => ColumnsFrom - n)], [.. numbers.Select(n => CountsFrom - n).Concat(counts).Distinct()]);
+        List<KernelWriter> all = [.. parts.Distinct()];
+        return new(new(all, b => columnsOf[b.Number], []), new(all, b => countsOf[b.Number], counts));
     }
-
-    /// <summary>A command with what its kernel reads in place of the numbers of bodies.</summary>
-    public string Finish(string command) => System.Text.RegularExpressions.Regex.Replace(command, @"\[[^\[\]]*-[12]\d{6}[^\[\]]*\]", list =>
-    {
-        var all = new SortedSet<int>();
-        foreach (var number in list.Value.Trim('[', ']').Split(',').Select(n => int.Parse(n, CultureInfo.InvariantCulture)))
-            if (number > ColumnsFrom) all.Add(number);
-            else if (number > CountsFrom) all.UnionWith(columns[ColumnsFrom - number]);
-            else all.UnionWith(counts[CountsFrom - number]);
-        return $"[{string.Join(", ", all)}]";
-    });
 
     /// <summary>Has the rules find what every body does, line by line.</summary>
     public void Lower()
@@ -104,8 +89,8 @@ sealed class Bodies
         foreach (var writer in writers) input.Body[writer.Body] = input.Body[writer.Body] with { Slots = slots };
         var result = BodyLowering.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        columns = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
-        counts = output.BodyCounts.ToLookup(c => c.Body.Index, c => c.Rows);
+        columnsOf = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
+        countsOf = output.BodyCounts.ToLookup(c => c.Body.Index, c => c.Rows);
         new Spelling(this, output, writers).All();
     }
 }
