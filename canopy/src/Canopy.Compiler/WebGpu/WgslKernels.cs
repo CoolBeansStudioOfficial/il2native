@@ -17,16 +17,11 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     /// <summary>What writes each kernel once the lines of all bodies are there.</summary>
     readonly List<Func<(CardText Text, bool IsShared)>> kernels = [];
 
-    /// <summary>What the kernel being written calls.</summary>
-    CardText called = new();
-
     /// <summary>The functions that it calls, by the numbers of their bodies.</summary>
-    readonly Dictionary<int, int> functions = [];
+    readonly HashSet<int> functions = [];
 
     /// <summary>The sets that it has a function for.</summary>
-    readonly HashSet<int> sets = [];
-
-    int names;
+    readonly SortedSet<int> sets = [];
 
     /// <summary>What a kernel begins with that has a thread for each row.</summary>
     const string Main = "@compute @workgroup_size(64)\nfn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {\n";
@@ -41,9 +36,13 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     {
         functions.Clear();
         sets.Clear();
-        called = new(isShared ? Atomic : null);
-        return new(isShared ? Atomic : null);
+        isAtomic = isShared;
+        return New();
     }
+
+    bool isAtomic;
+
+    CardText New() => new(isAtomic ? Atomic : null);
 
     KernelReads Later(Func<CardText> kernel, IEnumerable<KernelWriter> parts, IEnumerable<int>? counts = null, bool isShared = false)
     {
@@ -54,9 +53,9 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     /// <summary>What a body does, with the functions that it calls among those of the kernel.</summary>
     IEnumerable<CodeLine> Code(KernelWriter body)
     {
-        foreach (var set in body.Lines.Sets) AddHas(recorder.Sets[set]);
-        foreach (var function in body.Lines.Functions) AddFunction(function);
-        return body.Lines.Code.Select(l => l.Do == Act.Call ? l with { A = functions[l.A] } : l);
+        sets.UnionWith(body.Lines.Sets);
+        functions.UnionWith(body.Lines.Functions);
+        return body.Lines.Code.Select(l => l.Do == Act.Call ? l with { A = recorder.Bodies[l.A].Rank } : l);
     }
 
     /// <summary>Names the columns that a writer needs, and adds what it wrote.</summary>
@@ -75,7 +74,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         {
             var text = Begin();
             var code = Code(writer).ToList();
-            text.Add(called).Fill(Main + RowOfMain + "    let i = bitcast<i32>(row);\n", rows);
+            text.Add(Called()).Fill(Main + RowOfMain + "    let i = bitcast<i32>(row);\n", rows);
             Body(text, writer, code, writes, 1);
             return text.Fill("}\n");
         }, [writer]);
@@ -91,11 +90,12 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         return Later(() =>
         {
             var text = Begin(isShared: true);
-            before?.Invoke(called);
             var codes = writers.ConvertAll(w => Code(w).ToList());
 
             // The rows of one workgroup are counted in its own memory first.
-            text.Fill(Shared).Add(called).Fill(isCount ? "var<workgroup> numbers: array<atomic<u32>, §n0§>;\nfn look(group: vec3<u32>, member: u32) {\n" : Main, parts.Count)
+            text.Fill(Shared);
+            before?.Invoke(text);
+            text.Add(Called()).Fill(isCount ? "var<workgroup> numbers: array<atomic<u32>, §n0§>;\nfn look(group: vec3<u32>, member: u32) {\n" : Main, parts.Count)
                 .Fill("    var row = (group.y * 32768u + group.x) * 64u + member;\n");
             for (var i = 0; i < parts.Count; i++)
             {
@@ -166,7 +166,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     void Stage(CardText text, KernelWriter writer, IReadOnlyList<int> writes)
     {
         var code = Code(writer).ToList();
-        text.Fill("var<private> made: u32;\n").Add(called).Fill("fn each(i: i32) {\n");
+        text.Fill("var<private> made: u32;\n").Add(Called()).Fill("fn each(i: i32) {\n");
         Body(text, writer, code, writes, 1);
         text.Fill("}\n");
     }
@@ -184,7 +184,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         {
             var text = Begin(isShared: true);
             var code = Code(writer).ToList();
-            text.Fill(Shared + Script).Add(called).Fill(Main + """
+            text.Fill(Shared + Script).Add(Called()).Fill(Main + """
                     let place = (group.y * 32768u + group.x) * 64u + member;
                     if (place >= state[script[0]]) { return; }
                     let row = place + state[script[1]];
@@ -327,7 +327,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                 """, StepsAlone);
             text.Fill(Shared + Script + "var<private> phase: u32;\n");
             Marks(text, all, changed);
-            text.Add(called).Add(degrees).Add(bodies).Fill("""
+            text.Add(Called()).Add(degrees).Add(bodies).Fill("""
                 var<workgroup> before: array<u32, 512>;
                 var<workgroup> sums: array<u32, 64>;
                 var<workgroup> everything: u32;
@@ -439,14 +439,20 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
 
     public override IReadOnlyList<string> Finish(int counts) => Generation.CardWriter.Write([.. kernels.Select(k => k()).Select(k => (k.Text.Lines, k.IsShared))], FirstCount + counts);
 
-    /// <summary>Adds a row function and those that it calls, unless the kernel has it already.</summary>
-    void AddFunction(int body)
+    /// <summary>What the kernel being written calls. All its bodies have to be known.</summary>
+    CardText Called()
     {
-        if (functions.ContainsKey(body)) return;
-        var function = recorder.Bodies[body];
-        var code = Code(function).ToList();
-        var number = names++;
-        functions.Add(body, number);
+        var all = recorder.Bodies.CalledBy(functions);
+        var codes = all.Select(f => Code(f).ToList()).ToList();
+        var called = New();
+        foreach (var set in sets) AddHas(called, recorder.Sets[set]);
+        for (var i = 0; i < all.Count; i++) AddFunction(called, all[i], codes[i]);
+        return called;
+    }
+
+    static void AddFunction(CardText called, KernelWriter function, IReadOnlyList<CodeLine> code)
+    {
+        var number = function.Rank;
         var result = function.Results!;
         if (result.Count > 1)
         {
@@ -464,9 +470,8 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     }
 
     /// <summary>The function that says whether a growing set has a member.</summary>
-    void AddHas(TableLayout layout)
+    static void AddHas(CardText called, TableLayout layout)
     {
-        if (!sets.Add(layout.Grown)) return;
         var held = layout.Held;
         called.Fill("fn has§n0§(", layout.Grown);
         for (var i = 0; i < held.Count; i++) called.Fill(i == 0 ? "w§n0§: u32" : ", w§n0§: u32", i);

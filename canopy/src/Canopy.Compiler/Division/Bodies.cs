@@ -19,6 +19,9 @@ sealed class Bodies
     readonly Dictionary<FactPlace, Ref<FactPlace>> places = [];
     int most = 8;
 
+    /// <summary>The kernels that have these bodies.</summary>
+    public Kernels Kernels { get; } = new();
+
     /// <summary>Everything that is computed, with what it is called if it has a name or is a constant.</summary>
     readonly List<(Quantity Quantity, string Text)> quantities = [];
     readonly List<Effect> effects = [];
@@ -51,6 +54,17 @@ sealed class Bodies
 
     /// <summary>The body with a number.</summary>
     public KernelWriter this[int number] => writers[number];
+
+    /// <summary>Some functions and all that they call, each after those that it calls.</summary>
+    public IReadOnlyList<KernelWriter> CalledBy(IEnumerable<int> functions)
+    {
+        var all = new HashSet<int>();
+        var left = new Stack<int>(functions);
+        while (left.TryPop(out var one))
+            if (all.Add(one))
+                foreach (var other in writers[one].Lines.Functions) left.Push(other);
+        return [.. all.Select(f => writers[f]).OrderBy(f => f.Rank)];
+    }
 
     Range<byte> Text(string text) => text.Length == 0 ? Range<byte>.Empty : texts.TryGetValue(text, out var known) ? known : texts[text] = input.Bytes.AddRange(Encoding.UTF8.GetBytes(text));
 
@@ -96,10 +110,16 @@ sealed class Bodies
 
     IEnumerable<int> CountsOf(KernelWriter body) => body.Lines.Counts.Concat(body.Lines.Functions.SelectMany(f => CountsOf(writers[f])));
 
-    /// <summary>Has the rules find what every body does, line by line.</summary>
+    /// <summary>Has the rules find what every body does, line by line, and write the kernels.</summary>
     public void Lower()
     {
         if (writers.Count == 0) return;
+        FindLines();
+        Kernels.Write(this);
+    }
+
+    void FindLines()
+    {
 
         // No quantity has more steps than eight for each leaf and some more, and no line more pieces than two for each operand.
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))]);

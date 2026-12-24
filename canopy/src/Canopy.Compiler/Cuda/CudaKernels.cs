@@ -20,12 +20,11 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     readonly List<string> kernels = [];
 
     // The kernel being written: its functions, by the numbers of their bodies, and the sets, columns and sizes that it needs.
-    readonly Dictionary<int, int> functions = [];
-    readonly HashSet<int> sets = [];
+    readonly HashSet<int> functions = [];
+    readonly SortedSet<int> sets = [];
     readonly SortedSet<int> pointers = [];
     readonly SortedSet<int> sizes = [];
-    StringBuilder called = new();
-    int names;
+    StringBuilder looked = new(), called = new();
 
     void Begin()
     {
@@ -33,7 +32,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         sets.Clear();
         pointers.Clear();
         sizes.Clear();
-        called = new();
+        (looked, called) = (new(), new());
     }
 
     static string CountAt(int rows) => $"state[{FirstCount + rows}u]";
@@ -46,9 +45,9 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     {
         pointers.UnionWith(body.Lines.Names);
         sizes.UnionWith(body.Lines.Sizes);
-        foreach (var set in body.Lines.Sets) AddHas(recorder.Sets[set]);
-        foreach (var function in body.Lines.Functions) AddFunction(function);
-        return Piece([.. body.Lines.Code.Select(l => l with { Depth = l.Depth + 1, A = l.Do == Act.Call ? functions[l.A] : l.Do == Act.ReturnAll ? number : l.A })]);
+        sets.UnionWith(body.Lines.Sets);
+        functions.UnionWith(body.Lines.Functions);
+        return Piece([.. body.Lines.Code.Select(l => l with { Depth = l.Depth + 1, A = l.Do == Act.Call ? recorder.Bodies[l.A].Rank : l.Do == Act.ReturnAll ? number : l.A })]);
     }
 
     string Piece(params CodeLine[] lines)
@@ -74,10 +73,12 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     /// <summary>Finishes a kernel: declares where its columns are, and finds that once for each thread.</summary>
     void Finish(string own, string text)
     {
+        foreach (var function in recorder.Bodies.CalledBy(functions)) AddFunction(function);
+        foreach (var set in sets) AddHas(recorder.Sets[set]);
         var declared = new StringBuilder();
         foreach (var column in pointers) declared.Append($"own {PointerOf(column)} c{column};\n");
         foreach (var column in sizes) declared.Append($"own uint n{column};\n");
-        declared.Append(own).Append(called).Append("void find_columns() {\n");
+        declared.Append(own).Append(looked).Append(called).Append("void find_columns() {\n");
         foreach (var column in pointers) declared.Append($"    c{column} = ({PointerOf(column)})state[slots + {2 * column}u];\n");
         foreach (var column in sizes) declared.Append($"    n{column} = (uint)(state[slots + {2 * column + 1}u] / {SizeOf(column)}ul);\n");
         kernels.Add(declared.Append("}\n").Append(text).ToString());
@@ -211,14 +212,11 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         return [.. Generation.CudaWriter.Write([.. kernels.Select(k => Whole($"const uint slots = {FirstCount + counts}u;\n{k}"))]).Select(PtxWriter.Write)];
     }
 
-    /// <summary>Adds a row function and those that it calls, unless the kernel has it already.</summary>
-    void AddFunction(int body)
+    /// <summary>Adds a row function.</summary>
+    void AddFunction(KernelWriter function)
     {
-        if (functions.ContainsKey(body)) return;
-        var function = recorder.Bodies[body];
-        var number = names++;
+        var number = function.Rank;
         var lines = Lines(function, number);
-        functions.Add(body, number);
         var result = function.Results!;
         if (result.Count > 1) called.Append($"struct R{number} {{ {string.Concat(result.Select((kind, i) => $"{TypeOf(kind)} v{i}; "))}}};\n");
         var list = string.Join(", ", function.Parameters.Select(l => $"{TypeOf(l.Kind)} {l.Text}"));
@@ -230,11 +228,10 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     /// <summary>The function that says whether a growing set has a member. A place holds the whole hash of what it is for, and the row.</summary>
     void AddHas(TableLayout layout)
     {
-        if (!sets.Add(layout.Grown)) return;
         pointers.UnionWith([.. layout.Held, layout.Slots]);
         sizes.Add(layout.Slots);
         var held = layout.Held;
-        called.Append($"bool has{layout.Grown}(").Append(string.Join(", ", held.Select((_, i) => $"uint w{i}"))).Append($$"""
+        looked.Append($"bool has{layout.Grown}(").Append(string.Join(", ", held.Select((_, i) => $"uint w{i}"))).Append($$"""
             ) {
                 var size = n{{layout.Slots}} / 2u;
                 if (size == 0u) { return false; }
