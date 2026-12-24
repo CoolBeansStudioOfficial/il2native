@@ -78,7 +78,7 @@ sealed class Kernels
             if (isCpu) Add(whole, 0, new(Role.Ending), input.Filler.Reserve(1)[0], 0);
         }
 
-        var result = KernelWriting.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => KernelWriting.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var left = new Dictionary<Target, ReadOnlyMemory<byte>> { [Target.Cpu] = output.Cpu, [Target.Cuda] = output.Cuda, [Target.WebGpu] = output.WebGpu };
 

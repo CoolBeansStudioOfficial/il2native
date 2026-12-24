@@ -16,8 +16,8 @@ static unsafe class Moving
         else Array.Copy(from, 0, to, at, rows);
     }
 
-    /// <summary>Gives the first entries of a column one value.</summary>
-    public static void Fill<T>(T[] to, T value, int rows, Workers workers) => workers.For(rows, (_, begin, end) => to.AsSpan(begin, end - begin).Fill(value));
+    /// <summary>Gives all entries of a column one value, also those after its last row, because rules may ask for a row that does not exist.</summary>
+    public static void Fill<T>(T[] to, T value, Workers workers) => workers.For(to.Length, (_, begin, end) => to.AsSpan(begin, end - begin).Fill(value));
 
     public static long Total(ReadOnlySpan<long> numbers)
     {

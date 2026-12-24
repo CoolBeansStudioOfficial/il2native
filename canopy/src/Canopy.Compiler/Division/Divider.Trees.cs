@@ -29,13 +29,10 @@ sealed partial class Divider
             : type is NamedType named ? [(layouts.Leaves(type)[0], [.. layouts.Enumeration(named).Values.Select(v => v.Number).Distinct()])]
             : [(Primitive.Bool, ["false", "true"])];
 
-        /// <summary>Every value, as the numbers of its leaves. A bool is 0 or 1. Null if a number is too large for that.</summary>
-        public IReadOnlyList<IReadOnlyList<long>>? Known(Layouts layouts)
-        {
-            var numbers = LeavesOf(layouts, type).Select(leaf => leaf.Item2.Select(v => v == "true" ? 1 : v == "false" ? 0 : long.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : (long?)null).ToList()).ToList();
-            return numbers.Any(leaf => leaf.Contains(null)) ? null
-                : numbers.Aggregate((IReadOnlyList<IReadOnlyList<long>>)[[]], (before, leaf) => [.. before.SelectMany(b => leaf.Select(v => (IReadOnlyList<long>)[.. b, v!.Value]))]);
-        }
+        /// <summary>Every value, as the numbers of its leaves. A bool is 0 or 1. A number that is too large for that is left out.</summary>
+        public IReadOnlyList<IReadOnlyList<long?>> Known(Layouts layouts) =>
+            LeavesOf(layouts, type).Select(leaf => leaf.Item2.Select(v => v == "true" ? 1 : v == "false" ? 0 : long.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : (long?)null).ToList())
+                .Aggregate((IReadOnlyList<IReadOnlyList<long?>>)[[]], (before, leaf) => [.. before.SelectMany(b => leaf.Select(v => (IReadOnlyList<long?>)[.. b, v]))]);
 
         public Leaf NumberOf(KernelWriter w, Value value)
         {

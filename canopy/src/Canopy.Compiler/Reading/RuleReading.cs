@@ -20,7 +20,7 @@ public static partial class RuleReading
         var input = new Input();
         var flat = walker.Fill(input);
         model.Cancel.ThrowIfCancellationRequested();
-        var result = Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var refused = Report(model, walker, output);
         var records = new Records(model, walker, flat, output, refused);

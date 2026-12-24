@@ -1,3 +1,5 @@
+using Microsoft.CodeAnalysis.Diagnostics;
+
 namespace CanopyTests;
 
 /// <summary>What the build rejects, and that it says so at the offending code.</summary>
@@ -130,10 +132,74 @@ public class RejectionTests
         "CANOPY001", "Repeat",
         "[Repeat(BoundedBy = \"\")] static class Again { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); }");
 
+    const string Keys = "[Fact(Combine.Any)] public readonly partial record struct Here(int At); [Fact(Combine.Any)] public readonly partial record struct There(int At); ";
+
+    static string Repeated(string rules) => Keys + "[Repeat(BoundedBy = \"a\")] static class Again { [Rule] static Facts<Here> First(Table<N> ns) => from n in ns select new Here(n.X); " + rules + " }";
+
+    [Theory]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all select new Here(here.At + 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At > 0 select new Here(here.At + 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At < 9 select new Here(here.At - 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At < 9 || here.At == 20 select new Here(here.At + 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At % 2 < 9 select new Here(here.At + 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At < 9 select new Here(Twice(here.At)); static int Twice(int x) => x * 2;")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all let after = here.At * 3 select new Here(after);")]
+    public void A_repeat_that_makes_keys_without_end(string rules) => Rejects("CANOPY007", "Next", Repeated(rules));
+
+    [Theory]
+    [InlineData("[Rule] static Facts<There> Next(Table<Here> all) => from here in all select new There(here.At + 1); [Rule] static Facts<Here> Back(Table<There> all) => from there in all select new Here(there.At);")]
+    public void A_repeat_that_makes_keys_without_end_through_two_facts(string rules) => Rejects("CANOPY007", "Next", Repeated(rules));
+
+    [Theory]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At < 100 select new Here(here.At + 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At > 0 select new Here(here.At - 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all, Table<N> ns) => from here in all join n in ns on here.At equals n.X select new Here(here.At + 1);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all let after = here.At + 2 where after <= 100 select new Here(after);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all where here.At < 100 && here.At > -100 select new Here(Twice(here.At)); static int Twice(int x) => x * 2;")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all select new Here(Math.Min(here.At + 1, 100));")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all select new Here((here.At + 1) % 100);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all select new Here((here.At * 5) & 255);")]
+    [InlineData("[Rule] static Facts<Here> Next(Table<Here> all) => from here in all select new Here(here.At / 2);")]
+    [InlineData("[Rule] static Facts<There> Next(Table<Here> all) => from here in all select new There(here.At + 1);")]
+    public void A_repeat_whose_new_keys_are_bounded(string rules) =>
+        Assert.Empty(Build.Compile(Tables + Repeated(rules)).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
     [Fact]
     public void A_stage_that_reads_what_it_was_not_given() => Rejects(
         "CANOPY010", "R",
         "[Stage(Reads = [typeof(N)])] static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); }");
+
+    const string TwoStages = """
+        [Stage(Reads = [typeof(N)])] static class Earlier { [Rule] static Facts<Hit> A(Table<N> ns) => from n in ns.Rows where n.X == 1 select new Hit(n); }
+        [Stage(Reads = [typeof(N)])] static class Later
+        {
+            [Rule] static Facts<Hit> B(Table<N> ns) => from n in ns.Rows where n.X == 2 select new Hit(n);
+            [Rule] static Facts<Miss> R(Table<N> ns) => from n in ns.Rows where n.Hit select new Miss(n);
+        }
+        [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(Earlier), typeof(Later)], Outputs = [typeof(Miss)])] static partial class P;
+        """;
+
+    /// <summary>A stage that makes a fact itself still has to say that it reads what an earlier stage made of it.</summary>
+    [Fact]
+    public void A_stage_that_reads_what_an_earlier_one_made_without_saying() => Rejects("CANOPY010", "R", TwoStages);
+
+    [Fact]
+    public void A_stage_that_says_that_it_reads_what_an_earlier_one_made() => Assert.Empty(
+        Build.Compile(Tables + TwoStages.Replace("[Stage(Reads = [typeof(N)])] static class Later", "[Stage(Reads = [typeof(N), typeof(Hit)])] static class Later"))
+            .Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
+    /// <summary>An editor shows what analyzers say of the files that are open, which is not what they say of a whole project.</summary>
+    [Fact]
+    public async Task An_open_file_shows_what_is_wrong_in_it()
+    {
+        var (compilation, _) = Build.Compile(Tables + "static class Rules { [Rule] static Facts<One> R(Table<N> ns) => from n in ns.Rows select new One(n, 1 / n.X); }");
+        var checkedBy = compilation.WithAnalyzers([new Canopy.Compiler.CanopyAnalyzer()]);
+        var said = new List<Microsoft.CodeAnalysis.Diagnostic>();
+        foreach (var tree in compilation.SyntaxTrees) said.AddRange(await checkedBy.GetAnalyzerSemanticDiagnosticsAsync(compilation.GetSemanticModel(tree), null, default));
+        var error = Assert.Single(said);
+        Assert.Equal("CANOPY006", error.Id);
+        Assert.Contains("1 / n.X", error.Location.SourceTree!.GetText().ToString(error.Location.SourceSpan));
+    }
 
     [Fact]
     public void Rules_that_depend_on_each_other_outside_a_repeat() => Rejects(

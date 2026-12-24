@@ -25,7 +25,7 @@ sealed class Statements
         var variables = ids.ToDictionary(id => id, id => input.SaidVariable.Add(new(parameters.Contains(id))));
         List<Statement> statements = [];
         Add(function.Body, null, 0);
-        var result = StatementLowering.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => StatementLowering.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var said = new Statements { Assigned = assigned };
         foreach (var one in output.Treated) said.treated[ids[one.Variable.Index]] = one.As;

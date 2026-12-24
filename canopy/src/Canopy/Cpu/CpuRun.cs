@@ -1716,7 +1716,7 @@ class CpuRun
         var places = counts[scatter.Places];
         if (schedule.Columns[scatter.Result] == 'w')
         {
-            if (scatter.Rest is { } wideRest) Moving.Fill(NewWide(scatter.Result, places), wideRest, places, workers);
+            if (scatter.Rest is { } wideRest) Moving.Fill(NewWide(scatter.Result, places), wideRest, workers);
             var (wide, where, from64) = (columns.Wide(scatter.Result), scatter.At < 0 ? [] : columns.Narrow(scatter.At), scatter.Value < 0 ? [] : columns.Wide(scatter.Value));
             workers.For(counts[scatter.Rows], (_, from, to) =>
             {
@@ -1725,7 +1725,7 @@ class CpuRun
             return;
         }
 
-        if (scatter.Rest is { } rest) Moving.Fill(NewNarrow(scatter.Result, places), rest, places, workers);
+        if (scatter.Rest is { } rest) Moving.Fill(NewNarrow(scatter.Result, places), rest, workers);
         var result = columns.Narrow(scatter.Result);
         var at = scatter.At < 0 ? [] : columns.Narrow(scatter.At);
         var values = scatter.Value < 0 ? null : columns.Narrow(scatter.Value);
