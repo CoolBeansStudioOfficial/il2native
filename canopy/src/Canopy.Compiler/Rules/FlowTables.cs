@@ -438,7 +438,7 @@ public static class FlowTables
         select new FlowUseNumber(one, 1);
 
     [Rule]
-    static Facts<FlowStageOf> OfFacts(Table<FlowStretch> parts, Table<FlowFactOf> facts) =>
+    static Facts<FlowStageOf> OfFactRows(Table<FlowStretch> parts, Table<FlowFactOf> facts) =>
         from part in parts.Rows
         where !Beginning.IsAll(part.Of.Read)
         join fact in facts.Rows on new { part.Of.In, part.Of.Step } equals new { fact.In, fact.Step }
