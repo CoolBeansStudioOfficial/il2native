@@ -6,15 +6,6 @@ namespace CanopyTests;
 /// <summary>Groups of rows that lead to each other, in graphs that are hard in different ways.</summary>
 public class CollapseTests
 {
-    internal static Collapsed.Input Graph(int nodes, IEnumerable<(int From, int To)> links, int seed)
-    {
-        var input = new Collapsed.Input();
-        var rows = input.Node.AddRange([.. Enumerable.Range(0, nodes).Select(i => new Node(null, Kind.Leaf, i, Canopy.Range<byte>.Empty))]);
-        var random = new Random(seed);
-        input.Link.AddRange([.. links.Select(l => new Link(random.Next(50) == 0 ? null : rows[l.From], rows[l.To], random.Next(50) != 0))]);
-        return input;
-    }
-
     [Fact]
     public void Small_graphs_mean_the_same_in_the_plan()
     {
@@ -22,7 +13,7 @@ public class CollapseTests
         {
             var random = new Random(seed);
             var nodes = random.Next(1, 12);
-            var input = Graph(nodes, Enumerable.Range(0, random.Next(20)).Select(_ => (random.Next(nodes), random.Next(nodes))), seed);
+            var input = Inputs.Graph(nodes, Enumerable.Range(0, random.Next(20)).Select(_ => (random.Next(nodes), random.Next(nodes))), seed);
             var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
             Agreement.Check(typeof(Collapsed), expected, seed);
             foreach (var device in Devices.For(nodes)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"seed {seed}, {device.Name}");
@@ -34,7 +25,7 @@ public class CollapseTests
     public void Chains_that_branch_take_few_rounds()
     {
         const int Nodes = 400_000;
-        var input = Graph(Nodes, Enumerable.Range(0, Nodes - 4).Select(i => i % 4 == 3 ? (i - 3, i + 1) : (i, i + 1)), 2);
+        var input = Inputs.Graph(Nodes, Enumerable.Range(0, Nodes - 4).Select(i => i % 4 == 3 ? (i - 3, i + 1) : (i, i + 1)), 2);
         var tries = Devices.Parallel.Select(d => (d.Name, Count: TriesOn(d))).ToList();
         Assert.True(tries.All(t => t.Count <= 3), string.Join(", ", tries.Select(t => $"{t.Name}: {t.Count} tries")));
 
@@ -88,7 +79,7 @@ public class CollapseTests
             _ => Enumerable.Range(0, shape[0] == 'r' ? Nodes : Nodes - 1).Select(i => (order[i], order[(i + 1) % Nodes])),
         };
         if (shape.Contains("both ways")) links = links.SelectMany(l => new[] { l, (l.Item2, l.Item1) }).ToList();
-        var input = Graph(Nodes, links, 2);
+        var input = Inputs.Graph(Nodes, links, 2);
         var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
         foreach (var device in Devices.Parallel.Append(Device.Cores)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"{shape}, {device.Name}");
     }

@@ -6,25 +6,15 @@ namespace CanopyTests;
 /// <summary>Rows that refer to rows the same repeat makes.</summary>
 public class NestingTests
 {
-    static Nested.Input Shapes(int seed)
-    {
-        var random = new Random(seed);
-        var input = new Nested.Input();
-        var count = random.Next(1, 9);
-        var shapes = input.Shape.AddRange([.. Enumerable.Range(0, count).Select(_ => new Shape(random.Next(3)))]);
-        for (var i = 0; i < 2 * count; i++) input.Use.Add(new(shapes[random.Next(count)], shapes[random.Next(count)]));
-        return input;
-    }
-
     [Fact]
     public void Nested_rows_mean_the_same_in_the_plan()
     {
         var (deepest, most) = (0, 0);
         for (var seed = 0; seed < 50; seed++)
         {
-            var result = Agreement.Run(typeof(Nested), Shapes(seed), Device.Scalar);
+            var result = Agreement.Run(typeof(Nested), Inputs.Shapes(seed), Device.Scalar);
             Agreement.Check(typeof(Nested), result, seed);
-            foreach (var device in Devices.For(seed)) Agreement.Same(typeof(Nested), result, Agreement.Run(typeof(Nested), Shapes(seed), device), $"seed {seed}, {device.Name}");
+            foreach (var device in Devices.For(seed)) Agreement.Same(typeof(Nested), result, Agreement.Run(typeof(Nested), Inputs.Shapes(seed), device), $"seed {seed}, {device.Name}");
             var output = ((RunResult<Nested.Output>)result).Output!;
             deepest = Math.Max(deepest, output.Depth.Select(d => d.Nesting).DefaultIfEmpty().Max());
             most = Math.Max(most, output.Instance.Count);

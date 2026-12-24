@@ -74,7 +74,7 @@ static class Devices
     static string Find()
     {
         var path = typeof(Devices).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "WebGpu").Value!;
-        return File.Exists(path) ? path : throw new FileNotFoundException($"{path} is missing. Run tools/dawn/get-dawn.ps1 once to make it.");
+        return File.Exists(path) ? path : throw new FileNotFoundException($"{path} is missing. Run tools/dawn/get-dawn.ps1, or get-dawn.sh on Linux, once to make it.");
     }
 
     public static IReadOnlyList<Device> Gpus => Found(Library.Value);

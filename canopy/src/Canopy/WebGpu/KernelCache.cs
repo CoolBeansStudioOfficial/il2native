@@ -32,9 +32,6 @@ sealed unsafe class KernelCache : IDisposable
         Store = new() { Callback = (nint)(delegate* unmanaged<nuint, byte*, nuint, byte*, void*, void*, void>)&Store, First = (void*)GCHandle.ToIntPtr(own) },
     };
 
-    /// <summary>A file has the hash of what it is known by for a name, and begins with that of its content.</summary>
-    static string NameOf(ReadOnlySpan<byte> key) => Convert.ToHexString(SHA256.HashData(key));
-
     /// <summary>Gives the size of what is kept, and copies it if there is so much room.</summary>
     [UnmanagedCallersOnly]
     static nuint Load(nuint keySize, byte* key, nuint size, byte* value, void* own, void* _)
@@ -42,14 +39,11 @@ sealed unsafe class KernelCache : IDisposable
         try
         {
             var cache = (KernelCache)GCHandle.FromIntPtr((nint)own).Target!;
-            var name = NameOf(new(key, (int)keySize));
+            var name = KernelFiles.NameOf(new(key, (int)keySize));
             if (!cache.found.TryRemove(name, out var content))
             {
-                var path = Path.Combine(cache.folder, name);
-                if (!File.Exists(path)) return 0;
-                var all = File.ReadAllBytes(path);
-                if (all.Length <= SHA256.HashSizeInBytes || !SHA256.HashData(all.AsSpan(SHA256.HashSizeInBytes)).AsSpan().SequenceEqual(all.AsSpan(0, SHA256.HashSizeInBytes))) return 0;
-                content = all[SHA256.HashSizeInBytes..];
+                if (KernelFiles.Read(Path.Combine(cache.folder, name)) is not { } read) return 0;
+                content = read;
             }
 
             if ((nuint)content.Length == size) content.CopyTo(new Span<byte>(value, content.Length));
@@ -68,18 +62,7 @@ sealed unsafe class KernelCache : IDisposable
         try
         {
             var cache = (KernelCache)GCHandle.FromIntPtr((nint)own).Target!;
-            var content = new ReadOnlySpan<byte>(value, (int)size);
-
-            // Whoever reads at the same time finds the whole file or none.
-            var path = Path.Combine(cache.folder, NameOf(new(key, (int)keySize)));
-            var written = $"{path}.{Guid.NewGuid():N}";
-            using (var file = File.Create(written))
-            {
-                file.Write(SHA256.HashData(content));
-                file.Write(content);
-            }
-
-            File.Move(written, path, overwrite: true);
+            KernelFiles.Write(Path.Combine(cache.folder, KernelFiles.NameOf(new(key, (int)keySize))), new(value, (int)size));
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
         {
