@@ -42,8 +42,8 @@ sealed partial class Divider
     /// <summary>Adds the commands that find the links of a closure, and says what a <see cref="CommandKind.Flow"/> has to know of it.</summary>
     IReadOnlyList<int> Closing(PlanDivision.Step step, IReadOnlyList<FlowFact> facts)
     {
-        // What is found that way is in order and different, so nothing else may be put to it afterwards.
-        if (facts is not [var fact] || (FactTable)fact.Layout.Table is var table && (uses.Of(table.Name) is not { Way: FinishingWay.Sorted } use || use.Last != now)) return [];
+        // What is found that way is in order and different, so nothing else may be put to it afterwards. Tables are finished right after a step.
+        if (facts is not [var fact] || (FactTable)fact.Layout.Table is var table && (uses.Of(table.Name) is not { Way: FinishingWay.Sorted } use || use.Last != now + 1)) return [];
         if (ClosureOf([.. step.Rules.Select(r => r.Rule)], table, layouts) is not { } closure) return [];
         var (from, to) = (Column(), Column());
         var rows = Rows(closure.Links, VariablesOf([closure.From, closure.To]));
@@ -55,7 +55,7 @@ sealed partial class Divider
         var candidates = fact.Candidates.Columns;
         var (found, columns) = (Count(), new[] { Column(), Column() });
         closed[table.Name] = (found, columns);
-        int Turned(int column) => layouts.Leaves(table.Columns[column].Type) is [Primitive.I32] && table.Columns[column].Type is not RefType ? int.MinValue : 0;
+        int Turned(int column) => layouts.Leaves(table.Columns[column].Type) is [Primitive.I32] && table.Columns[column].Type is not RefType ? 1 : 0;
         return [closure.Kept, 1 - closure.Kept, candidates[closure.Kept], candidates[1 - closure.Kept], rows.Rows, from, to, Turned(closure.Kept), Turned(1 - closure.Kept), found, .. columns];
     }
 

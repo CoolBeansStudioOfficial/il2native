@@ -55,8 +55,8 @@ static class CudaClosing
     /// <summary>Rows, places, what each place has, result.</summary>
     public static readonly string Through = CudaLibrary.ForEach("words(3u)[row] = words(2u)[words(1u)[row]];");
 
-    /// <summary>Rows, the values of numbers, what to change in them for their order, result.</summary>
-    public static readonly string Turned = CudaLibrary.ForEach("words(3u)[row] = words(1u)[row] ^ arg(2u);");
+    /// <summary>Rows, the values of numbers, whether they have a sign, result: the same as numbers without one that have the same order.</summary>
+    public static readonly string Turned = CudaLibrary.ForEach("words(3u)[row] = words(1u)[row] ^ (arg(2u) << 31);");
 
     /// <summary>Rows, their order, values, results: the values in order, and the place of each in that.</summary>
     public static readonly string Ordered = CudaLibrary.ForEach("""
