@@ -45,6 +45,9 @@ sealed record FlowStage(Action<KernelWriter, IReadOnlyList<Leaf>> Body, int Next
 /// </summary>
 sealed partial class Divider
 {
+    /// <summary>What the command has to know if the repeat is a closure.</summary>
+    IReadOnlyList<int> closing = [];
+
     /// <summary>Whether the facts being made are new rows themselves, and not places in lists of what is new.</summary>
     bool isAtOnce;
 
@@ -135,6 +138,8 @@ sealed partial class Divider
             if (use.Key.Of is { } of) all[step.Grows.ToList().IndexOf(of)].Uses.Add(stages);
             else first.Add((FrameOf(partition, use.First().Read).Rows, stages));
         }
+
+        if (cuda is not null) closing = Closing(step, all);
 
         // What rules say of the tasks and the records must be what the kernels were written with.
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;

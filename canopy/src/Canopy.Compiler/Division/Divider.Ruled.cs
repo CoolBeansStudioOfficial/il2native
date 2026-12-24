@@ -241,7 +241,11 @@ sealed partial class Divider
             }
 
             if (command.Do == CommandKind.Loop) commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
-            else Command(command.Do, arguments);
+            else
+            {
+                if (command.Do == CommandKind.Flow) arguments[^1] = closing.ToList();
+                Command(command.Do, arguments);
+            }
         }
 
         (commands, rule) = (all, one);

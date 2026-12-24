@@ -370,7 +370,11 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 /// <param name="Tasks">How many tasks a block of threads has at most.</param>
 /// <param name="TaskWords">How many words each of them has.</param>
 /// <param name="Made">Where to put how many rows each of some rules has made.</param>
-public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made) : Command;
+/// <param name="Closure">
+/// If the only fact has two numbers and all that rules do is go on from the second one along links: where that fact has its start and its place, the columns of
+/// starts and places that were found before, how many links there are, and where they begin and lead. Otherwise nothing.
+/// </param>
+public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made, int[] Closure) : Command;
 
 /// <summary>The table of a fact that a <see cref="Flow"/> or an <see cref="Advance"/> makes, and what finds its rows.</summary>
 /// <param name="Rows">Where the number of rows goes.</param>

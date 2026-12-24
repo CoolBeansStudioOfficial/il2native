@@ -127,7 +127,7 @@ sealed class Liveness
         Unpack c => [c.Bits, c.Index],
         Count c => [.. c.Reads, c.Numbers],
         Loop c => c.Body.SelectMany(ColumnsOf),
-        Flow c => [.. c.Reads, .. WrittenBy(c)],
+        Flow c => [.. c.Reads, .. WrittenBy(c), .. c.Closure.Length > 0 ? new[] { c.Closure[2], c.Closure[3], c.Closure[5], c.Closure[6] } : []],
         Advance c => [.. c.Reads, .. WrittenBy(c)],
         Carry c => [.. c.From, .. c.To],
         Break or Tally or MustEqual or Unsupported => [],

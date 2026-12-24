@@ -1,0 +1,56 @@
+using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
+
+namespace Canopy.Compiler.Division;
+
+/// <summary>
+/// Closures among the repeats that are made at once: facts of two numbers, of which rules only ever go on from the second one along links. A device can then
+/// also find for each place which starts lead there, for many starts at a time.
+/// </summary>
+sealed partial class Divider
+{
+    /// <summary>What a repeat goes along.</summary>
+    /// <param name="Kept">Which column of the fact stays the same, and the start is.</param>
+    /// <param name="Links">The rows that are the links, and where each begins and leads.</param>
+    sealed record Closure(int Kept, Relation Links, Expr From, Expr To);
+
+    /// <summary>What a repeat goes along if it is a closure and nothing else, or null.</summary>
+    static Closure? ClosureOf(IReadOnlyList<Rule> repeat, FactTable fact, Layouts layouts)
+    {
+        bool ReadsIt(object part) => Nodes.All(part).Any(n => n is Scan scan && scan.Table == fact.Name || n is FactOf of && of.Fact == fact.Name || n is ColumnOf column && column.Table == fact.Name);
+        if (fact.Columns.Count != 2 || fact.Limit != 0 || fact.Nesting != 0 || fact.Combine == Combining.Union || fact.Keys != 2 || fact.Columns.Any(c => !IsOneNumber(c.Type, layouts))) return null;
+        if (repeat.Where(r => ReadsIt(r.Rows) || ReadsIt(r.Output)).ToList() is not [var rule]) return null;
+
+        // Every name after the join is replaced by what it stands for.
+        var (names, rows) = (new Dictionary<int, Expr>(), rule.Rows);
+        var lets = new Stack<Let>();
+        for (; rows is Let let; rows = let.Input) lets.Push(let);
+        foreach (var let in lets) names[let.Variable.Id] = Nodes.Replace(let.Value, names);
+        if (rows is not Join { LeftKeys.Count: 1 } join) return null;
+        var (known, links, at, from) = join.Left is Scan { Table: var left } && left == fact.Name ? (join.Left, join.Right, join.LeftKeys[0], join.RightKeys[0]) : (join.Right, join.Left, join.RightKeys[0], join.LeftKeys[0]);
+        if (known is not Scan scan || scan.Table != fact.Name || ReadsIt(links) || !IsOneNumber(from.Type, layouts)) return null;
+        int Which(Expr expr) => expr is ColumnOf { Row: Local row } column && row.Equals(scan.Row) ? fact.Columns.ToList().FindIndex(c => c.Name == column.Name) : -1;
+        var emit = ((Emit)rule.Output).Columns.Select(c => Nodes.Replace(c, names)).ToList();
+        var moved = Which(at);
+        if (moved < 0 || Which(emit[1 - moved]) != 1 - moved || Nodes.All(emit[moved]).OfType<Local>().Any(l => l.Equals(scan.Row)) || Nodes.All(emit[moved]).Any(n => n is FactOf or ColumnOf { Row: not Local } && ReadsIt(n))) return null;
+        return new(1 - moved, links, from, emit[moved]);
+    }
+
+    /// <summary>Whether two values are the same if and only if what is stored of them is, in 32 bits.</summary>
+    static bool IsOneNumber(PlanType type, Layouts layouts) => type is RefType || (layouts.Structure(type) is null && type is not OptionalType && layouts.Leaves(type) is [Primitive.I32 or Primitive.U32]);
+
+    /// <summary>Adds the commands that find the links of a closure, and says what a <see cref="CommandKind.Flow"/> has to know of it.</summary>
+    IReadOnlyList<int> Closing(PlanDivision.Step step, IReadOnlyList<FlowFact> facts)
+    {
+        if (facts is not [var fact] || ClosureOf([.. step.Rules.Select(r => r.Rule)], (FactTable)fact.Layout.Table, layouts) is not { } closure) return [];
+        var (from, to) = (Column(), Column());
+        var rows = Rows(closure.Links, VariablesOf([closure.From, closure.To]));
+        Apply(rows, [from, to], w =>
+        {
+            w.Store([from], w.Evaluate(closure.From));
+            w.Store([to], w.Evaluate(closure.To));
+        });
+        var candidates = fact.Candidates.Columns;
+        return [closure.Kept, 1 - closure.Kept, candidates[closure.Kept], candidates[1 - closure.Kept], rows.Rows, from, to];
+    }
+}
