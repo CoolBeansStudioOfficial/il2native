@@ -1264,9 +1264,9 @@ sealed class GpuRecording
             }
 
             case Scatter scatter:
+                if (scatter.Rest is not null || scatter.IsWhole == true) PlaceColumn(scatter.Result, Rows(scatter.Places));
                 if (scatter.Rest is { } rest)
                 {
-                    PlaceColumn(scatter.Result, Rows(scatter.Places));
                     var words = Scaled(Rows(scatter.Places), WordsPerRow(scatter.Result));
                     Run(GpuCommands.Fill, words, [words, Slot(scatter.Result), rest]);
                 }

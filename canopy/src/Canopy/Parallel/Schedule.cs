@@ -133,8 +133,9 @@ public sealed record Concat(int[] Rows, int[][] From, int Total, int[] To) : Com
 
 /// <summary>Writes each row's value where the row says. No two rows of one command name the same place.</summary>
 /// <param name="At">The place of each row, or <see cref="Schedule.RowNumber"/>.</param>
-/// <param name="Rest">What all other places get. Without it they keep what they have.</param>
-public sealed record Scatter(int At, int Value, int Rows, int Places, int Result, int? Rest) : Command;
+/// <param name="Rest">What all other places get. Without it they keep what they have, unless the result is whole.</param>
+/// <param name="IsWhole">Whether the rows name every place, so that the result is new and nothing has to be put into it first.</param>
+public sealed record Scatter(int At, int Value, int Rows, int Places, int Result, int? Rest, bool? IsWhole = null) : Command;
 
 /// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
@@ -473,7 +474,7 @@ public enum Rounds
 public sealed record Loop(int Limit, Rounds Rounds, Command[] Body) : Command
 {
     /// <summary>The columns that are written anew in each round.</summary>
-    internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Update or Push or Cover or Chain or Scatter { Rest: null }))
+    internal IReadOnlySet<int> Own { get; } = Body.Where(c => c is not (Carry or Update or Push or Cover or Chain or Scatter { Rest: null, IsWhole: null }))
         .SelectMany(c => c is Merge merge ? [merge.New, merge.Changed] : Liveness.WrittenBy(c)).Where(c => c >= 0).ToHashSet();
 
     /// <summary>What the CPU knows of each round. Every run needs the same.</summary>
