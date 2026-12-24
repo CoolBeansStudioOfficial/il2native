@@ -103,15 +103,11 @@ sealed class PlanDivision
     /// <param name="HasMaps">Whether anything is carried along the rows.</param>
     public sealed record Folded(int Solution, bool HasMaps, IReadOnlyList<FoldedResult> Results);
 
-    /// <summary>What most of a solution asks of a row. See <see cref="Guarding"/>.</summary>
-    /// <param name="Conditions">Every one of these must hold for a row to matter, in the order in which they are asked.</param>
-    /// <param name="Inside">The results and the carried parts that nothing happens to where the conditions do not hold.</param>
-    public sealed record Guard(IReadOnlyList<Expr> Conditions, HashSet<object> Inside);
+    /// <summary>What the CPU does for each row of a solution, in this order, by the number of the solution's node. See <see cref="Guarding"/>.</summary>
+    public ILookup<int, (AlongPhase Phase, object Node)> Along { get; } = Array.Empty<(AlongPhase, object)>().ToLookup(_ => 0);
 
-    /// <summary>For each solution that has one, by the number of its node.</summary>
-    readonly Dictionary<int, Guard> guards = [];
-
-    public Guard? GuardOf(int solution) => guards.GetValueOrDefault(solution);
+    /// <summary>The solutions for which all of that is quick.</summary>
+    public IReadOnlySet<(int Partition, int Solution)> Quick { get; } = new HashSet<(int, int)>();
 
     public IReadOnlyDictionary<(int Partition, int Step), Folded> Folds { get; } = new Dictionary<(int, int), Folded>();
 
@@ -289,7 +285,7 @@ sealed class PlanDivision
             if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
         }
 
-        Share((input.Owner, input.SameSide), flat, owners, [.. divided.Select(d => d.Plan)]);
+        Number(input, flat, owners, [.. divided.Select(d => d.Plan)]);
         var result = RuleDividing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
@@ -311,15 +307,9 @@ sealed class PlanDivision
             b => b, b => new Told(reckoned[b].ToDictionary(k => k.Is), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number)))
             .Concat(output.TableDoing.Select(d => (d.In, d.Body, Does: new Does(d.Do, tables.Tables[d.Fact.Index], d.Fact.Index, d.Number)))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
-        var (asked, spared) = (output.GuardedBy.ToDictionary(g => g.Condition.Index, g => g.Parts), output.IsSpared.Select(s => s.Item.Index).ToHashSet());
-        if (asked.Count > 0)
-            foreach (var owner in owners.Select(o => input.Owner[o]).Where(o => o.Kind == OwnerKind.Solution))
-            {
-                List<int> own = [.. Enumerable.Range(owner.Nodes[0].Index, owner.Nodes.Count)];
-                List<Expr> conditions = [.. own.Where(asked.ContainsKey).OrderBy(n => asked[n]).Select(n => (Expr)Parts[n])];
-                if (conditions.Count > 0) guards.Add(owner.Root.Index, new(conditions, new(own.Where(spared.Contains).Select(n => Parts[n]), ReferenceEqualityComparer.Instance)));
-            }
-
+        Along = output.AlongStep.ToLookup(a => a.Solved.Index, a => (a.Phase, Parts[a.Node.Index]));
+        Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
+        shared = output.SameSide.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
         foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);
@@ -353,41 +343,26 @@ sealed class PlanDivision
     }
 
     /// <summary>The step whose buckets one uses, and which of its rows these are, if they are not its own.</summary>
-    readonly Dictionary<(int User, int Number), (int User, int Number)> shared = [];
+    readonly Dictionary<(int User, int Number), (int User, int Number)> shared;
 
     /// <summary>The step that has put the rows into buckets which another one looks for. A step that finds them in the order of their table has not.</summary>
     public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) && !Sides[first].IsSearched ? first : (user, number);
 
-    /// <summary>
-    /// Finds the steps that look for the same rows by the same keys as others before them. Rules that were made from one have the same
-    /// relations. What such rows are must not depend on who needs them, so only those of a table count. And they must be put into buckets for
-    /// both: rows that meet conditions are found in the order of their table by all but those who only ask whether there are any.
-    /// </summary>
-    void Share((TableBuilder<Owner> Owner, TableBuilder<SameSide> SameSide) input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
+    /// <summary>Gives rows that steps look for a number, the same for those of one relation by the same keys.</summary>
+    static void Number(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
-        var known = new Dictionary<(int Plan, Relation Relation), List<(Seq<Expr> Keys, bool NeedsBuckets, Ref<Node> User, int Number)>>(new SameRelation());
+        var known = new Dictionary<(int Plan, Relation Relation), Dictionary<Seq<Expr>, int>>(new SameRelation());
+        var count = 0;
         for (var i = 0; i < planOf.Count; i++)
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
             for (var j = 0; j < nodes.Count; j++)
-            {
-                var node = nodes[j];
-                foreach (var (number, relation, keys) in SidesOf(flat.Parts[node.Index]))
+                foreach (var (number, relation, keys) in SidesOf(flat.Parts[nodes[j].Index]))
                 {
-                    if (!IsOfTable(relation)) continue;
                     if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
-                    var needsBuckets = relation is not Scan && flat.Parts[node.Index] is Exists;
-                    if (all.FirstOrDefault(a => a.NeedsBuckets == needsBuckets && a.Keys.Equals(keys)) is { User: { } first } same)
-                    {
-                        input.SameSide.Add(new(node, number, first, same.Number));
-                        shared.Add((node.Index, number), (first.Index, same.Number));
-                    }
-                    else
-                    {
-                        all.Add((keys, needsBuckets, node, number));
-                    }
+                    if (!all.TryGetValue(keys, out var rows)) all.Add(keys, rows = count++);
+                    input.SideOfStep.Add(new(nodes[j], number, rows));
                 }
-            }
         }
 
         static IEnumerable<(int Number, Relation Relation, Seq<Expr> Keys)> SidesOf(object node) => node switch
@@ -396,15 +371,6 @@ sealed class PlanDivision
             Exists exists => [(0, exists.Other, exists.OtherKeys)],
             Fewer fewer => [(0, fewer.One, fewer.KeysOfOne), (1, fewer.Two, fewer.KeysOfTwo)],
             _ => [],
-        };
-
-        static bool IsOfTable(Relation relation) => relation switch
-        {
-            Scan => true,
-            Filter filter => IsOfTable(filter.Input),
-            Let let => IsOfTable(let.Input),
-            Present present => IsOfTable(present.Input),
-            _ => false,
         };
     }
 

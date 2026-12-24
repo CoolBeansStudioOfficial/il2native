@@ -361,12 +361,9 @@ public enum Task
 /// <summary>The same for a column of a table.</summary>
 [Table] public readonly partial record struct TableColumn(Ref<Declared> Table, int Column, int Leaf, Stored As);
 
-/// <summary>
-/// That a step looks for the same rows by the same keys as an earlier one of the plan does, which has put them into buckets.
-/// </summary>
-/// <param name="Number">Which of the rows that it looks for.</param>
-/// <param name="First">The earlier step, and which rows these are for it.</param>
-[Table] public readonly partial record struct SameSide(Ref<Node> User, int Number, Ref<Node> First, int FirstNumber);
+/// <summary>Rows that a step looks for. The same relation can be in several rules, if they were made from one.</summary>
+/// <param name="Rows">The same number for all that look for rows of one relation of a plan by the same keys.</param>
+[Table] public readonly partial record struct SideOfStep(Ref<Node> User, int Number, int Rows);
 
 /// <summary>A type with one leaf that one word orders.</summary>
 [Table] public readonly partial record struct OneWordType(Ref<Typed> Type);
