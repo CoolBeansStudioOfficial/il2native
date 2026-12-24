@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Canopy.Cuda;
@@ -127,17 +128,31 @@ sealed class PtxWriter
 
     static string Bits(char kind) => IsWide(kind) ? "b64" : "b32";
 
-    string Word() => $"%r{words++}";
+    /// <summary>The names of the first registers of each kind, which are in most lines.</summary>
+    static readonly string[] Words = Numbered("%r"), Truths = Numbered("%p"), Longs = Numbered("%d");
 
-    string Truth() => $"%p{truths++}";
+    static string[] Numbered(string prefix) => [.. Enumerable.Range(0, 4096).Select(i => prefix + i.ToString(CultureInfo.InvariantCulture))];
 
-    string Long() => $"%d{longs++}";
+    static string Named(string[] first, string prefix, int number) => number < first.Length ? first[number] : prefix + number.ToString(CultureInfo.InvariantCulture);
+
+    string Word() => Named(Words, "%r", words++);
+
+    string Truth() => Named(Truths, "%p", truths++);
+
+    string Long() => Named(Longs, "%d", longs++);
 
     string Register(char kind) => kind == 'b' ? Truth() : IsWide(kind) ? Long() : Word();
 
     string Label() => $"L{labels++}";
 
     void Line(string line) => code.Append("    ").Append(line).Append(";\n");
+
+    /// <summary>A line that is put together where it stands. It is written without first being made a string of its own.</summary>
+    void Line(ref DefaultInterpolatedStringHandler line)
+    {
+        code.Append("    ").Append(line.Text).Append(";\n");
+        line.Clear();
+    }
 
     void At(string label) => code.Append(label).Append(":\n");
 
