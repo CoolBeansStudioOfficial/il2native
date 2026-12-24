@@ -82,6 +82,16 @@ sealed class PlanDivision
     /// <param name="HasMaps">Whether anything is carried along the rows.</param>
     public sealed record Folded(int Solution, bool HasMaps, IReadOnlyList<FoldedResult> Results);
 
+    /// <summary>What most of a solution asks of a row. See <see cref="Guarding"/>.</summary>
+    /// <param name="Conditions">Every one of these must hold for a row to matter, in the order in which they are asked.</param>
+    /// <param name="Inside">The results and the carried parts that nothing happens to where the conditions do not hold.</param>
+    public sealed record Guard(IReadOnlyList<Expr> Conditions, HashSet<object> Inside);
+
+    /// <summary>For each solution that has one, by the number of its node.</summary>
+    readonly Dictionary<int, Guard> guards = [];
+
+    public Guard? GuardOf(int solution) => guards.GetValueOrDefault(solution);
+
     public IReadOnlyDictionary<(int Partition, int Step), Folded> Folds { get; } = new Dictionary<(int, int), Folded>();
 
     /// <summary>What a step looks for, by its number and which of its rows it is.</summary>
@@ -201,6 +211,15 @@ sealed class PlanDivision
         foreach (var (number, name) in Tables.Index()) numbers.Add(name, number);
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number)))
             .Concat(output.TableDoing.Select(d => (d.In, d.Body, Does: new Does(d.Do, tables.Tables[d.Fact.Index], d.Fact.Index, d.Number)))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
+        var (asked, spared) = (output.GuardedBy.ToDictionary(g => g.Condition.Index, g => g.Parts), output.IsSpared.Select(s => s.Item.Index).ToHashSet());
+        if (asked.Count > 0)
+            foreach (var owner in owners.Select(o => input.Owner[o]).Where(o => o.Kind == OwnerKind.Solution))
+            {
+                List<int> own = [.. Enumerable.Range(owner.Nodes[0].Index, owner.Nodes.Count)];
+                List<Expr> conditions = [.. own.Where(asked.ContainsKey).OrderBy(n => asked[n]).Select(n => (Expr)Parts[n])];
+                if (conditions.Count > 0) guards.Add(owner.Root.Index, new(conditions, new(own.Where(spared.Contains).Select(n => Parts[n]), ReferenceEqualityComparer.Instance)));
+            }
+
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
         foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);
