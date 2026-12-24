@@ -8,7 +8,6 @@ namespace Canopy.Compiler.Rules;
 // Both have parts: what is carried at first, and then a row. On cards a row has two, without and with what is carried to it.
 
 /// <summary>Something that a solution carries, if it can be only one of a few values: how many, and by how much its number is multiplied in that of all of them together.</summary>
-[Table] public readonly partial record struct DigitOf(Ref<Node> State, int Number, int Base);
 
 /// <summary>The kernel that goes along the rows on the CPU, or the one that only finds what is carried on.</summary>
 [Fact(Combine.Any)] public readonly partial record struct AlongBody(Ref<GoingAlong> Of, bool IsMeasure, Label Body);

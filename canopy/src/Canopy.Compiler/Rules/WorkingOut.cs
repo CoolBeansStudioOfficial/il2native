@@ -100,7 +100,9 @@ public static class WorkingOut
     [Rule] static Facts<LoopsAs> Loops(Table<LoopNumbers> all) => from one in all.Rows select new LoopsAs(one.Loop, one);
 
     // What children are together is only worked out where a state has few values, so that all pairs can be.
-    [Rule] static Facts<WorkedCase> Starts(Table<WorkedTree> trees) => from tree in trees.Rows where tree.States <= Tree.Few select new WorkedCase(tree, -1, -1);
+    [Rule]
+    static Facts<WorkedCase> Starts(Table<WorkedTree> trees) =>
+        from tree in trees.Rows where tree.States <= Tree.Few && (tree.ValuesGiven ?? 0L) == tree.States * tree.Leaves select new WorkedCase(tree, -1, -1);
 
     [Rule]
     static Facts<WorkedCase> Pairs(Table<StateValue> values, Table<StateValue> others) =>
@@ -479,11 +481,38 @@ static class WorkingThrough
     [Rule] static Facts<GoesRound> Continues(Table<Begins> all) => from one in all where KindOf(one.Statement) == NodeKind.Continue from loop in one.Statement.LoopAround select new GoesRound(one.In, one.Time, loop);
 }
 
+/// <summary>How many leaves of values of a tree's state are given. One is left out if no number here can hold it.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct ValuesGiven(Ref<WorkedTree> Tree, long Number);
+
+/// <summary>How many of the start and the pairs of states what comes of them is worked out for.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct CasesDone(Ref<WorkedTree> Tree, long Number);
+
+/// <summary>That this is so for all of them.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsAllKnown(Ref<WorkedTree> Tree);
+
+[Stage(Reads = [typeof(WorkedTree), typeof(StateValue), typeof(Owner), typeof(Together)])]
+public static class CountingValues
+{
+    [Rule] static Facts<ValuesGiven> Values(Table<StateValue> all) => from one in all.Rows select new ValuesGiven(one.Of, 1);
+}
+
+[Stage(Reads = [typeof(WorkedTree), typeof(ComesTo), typeof(WorkedCase), typeof(Owner), typeof(Together)])]
+public static class CountingCases
+{
+    [Rule] static Facts<CasesDone> Done(Table<ComesTo> all) => from one in all.Rows select new CasesDone(one.Case.Tree, 1);
+}
+
+[Stage(Reads = [typeof(WorkedTree), typeof(CasesDone), typeof(Owner), typeof(Together)])]
+public static class CountingAll
+{
+    [Rule] static Facts<IsAllKnown> All(Table<CasesDone> all) => from one in all.Rows where one.Number == (long)one.Tree.States * one.Tree.States + 1 select new IsAllKnown(one.Tree);
+}
+
 /// <summary>Finds what the states of children are together.</summary>
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(WorkedTree), typeof(StateValue), typeof(ConstantNumber), typeof(LoopNumbers),
         typeof(byte)],
-    Stages = [typeof(WorkingOut)],
-    Outputs = [typeof(ComesTo), typeof(WorkedCase)])]
+    Stages = [typeof(CountingValues), typeof(WorkingOut), typeof(CountingCases), typeof(CountingAll)],
+    Outputs = [typeof(ComesTo), typeof(WorkedCase), typeof(IsAllKnown)])]
 public static partial class StateWorking;
