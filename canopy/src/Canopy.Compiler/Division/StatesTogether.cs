@@ -20,7 +20,7 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
         {
             var layouts = new Layouts(contents);
             var states = new Divider.States(layouts, tree.Start.Type);
-            if (states.Count > Tree.Few || states.Known(layouts) is not { } values) continue;
+            if (states.Known(layouts) is not { } values) continue;
             trees.Add((tree, values));
             foreach (var type in contents.Types) types.TryAdd(type.Name, type);
             foreach (var table in contents.Tables) tableOf.TryAdd(table.Name, table);
@@ -34,7 +34,7 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
         var first = owners.Count - 2 * trees.Count;
         foreach (var (i, (tree, values)) in trees.Index())
         {
-            var place = input.WorkedTree.Add(new(owners[first + 2 * i], owners[first + 2 * i + 1], tree.SoFar.Id, tree.Child.Id, values[0].Count));
+            var place = input.WorkedTree.Add(new(owners[first + 2 * i], owners[first + 2 * i + 1], tree.SoFar.Id, tree.Child.Id, values[0].Count, values.Count));
             foreach (var (number, value) in values.Index())
                 foreach (var (leaf, part) in value.Index()) input.StateValue.Add(new(place, number, leaf, part));
         }

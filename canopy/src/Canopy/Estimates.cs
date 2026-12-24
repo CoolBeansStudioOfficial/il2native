@@ -13,7 +13,7 @@ namespace Canopy;
 public sealed record Estimate(string Device, TimeSpan Time, long Memory, bool IsMeasured);
 
 /// <summary>What one run took, from which others are estimated.</summary>
-sealed record Measurement(string Device, long InputSize, TimeSpan Time, long Memory);
+sealed record Measurement(string Device, long InputSize, TimeSpan? Time, long Memory);
 
 static class Estimates
 {
@@ -43,12 +43,15 @@ static class Estimates
     {
         var size = SizeOf(input);
         var known = past.Where(p => p.Device == device.Name && p.InputSize > 0).ToList();
-        if (known.Count > 0) return Measured(device, size, known);
+        // Runs that ended without room tell of memory only.
+        var timed = known.Where(k => k.Time is not null).Select(k => (k.InputSize, Time: k.Time!.Value)).ToList();
+        var memory = known.Count > 0 ? (long)(known.Max(k => k.Memory / (double)k.InputSize) * size) : UsualGrowth * size;
+        if (timed.Count > 0) return new(device.Name, Measured(size, timed), memory, true);
 
         var speed = SpeedOf(device);
         var rows = input.Tables.Select(t => (long)t.Rows).Append(0).Max();
         var nanoseconds = speed.Start + size * speed.EachByte + schedule.Commands.Sum(c => c is Loop loop ? loop.Body.Sum(b => Of(b, UsualRounds, UsualShare)) : Of(c, 1, 1));
-        return new(device.Name, TimeSpan.FromMicroseconds(nanoseconds / 1000), UsualGrowth * size, false);
+        return new(device.Name, TimeSpan.FromMicroseconds(nanoseconds / 1000), memory, known.Count > 0);
 
         double Of(Command command, int times, int share) =>
             times * speed.EachCommand + share * (double)rows * Liveness.ColumnsOf(command).Distinct().Count() * speed.EachValue;
@@ -58,13 +61,13 @@ static class Estimates
     /// The line through what earlier runs took that misses them by the least. With runs of one size only, time is taken to
     /// grow with the input.
     /// </summary>
-    static Estimate Measured(Device device, long size, List<Measurement> known)
+    static TimeSpan Measured(long size, List<(long InputSize, TimeSpan Time)> known)
     {
         var (sizes, times) = (known.Average(k => (double)k.InputSize), known.Average(k => k.Time.TotalMilliseconds));
         var spread = known.Sum(k => (k.InputSize - sizes) * (k.InputSize - sizes));
         var slope = spread == 0 ? times / sizes : Math.Max(known.Sum(k => (k.InputSize - sizes) * (k.Time.TotalMilliseconds - times)) / spread, 0);
         var time = Math.Max(times + slope * (size - sizes), known.Min(k => k.Time.TotalMilliseconds) * Math.Min(1, size / (double)known.Min(k => k.InputSize)));
-        return new(device.Name, TimeSpan.FromMilliseconds(time), (long)(known.Max(k => k.Memory / (double)k.InputSize) * size), true);
+        return TimeSpan.FromMilliseconds(time);
     }
 
     public static long SizeOf(InputColumns input) =>

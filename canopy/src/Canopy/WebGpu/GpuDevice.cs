@@ -36,6 +36,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>For tests: takes the device away.</summary>
     internal void Lose() => session!.Destroy();
 
+    /// <summary>For tests: what the card has, as if it had no more.</summary>
+    internal ulong MostBytes { get; set; } = ulong.MaxValue;
+
     /// <summary>For tests: called while the card's kernels are being prepared.</summary>
     internal Action? WhilePreparing { get; set; }
 
@@ -145,15 +148,19 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
                 opened = Stopwatch.GetElapsedTime(start);
             }
 
-            session.Preparing = default;
+            (session.Preparing, session.MostBytes) = (default, MostBytes);
             var result = await session.RunAsync(program, input, options, DigitsFrom, AfterSubmit);
             Submissions = session.Submissions;
             ready[program] = true;
-            return result with { Preparation = opened + session.Preparing };
+            return result with { Preparation = opened + session.Preparing, Submissions = Submissions };
         }
         catch (DeviceLostException lost)
         {
-            return new(RunStatus.DeviceLost, lost.Message, 0, []);
+            // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
+            var asked = (long)(session?.Asked ?? 0);
+            return lost.IsOutOfMemory
+                ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, [])
+                : new(RunStatus.DeviceLost, lost.Message, 0, []);
         }
     }
 
@@ -282,6 +289,8 @@ sealed partial class GpuSession : IDisposable
     {
         api.ClearError();
         var recording = prepared.Recording;
+        Asked = (ulong)room * 4;
+        if (Asked > MostBytes) throw new DeviceLostException(DeviceLostException.NoMemory);
         Reserve(heap, (ulong)room * 4, Storage | CopySource | CopyTarget);
         Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
         Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect);
@@ -293,7 +302,7 @@ sealed partial class GpuSession : IDisposable
 
         WriteInputs(schedule, recording, input, initial);
         Write<uint>(state.Handle, 0, initial);
-        var passes = Submit(prepared, initial.Length, stateBytes);
+        var passes = Submit(prepared, initial.Length, stateBytes, isTimedByRule);
         afterSubmit?.Invoke();
         return await api.Read(answer.Handle, answerSize, answers => finish(answers, passes));
     }
@@ -374,7 +383,7 @@ sealed partial class GpuSession : IDisposable
     }
 
     /// <summary>Submits everything at once, and returns which rule each timed pass belongs to.</summary>
-    List<int> Submit(Prepared prepared, int stateWords, ulong stateBytes)
+    List<int> Submit(Prepared prepared, int stateWords, ulong stateBytes, bool isWanted)
     {
         var recording = prepared.Recording;
         var window = 4UL << windowBits;
@@ -392,7 +401,7 @@ sealed partial class GpuSession : IDisposable
         nint second = 0, pipeline = 0;
 
         // With too many passes to time each, only the whole is timed.
-        var isTimed = times != 0;
+        var isTimed = isWanted && times != 0;
         var isDivided = isTimed && Passes(recording.Steps) <= MostPasses;
         foreach (var step in recording.Steps)
         {

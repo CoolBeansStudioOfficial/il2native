@@ -13,6 +13,9 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
 
     readonly CommandTables commands = new(input, tables);
 
+    /// <summary>How many kernels each pipeline that was added has for each back end, and how many characters they are.</summary>
+    public List<(string Pipeline, Target Target, int Kernels, long Size)> Sizes { get; } = [];
+
     /// <summary>A pipeline divided for each back end, once the lines of all kernels are there.</summary>
     public sealed record Divisions(Pipeline Plan, Func<DividedPipeline> Cpu, Func<DividedPipeline> WebGpu, Func<DividedPipeline> Cuda)
     {
@@ -30,6 +33,8 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
     public Ref<ProgramParts> Add(Divisions divided, string name, int depth)
     {
         var (plan, unsolved, cpu, webGpu, cuda) = (divided.Plan, divided.Unsolved, divided.Cpu(), divided.WebGpu(), divided.Cuda());
+        Sizes.Add((plan.Name, Target.Cpu, cpu.Kernels, cpu.Cpu.Length));
+        foreach (var (target, of) in new[] { (Target.WebGpu, webGpu), (Target.Cuda, cuda) }) Sizes.Add((plan.Name, target, of.Card.Count, of.Card.Sum(k => (long)k.Length)));
         return input.ProgramParts.Add(new(
             tables.Bytes(name), depth, Divided(cpu), Divided(webGpu), Divided(cuda), Numbers(Enumerable.Range(0, cpu.Kernels)), input.AssumedTiling.AddRange([.. plan.Assumes.Select(Assumed)]),
             Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(cpu.Cpu), parts));
