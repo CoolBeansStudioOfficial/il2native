@@ -77,12 +77,16 @@ static class Limits
                 "m, the most matches that one row leads to, which one thread goes over",
                 "look at each row and each match once, or what a circle of joins can have at most",
                 "no row is gone over that leads to nothing, and in a circle each row takes the shorter way. Without circles that is proven to be the least if results keep what the rows were joined by. "
-                + "Where they do not, many matches can give one result. The CPU then finds pairs as bits if a rule joins two sides, and otherwise a method that needs fewer steps in the worst case is proven but not used. "
-                + "It is proven for the worst case of a single circle too. For inputs with few results in it, better may be possible, and for several circles through each other this is not proven",
-                "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles. Joins of two tables that give pairs of rows, measured on an RTX 4070 SUPER, 2026-12-24, in ms on the card, Canopy / cuDF, rows of the side that looks. One match for each row: 10 M 21.7 / 20.9, 100 M against 10 M 120 / 128. Keys of the looking side as Zipf has them: 1 M 0.60 / 0.49, 10 M 15.8 / 9.7, 100 M 63 / 26, so cuDF is faster. Four matches: 1 M 2.6 / 0.74, 10 M 49 / 27, cuDF faster. Four matches with keys of the other side as Zipf has them: 1 M 2.6 / 4.6, Canopy faster, 10 M 45 / 15, cuDF faster"),
+                + "Faster methods are known that are not used here. Where results leave out what rows were joined by, many matches can give one result: pairs are found as bits if a rule joins two sides, and otherwise a method with fewer steps in the worst case is proven and was not built. "
+                + "For circles of four or more sides, joins that go over one value at a time were reported up to a hundred times as fast as joins of two sides",
+                "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles. Freitag and others, PVLDB 13, 2020, and Wang, Willsey and Suciu, arXiv 2301.10841, for circles of four or more sides"),
             Emplace when on == Backend.Cuda => BestKnown(Tiles, "read each row and write each result once", "a total of how many each row makes, in one pass over tiles that wait for each other, and then every one in its place. The rows themselves are gone over twice", OnePass),
             Emplace => Proven(Total, "read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => BestKnown(Tiles, "read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends. No method does less work", OnePass),
+            Update when on != Backend.Cpu => BestKnown(
+                "a climb of 32 rows on average, up to 4,096. Where one would be longer, which takes links that form a loop or rows laid out against the way they are picked, lg n rounds over doubling distances",
+                EachRow, "each row is changed once, or gives what it has to another's place, on a climb to a row picked by a hash of its number. Where a climb gives up, every row is solved by doubling, which is lg n times as much work",
+                "Helman and JaJa, for lists"),
             Update => Proven("32 steps of a climb on average over lists whose rows are in random order in memory (Helman and JaJa), and at most c", EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
             Keep when on == Backend.WebGpu => BestKnown(
                 Tiles,
@@ -106,12 +110,13 @@ static class Limits
             Divide or RunningTotal when on == Backend.Cuda => BestKnown(HalfTiles, EachRow, "a total in one pass over tiles that wait for each other. No method does less work", OnePass),
             RunningTotal when on == Backend.Cpu => Proven(Total, EachRow, "a total for each core's rows, and then each core writes its own from what came before them, a vector at a time and past the caches where the column is larger than these. "
                 + "Blocks that fit a core's cache, each waiting for the total before it (arXiv 2312.14874), were not faster: 100 M rows on 8 cores took 45 ms against 40 to 43, and 10 M rows several times as long while other programs ran"),
+            Divide when on == Backend.Cpu => Proven("n/p rows on p cores, then p counts added up one after another", EachRow, "each core counts its rows, and the counts are added up one after another"),
             Divide or RunningTotal => Proven(Total, EachRow, "a total, combined up a tree"),
             Compose => BestKnown(
                 "m/512, where m is the most that one row leads to, because its bits are put together 512 at a time and by one thread",
                 "look at each row of both sides once, and give each pair once",
                 "all that one row leads to is found together, as bits, so no pair is stored more often than it is given. Keys that lead to many have rows of bits, which are taken together 512 at a time. "
-                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven, but it was not found to be faster anywhere",
+                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven. It was not built or timed here",
                 "Hu, arXiv 2406.05536, for the fewest steps. Deep, Hu and Koutris, SIGMOD 2020, for keys with many rows as matrices. Huang and Chen, PVLDB 15, 2022, for bits in place of numbers, which was faster"),
             Lookup => BestKnown(
                 "2 lg(places) for the totals. Rows of one place add to its count one after another, so at most the rows of the fullest place, which for keys that a hash spreads evenly is lg n / lg lg n with high probability (Pagh, Pagh and Ruzic)",
@@ -120,7 +125,9 @@ static class Limits
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
             Gather when on == Backend.Cuda => BestKnown(
                 "the rows of the key that has most, which add to one count one after another, at most one for each 32 threads, then one tile of 4,096 keys after another", EachRow,
-                "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once. No method does less work", OnePass),
+                "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once. A faster method is published and measured to be faster here: joins that first part both sides by hash into pieces that fit a cache",
+                OnePass + ". Sioulas, Chatzopoulos, Athanassoulis and Ailamaki, ICDE 2019, for partitioned joins. Joins of two tables that give pairs of rows (Gather, Expand and Compact), measured on an RTX 4070 SUPER, 2026-12-24, in ms on the card, Canopy / cuDF, rows of the side that looks. "
+                + "One match for each row: 10 M 21.7 / 20.9, 100 M against 10 M 120 / 128. Keys of the looking side as Zipf has them: 1 M 0.60 / 0.49, 10 M 15.8 / 9.7, 100 M 63 / 26, so cuDF is faster. Four matches: 1 M 2.6 / 0.74, 10 M 49 / 27, cuDF faster. Four matches with keys of the other side as Zipf has them: 1 M 2.6 / 4.6, Canopy faster, 10 M 45 / 15, cuDF faster"),
             Gather => Proven("the rows of the key that has most, which add to one count one after another, then 2 lg(keys)", EachRow, "a count for each key, a total of the counts, and every row in its place"),
             Settle => Proven(Total, EachRow, "one look at each fact if they are in order. Otherwise each goes to the place of its row, and those places are gone over once"),
             Prefer => BestKnown(
@@ -141,7 +148,7 @@ static class Limits
             Flow => BestKnown(
                 "c, without rounds",
                 "go on with each fact once", "each fact is taken once, by whoever has nothing to do, and looked up in a constant number of steps on average. Blocks of threads share out whatever their facts lead to, and all blocks what a single one does if that is much. Nobody waits for others, so the time is that of the longest chain of facts or of all the work",
-                "Chen and others, Atos, ICPP 2022, for queues instead of rounds, where blocks that share their work were the fastest. Shmueli, 1993, for why no method can know the fewest facts"),
+                "Chen and others, Atos, ICPP 2022, for queues instead of rounds: there queues that stay in one launch were faster where little waits at a time and whole blocks share their work. Canopy uses them for every size, and has not timed where rounds would be faster. Shmueli, 1993, for why no method can know the fewest facts"),
             Advance => BestKnown(
                 Waits,
                 "as many rounds as facts must wait for each other, and each fact once", "each fact is gone on with in the round after it was found, and looked up in a constant number of steps on average. A round has the same few kernels however many rules there are",
@@ -151,7 +158,11 @@ static class Limits
                 EachRow, "a look in a hash table for each row, which takes a constant number of steps on average if the hash spreads keys as evenly as chance does. Each slot has the key or its hash beside the row, so words are read only where they are the same, and memory is asked for the slots of 64 rows at once",
                 "Pagh, Pagh and Ruzic, arXiv cs/0612055, for how evenly is enough. Gross, ten Wolde and Boncz, CIDR 2025, for hashes in slots, and Chen, Ailamaki, Gibbons and Mowry, TODS 2007, for asking at once. Both were measured to be faster here too"),
             Chain when on == Backend.Cpu => Proven(Constant, EachRow, "each row is put before the others with its hash"),
-            Chain or Merge => BestKnown("a constant number on average over keys that a hash spreads as evenly as chance does (Pagh, Pagh and Ruzic). Rows of one key wait for each other", EachRow, "a look in a hash table for each row, which takes a constant number of steps on average if the hash spreads keys as evenly as chance does",
+            Chain => BestKnown(
+                "a constant number: each row is put before the others with its hash. Who looks goes over all of them, one after another", EachRow,
+                "lists of rows by a hash of their key, to which each row adds itself with one atomic operation. A key with many rows has a long list, which every row that looks for it walks to the end, and faster methods are known: sorted arrays over hashing, and splitting heavy keys",
+                "Sun and others, arXiv 2604.20073, for skewed keys, 1.1 to 35.8 times as fast for each kernel. WGLog, arXiv 2607.17571, for sorted arrays, 2.46 times as fast as hashing. Neither was timed against Canopy"),
+            Merge => BestKnown("a constant number on average over keys that a hash spreads as evenly as chance does (Pagh, Pagh and Ruzic). Rows of one key wait for each other", EachRow, "a look in a hash table for each row, which takes a constant number of steps on average if the hash spreads keys as evenly as chance does",
                 "Pagh, Pagh and Ruzic, arXiv cs/0612055, for how evenly is enough"),
             Climb => BestKnown("at most c. Where a chain would keep one core too long it is divided at rows picked at random, one in 32, so pieces are 32 rows long on average", EachRow, "each row is solved once, which is the least work. A chain that would keep one core busy too long is divided at rows picked at random", "Helman and JaJa, for lists. Ways with fewer steps need more work"),
             Rise => BestKnown(Height, EachRow, "each row is solved once, and handed to its parent, which is the least work. Trying all states has shown that the order of children does not matter", TreeSteps),
@@ -161,7 +172,7 @@ static class Limits
                 "O(lg n) for each link with high probability over the order of the rows, however long the chains are (Jayanti and Tarjan)",
                 "look at each row and each link once",
                 "every row knows one before it that is in its group. Each link brings two of these together, and whoever looks for the first of a group halves the way there, so a look takes a few steps however long the chains are",
-                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards. Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, CUDA / WebGPU / cuGraph: a web graph of 16 M links 16 / 22 / 66, a more uneven one 14 / 20 / 69, roads 5 / 6 / 77, a road map 3 / 4 / 64. Canopy is faster on all of them"),
+                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards. Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, CUDA / WebGPU / cuGraph: a web graph of 16 M links 16 / 22 / 66, a more uneven one 14 / 20 / 69, roads 5 / 6 / 77, a road map 3 / 4 / 64. Canopy is faster on all of them. Processors were not timed against anything outside Canopy"),
             Collapse when on == Backend.Cpu => BestKnown(
                 "n + links on one core. On several, r rounds, where r is at most the longest chain of links that is left",
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
@@ -185,14 +196,14 @@ static class Limits
             Sort when on == Backend.Cuda => BestKnown(
                 Passes + "In each, n/3,072 tiles one after another, of 12 rows for each thread",
                 EachRow, "nothing more if rows are in order. Otherwise the words become one number with no more bits than the values need, and a pass for each 8 of those bits puts them in order. One launch does all of it, and one block alone if it has room for the rows. Where many rows are only sorted to group them, and a sample shows few groups, a hash table finds those and only they are sorted",
-                "Adinets and Merrill, arXiv 2206.01784, for the passes. Wu, Koutsoukos and Alonso, arXiv 2312.00720, for the table. Measured on an RTX 4070 SUPER, 2026-12-24, in ms on the card, Canopy / cuDF. cuDF is faster at sorting full random keys with their row numbers, giving each row its place: 32-bit keys 1 M rows 0.52 / 0.36, 10 M 11.9 / 2.9, 100 M 211 / 51, and 64-bit keys 0.70 / 0.47, 14.7 / 6.0, 258 / 76. Sums by group: of 100 groups Canopy is faster, 10 M rows 1.6 / 3.6 and 100 M 15.7 / 17.5. Of a million groups they are close, 5.7 / 4.9 and 81 / 79. Where all 100 M rows are groups of their own cuDF is faster, 145 / 94, giving groups in no order; in order it takes 3443"),
+                "Adinets and Merrill, arXiv 2206.01784, for the passes. Wu, Koutsoukos and Alonso, arXiv 2312.00720, for the table. Measured on an RTX 4070 SUPER, 2026-12-24, in ms on the card, Canopy / cuDF. cuDF is faster at giving each row of full random keys its place in order. Of 11.9 ms for 10 M rows of 32-bit keys the sorting command takes 1.88, and most of the rest makes the fact, 5.0 in merging and 4.2 in compacting. Whole: 32-bit keys 1 M rows 0.52 / 0.36, 10 M 11.9 / 2.9, 100 M 211 / 51, and 64-bit keys 0.70 / 0.47, 14.7 / 6.0, 258 / 76. Sums by group: of 100 groups Canopy is faster, 10 M rows 1.6 / 3.6 and 100 M 15.7 / 17.5. Of a million groups they are close, 5.7 / 4.9 and 81 / 79. Where all 100 M rows are groups of their own cuDF is faster, 145 / 94, giving groups in no order; in order it takes 3443"),
             Sort => BestKnown(Passes + "In each, 2 lg n for the totals of the digits", EachRow, "a pass for each digit in which the words differ, of 8 bits if threads of a subgroup can work together and otherwise of 4. If a sample shows that it helps, all rows are looked at before: nothing more is done if they are in order, and otherwise the words become one number with no more bits than the values need. Few rows are merged instead, which is faster for them",
                 "Adinets and Merrill, arXiv 2206.01784, for the passes"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
                 "c, without rounds, and lg c where long chains are followed over doubling distances",
                 "go on with each row once, when its value is final",
                 "near values first, up to a limit that rises when next to nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
-                "Wang, Fussell and Lin, PPoPP 2021. Hu and others, arXiv 2602.10080, were 1.9 to 2.7 times as fast on average, by the card, with queues for threads, warps and the whole card, chosen for each graph. Of those, longer lists for each warp, and the near or the nearest rows of them first, were not faster here on graphs of a million rows. Several lists of far rows were only counted, not built: along roads they save at most 7 % of the steps, and of the rows of a web graph 7 to 22 %, by how well their width fits it. " + "Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, Canopy / cuGraph: a web graph of 16 M links 38 / 61, a more uneven one 31 / 60, roads 23 / 2447, a road map 17 / 2704, a line of 20,000 rows 1.3 / 11763. Canopy is faster on all of them. " + FewerRounds),
+                "Wang, Fussell and Lin, PPoPP 2021. Hu and others, arXiv 2602.10080, were 1.9 to 2.7 times as fast on average, by the card, with queues for threads, warps and the whole card, chosen for each graph. That is a faster method which is not used here: their code was not run. Of those, longer lists for each warp, and the near or the nearest rows of them first, were not faster here on graphs of a million rows. Several lists of far rows were only counted, not built: along roads they save at most 7 % of the steps, and of the rows of a web graph 7 to 22 %, by how well their width fits it. " + "Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, Canopy / cuGraph: a web graph of 16 M links 38 / 61, a more uneven one 31 / 60, roads 23 / 2447, a road map 17 / 2704, a line of 20,000 rows 1.3 / 11763. Canopy is faster on all of them. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     Waits,
@@ -202,15 +213,20 @@ static class Limits
                 : BestKnown(
                     Waits,
                     "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several take the best parts of it together, and do some again",
-                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time Meyer and Sanders 2003. On several cores a faster method is known and is not used: Wasp, SC 2025, where threads keep their own buckets and steal only better work, with no barrier. "
+                    + "Built here and measured on 16 threads of a 7940HS, 2026-12-24, in ms, barriers / Wasp: roads 82 to 96 / 26, a road map 146 to 256 / 57, but slower on uneven web graphs, and it lost a row at one width of the buckets, so it is not in Canopy. " + FewerRounds),
             Push { Links.Length: > 0 } => BestKnown(
                 Waits,
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
                 "exactly that, one step after another. If only long chains are left, each row picks one it waits for and follows it over doubling distances, and rows that wait for each other do so as one. That begins once waiting has cost about as much, so both together take at most about twice as long as the better one",
                 "Karlin, Manasse, Rudolph and Sleator 1988 for when to begin, and Hirschberg 1976 for doubling. " + FewerRounds),
             Push => BestKnown(Waits, "look at each row once for each fact it waits for", "exactly that, over all rounds together, which is the least work", "How few rounds do with that work is not known. " + FewerRounds),
-            Loop { Rounds: not Rounds.Waits } => Proven(Doubling, EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),
-            Loop => BestKnown("c rounds, each a constant number of steps deep, fewer where threads go on for several steps", "as many rounds as facts must wait for each other", "rounds in which each thread goes on with what it finds for several steps, up to as many as leave no other waiting long", FewerRounds + LocalSearch),
+            Loop { Rounds: not Rounds.Waits } when on != Backend.Cpu => BestKnown(Doubling, EachRow,
+                "each round doubles the distance for one row of 32, picked by a hash of its number, so all rounds together take less than one step for each row. Where a climb of a tree is longer than 4,096 rows, all rows double, which is lg n times as much work",
+                "Helman and JaJa, for lists"),
+            Loop { Rounds: not Rounds.Waits } => Proven(Doubling, EachRow, "each round doubles the distance for one row of 32 picked by a hash of its number, so all rounds together take less than one step for each row"),
+            Loop => BestKnown("c rounds, each a constant number of steps deep, fewer where threads go on for several steps", "as many rounds as facts must wait for each other", "rounds in which, in kernels of cards and where facts spread on a processor, each thread goes on with what it finds for several steps, up to as many as leave no other waiting long. Rounds that grow facts on a processor go one step at a time", FewerRounds + LocalSearch),
+            Cover => Proven(Constant, "write the place of each row once", "each row of the table gets a place in the fact, which is its own number, and the columns of its key are written"),
             _ => null,
         };
 
