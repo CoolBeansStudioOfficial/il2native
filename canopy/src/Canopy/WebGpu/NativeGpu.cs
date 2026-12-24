@@ -26,6 +26,7 @@ sealed unsafe class NativeGpu : GpuApi
     readonly int maxStorageBuffers;
     readonly uint alignment;
     readonly bool hasSubgroups, hasTimes;
+    readonly string identity;
 
     public NativeGpu(WebGpuLibrary library, Native native, WebGpuLibrary.AdapterChoice choice)
     {
@@ -42,6 +43,7 @@ sealed unsafe class NativeGpu : GpuApi
         var info = new Native.AdapterInfo();
         native.AdapterGetInfo(adapter, &info);
         hasSubgroups = library.Features.Subgroups && info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
+        identity = $"{info.VendorId}/{info.DeviceId}/{info.Device}/{info.Description}/{info.BackendType}";
         native.AdapterInfoFreeMembers(info);
         hasTimes = library.Features.Timestamps && native.AdapterHasFeature(adapter, Times) != 0;
         takesThreads = library.Features.Threads && native.AdapterHasFeature(adapter, ManyThreads) != 0;
@@ -112,6 +114,12 @@ sealed unsafe class NativeGpu : GpuApi
     public override uint Alignment => alignment;
 
     public override bool HasSubgroups => hasSubgroups;
+
+    public override string? Identity => library.Cache is null ? null : identity;
+
+    public override byte[]? Recall(string name) => library.Cache?.Recall(name);
+
+    public override void Remember(string name, byte[] value) => library.Cache?.Remember(name, value);
 
     public override bool HasTimestamps => hasTimes;
 

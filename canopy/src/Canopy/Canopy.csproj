@@ -9,6 +9,7 @@
   <!-- The browser's side of WebGPU, which a host need not serve. -->
   <ItemGroup>
     <EmbeddedResource Include="WebGpu/canopy-webgpu.js" LogicalName="canopy-webgpu.js" />
+    <EmbeddedResource Include="WebGpu/probe.wgsl" LogicalName="probe.wgsl" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Canopy.Compiler" />
