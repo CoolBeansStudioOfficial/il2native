@@ -89,7 +89,7 @@ public static class Meeting
     [Rule]
     static Facts<IsKeyed> Columns(Table<SideKey> keys) =>
         from key in keys
-        where key.Key.Kind == NodeKind.ColumnOf && key.Side.Relation.LastOver is null
+        where key.Key.Kind == NodeKind.ColumnOf && !key.Side.Relation.IsKnownBefore && key.Side.Relation.LastOver is null
         from first in key.Side.Relation.RouteFrom
         where first.Kind == NodeKind.Scan && !first.StillGrows && key.Key.First == first.First
         from table in first.Declared

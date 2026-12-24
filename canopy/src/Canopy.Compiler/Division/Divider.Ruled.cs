@@ -188,7 +188,7 @@ sealed partial class Divider
         foreach (var command in step.Commands)
         {
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf[of.Index] : -1;
-            if (step.Rules.Count > 0 && command.Rule is { } owner && step.Rules.First(r => r.Owner == owner.Index).Rule is var now_) FindEnough(now_, Fact(((Emit)now_.Output).Fact));
+            if (step.Rules.Count > 0 && command.Rule is { } owner && step.Rules.First(r => r.Owner == owner.Index).Rule is var current && layouts.Tables[((Emit)current.Output).Fact].Table is FactTable made) FindEnough(current, made);
             if (command.Do is CommandKind.Flow or CommandKind.Advance)
             {
                 AddFlow(step, command.Do, Do);
