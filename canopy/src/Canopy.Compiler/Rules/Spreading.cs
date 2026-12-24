@@ -498,7 +498,7 @@ public static class SpreadDividing
         CommandKind.Unpack => number switch { 0 => Hand.Column(Spread.BitsOf(one.Of)), 1 => Hand.Count(Spread.WordsOf(one.Of)), 2 => Hand.NewCount(), 3 => Hand.NewColumn(Stored.Narrow), _ => Hand.Nothing() },
         CommandKind.Push => (Parameter.PushKernel + number) switch
         {
-            Parameter.PushKernel => Hand.Kernel(KernelForm.Spread, BodyOf(one)),
+            Parameter.PushKernel => Hand.Kernel(PushForm(one.In), BodyOf(one)),
             Parameter.PushReads => Hand.ColumnsRead(),
             Parameter.PushCounts => Hand.CountsRead(),
             Parameter.PushChanged => Hand.Column(Spread.ChangedIn(one.Of)),
@@ -613,6 +613,9 @@ public static class SpreadDividing
 
     /// <summary>For how many facts that others wait for a kernel on CUDA goes on without rounds, so that shortcuts help it.</summary>
     const int MostWithoutRounds = Canopy.Cuda.CudaLibrary.MostSpread;
+
+    static KernelForm PushForm(Ref<SpreadRepeat> repeat) =>
+        repeat.In.Target == Target.Cuda && repeat.Rules.AwaitedIn > MostWithoutRounds ? KernelForm.SpreadInRounds : KernelForm.Spread;
 
     static bool HasShortcuts(Ref<SpreadRepeat> repeat) => repeat.In.Target != Target.Cpu && repeat.Rules.SpreadsValues && (repeat.In.Target != Target.Cuda || repeat.Rules.AwaitedIn <= MostWithoutRounds);
 

@@ -50,8 +50,10 @@ sealed class Solver
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
         var (rules, repeats) = (0, 0);
-        steps = [.. shortest.Select(step => step is RunRule run ? new Step(step, found.Others.Contains(rules++) ? null : General.From(run.Rule, name => tables[name])) : new Step(step, null) { MayShare = !found.WithValues.Contains(repeats++) })];
+        steps = [.. shortest.Select(step => step is RunRule run ? new Step(step, InForm(run.Rule, rules++)) : new Step(step, null) { MayShare = !found.WithValues.Contains(repeats++) })];
         assumed = found.Tilings;
+
+        General? InForm(Rule rule, int number) => found.Others.Contains(number) ? null : General.From(rule, found.Forms[number], name => tables[name]);
     }
 
     public static Pipeline Solve(Pipeline plan)
@@ -264,7 +266,7 @@ sealed class Solver
         var over = steps.Select(s => s.General is { } general ? numbers[general.Rows] : -1).ToList();
         List<(string Rule, string Fact)> again = [.. replaced];
         IReadOnlyList<int> Those(Func<Step, bool> isOne) => [.. steps.Index().Where(s => isOne(s.Item)).Select(s => s.Index)];
-        var (levels, toRead) = Fused.Levels(
+        var (levels, toRead, with) = Fused.Levels(
             [.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))],
             [.. again.Select(a => (Those(s => s.General?.Rule == a.Rule), Those(s => Produces(s).Contains(a.Fact))))]);
         atHand = [.. toRead.Select(i => again[i])];
@@ -276,10 +278,10 @@ sealed class Solver
 
         // Steps that are no pass stay what they are, and come before the passes of their level.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
-        foreach (var level in steps.Zip(over, (step, rows) => (Step: step, Over: rows)).GroupBy(s => s.Step.Level).OrderBy(g => g.Key))
+        foreach (var level in steps.Zip(with, (step, first) => (Step: step, With: first)).GroupBy(s => s.Step.Level).OrderBy(g => g.Key))
         {
             foreach (var (step, _) in level.Where(s => s.Step.General is null)) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
-            var groups = level.Where(s => s.Step.General is not null).GroupBy(s => s.Over, s => s.Step.General!).Select(g => g.ToList()).ToList();
+            var groups = level.Where(s => s.Step.General is not null).GroupBy(s => s.With, s => s.Step.General!).Select(g => g.ToList()).ToList();
             passes.AddRange(groups);
             solved.AddRange(groups.Select(_ => (PlanStep?)null));
         }

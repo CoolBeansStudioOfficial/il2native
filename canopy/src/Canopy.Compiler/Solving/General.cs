@@ -42,7 +42,8 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
     /// <param name="Others">The rules, by their numbers, that need more than one pass over rows in their order.</param>
     /// <param name="Tilings">The columns of ranges that rules had better go through tables along.</param>
     /// <param name="WithValues">The repeats, by their numbers, that find values.</param>
-    public sealed record Finding(HashSet<int> Others, IReadOnlyList<Tiling> Tilings, HashSet<int> WithValues);
+    /// <param name="Forms">For each rule, by its number, its steps in the general form, the first one first.</param>
+    public sealed record Finding(HashSet<int> Others, IReadOnlyList<Tiling> Tilings, HashSet<int> WithValues, ILookup<int, (Relation Step, StepForm Form)> Forms);
 
     /// <param name="rules">The rules that are in no repeat.</param>
     public static Finding Find(IReadOnlyList<Rule> rules, IReadOnlyList<Repeat> repeats, Library contents)
@@ -51,7 +52,7 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         var functions = contents.Functions.Concat<RowFunction>(contents.Descriptions).ToDictionary(f => f.Name);
         var input = new GeneralFinding.Input();
         var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
-        _ = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [(rules, false), .. repeats.Select(r => ((IReadOnlyList<Rule>)r.Rules, true))], [], name => functions[name], out _);
+        var flat = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [(rules, false), .. repeats.Select(r => ((IReadOnlyList<Rule>)r.Rules, true))], [], name => functions[name], out _);
         var result = GeneralFinding.Run(input, Device.SingleCore);
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
 
@@ -59,83 +60,84 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         return new(
             [.. made.IsNotGeneral.Select(n => n.Rule.Index)],
             [.. made.TiledBy.Select(t => new Tiling(names.Tables[t.Owner.Index].Name, names.Names[t.Column.Index], names.Tables[t.Table.Index].Name))],
-            [.. made.FindsValues.Select(f => f.Repeat.Index - 1)]);
+            [.. made.FindsValues.Select(f => f.Repeat.Index - 1)],
+            made.Formed.OrderBy(f => f.Before).ToLookup(f => f.Rule.Index, f => ((Relation)flat.Parts[f.Step.Index], f.Form)));
     }
 
-    /// <summary>A rule in the general form, if it has that.</summary>
-    public static General From(Rule rule, Func<string, TableDeclaration> tables)
+    /// <summary>A rule in the general form, as <see cref="Generalizing"/> says each of its steps is in that.</summary>
+    public static General From(Rule rule, IEnumerable<(Relation Step, StepForm Form)> steps, Func<string, TableDeclaration> tables)
     {
-        var general = From(rule.Rows, new(rule), tables);
+        var numbers = new Numbers(rule);
+        General general = null!;
+        foreach (var (step, form) in steps)
+            switch (form)
+            {
+                case StepForm.Rows:
+                    general = new((Scan)step, tables);
+                    break;
+
+                case StepForm.Over:
+                    var expand = (Expand)step;
+                    general.Rows = new Expand(general.Rows, general.Inline(expand.Range), expand.Row);
+                    break;
+
+                case StepForm.Test:
+                    general.Condition = And(general.Condition, ((Filter)step).Condition);
+                    break;
+
+                case StepForm.Name:
+                    var let = (Let)step;
+                    general.Parts.Add(new Named(let.Variable, let.Value));
+                    break;
+
+                case StepForm.Present:
+                    var present = (Present)step;
+                    var optional = numbers.New(present.Optional.Type);
+                    general.Parts.Add(new Named(optional, present.Optional));
+                    general.Parts.Add(new Named(present.Value, new ValueOf(present.Value.Type, optional)));
+                    general.Condition = And(general.Condition, new HasValue(Bool, optional));
+                    break;
+
+                case StepForm.Sequence:
+                    var sequence = (SolveSequence)step;
+                    general = new(new Scan(((RefType)sequence.Row.Type).Table, sequence.Row), tables);
+                    general.Parts.Add(StateOf(sequence, sequence.Start, false));
+                    break;
+
+                case StepForm.SequenceOver:
+                    var along = (SolveSequence)step;
+                    general.Rows = new Expand(general.Rows, general.Inline(along.Range!), along.Row);
+                    general.Parts.Add(StateOf(along, general.Inline(along.Start), true));
+                    break;
+
+                case StepForm.Numbered:
+                    var count = numbers.New(I64);
+                    general.Parts.Add(new CarriedTotal(count, new Choose(I64, general.Condition, new Const(I64, "1"), Zero)));
+                    general.Parts.Add(new Named(((Number)step).Position, new Plan.Convert(I32, count)));
+                    break;
+
+                case StepForm.Totaled:
+                    var running = (RunningTotal)step;
+                    general.Parts.Add(new CarriedTotal(running.Before, general.Condition.Equals(True) ? running.Amount : new Choose(I64, general.Condition, running.Amount, Zero)));
+                    break;
+
+                case StepForm.Climbed or StepForm.Visited:
+                    var (table, row) = step switch
+                    {
+                        SolveDown down => (down.Table, down.Row),
+                        SolveUp up => (up.Table, up.Row),
+                        Follow follow => (follow.Table, follow.Row),
+                        Collapse collapse => (collapse.Table, collapse.Row),
+                        _ => (((Visit)step).Table, ((Visit)step).Row),
+                    };
+                    IReadOnlyList<Local> values = form == StepForm.Visited ? [numbers.New(Bool)] : ValuesOf(step);
+                    var own = Nodes.All(step).OfType<Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(l => l.l.Id, l => (Expr)new Local(l.l.Type, -1 - l.i));
+                    general = new(new Scan(table, row), tables) { Parts = { new Climbed(Nodes.Replace(step, own), values.ToSeq()) }, Condition = form == StepForm.Visited ? values[0] : True };
+                    break;
+            }
+
         (general.Output, general.Rule) = (rule.Output, rule.Name);
         return general;
-    }
-
-    static General From(Relation relation, Numbers numbers, Func<string, TableDeclaration> tables)
-    {
-        General general;
-        switch (relation)
-        {
-            case Scan scan: return new(scan, tables);
-
-            case Filter filter:
-                general = From(filter.Input, numbers, tables);
-                general.Condition = And(general.Condition, filter.Condition);
-                return general;
-
-            case Let let:
-                general = From(let.Input, numbers, tables);
-                general.Parts.Add(new Named(let.Variable, let.Value));
-                return general;
-
-            case Present present:
-                general = From(present.Input, numbers, tables);
-                var optional = numbers.New(present.Optional.Type);
-                general.Parts.Add(new Named(optional, present.Optional));
-                general.Parts.Add(new Named(present.Value, new ValueOf(present.Value.Type, optional)));
-                general.Condition = And(general.Condition, new HasValue(Bool, optional));
-                return general;
-
-            case Expand expand:
-                general = From(expand.Input, numbers, tables);
-                general.Rows = new Expand(general.Rows, general.Inline(expand.Range), expand.Row);
-                return general;
-
-            case SolveSequence { Range: null } sequence:
-                return new(new Scan(((RefType)sequence.Row.Type).Table, sequence.Row), tables) { Parts = { StateOf(sequence, sequence.Start, false) } };
-
-            case SolveSequence { Range: { } along } sequence:
-                general = From(sequence.Input, numbers, tables);
-                general.Rows = new Expand(general.Rows, general.Inline(along), sequence.Row);
-                general.Parts.Add(StateOf(sequence, general.Inline(sequence.Start), true));
-                return general;
-
-            case Number number:
-                general = From(number.Input, numbers, tables);
-                var count = numbers.New(I64);
-                general.Parts.Add(new CarriedTotal(count, new Choose(I64, general.Condition, new Const(I64, "1"), Zero)));
-                general.Parts.Add(new Named(number.Position, new Plan.Convert(I32, count)));
-                return general;
-
-            case RunningTotal running:
-                general = From(running.Input, numbers, tables);
-                general.Parts.Add(new CarriedTotal(running.Before, general.Condition.Equals(True) ? running.Amount : new Choose(I64, general.Condition, running.Amount, Zero)));
-                return general;
-
-            case SolveDown or SolveUp or Follow or Collapse or Visit:
-                var (table, row) = relation switch
-                {
-                    SolveDown down => (down.Table, down.Row),
-                    SolveUp up => (up.Table, up.Row),
-                    Follow follow => (follow.Table, follow.Row),
-                    Collapse collapse => (collapse.Table, collapse.Row),
-                    _ => (((Visit)relation).Table, ((Visit)relation).Row),
-                };
-                IReadOnlyList<Local> values = relation is Visit ? [numbers.New(Bool)] : ValuesOf(relation);
-                var own = Nodes.All(relation).OfType<Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(l => l.l.Id, l => (Expr)new Local(l.l.Type, -1 - l.i));
-                return new(new Scan(table, row), tables) { Parts = { new Climbed(Nodes.Replace(relation, own), values.ToSeq()) }, Condition = relation is Visit ? values[0] : True };
-
-            default: throw new NotSupportedException(relation.GetType().Name);
-        }
     }
 
     /// <summary>What a tree or a graph gives each row.</summary>
