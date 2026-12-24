@@ -1920,6 +1920,7 @@ class CpuRun
         if (schedule.Columns[scatter.Result] == 'w')
         {
             if (scatter.Rest is { } wideRest) Moving.Fill(NewWide(scatter.Result, places), wideRest, workers);
+            else if (scatter.IsWhole == true) NewWide(scatter.Result, places);
             var (wide, where, from64) = (columns.Wide(scatter.Result), scatter.At < 0 ? [] : columns.Narrow(scatter.At), scatter.Value < 0 ? [] : columns.Wide(scatter.Value));
             workers.For(counts[scatter.Rows], (_, from, to) =>
             {
@@ -1929,6 +1930,7 @@ class CpuRun
         }
 
         if (scatter.Rest is { } rest) Moving.Fill(NewNarrow(scatter.Result, places), rest, workers);
+        else if (scatter.IsWhole == true) NewNarrow(scatter.Result, places);
         var result = columns.Narrow(scatter.Result);
         var at = scatter.At < 0 ? [] : columns.Narrow(scatter.At);
         var values = scatter.Value < 0 ? null : columns.Narrow(scatter.Value);

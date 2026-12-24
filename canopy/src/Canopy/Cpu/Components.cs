@@ -21,6 +21,15 @@ static class Components
     /// <summary>After so many rounds all cores together have taken about as long as one would to walk through the links.</summary>
     const int MostRounds = 12;
 
+    /// <summary>The mark of a row that one with many links leads to, or that leads to it.</summary>
+    const int Reached = 2;
+
+    /// <summary>
+    /// From one part of all rows on, the links of what waits are counted, and from one part of all links on, rows look from the other
+    /// end (the parts that Beamer and others give).
+    /// </summary>
+    const int MostWaiting = 24, FewerFromBehind = 14;
+
     /// <summary>Rows that have no group yet, numbered anew, and the links between them.</summary>
     /// <param name="Starts">Where the links of each row begin.</param>
     /// <param name="From">The row of each link. Only for splitting.</param>
@@ -208,14 +217,14 @@ static class Components
             {
                 for (var i = start; i < end; i++) (after[i], before[i]) = (group[i] < 0 ? 0 : 1, 1);
             });
-            Reach(row, firstOut, outs, after, null, workers);
+            Reach(row, rows, firstOut, outs, firstIn, ins, after, null, workers);
             workers.For(rows, (_, start, end) =>
             {
                 for (var i = start; i < end; i++)
                     if (group[i] < 0 && after[i] != 0)
                         before[i] = 0;
             });
-            Reach(row, firstIn, ins, before, group, workers);
+            Reach(row, rows, firstIn, ins, firstOut, outs, before, group, workers);
         }
 
         foreach (var array in new[] { firstIn, ins, outLeft, inLeft }) arrays.Return(array);
@@ -223,17 +232,33 @@ static class Components
 
     /// <summary>
     /// Marks all that a row leads to along links, except through rows that have a mark already. Each core goes on with what it
-    /// finds, so long chains take few rounds.
+    /// finds, so long chains take few rounds. Where what waits has so many links that looking from the other end is less work,
+    /// each row without a mark looks for one that leads to it and is reached, and stops at the first (Beamer, Asanovic and
+    /// Patterson, "Direction-Optimizing Breadth-First Search", 2012).
     /// </summary>
+    /// <param name="starts">Where the links that lead on from each row begin, in <paramref name="to"/>.</param>
+    /// <param name="backStarts">The same for the links that lead to it, in <paramref name="back"/>.</param>
+    /// <param name="marks">Not 0 where a row is not to be gone through. What is reached gets <see cref="Reached"/>.</param>
     /// <param name="named">What gets the row's name wherever a mark is made, if anything does.</param>
-    static void Reach(int from, int[] starts, int[] to, int[] marks, int[]? named, Workers workers)
+    static void Reach(int from, int rows, int[] starts, int[] to, int[] backStarts, int[] back, int[] marks, int[]? named, Workers workers)
     {
-        marks[from] = 1;
+        marks[from] = Reached;
         if (named is not null) named[from] = from;
         int[] next = [from];
         var shares = workers with { Grain = AtOnce / 8 };
+        var links = (long)starts[rows];
         while (next.Length > 0)
         {
+            // Looking from the other end is worth it when what waits has more than a part of all links, and until few rows are found.
+            long waiting = 0;
+            if (next.Length > rows / MostWaiting)
+                foreach (var row in next) waiting += starts[row + 1] - starts[row];
+            if (waiting > links / FewerFromBehind)
+            {
+                next = Behind(from, rows, backStarts, back, marks, named, workers);
+                continue;
+            }
+
             var (now, found) = (next, new List<int>[shares.PartsOf(next.Length)]);
             shares.For(now.Length, (part, start, end) =>
             {
@@ -246,13 +271,42 @@ static class Components
                     for (var j = starts[row]; j < starts[row + 1]; j++)
                     {
                         var target = to[j];
-                        if (Volatile.Read(ref marks[target]) != 0 || Interlocked.Exchange(ref marks[target], 1) != 0) continue;
+                        if (Volatile.Read(ref marks[target]) != 0 || Interlocked.CompareExchange(ref marks[target], Reached, 0) != 0) continue;
                         if (named is not null) named[target] = from;
                         open.Add(target);
                     }
                 }
             });
             next = found is [var only] ? [.. only] : [.. found.SelectMany(f => f)];
+        }
+    }
+
+    /// <summary>
+    /// Goes through all rows until only few more are reached, and returns those of the last time, from which there is more to reach.
+    /// </summary>
+    static int[] Behind(int from, int rows, int[] backStarts, int[] back, int[] marks, int[]? named, Workers workers)
+    {
+        while (true)
+        {
+            var found = new List<int>[workers.PartsOf(rows)];
+            workers.For(rows, (part, start, end) =>
+            {
+                var here = found[part] = [];
+                for (var row = start; row < end; row++)
+                {
+                    if (marks[row] != 0) continue;
+                    for (var j = backStarts[row]; j < backStarts[row + 1]; j++)
+                    {
+                        if (Volatile.Read(ref marks[back[j]]) != Reached) continue;
+                        Volatile.Write(ref marks[row], Reached);
+                        if (named is not null) named[row] = from;
+                        here.Add(row);
+                        break;
+                    }
+                }
+            });
+            var count = found.Sum(f => f.Count);
+            if (count <= rows / MostWaiting) return [.. found.SelectMany(f => f)];
         }
     }
 

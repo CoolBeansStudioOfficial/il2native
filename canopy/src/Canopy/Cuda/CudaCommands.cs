@@ -1,4 +1,4 @@
-namespace Canopy.Cuda;
+﻿namespace Canopy.Cuda;
 
 /// <summary>
 /// The commands of the CUDA back end. Each kernel finds the numbers it works with in its part of the script: most are places
@@ -421,12 +421,52 @@ static class CudaCommands
     /// <summary>Rows, keys, places, counts.</summary>
     public static readonly string CountKeys = OverKeys("if (key != none && lane == first) { atomicAdd(&words(3u)[key], popc(same)); }");
 
-    /// <summary>Rows, keys, places, counts, starts, values or 0, members. Rows take the last places that their key has left.</summary>
+    /// <summary>
+    /// Rows, keys, places, counts, starts, values or 0, members, and where the state says that some key has several rows and that one has more
+    /// than <see cref="OrderKeys"/> orders, or 0 to say nothing. Rows take the first places that their key has left, so that they are mostly in order.
+    /// </summary>
+    /// <remarks>
+    /// Nothing is written outside the members. A key of <see cref="CountKeys"/>'s count or more is left out by both, so <c>starts[key + 1]</c> is
+    /// there. Before lanes take their places, <c>left</c> is at least as many as they are and at most what the key has, so each place is at or after
+    /// <c>starts[key]</c> and before <c>starts[key + 1]</c>.
+    /// </remarks>
     public static readonly string PlaceKeys = OverKeys("""
         uint left = 0u;
-        if (key != none && lane == first) { left = atomicAdd(&words(3u)[key], 0u - popc(same)); }
+        if (key != none && lane == first) {
+            left = atomicAdd(&words(3u)[key], 0u - popc(same));
+            if (arg(7u) != 0u && left > 1u) {
+                if (read(&state[arg(7u)]) == 0ul) { write(&state[arg(7u)], 1ul); }
+                if (left > LONGEST_ORDERED && read(&state[arg(8u)]) == 0ul) { write(&state[arg(8u)], 1ul); }
+            }
+        }
         left = shuffle(left, first);
-        if (key != none) { words(6u)[words(4u)[key] + left - 1u - before] = arg(5u) != 0u ? words(5u)[row] : row; }
+        if (key != none) { words(6u)[words(4u)[key + 1u] - left + before] = arg(5u) != 0u ? words(5u)[row] : row; }
+        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+
+    /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order.</summary>
+    const int LongestOrdered = 64;
+
+    /// <summary>Places, starts, members. Puts the members of each key in order, by insertion, which only looks where they are in order already.</summary>
+    /// <remarks>
+    /// It goes over the places of keys, or over none, and the starts are one more. It reads and writes only from <c>from</c> to before <c>to</c>:
+    /// <c>j</c> stays above <c>from</c> where <c>j - 1</c> is looked at, and at most <c>i</c>.
+    /// </remarks>
+    public static readonly string OrderKeys = CudaLibrary.ForEach($$"""
+        var starts = words(1u);
+        var members = words(2u);
+        var from = starts[row];
+        var to = starts[row + 1u];
+        if (to - from <= {{LongestOrdered}}u) {
+            for (uint i = from + 1u; i < to; i++) {
+                var value = members[i];
+                var j = i;
+                while (j > from && members[j - 1u] > value) {
+                    members[j] = members[j - 1u];
+                    j--;
+                }
+                if (j != i) { members[j] = value; }
+            }
+        }
         """);
 
     /// <summary>The most steps along pieces and bytes that a warp takes at a time, and from how many bytes on all of a warp copy a range together.</summary>
@@ -563,7 +603,7 @@ static class CudaCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
+        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, OrderKeys, WriteBytes,
         CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }
