@@ -23,6 +23,7 @@ sealed record Dictation(int Number, Does Does, object? Node, int A, int B, int C
         Does.Number => new Const(I64, A.ToString(System.Globalization.CultureInfo.InvariantCulture)),
         Does.Swap => Nodes.Replace(of(A), new Dictionary<int, Expr> { [((Local)of(B)).Id] = of(C) }),
         Does.Choose => new Choose(I64, of(A), of(B), of(C)),
+        Does.ChooseAs => new Choose(of(B).Type, of(A), of(B), of(C)),
         Does.Narrowed => new Plan.Convert(I32, of(A)),
         Does.ValueOf => new ValueOf(((Expr)Node!).Type, of(A)),
         Does.HasValue => new HasValue(Bool, of(A)),

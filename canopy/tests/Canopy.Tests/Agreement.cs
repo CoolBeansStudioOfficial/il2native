@@ -38,22 +38,24 @@ static class Agreement
     public static Dictionary<string, List<Cells>> Inputs(Type pipeline, Pipeline plan, object result) =>
         plan.Contents.Tables.OfType<InputTable>().ToDictionary(t => t.Name, t => Captured(result, pipeline.Assembly, t.Name));
 
-    /// <summary>Runs a pipeline that must finish, keeping every table.</summary>
+    /// <summary>Runs a pipeline that must finish, keeping every table. A run that needs more room is run again with what it says.</summary>
     public static object Run(Type pipeline, object input, Device device)
     {
         var (result, status, problem) = TryRun(pipeline, input, device);
+        for (var i = 0; i < 8 && status == RunStatus.NeedsMoreRoom; i++)
+            (result, status, problem) = TryRun(pipeline, input, device, (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!);
         Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
         return result;
     }
 
     /// <summary>Runs a pipeline with as many rounds as it needs, keeping every table.</summary>
-    public static (object Result, RunStatus Status, string? Problem) TryRun(Type pipeline, object input, Device device)
+    public static (object Result, RunStatus Status, string? Problem) TryRun(Type pipeline, object input, Device device, long? memory = null)
     {
         object result;
         object? status;
         do
         {
-            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true }])!;
+            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Capture = true, Memory = memory }])!;
             status = result.GetType().GetProperty("Status")!.GetValue(result);
         }
         while (RunStatus.NeedsMoreRounds.Equals(status));
@@ -99,12 +101,14 @@ static class Agreement
     {
         object result;
         object? status;
+        var (options, more) = ((RunOptions?)null, 0);
         do
         {
-            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, null])!;
+            result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
             status = result.GetType().GetProperty("Status")!.GetValue(result);
+            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)! };
         }
-        while (RunStatus.NeedsMoreRounds.Equals(status));
+        while (RunStatus.NeedsMoreRounds.Equals(status) || (RunStatus.NeedsMoreRoom.Equals(status) && more++ < 8));
 
         Assert.True(RunStatus.Done.Equals(status), $"{where}, solved: {status} {result.GetType().GetProperty("Problem")!.GetValue(result)}");
         var (left, right) = (expected.GetType().GetProperty("Output")!.GetValue(expected)!, result.GetType().GetProperty("Output")!.GetValue(result)!);

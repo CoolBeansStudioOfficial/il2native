@@ -5,7 +5,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What is wrong with a rule of a repeat, the first thing to say first.</summary>
 public enum GrowthProblem
 {
-    RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSetOfUnfinished, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange, KeyWithoutEnd,
+    RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSetOfUnfinished, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange, KeyWithoutCeiling, KeyWithoutFloor, KeyWithoutEither,
 }
 
 /// <summary>The tables that a repeat still adds to.</summary>
@@ -41,7 +41,7 @@ public enum Passing { Same, Reversed, Unclear }
 /// Checks that the facts of a repeat only grow. As the facts it reads grow, each value stays as it is, only rises, only falls, or does
 /// either. Which of these can happen follows what each value is computed from.
 /// </summary>
-[Stage(Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(byte)], Rules = [typeof(Moving), typeof(Looking), typeof(Entering), typeof(Endless), typeof(Conjoined), typeof(Touching), typeof(Drifting), typeof(Returning)])]
+[Stage(Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(byte)], Rules = [typeof(Moving), typeof(Looking), typeof(Entering), typeof(Endless), typeof(Finitude), typeof(Stabilizing), typeof(Conjoined), typeof(Touching), typeof(Drifting), typeof(Returning)])]
 public static class Growing
 {
     [Rule]
@@ -290,8 +290,12 @@ public static class Growing
     [Rule] static Facts<GrowthFault> ColumnsChange(Table<ChangingColumn> columns) => from one in columns select new GrowthFault(one.Rule, GrowthProblem.ColumnMayChange);
 
     [Rule]
-    static Facts<GrowthFault> WithoutEnd(Table<LeadsTo> all) =>
-        from one in all where one.At == one.Goal && one.Column == one.Back select new GrowthFault(one.Rule, GrowthProblem.KeyWithoutEnd);
+    static Facts<GrowthFault> WithoutEnd(Table<LeadsTo> all, Table<ReachesKey> keys, Table<Invents> invented) =>
+        from one in all
+        where one.At == one.Goal && one.Column == one.Back
+        join key in keys on new { Table = one.Goal, Column = one.Back } equals new { key.Table, key.Column }
+        join edge in invented on new { one.Rule, From = one.Goal, Column = one.Back } equals new { edge.Rule, edge.From, edge.Column }
+        select new GrowthFault(one.Rule, edge.Open == OpenEnd.Above ? GrowthProblem.KeyWithoutCeiling : edge.Open == OpenEnd.Below ? GrowthProblem.KeyWithoutFloor : GrowthProblem.KeyWithoutEither);
 
     // What is looked at.
 

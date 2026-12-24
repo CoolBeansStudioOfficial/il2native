@@ -108,6 +108,12 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Any)] public readonly partial record struct IsBrokenPipeline(Ref<PipelineClass> Pipeline);
 
+/// <summary>
+/// Why a pipeline is not generated. The causes are in the order in which one of them leads to others, and the first is kept: how early it comes, the
+/// site and the number there, in one number.
+/// </summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstCause(Ref<PipelineClass> Pipeline, long Cause);
+
 /// <summary>Something that a pipeline gives out by a name.</summary>
 [Fact(Combine.Any)] public readonly partial record struct GivesOut(Ref<PipelineClass> Pipeline, Ref<Name> Short, Ref<PipelineOutput>? Fact, Ref<HeldRule>? Rule, Ref<LibraryBytes>? Other);
 
@@ -161,7 +167,9 @@ public static class Assembling
         GrowthProblem.WritesBytes => FaultKind.WritesBytes,
         GrowthProblem.IsTotal => FaultKind.IsTotal,
         GrowthProblem.ComparesPlaces => FaultKind.ComparesPlaces,
-        GrowthProblem.KeyWithoutEnd => FaultKind.KeyWithoutEnd,
+        GrowthProblem.KeyWithoutCeiling => FaultKind.KeyWithoutCeiling,
+        GrowthProblem.KeyWithoutFloor => FaultKind.KeyWithoutFloor,
+        GrowthProblem.KeyWithoutEither => FaultKind.KeyWithoutEither,
         _ => FaultKind.ColumnMayChange,
     };
 
@@ -275,6 +283,39 @@ public static class Assembling
     [Rule] static Facts<IsBrokenPipeline> WithBrokenStage(Table<PipelineStage> all) => from one in all where one.Stage.IsBrokenStage select new IsBrokenPipeline(one.Pipeline);
 
     [Rule] static Facts<Fault> NoClass(Table<PipelineClass> all) => from one in all.Rows where !one.IsFit select new Fault(FaultSite.Pipeline, one.Number, FaultKind.Misshapen, one.Short, null, null);
+
+    static long CauseAt(int rank, FaultSite site, int at) => ((long)rank << 40) | ((long)site << 32) | (long)at;
+
+    [Rule]
+    static Facts<FirstCause> ByUnreadRule(Table<PipelineStage> all, Table<HoldsAt> holds, Table<HeldRule> rules) =>
+        from one in all
+        join held in holds on one.Stage equals held.Stage
+        join rule in rules.Rows on held.Holder equals rule.In
+        where rule.Rule is null
+        select new FirstCause(one.Pipeline, CauseAt(0, FaultSite.Rule, rule.Number));
+
+    [Rule]
+    static Facts<FirstCause> ByUnreadStage(Table<PipelineStage> all) => from one in all where !one.Stage.IsRead select new FirstCause(one.Pipeline, CauseAt(1, FaultSite.Pipeline, one.Pipeline.Number));
+
+    [Rule] static Facts<FirstCause> ByUnreadTable(Table<PipelineClass> all) => from one in all.Rows where !one.IsRead select new FirstCause(one, CauseAt(1, FaultSite.Pipeline, one.Number));
+
+    [Rule]
+    static Facts<FirstCause> ByHolder(Table<PipelineStage> all, Table<HoldsAt> holds, Table<HolderFault> faults) =>
+        from one in all
+        join held in holds on one.Stage equals held.Stage
+        join fault in faults on held.Holder equals fault.Holder
+        select new FirstCause(one.Pipeline, CauseAt(2, fault.Site, fault.At));
+
+    [Rule]
+    static Facts<FirstCause> ByStage(Table<PipelineStage> all, Table<StageFault> faults) =>
+        from one in all join fault in faults on one.Stage equals fault.Stage select new FirstCause(one.Pipeline, CauseAt(3, FaultSite.Rule, fault.At.Number));
+
+    [Rule]
+    static Facts<FirstCause> ByItself(Table<Fault> faults, Table<PipelineClass> all) =>
+        from fault in faults
+        where fault.Site == FaultSite.Pipeline
+        join one in all.Rows on fault.At equals one.Number
+        select new FirstCause(one, CauseAt(4, FaultSite.Pipeline, fault.At));
 
     [Rule] static Facts<IsInputOf> InputsOf(Table<PipelineInput> all) => from one in all select new IsInputOf(one.Pipeline, one.Table);
 

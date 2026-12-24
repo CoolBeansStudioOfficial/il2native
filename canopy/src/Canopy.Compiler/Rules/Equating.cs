@@ -61,6 +61,21 @@ public enum Does
     /// <summary>What a tree or graph gives a row is found, with a flag that the walk reaches it, which is A.</summary>
     Climb, Walk,
 
+    /// <summary>A property of the part that lines are written for, by its number.</summary>
+    Property,
+
+    /// <summary>A with the maker's names in place of the columns of the fact's rows.</summary>
+    Over,
+
+    /// <summary>The maker's name for its condition. The condition of the rule.</summary>
+    Made, Test,
+
+    /// <summary>B if A, else C, of the type of B.</summary>
+    ChooseAs,
+
+    /// <summary>The part is as it was. What the rule makes, over the maker's rows.</summary>
+    Keep, Results,
+
     /// <summary>A clause of the kind A that makes of B, which starts with C and goes on as D.</summary>
     Clause,
 

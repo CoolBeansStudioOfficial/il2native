@@ -356,7 +356,7 @@ static class HandingValuesOn
         typeof(HasOwnReads), typeof(FirstNode), typeof(PrefersLargest), typeof(PrefersSmallest), typeof(HasNoPreference)])]
 public static class SpreadDividing
 {
-    static int FirstOf(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact ? fact.Number : 0;
+    internal static int FirstOf(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact ? fact.Number : 0;
 
     static bool IsCpu(Ref<SpreadRepeat> repeat) => repeat.In.Target == Target.Cpu;
 
@@ -364,7 +364,7 @@ public static class SpreadDividing
     static Label RowsFor(Ref<GrownFact> fact) => fact.Fact.Columns.At(0) is { } key && key.Type.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : Labels.Never();
 
     /// <summary>The rows that a rule goes over.</summary>
-    static Label RowsOf(Ref<Owner> rule) => rule.SpreadsFrom is not { } from ? Labels.Never() : from.GrownOf is { } fact ? RowsFor(fact) : Labels.RowsOf(from);
+    internal static Label RowsOf(Ref<Owner> rule) => rule.SpreadsFrom is not { } from ? Labels.Never() : from.GrownOf is { } fact ? RowsFor(fact) : Labels.RowsOf(from);
 
     // Commands.
 
@@ -497,7 +497,7 @@ public static class SpreadDividing
 
     static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Count or CommandKind.Mark;
 
-    static Label BodyOf(Ref<SpreadCommand> one) => new(Parameter.ApplyKernel, one.At.Inside > 0 ? one.At.Inside : one.At.At, 0);
+    internal static Label BodyOf(Ref<SpreadCommand> one) => new(Parameter.ApplyKernel, one.At.Inside > 0 ? one.At.Inside : one.At.At, 0);
 
     static Handed WithKernel(Ref<SpreadCommand> one, int number) => (number - (one.Do == CommandKind.Apply && number > 2 ? 1 : 0)) switch
     {

@@ -167,18 +167,24 @@ sealed class PlanDivision
     /// <summary>For each of these expressions: the rule that it is in, and the relation that decides it.</summary>
     public IReadOnlyDictionary<int, (Rule Rule, int Leaf)> References { get; } = new Dictionary<int, (Rule, int)>();
 
-    /// <summary>For rules of repeats whose facts spread, by the numbers of their owners: what reads the facts that they wait for, the relation that they begin with, and the columns that are laid out for them.</summary>
     /// <summary>The places for the pieces of each output that writes bytes, by the number of its node.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<Divider.Slot>> Pieces { get; } = new Dictionary<int, IReadOnlyList<Divider.Slot>>();
 
     /// <summary>How many values all that is carried in each solution can have together.</summary>
     public IReadOnlyDictionary<object, int> StatesIn { get; } = new Dictionary<object, int>();
 
+    /// <summary>For rules of repeats whose facts spread, by the numbers of their owners: what reads the facts that they wait for.</summary>
     public ILookup<int, int> WaitsOf { get; } = Array.Empty<int>().ToLookup(_ => 0);
 
-    public IReadOnlyDictionary<int, int> SpreadsFrom { get; } = new Dictionary<int, int>();
+    /// <summary>The parts of bodies of such repeats that go over rows of their own. See <see cref="Rules.SpreadPart"/>.</summary>
+    public ILookup<(int Partition, Label Body), (int Part, Label Rows, int Earlier)> SpreadParts { get; } = Array.Empty<int>().ToLookup(_ => (0, default(Label)), _ => (0, default(Label), 0));
 
-    public ILookup<int, int> LaidOut { get; } = Array.Empty<int>().ToLookup(_ => 0);
+    /// <summary>The rows that wait for facts while they spread, by partition and step. See <see cref="Rules.SpreadUse"/>.</summary>
+    public ILookup<(int Partition, int Step), (int Fact, int Read, Label Start, Label Members, Label Target, bool IsOnlyWait)> SpreadUses { get; } =
+        Array.Empty<int>().ToLookup(_ => (0, 0), _ => (0, 0, default(Label), default(Label), default(Label), false));
+
+    /// <summary>The form of the kernel in which facts spread without rounds, by partition and step. See <see cref="Rules.SpreadVariant"/>.</summary>
+    public IReadOnlyDictionary<(int Partition, int Step), int> SpreadVariants { get; } = new Dictionary<(int, int), int>();
 
     /// <summary>The steps of a plan, by their numbers.</summary>
     public static IEnumerable<(int Number, PlanStep Step)> StepsOf(Pipeline plan) => plan.Contents.Stages.SelectMany(s => s.Steps).Index();
@@ -344,8 +350,9 @@ sealed class PlanDivision
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);
-        SpreadsFrom = output.SpreadsFrom.ToDictionary(s => s.Rule.Index, s => s.From.Index);
-        LaidOut = output.LaidColumn.OrderBy(c => c.Place).ToLookup(c => c.Rule.Index, c => c.Column.Index);
+        SpreadParts = output.SpreadPart.OrderBy(x => x.Part).ToLookup(x => (x.In.Index, x.Body), x => (x.Part, x.Rows, Earlier: x.Earlier is { } of ? of.Index : -1));
+        SpreadUses = output.SpreadUse.OrderBy(u => (u.Rule, u.Read.Index)).ToLookup(u => (u.In.Index, u.Step), u => (Fact: u.Fact.Index, Read: u.Read.Index, u.Start, u.Members, u.Target, u.IsOnlyWait));
+        SpreadVariants = output.SpreadVariant.ToDictionary(v => (v.In.Index, v.Step), v => v.Form);
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));
         References = output.ReferenceList.ToDictionary(r => r.Reference.Index, r => ((Rule)flat.Owners[r.Rule.Index], r.Leaf.Index));

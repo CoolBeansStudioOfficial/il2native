@@ -24,6 +24,9 @@ static class Problems
         "CANOPY013", "A pipeline has more kernels than its budget", "{0}: {1}. Fewer rules or outputs make it smaller, or the project raises CanopyMostKernels or CanopyMostKernelSize.",
         "Canopy", DiagnosticSeverity.Warning, isEnabledByDefault: true);
 
+    /// <summary>Said by the generator itself: a build that fails for what is missing does not show what an analyzer found.</summary>
+    public static readonly DiagnosticDescriptor NotGenerated = New(14, "A pipeline is not generated");
+
     public static readonly DiagnosticDescriptor[] All =
         [Declaration, Type, Operation, SideEffect, Tie, Division, Unbounded, Withdrawal, States, NotGiven, Cycle];
 

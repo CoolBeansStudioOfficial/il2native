@@ -165,6 +165,6 @@ static class TalkingOf
 /// <summary>Finds which steps are of use, and what can be said of them.</summary>
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Equation), typeof(HeldByStep), typeof(GivenOut), typeof(byte)],
-    Stages = [typeof(StepUsing), typeof(Sayings), typeof(Equating)],
-    Outputs = [typeof(IsOfUse), typeof(IsTalkedOf), typeof(StepMentions), typeof(SaidAs), typeof(IsOverRows), typeof(IsSpreadInGroups), typeof(Dictated)])]
+    Stages = [typeof(StepUsing), typeof(Sayings), typeof(Equating), typeof(RowsAndTests)],
+    Outputs = [typeof(IsOfUse), typeof(IsTalkedOf), typeof(StepMentions), typeof(SaidAs), typeof(IsOverRows), typeof(IsSpreadInGroups), typeof(Dictated), typeof(Laid), typeof(IsKnownRow)])]
 public static partial class SayingFinding;
