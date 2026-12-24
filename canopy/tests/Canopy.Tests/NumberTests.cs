@@ -98,4 +98,28 @@ public class NumberTests
             Agreement.SameSolved(type, input, expected, device, device.Name);
         }
     }
+
+    /// <summary>A row loop that writes into many more columns than a core has ways in its cache is slow, so the CPU has one for each ten or so.</summary>
+    [Fact]
+    public void Rules_that_write_many_columns_go_along_the_rows_in_several_loops()
+    {
+        static int Loops(int facts)
+        {
+            var (compiled, errors) = Build.Compile($$"""
+                [Table] public readonly partial record struct N(int A, int B, int C, int D);
+                {{string.Concat(Enumerable.Range(0, facts).Select(i => $"[Fact(Combine.Only)] public readonly partial record struct F{i}(Ref<N> N, int A, int B, int C, int D);\n"))}}
+                static class Rules
+                {
+                    {{string.Concat(Enumerable.Range(0, facts).Select(i => $"[Rule] static Facts<F{i}> R{i}(Table<N> ns) => from n in ns.Rows select new F{i}(n, n.A + {i}, n.B, n.C, n.D);\n"))}}
+                }
+                [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class S;
+                [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [{{string.Join(", ", Enumerable.Range(0, facts).Select(i => $"typeof(F{i})"))}}])] public static partial class Wide;
+                """);
+            Assert.Empty(errors);
+            return compiled.SyntaxTrees.Sum(t => t.ToString().Split("Canopy.Parallel.Along(").Length - 1);
+        }
+
+        // Two facts have few columns together, and twelve have sixty.
+        Assert.True(Loops(12) >= Loops(2) + 3, $"{Loops(2)} and {Loops(12)}");
+    }
 }
