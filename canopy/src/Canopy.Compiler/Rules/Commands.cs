@@ -15,7 +15,7 @@ public enum CommandKind
 {
     Unsupported, Apply, Keep, Expand, Sort, Divide, Pick, PickBest, GroupTotal, RunningTotal, Take, Concat, Scatter, Collapse, Gather, Fold, Produce, Along, Climb,
     Ascend, Rise, Walk, Emplace, Chain, Compact, Settle, Merge, Cover, Prefer, Update, Either, Quotient, Push, Unpack, Count, Mark, Loop, Break, Carry, Tally, MustEqual,
-    WriteBytes, Flow, Advance, Lookup, Compose,
+    WriteBytes, Flow, Advance, Lookup, Compose, Close,
 }
 
 /// <summary>
@@ -73,6 +73,7 @@ public enum Parameter
     AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade,
     LookupLeft = 32 * (int)CommandKind.Lookup, LookupWords, LookupRows, LookupStart, LookupMembers,
     ComposeFromWords = 32 * (int)CommandKind.Compose, ComposeFrom, ComposeFromRows, ComposeToWords, ComposeTo, ComposeToRows, ComposeMade, ComposeWrites,
+    CloseBeforeRows = 32 * (int)CommandKind.Close, CloseClosure,
 
     // What there is that no command makes, or that is known by something else than the command that does. After these a label has the number of
     // a table, or 0.

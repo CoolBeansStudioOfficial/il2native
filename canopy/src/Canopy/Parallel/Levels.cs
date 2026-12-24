@@ -90,6 +90,7 @@ static class Levels
         Quotient c => ([c.Rows], [c.Result]),
         Gather c => ([c.Rows, c.Places], []),
         Lookup c => ([c.Rows], []),
+        Close c => ([c.BeforeRows, c.Closure[4]], [c.BeforeRows, c.Closure[9]]),
         Compose c => ([c.FromRows, c.ToRows], [c.Made]),
         Unpack c => ([c.Words], [c.Kept]),
         Flow c => (

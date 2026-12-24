@@ -297,8 +297,9 @@ public static class Routing
     };
 
     /// <summary>Whether a row that is made twice counts once, because what is made of all of them says no more.</summary>
+    /// <remarks>Not in a loop: what grows takes each row in once as it merges, and finding twice the same ones first costs more than it saves.</remarks>
     static bool IsSet(Ref<Running> run) =>
-        run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum;
+        run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum && run.At.Inside == 0;
 
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>

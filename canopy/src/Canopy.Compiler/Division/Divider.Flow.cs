@@ -142,7 +142,7 @@ sealed partial class Divider
             else first.Add((FrameOf(partition, use.First().Read).Rows, stages));
         }
 
-        if (cuda is not null) closing = Closing(step, all);
+        if (cuda is not null && all is [var only]) closing = Closing(step, (FactTable)only.Layout.Table, only.Candidates.Columns);
 
         // How long a record is, the rules say.
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;

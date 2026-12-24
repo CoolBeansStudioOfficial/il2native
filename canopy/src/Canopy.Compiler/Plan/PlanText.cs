@@ -14,6 +14,11 @@ public static class PlanText
         .Where(type => type.Namespace == typeof(PlanText).Namespace && type is { IsPublic: true, IsAbstract: false, IsGenericType: false })
         .ToDictionary(type => type.Name);
 
+    /// <summary>What each kind of node is written as, in the order of its constructor. It is looked up once.</summary>
+    static readonly Dictionary<Type, PropertyInfo[]> Parts = Kinds.Values.Where(type => type.GetConstructors().Length > 0).ToDictionary(type => type, PartsOf);
+
+    static PropertyInfo[] PartsOf(Type type) => [.. Constructor(type).GetParameters().Select(p => type.GetProperty(p.Name!)!)];
+
     public static string Write(object plan)
     {
         var text = new StringBuilder();
@@ -56,10 +61,10 @@ public static class PlanText
             default:
                 var type = value.GetType();
                 text.Append('(').Append(type.Name);
-                foreach (var part in Constructor(type).GetParameters())
+                foreach (var part in Parts.TryGetValue(type, out var known) ? known : PartsOf(type))
                 {
                     text.Append(' ');
-                    Write(type.GetProperty(part.Name!)!.GetValue(value), text, depth);
+                    Write(part.GetValue(value), text, depth);
                 }
 
                 text.Append(')');

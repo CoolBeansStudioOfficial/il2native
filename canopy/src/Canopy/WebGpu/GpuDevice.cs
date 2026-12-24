@@ -27,6 +27,12 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>For tests: the most words of the heap that a kernel may see through one binding, as a power of two. Set it before the first run.</summary>
     internal int WindowBits { get; set; } = 30;
 
+    /// <summary>For tests: the card is as one that computes wrong what it sees through many bindings.</summary>
+    internal bool FailsProbe { get; set; }
+
+    /// <summary>For tests: whether the card computes that right, if it was asked.</summary>
+    internal bool? SeesWindows => session?.Probed;
+
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
 
@@ -148,7 +154,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
                 opened = Stopwatch.GetElapsedTime(start);
             }
 
-            (session.Preparing, session.MostBytes) = (default, MostBytes);
+            (session.Preparing, session.MostBytes, session.FailsProbe) = (default, MostBytes, FailsProbe);
             var result = await session.RunAsync(program, input, options, DigitsFrom, AfterSubmit);
             Submissions = session.Submissions;
             ready[program] = true;

@@ -31,6 +31,14 @@ abstract class GpuApi : IDisposable
 
     public abstract bool HasTimestamps { get; }
 
+    /// <summary>What tells this card and its driver from others, if answers about them may be kept.</summary>
+    public virtual string? Identity => null;
+
+    /// <summary>What was remembered under a name, or nothing.</summary>
+    public virtual byte[]? Recall(string name) => null;
+
+    public virtual void Remember(string name, byte[] value) { }
+
     /// <summary>A layout of storage buffers, each written or only read, at a fixed place or one given with each use.</summary>
     public abstract nint Layout((int Type, bool IsDynamic)[] bindings);
 
