@@ -409,7 +409,7 @@ sealed partial class Divider
             FindEnough(step, fact);
             var writes = ColumnsFor(fact).SelectMany(c => c).ToList();
             var route = RouteOf(step.Rows, VariablesOf(emit.Columns));
-            if (repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
+            if (flow is null && repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
             {
                 // A fact that is there already need not be made again. A reference that is missing is dropped before.
                 var index = layouts.Tables[fact.Name].Index;

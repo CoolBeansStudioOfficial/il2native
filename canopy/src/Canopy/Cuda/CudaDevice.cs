@@ -47,6 +47,12 @@ sealed class CudaDevice(int number, string name) : Device, IDisposable
 
     public override string Name => name;
 
+    /// <summary>
+    /// For how many nanoseconds a kernel goes on that ends only when nothing is left to do. Then another one goes on. An operating system that shows something
+    /// with the card stops a kernel that takes two seconds, and does not show anything until it ends.
+    /// </summary>
+    internal ulong LongestKernel { get; set; } = 200_000_000;
+
     internal override bool RunsSolutions => true;
 
     internal override Backend Backend => Backend.Cuda;
@@ -60,7 +66,7 @@ sealed class CudaDevice(int number, string name) : Device, IDisposable
             try
             {
                 session ??= new(number);
-                return session.Run(program, input, options);
+                return session.Run(program, input, options, LongestKernel);
             }
             catch (DeviceLostException lost)
             {

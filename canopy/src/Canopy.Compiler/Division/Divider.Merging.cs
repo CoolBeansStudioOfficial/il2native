@@ -29,7 +29,11 @@ sealed partial class Divider
     /// <param name="Walk">Otherwise begins a loop that finds one after another.</param>
     /// <param name="Enter">What happens to each of them. It may go on to the next row.</param>
     /// <param name="Define">Only gives variables their meaning.</param>
-    sealed record Goes(Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define);
+    /// <param name="First">For what is found one after another: the first one, or a negative number, without a loop.</param>
+    /// <param name="Next">The column that says which one is after each.</param>
+    sealed record Goes(
+        Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define,
+        Func<KernelWriter, Leaf>? First = null, int Next = -1);
 
     /// <summary>The rows a merged kernel goes over, and what it does with each.</summary>
     /// <param name="Variables">Those that the steps define.</param>
@@ -42,8 +46,9 @@ sealed partial class Divider
 
     /// <summary>One way to begin a rule in a round: with something new, and the rows it concerns.</summary>
     /// <param name="Leaf">The part of the rule's rows that gives only those, or null to go over everything.</param>
+    /// <param name="Fact">The fact that is new, or null with everything.</param>
     /// <param name="Member">The step that goes over a growing set, if only its new members count.</param>
-    sealed record Drive(Relation? Leaf, Func<Route> Begin, Members? Member = null, Action<KernelWriter, Local>? DefineMember = null);
+    sealed record Drive(Relation? Leaf, Func<Route> Begin, string? Fact, Members? Member = null, Action<KernelWriter, Local>? DefineMember = null);
 
     /// <summary>The facts of the repeat being divided.</summary>
     Dictionary<string, Growing> repeating = [];
@@ -166,7 +171,8 @@ sealed partial class Divider
                 route.Steps.Add(new(new Goes(
                     side.Start < 0 ? null : w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, driverKeys), w.RowCount(side.Route.From.Rows))),
                     side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w, driverKeys)),
-                    (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false))));
+                    (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false),
+                    side.Start >= 0 ? null : w => w.FirstOf(side.Heads, WordsOf(w, driverKeys)), side.Next)));
                 route.Variables.AddRange(side.Route.Variables);
                 route.Variables.AddRange(side.Route.From.Variables.Select(v => new Local(v.Value.Type, v.Key)));
                 return route;
@@ -313,7 +319,8 @@ sealed partial class Divider
                 var (set, isUnknown) = (w.Evaluate(members.Set), IsUnknown(w));
                 return (w.If(isUnknown, w.Int(0), set.Leaves[0]), w.If(isUnknown, Everything(w), set.Leaves[1]));
             },
-            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define);
+            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define,
+            isList && fact.Limit == 0 ? w => w.Evaluate(members.Set).Leaves[0] : null, layout.Next);
     }
 
     /// <summary>
@@ -420,6 +427,13 @@ sealed partial class Divider
         {
             w.Bind(rows.Variables);
             return words(w);
+        }
+
+        if (flow is not null)
+        {
+            // Rows are put in as they come.
+            flow.Values.First(f => f.Rows == rows.Rows).Indexes.Add(new(columns, heads, next, Bound));
+            return (columns, heads, next);
         }
 
         var (reads, looked) = isGpu ? card.AddChain(Bound, columns, heads, next) : cpu.Add(w =>
@@ -597,12 +611,12 @@ sealed partial class Divider
         var nodes = Nodes.All(step).ToList();
         var scans = nodes.OfType<Scan>().Where(s => repeating.ContainsKey(s.Table)).ToList();
         var drives = scans.ConvertAll(s => new Drive(s, () =>
-            new(new(repeating[s.Table].New.Rows, new() { [s.Row.Id] = new(s.Row.Type, [repeating[s.Table].New.Place]) }), [], [])));
+            new(new(repeating[s.Table].New.Rows, new() { [s.Row.Id] = new(s.Row.Type, flow is null ? [repeating[s.Table].New.Place] : []) }), [], []), s.Table));
         foreach (var read in nodes.OfType<FactOf>().Where(f => repeating.ContainsKey(f.Fact)).Distinct())
         {
             var fact = repeating[read.Fact];
             var leaf = LeafOf(read.Row, step.Rows, leaves, scans);
-            if (leaf is null) return [new(null, null!)];
+            if (leaf is null) return [new(null, null!, null)];
 
             // A set that is only gone through gives nothing new but its new members.
             var going = nodes.OfType<Members>().Where(m => m.Set.Equals(read)).ToList();
@@ -614,9 +628,10 @@ sealed partial class Divider
                 : new Frame(fact.Changed.Rows, []);
             drives.Add(new(
                 leaf,
-                () => Concerned(leaf, read.Row, step.Rows, from, w => isGoneThrough ? w.ColumnAt(columns[0][0], w.Column(fact.New.Place)) : w.Column(fact.Changed.Row)),
+                () => Concerned(leaf, read.Row, step.Rows, from, w => flow is not null ? w.Column(columns[0][0]) : isGoneThrough ? w.ColumnAt(columns[0][0], w.Column(fact.New.Place)) : w.Column(fact.Changed.Row)),
+                read.Fact,
                 isGoneThrough ? going[0] : null,
-                isGoneThrough ? (w, member) => w.Define(member.Id, w.ReadAt(new(member.Type, columns[fact.Fact.Keys]), w.Column(fact.New.Place))) : null));
+                isGoneThrough ? (w, member) => w.Define(member.Id, flow is null ? w.ReadAt(new(member.Type, columns[fact.Fact.Keys]), w.Column(fact.New.Place)) : w.Read(new(member.Type, columns[fact.Fact.Keys]))) : null));
         }
 
         return drives;
@@ -645,7 +660,7 @@ sealed partial class Divider
             {
                 w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(chain.Word, at), target(w)));
                 w.Attach(row, at);
-            }, (w, at) => w.Attach(row, at)))], [scan.Row]);
+            }, (w, at) => w.Attach(row, at), w => w.FirstOf(chain.Heads, [target(w)]), chain.Next))], [scan.Row]);
         }
 
         var all = ready[leaf];
