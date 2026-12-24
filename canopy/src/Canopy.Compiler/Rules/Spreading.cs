@@ -614,7 +614,7 @@ public static class SpreadDividing
     /// <summary>For how many facts that others wait for a kernel on CUDA goes on without rounds, so that shortcuts help it.</summary>
     const int MostWithoutRounds = Canopy.Cuda.CudaLibrary.MostSpread;
 
-    static bool HasShortcuts(Ref<SpreadRepeat> repeat) => repeat.In.Target == Target.Cuda && repeat.Rules.SpreadsValues && repeat.Rules.AwaitedIn <= MostWithoutRounds;
+    static bool HasShortcuts(Ref<SpreadRepeat> repeat) => repeat.In.Target != Target.Cpu && repeat.Rules.SpreadsValues && (repeat.In.Target != Target.Cuda || repeat.Rules.AwaitedIn <= MostWithoutRounds);
 
     /// <summary>The value that a rule makes, if its fact has one.</summary>
     static bool PassesValue(Ref<WaitsOn> wait, Ref<Node>? made) =>
@@ -639,7 +639,7 @@ public static class SpreadDividing
     {
         0 => new Handed(Giving.Record, Labels.One(), Stored.Narrow, 0),
         1 => Hand.Number(IndexIn(link.Wait.In, link.Wait.Wait.Fact)),
-        2 => link.IsPassing || link.Wait.IsOwn ? Hand.Number(-1) : Hand.Column(Spread.StartOf(link.Wait.Wait.Read.Number)),
+        2 => link.Wait.IsOwn ? Hand.Number(-1) : Hand.Column(Spread.StartOf(link.Wait.Wait.Read.Number)),
         3 => !link.Wait.IsOwn ? Hand.Column(Spread.MembersOf(link.Wait.Wait.Read.Number)) : link.Wait.IsLast ? Hand.Column(Spread.MarkedBy(link.Wait.Wait.Read.Number)) : Hand.Number(-1),
         4 => Hand.Number(IndexIn(link.Wait.In, link.Wait.Wait.Gives)),
         5 => link.IsPassing ? Hand.Kernel(KernelForm.Link, new Label(Parameter.PushLinks, Spread.PlaceOf(Spread.Keys, link.Wait.Wait.Read.Number, 0), 0)) : Hand.Number(-1),

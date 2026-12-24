@@ -206,7 +206,7 @@ sealed partial class Divider
         // Whether a rule's row gives something. It may take what it waits for as known, or leave out all that is still open.
         Leaf Walk(KernelWriter w, Rule rule, Wait? known, bool onlyFinished)
         {
-            var (from, steps) = StepsOf(rule.Rows, growing)!.Value;
+            var (from, steps) = StepsOf(rule.Rows, growing);
             var open = OpenVariables(steps, growing);
             if (known?.Read is { } read) w.Suppose(read);
             var holds = from is Scan scan && growing.ContainsKey(scan.Table) && known is not { Read: null } && !onlyFinished ? w.Bit(Known(scan.Table), w.Here) : w.Bool(true);

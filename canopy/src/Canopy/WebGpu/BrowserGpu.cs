@@ -14,8 +14,6 @@ sealed partial class BrowserGpu : GpuApi
 {
     const string Module = "canopy-webgpu";
 
-    static int opened;
-
     readonly int id;
     readonly ulong maxBinding, maxBufferSize;
     readonly int maxStorageBuffers;
@@ -47,7 +45,7 @@ sealed partial class BrowserGpu : GpuApi
 
     public static async ValueTask<GpuApi> OpenAsync(string preference)
     {
-        var id = Interlocked.Increment(ref opened);
+        var id = Script.Next();
         var problem = await Script.Open(id, preference);
         if (problem.Length > 0) throw new DeviceLostException($"The device could not be opened. {problem}");
         return new BrowserGpu(id);
@@ -163,6 +161,9 @@ sealed partial class BrowserGpu : GpuApi
     {
         [JSImport("describe", Module)]
         public static partial Task<string> Describe(string preference);
+
+        [JSImport("next", Module)]
+        public static partial int Next();
 
         [JSImport("open", Module)]
         public static partial Task<string> Open(int device, string preference);

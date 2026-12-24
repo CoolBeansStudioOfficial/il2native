@@ -296,7 +296,11 @@ public class ProgramTests
             Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a => a.Name!.Contains("IL2Native", StringComparison.OrdinalIgnoreCase));
             var mutable = assembly.GetTypes().Where(t => !t.Name.Contains('<'))
                 .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                .Where(f => !f.IsInitOnly && !f.IsLiteral).Select(f => $"{f.DeclaringType}.{f.Name}");
+                .Where(f => !f.IsInitOnly && !f.IsLiteral)
+
+                // .NET's own generator keeps in such a field how a JavaScript function is called. It is the same for every call.
+                .Where(f => !(f.FieldType.FullName == "System.Runtime.InteropServices.JavaScript.JSFunctionBinding" && f.Name.StartsWith("__signature_", StringComparison.Ordinal)))
+                .Select(f => $"{f.DeclaringType}.{f.Name}");
             Assert.Empty(mutable);
         }
 
