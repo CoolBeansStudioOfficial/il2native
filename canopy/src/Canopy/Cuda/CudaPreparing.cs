@@ -6,7 +6,7 @@ namespace Canopy.Cuda;
 /// <summary>A small step between commands. What <c>a</c> to <c>e</c> are is said at <see cref="CudaPreparing.Operands"/>.</summary>
 enum Step
 {
-    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above,
+    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above, PlaceForNow, Count,
 }
 
 /// <summary>A kernel that follows a preparation.</summary>
@@ -125,6 +125,10 @@ static class CudaPreparing
         // A column for b * c bytes that others can do without. It gets none if the host allows less than that, which e says, and keeps its place if that is large enough.
         Step.PlaceIfAllowed => "pr--r",
 
+        // A column for b * c + d bytes that gets shorter as soon as it is known how much of it is needed. Only then the room counts as needed, and says Count.
+        // It gets none if there is not so much.
+        Step.PlaceForNow => "pr---",
+
         // The number c of column b, which becomes zero.
         Step.Hear => "wr---",
         Step.MustEqual => "rr---",
@@ -144,7 +148,7 @@ static class CudaPreparing
         _ => "-----",
     };
 
-    static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap;
+    static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap or Step.Count;
 
     static bool OnlyComputes(Step step) => step is Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Above or Step.Break or Step.EndRound;
 
@@ -441,7 +445,7 @@ static class CudaPreparing
 
         // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
         // Without room the run ends, but not if others can do without the column and the host allows no more.
-        void place_column(uint column, ulong size, ulong allowed) {
+        void place_column(uint column, ulong size, ulong allowed, bool counts) {
             var count = (uint)near[5];
             var needs = taken(size);
             if (tid == 0u) { found[0] = none; }
@@ -458,13 +462,21 @@ static class CudaPreparing
             var used = near[2];
             var start = near[7];
             if (allowed != 0ul && (used + needs > allowed || (at_ == none && near[4] >= allowed))) { return; }
+            if (!counts && at_ == none) {
+                if (tid == 0u) {
+                    near[column] = near[7];
+                    near[column + 1u] = 0ul;
+                }
+                sync();
+                return;
+            }
             if (at_ != none && at_ > 0u) { start = place_start(at_ - 1u) + taken(place_size(at_ - 1u)); }
             sync();
             if (at_ != none) { make_room(at_); }
             if (tid == 0u) {
                 near[column] = start;
                 near[column + 1u] = at_ == none ? 0ul : size;
-                near[3] = max(near[3], used + needs);
+                if (counts) { near[3] = max(near[3], used + needs); }
                 if (at_ == none) {
                     near[0] = 1ul;
                     near[6] = used + needs <= near[4] ? near[4] + needs : used + needs;
@@ -486,7 +498,7 @@ static class CudaPreparing
         // One thread: whether something gets another place or loses it. If not, all of the step is done here.
         bool is_due(uint step, uint a, uint b, uint c, uint d, uint e) {
             if (step == {{(int)Step.Release}}u) { return near[a + 1u] != 0ul; }
-            if (step == {{(int)Step.Place}}u) {
+            if (step == {{(int)Step.Place}}u || step == {{(int)Step.PlaceForNow}}u) {
                 if (near[b] * c + d != 0ul) { return true; }
                 near[a] = near[7];
                 near[a + 1u] = 0ul;
@@ -546,6 +558,12 @@ static class CudaPreparing
                 return;
             }
 
+            if (step == {{(int)Step.Count}}u) {
+                if (tid == 0u) { near[3] = max(near[3], near[2]); }
+                sync();
+                return;
+            }
+
             if (step == {{(int)Step.Gap}}u) {
                 if (tid == 0u) { widest = 0ul; }
                 sync();
@@ -577,7 +595,7 @@ static class CudaPreparing
             } else if (renews) {
                 rows = rows_for(first, rows_in(had, c), step == {{(int)Step.RenewExactly}}u);
                 size = rows * c;
-            } else if (step == {{(int)Step.Place}}u || step == {{(int)Step.Trim}}u) { size = first * c + d; }
+            } else if (step == {{(int)Step.Place}}u || step == {{(int)Step.PlaceForNow}}u || step == {{(int)Step.Trim}}u) { size = first * c + d; }
             else if (step == {{(int)Step.PlaceIfAllowed}}u) { size = first * c; }
             sync();
             if (step == {{(int)Step.Trim}}u && size != 0ul) {
@@ -590,11 +608,11 @@ static class CudaPreparing
                 sync();
                 return;
             }
-            if (!grows && step != {{(int)Step.Place}}u) { release_column(a); }
+            if (!grows && step != {{(int)Step.Place}}u && step != {{(int)Step.PlaceForNow}}u) { release_column(a); }
             if (step == {{(int)Step.Release}}u || step == {{(int)Step.Trim}}u) { return; }
             if (size != 0ul) {
                 var isWish = step == {{(int)Step.PlaceIfAllowed}}u;
-                place_column(a, size, isWish ? near[e] : 0ul);
+                place_column(a, size, isWish ? near[e] : 0ul, step != {{(int)Step.PlaceForNow}}u);
                 if (tid == 0u) {
                     if (grows) {
                         near[e] = rows;

@@ -424,6 +424,50 @@ public class RoundTests
         }
     }
 
+    /// <summary>One rule of a fact looks at one row alone, and another one at the number of rows before it. A repeat begins with that fact.</summary>
+    [Fact]
+    public void A_repeat_begins_with_what_was_counted_from_row_to_row()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct N(bool Start, Ref<N>? Next);
+            [Fact(Combine.Any)] public readonly partial record struct Mark(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct Got(Ref<N> N);
+            [Repeat(BoundedBy = "paths")] static class Getting
+            {
+                [Rule] static Facts<Got> First(Table<Mark> marks) => from m in marks select new Got(m.N);
+                [Rule] static Facts<Got> Next(Table<Got> all) => from one in all from next in one.N.Next select new Got(next);
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Getting)])]
+            public static class S
+            {
+                [Rule] static Facts<Mark> Plainly(Table<N> ns) => from n in ns.Rows where n.Start && n.Next == null select new Mark(n);
+                [Rule] static Facts<Mark> Third(Table<N> ns) => from one in (from n in ns.Rows where n.Start orderby n select n).Number() where one.Position == 2 select new Mark(one.Row);
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Got)])] public static partial class Paths;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Paths.Input();
+                    var all = input.N.Reserve(40);
+                    for (var i = 0; i < 40; i++) input.N[all[i]] = new(random.Next(3) == 0, random.Next(4) == 0 ? null : all[random.Next(40)]);
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Paths")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            Agreement.Check(type, expected, seed);
+            foreach (var device in seed < 4 ? Devices.For(15) : Devices.For(15).Where(d => d.Name.Contains("core"))) Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+        }
+    }
+
     /// <summary>
     /// Rules of a repeat go over rows of finished facts that are chosen beforehand. These are not where they are in their table, and two rules can
     /// go over the same.

@@ -26,7 +26,7 @@ sealed partial class Divider
     /// <summary>Adds the commands of a fold, and remembers where its results are.</summary>
     void Take(PlanDivision.Step step, Solved solved, PlanDivision.Folded folded)
     {
-        Take(step);
+        Add(step);
         var n = folded.Solution;
         int Of(Label name) => NumberOf(step.Partition, name);
         var rows = step.Arguments[new(step.Commands[0].At.Step, Times.Of(n, Fold.All), 0)].Where(a => a.Value.Is == Giving.Count).Select(a => Of(a.Value.Label)).FirstOrDefault();

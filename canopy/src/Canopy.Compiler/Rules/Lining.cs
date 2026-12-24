@@ -22,7 +22,7 @@ public enum LineRank { Value, Effect, Choice, Result }
 /// <param name="Piece">Which piece of the step's or the effect's line it is.</param>
 /// <param name="Opens">The area that follows it.</param>
 [Fact(Combine.Any)] public readonly partial record struct KernelLine(
-    Ref<Area> Area, int At, LineRank Rank, int Turn, Ref<Quantity>? Of, int Number, int Piece, Act Do, Ref<Deed>? Step, Ref<Effect>? Effect, Ref<Area>? Opens);
+    Ref<Area> Area, int At, LineRank Rank, long Turn, Ref<Quantity>? Of, int Number, int Piece, Act Do, Ref<Deed>? Step, Ref<Effect>? Effect, Ref<Area>? Opens);
 
 /// <summary>That a step's value has the name of a line in an area, and in all that are in it. Without a step it is whether the quantity is known.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Called(Ref<Quantity> Of, Ref<Deed>? Step, Ref<Area> Area, Ref<KernelLine> Line);
@@ -64,7 +64,8 @@ public enum LineRank { Value, Effect, Choice, Result }
 /// <summary>Puts what bodies do into lines.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
         typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle)],
     Rules = [typeof(Nesting), typeof(AreasIn)])]
@@ -95,7 +96,7 @@ public static class Lining
 
     static int ListedBy(Ref<Quantity> q) => q.A is { } list ? list.Size : 0;
 
-    static int TurnOf(Ref<Quantity> q) => q.FirstSaid ?? 0;
+    static long TurnOf(Ref<Quantity> q) => q.FirstSaid ?? 0;
 
     static int ListedByEffect(Ref<Effect> effect) => Lower.PartAt(effect, 0) is { } list ? list.Size : 0;
 
@@ -432,7 +433,9 @@ static class AreasIn
 /// <summary>Finds how each body does what it does, line by line.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(byte)],
-    Stages = [typeof(Quantities), typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(byte),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
+        typeof(Setting), typeof(Standing), typeof(Definition), typeof(OwnRow), typeof(Placement), typeof(PlacedColumn), typeof(Sees), typeof(Callee), typeof(LooksIn), typeof(TypeShape), typeof(FieldPlace)],
+    Stages = [typeof(Questions), typeof(Quantities), typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
     Outputs = [typeof(Quantity), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
 public static partial class BodyLowering;

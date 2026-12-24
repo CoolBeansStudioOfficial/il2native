@@ -23,7 +23,9 @@ static class CudaFrames
         Role.Spread => Spread((SpreadForm)variant),
         Role.Finishing => Finishing((StateForm)variant),
         Role.Flow => CudaFlowFrame.Text,
-        _ => "kernel(1) { }",
+
+        // The others are not made for this back end.
+        _ => "",
     }).TrimEnd('\n') + "\n\0";
 
     /// <summary>What a kernel begins with: where its columns are, and how many values some of them have.</summary>
@@ -500,7 +502,11 @@ static class CudaFrames
                 §if awaited§
                 §if valued§
                 if (part == §fact§u) {
-                    if (is_far(KEY)) { return false; }
+                    var own = KEY;
+                    if (is_far(own)) {
+                        stays_far(own);
+                        return false;
+                    }
                     atomicAndOrdered(&§other§[word], ~bit);
                     return (atomicOrOrdered(&§next§[word], bit) & bit) == 0u;
                 }
@@ -555,6 +561,7 @@ static class CudaFrames
                 if (had) { atomicAdd(&agains[warp], 1u); }
                 if (is_far(§unless least§~§end§value)) {
                     atomicOrOrdered(&§other§[word], bit);
+                    stays_far(§unless least§~§end§value);
                     return;
                 }
                 if ((atomicOrOrdered(&§next§[word], bit) & bit) == 0u) { found((§fact§u << 28) | row); }
