@@ -765,7 +765,7 @@ public static class Collecting
     // How rows are found by what they refer to.
 
     /// <summary>Whether a kernel makes one column of numbers.</summary>
-    static bool MakesNumbers(Purpose purpose) => purpose is Purpose.Reference or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace;
+    static bool MakesNumbers(Purpose purpose) => purpose is Purpose.Reference or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace or Purpose.IsLeft;
 
     [Rule]
     static Facts<Argument> NumbersWritten(Table<Running> runs) =>

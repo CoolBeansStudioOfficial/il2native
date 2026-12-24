@@ -91,7 +91,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
 
     static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows, fact.Next.Count > 0 ? fact.Next[0] : -1, fact.Next.Count > 1 ? fact.Next[1] : -1)
     {
-        Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.Words >= 0, Traits.Valued) | If(fact.IsSmallest, Traits.Least),
+        Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.IsSmallest, Traits.Least),
     };
 
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, int variant, bool inRounds)
@@ -106,10 +106,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         }, writers, given.Select(f => f.Rows));
         return reads with { Columns = reads.Columns.With(all.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)) };
 
-        Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? all.FindIndex(f => f.Known == use.Target) : tasks.FindIndex(t => ReferenceEquals(t, use)))
-        {
-            Traits = If(use.Start < 0, Traits.Own) | If(use.Members < 0, Traits.Itself) | If(use.Target >= 0, Traits.Marks),
-        };
+        Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? all.FindIndex(f => f.Known == use.Target) : tasks.FindIndex(t => ReferenceEquals(t, use)));
     }
 
     // The general form.

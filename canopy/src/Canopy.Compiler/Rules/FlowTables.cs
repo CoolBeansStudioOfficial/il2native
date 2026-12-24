@@ -14,7 +14,15 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Item">Its place among those of the repeat.</param>
 /// <param name="IsBetter">Whether a card keeps the best of two of its values in one step. <paramref name="Best"/> is what the number then is.</param>
 /// <param name="Held">How many words the record has places for that say which fact it is.</param>
-[Fact(Combine.Any)] public readonly partial record struct FlowShape(Ref<Partition> In, int Step, int Item, bool IsBetter, bool IsLeast, Primitive Best, long Held);
+/// <param name="Form">For a card: how a row of the fact is found.</param>
+/// <param name="Words">How many words tell facts apart, and <paramref name="Columns"/> in how many columns they are.</param>
+[Fact(Combine.Any)] public readonly partial record struct FlowShape(
+    Ref<Partition> In, int Step, int Item, bool IsBetter, bool IsLeast, Primitive Best, long Held, FlowForm Form, long Words, long Columns);
+
+/// <summary>A row is found by its columns, by the hash of its words, or it is the one of the row that it is about.</summary>
+public enum FlowForm { Keyed, Hashed, Placed }
+
+[Fact(Combine.Sum)] public readonly partial record struct ColumnsOfIdentity(Ref<FlowFactOf> Of, long Number);
 
 /// <summary>For CUDA: how many tasks a block keeps as usual and has room for, and how many words each has.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FlowTasks(Ref<Partition> In, int Step, int Usual, int Room, int Words);
@@ -371,6 +379,15 @@ public static class FlowTables
         where IsIdentity(fact, column)
         select new WordsOfIdentity(fact, Repeating.WordsIn(column));
 
+    [Rule]
+    static Facts<ColumnsOfIdentity> CountColumns(Table<FlowFactOf> facts, Table<TableColumn> columns) =>
+        from fact in facts.Rows
+        join column in columns.Rows on fact.Fact.Fact equals column.Table
+        where IsIdentity(fact, column)
+        select new ColumnsOfIdentity(fact, 1);
+
+    static FlowForm FormOf(Ref<FlowFactOf> fact) => fact.IsFoundByColumns ? FlowForm.Keyed : IsCuda(fact.In) && HasHash(fact) ? FlowForm.Hashed : FlowForm.Placed;
+
     static bool IsBetter(Ref<FlowFactOf> fact) => IsCuda(fact.In) && Flowing.Improves(fact.Fact.Fact);
 
     /// <summary>A value that improves is a number, and a reference is one of 32 bits with a sign.</summary>
@@ -383,7 +400,7 @@ public static class FlowTables
         from fact in facts.Rows
         select new FlowShape(
             fact.In, fact.Step, fact.Item, IsBetter(fact), fact.Fact.Fact.Combine == Combining.Min, IsBetter(fact) ? BestOf(fact) : default,
-            fact.IsFoundByColumns ? 0 : IsBetter(fact) ? fact.WordsOfIdentity : fact.WordsOfAll);
+            fact.IsFoundByColumns ? 0 : IsBetter(fact) ? fact.WordsOfIdentity : fact.WordsOfAll, FormOf(fact), fact.WordsOfIdentity, fact.ColumnsOfIdentity);
 
     // A block has 512 tasks and one more for each use and source, and room beyond them for twice the parts of the longest rule.
 
