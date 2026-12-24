@@ -25,8 +25,14 @@ static class CudaSorting
     /// <summary>How many phases a sort by so many words has at most: to begin, to find ranges, for each 32 bits to count digits, to plan and to move rows four times, and to say that all is done.</summary>
     public static int PhasesFor(int words) => 3 + 6 * words;
 
-    /// <summary>How many numbers in the state it needs for that: where the rows are in the end, what is known of their order, the range of each word, and which digits differ.</summary>
-    public static int NumbersFor(int words) => 3 + 6 * words;
+    /// <summary>How many numbers in the state it needs for that: where the rows are in the end, what is known of their order, the range of each word, which digits differ, and whether the keys are there.</summary>
+    public static int NumbersFor(int words) => 4 + 6 * words;
+
+    /// <summary>
+    /// The number that says whether the keys of the rows are there in their order: the last 32 bits of the numbers that are sorted by first,
+    /// which for a single word is all of it. They are not if the rows were in order already, or one block sorted them.
+    /// </summary>
+    public static int KeysAreThere(int words) => 3 + 6 * words;
 
     /// <summary>How many rows each thread reads at once where a phase does little else. Fewer blocks fit on the card than of a small kernel, and this keeps memory as busy.</summary>
     const int Together = 8;
@@ -316,7 +322,7 @@ static class CudaSorting
             var count = arg(8u);
             if (rows <= {{RowsInBlock}}u && count <= {{MostWords}}u) {
                 if (block == 0u) {
-                    if (tid == 0u) { state[arg(7u)] = 0ul; }
+                    if (tid == 0u) { state[arg(7u)] = 0ul; state[arg(7u) + 3u + 6u * count] = 0ul; }
                     sort_few(rows, count);
                 }
                 return;
@@ -339,6 +345,7 @@ static class CudaSorting
                 for (uint i = tid; i < 1024u; i += 256u) { digits_of(0u)[i] = 0u; }
                 if (tid == 0u) {
                     state[arg(7u)] = 0ul;
+                    state[arg(7u) + 3u + 6u * count] = 0ul;
                     state[arg(7u) + 1u] = knows ? 1ul : 0ul;
                     state[arg(7u) + 2u] = knows ? 1ul : 0ul;
                 }
@@ -478,6 +485,9 @@ static class CudaSorting
                     isFirst = false;
                     isMade = false;
                     moved = moved ^ 1u;
+                }
+                if (part + 32u >= size && tid == 0u) {
+                    for (uint digit = 0u; digit < 4u; digit++) { if (state[differs(part, digit)] != 0ul) { state[arg(7u) + 3u + 6u * count] = 1ul; } }
                 }
             }
             if (tid == 0u) {

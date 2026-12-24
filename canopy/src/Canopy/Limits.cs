@@ -80,6 +80,12 @@ static class Limits
                 + "Faster methods are known that are not used here. Where results leave out what rows were joined by, many matches can give one result: pairs are found as bits if a rule joins two sides, and otherwise a method with fewer steps in the worst case is proven and was not built. "
                 + "For circles of four or more sides, joins that go over one value at a time were reported up to a hundred times as fast as joins of two sides",
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles. Freitag and others, PVLDB 13, 2020, and Wang, Willsey and Suciu, arXiv 2301.10841, for circles of four or more sides"),
+            Keep or Divide or RunningTotal or Expand or Emplace when on == Backend.WebGpu => BestKnown(
+                Tiles,
+                "read each row and write each result once",
+                "one pass over the rows where the device has subgroups of at least 8 (RunningTotal, Divide, Expand, Emplace and the counts of Gather too; on NVIDIA all but Keep only from 65,536 rows of input on, below which the tree is a little faster), in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
+                + "Elsewhere a total combined up a tree, and then another pass. No method does less work",
+                "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps"),
             Emplace when on == Backend.Cuda => BestKnown(Tiles, "read each row and write each result once", "a total of how many each row makes, in one pass over tiles that wait for each other, and then every one in its place. The rows themselves are gone over twice", OnePass),
             Emplace => Proven(Total, "read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => BestKnown(Tiles, "read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends. No method does less work", OnePass),
@@ -88,12 +94,7 @@ static class Limits
                 EachRow, "each row is changed once, or gives what it has to another's place, on a climb to a row picked by a hash of its number. Where a climb gives up, every row is solved by doubling, which is lg n times as much work",
                 "Helman and JaJa, for lists"),
             Update => Proven("32 steps of a climb on average over lists whose rows are in random order in memory (Helman and JaJa), and at most c", EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
-            Keep when on == Backend.WebGpu => BestKnown(
-                Tiles,
-                "read each row and write each result once",
-                "one pass over the rows where the device has subgroups of at least 8, in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
-                + "Elsewhere a total of the flags, and then every row in its place. No method does less work",
-                "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps"),
+            Cover => Proven(Constant, "give each row of the table a place where its fact is found by the row's number", "the entries of rows that came since are filled. A column that is full gets one twice as large, so all copies together take less than one for each row"),
             Take or Concat or Scatter or Pick => Proven(Constant, "read each row and write each result once", "every row is copied to its place, which is known without a total"),
             Keep or Expand or Unpack when on == Backend.Cuda => BestKnown(Tiles + ". For Unpack four times as many tiles, of 4 words for each thread", "read each row and write each result once", "a total of the sizes, in one pass over tiles that wait for each other, and then every row in its place. No method does less work", OnePass),
             Keep or Expand or Unpack => Proven(Total, "read each row and write each result once", "a total of the sizes, and then every row in its place"),
@@ -203,7 +204,7 @@ static class Limits
                 "c, without rounds, and lg c where long chains are followed over doubling distances",
                 "go on with each row once, when its value is final",
                 "near values first, up to a limit that rises when next to nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
-                "Wang, Fussell and Lin, PPoPP 2021. Hu and others, arXiv 2602.10080, were 1.9 to 2.7 times as fast on average, by the card, with queues for threads, warps and the whole card, chosen for each graph. That is a faster method which is not used here: their code was not run. Of those, longer lists for each warp, and the near or the nearest rows of them first, were not faster here on graphs of a million rows. Several lists of far rows were only counted, not built: along roads they save at most 7 % of the steps, and of the rows of a web graph 7 to 22 %, by how well their width fits it. " + "Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, Canopy / cuGraph: a web graph of 16 M links 38 / 61, a more uneven one 31 / 60, roads 23 / 2447, a road map 17 / 2704, a line of 20,000 rows 1.3 / 11763. Canopy is faster on all of them. " + FewerRounds),
+                "Wang, Fussell and Lin, PPoPP 2021. Hu and others, arXiv 2602.10080, were 1.9 to 2.7 times as fast on average, by the card, with queues for threads, warps and the whole card, chosen for each graph. That is a faster method which is not used here: their code was not run. Of those, longer lists for each warp, and the near or the nearest rows of them first, were not faster here on graphs of a million rows. Several lists of far rows were only counted, not built: along roads they save at most 7 % of the steps, and of the rows of a web graph 7 to 22 %, by how well their width fits it. A limit that rises by steps 4 times as wide, or a quarter as wide, changed nothing on graphs of a million rows, road and web-like ones (zephyrus, 2026-12-24). " + "Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, Canopy / cuGraph: a web graph of 16 M links 38 / 61, a more uneven one 31 / 60, roads 23 / 2447, a road map 17 / 2704, a line of 20,000 rows 1.3 / 11763. Canopy is faster on all of them. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     Waits,
@@ -212,9 +213,8 @@ static class Limits
                     "Davidson and others, IPDPS 2014, wait with worse values and save work. Over 9 million links that could save 14 to 30 % here at most, and where rounds are many it costs more than it saves. " + "On WebGPU, measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, Canopy / cuGraph: roads 58 / 2447, a road map 22 / 2704, but web graphs of 16 M links 63 / 61 and, more uneven, 136 / 60, where cuGraph is faster. " + FewerRounds)
                 : BestKnown(
                     Waits,
-                    "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several take the best parts of it together, and do some again",
-                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time Meyer and Sanders 2003. On several cores a faster method is known and is not used: Wasp, SC 2025, where threads keep their own buckets and steal only better work, with no barrier. "
-                    + "Built here and measured on 16 threads of a 7940HS, 2026-12-24, in ms, barriers / Wasp: roads 82 to 96 / 26, a road map 146 to 256 / 57, but slower on uneven web graphs, and it lost a row at one width of the buckets, so it is not in Canopy. " + FewerRounds),
+                    "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several go on together without rounds, each with the best levels of what it finds, and take from whoever has better ones, so some is done again",
+                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time D'Antonio and others (Wasp), SC 2025, who were 1.8 times as fast as GAP on 128 threads with a width of levels chosen for each graph. Here it goes by itself. On 16 threads that was 2 to 3 times as fast as rounds on graphs of a million rows, road and web-like ones, and 2 to 9 times as fast as one core (zephyrus, 2026-12-24). Along one way, a line or a line with short teeth, one row waits at a time, so no number of cores is faster than one: there it was 50 and 58 ms against 55 and 65 of one core. " + FewerRounds),
             Push { Links.Length: > 0 } => BestKnown(
                 Waits,
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
@@ -226,7 +226,6 @@ static class Limits
                 "Helman and JaJa, for lists"),
             Loop { Rounds: not Rounds.Waits } => Proven(Doubling, EachRow, "each round doubles the distance for one row of 32 picked by a hash of its number, so all rounds together take less than one step for each row"),
             Loop => BestKnown("c rounds, each a constant number of steps deep, fewer where threads go on for several steps", "as many rounds as facts must wait for each other", "rounds in which, in kernels of cards and where facts spread on a processor, each thread goes on with what it finds for several steps, up to as many as leave no other waiting long. Rounds that grow facts on a processor go one step at a time", FewerRounds + LocalSearch),
-            Cover => Proven(Constant, "write the place of each row once", "each row of the table gets a place in the fact, which is its own number, and the columns of its key are written"),
             _ => null,
         };
 

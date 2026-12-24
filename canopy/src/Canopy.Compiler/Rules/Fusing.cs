@@ -473,5 +473,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(ReadBetter), typeof(PassWith), typeof(StepOrder)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith), typeof(StepOrder)])]
 public static partial class PassPlacing;

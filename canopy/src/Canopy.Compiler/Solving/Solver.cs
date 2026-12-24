@@ -301,7 +301,7 @@ sealed class Solver
             [.. steps.Index().Where(s => s.Item.General is not null).Select(s => (s.Index, ruleNames.IndexOf(s.Item.General!.Rule))).Where(r => r.Item2 >= 0)],
             [.. steps.Index().SelectMany(s => Produces(s.Item).Select(f => (s.Index, factNames.IndexOf(f)))).Where(f => f.Item2 >= 0)],
             [.. again.Select(a => (ruleNames.IndexOf(a.Rule), factNames.IndexOf(a.Fact)))]);
-        var (order, toRead, with) = Fused.Levels([.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations);
+        var (_, order, toRead, with) = Fused.Levels([.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations);
         atHand = [.. toRead.Select(i => again[i])];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
