@@ -12,26 +12,38 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What one kernel or one row function does, or a part of a kernel that is written by itself.</summary>
 /// <param name="Number">What calls name it by.</param>
 /// <param name="MayBeVectors">Whether it may do several rows at a time, if all that it does has a form for that.</param>
-/// <param name="Slots">All of them.</param>
-[Table] public readonly partial record struct Body(int Number, Target Target, bool IsFunction, bool MayBeVectors, Range<Slot> Slots);
+/// <param name="All">All numbers there are.</param>
+[Fact(Combine.Any)] public readonly partial record struct Body(int Number, Target Target, bool IsFunction, bool MayBeVectors, Ref<Digits> All);
 
 /// <summary>A part of a body that is run together: all of it, what is inside a loop, or one side of a choice.</summary>
+/// <param name="Place">Its number among those of its body.</param>
 /// <param name="From">The number of the effect that begins what it is inside of. What is computed for the block and is there before it comes before that.</param>
 /// <param name="Loops">In how many loops it is.</param>
 /// <param name="Depth">In how many blocks it is.</param>
-[Table] public readonly partial record struct Block(Ref<Body> Body, Ref<Block>? Outer, int From, int Loops, int Depth);
+[Fact(Combine.Any, Nesting = 4000)] public readonly partial record struct Block(Ref<Body> Body, int Place, Ref<Block>? Outer, int From, int Loops, int Depth);
 
 /// <summary>
 /// Something that happens, and has to in its order. If there is something that it gives, that is a quantity which has it as its
-/// <see cref="Quantity.Pin"/>.
+/// <see cref="Quantity.Pin"/>. What it is given are facts of their own, <see cref="Holds"/>, because these are only known after that.
 /// </summary>
 /// <param name="Number">Its place among all of its body. What is in a block that an effect opens comes after it, and before what follows the effect.</param>
 /// <param name="Head">The number of the effect whose line this one goes on with, or its own.</param>
 /// <param name="Do">What is written for it. What <paramref name="X"/>, <paramref name="Y"/> and <paramref name="Z"/> are depends on that.</param>
 /// <param name="Opens">The block that follows it.</param>
-/// <param name="A">The first of its operands. For those that take any number it is a list, and the only one.</param>
-[Table] public readonly partial record struct Effect(
-    Ref<Block> Block, int Number, int Head, Act Do, Primitive Kind, Primitive From, int X, int Y, int Z, Ref<Block>? Opens,
+[Fact(Combine.Any)] public readonly partial record struct Effect(Ref<Block> Block, int Number, int Head, Act Do, Primitive Kind, Primitive From, int X, int Y, int Z, Ref<Block>? Opens);
+
+/// <summary>What an effect is given. For those that take any number of operands it is one list.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Holds(Ref<Effect> Of, int Place, Ref<Quantity> Is);
+
+// The same as C# says it, for as long as it does.
+
+[Table] public readonly partial record struct SaidBody(int Number, Target Target, bool IsFunction, bool MayBeVectors);
+
+[Table] public readonly partial record struct SaidBlock(Ref<SaidBody> Body, int Place, Ref<SaidBlock>? Outer, int From, int Loops, int Depth);
+
+/// <param name="A">The first of its operands.</param>
+[Table] public readonly partial record struct SaidEffect(
+    Ref<SaidBlock> Block, int Number, int Head, Act Do, Primitive Kind, Primitive From, int X, int Y, int Z, Ref<SaidBlock>? Opens,
     Ref<Recorded>? A, Ref<Recorded>? B, Ref<Recorded>? C, Ref<Recorded>? D);
 
 /// <summary>What a quantity is. Those that are expressions are called what they are in <see cref="Plan"/>.</summary>
@@ -183,8 +195,8 @@ public enum Telling
 /// <param name="Pin">The effect that gives it.</param>
 /// <param name="Node">Instead of all that: the expression whose value it is, where it is evaluated.</param>
 [Table] public readonly partial record struct Recorded(
-    Ref<Body> Body, int Order, QuantityKind Form, Ref<Shape>? Shape, int Size, Primitive Kind, int Number, Ref<Kept>? Kept, Ref<FactPlace>? Place, Ref<Name>? Said, Ref<Effect>? Pin,
-    Ref<Recorded>? A, Ref<Recorded>? B, Ref<Recorded>? C, Ref<Setting>? In, Ref<Node>? Node);
+    Ref<SaidBody> Body, int Order, QuantityKind Form, Ref<Shape>? Shape, int Size, Primitive Kind, int Number, Ref<Kept>? Kept, Ref<FactPlace>? Place, Ref<Name>? Said, Ref<SaidEffect>? Pin,
+    Ref<Recorded>? A, Ref<Recorded>? B, Ref<Recorded>? C, Ref<SaidSetting>? In, Ref<Node>? Node);
 
 /// <summary>The same. Equal ones in a body are one row, wherever they come from.</summary>
 [Fact(Combine.Any, Nesting = 4000)] public readonly partial record struct Quantity(
