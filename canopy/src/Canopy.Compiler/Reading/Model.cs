@@ -290,6 +290,14 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
 
     public TypeDeclaration Declaration(NamedType type) => types[type.Name];
 
+    /// <summary>All that was read, in the order of the names, with every table that something was said to refer to.</summary>
+    public Library Everything()
+    {
+        foreach (var name in symbols.Keys.Where(n => !tables.ContainsKey(n)).ToList()) Try(() => Table(name));
+        IEnumerable<T> InOrder<T>(Dictionary<string, T> all) => all.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => a.Value);
+        return new(InOrder(types).ToSeq(), InOrder(tables).ToSeq(), InOrder(functions).ToSeq(), InOrder(descriptions).ToSeq(), Seq<Stage>.Empty);
+    }
+
     /// <summary>What a library or a pipeline has, by the names of its parts.</summary>
     public Library Contents(IReadOnlyList<Stage> stages, IEnumerable<string> usedTypes, IEnumerable<string> usedTables, IEnumerable<string> usedFunctions)
     {
