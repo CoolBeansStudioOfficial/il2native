@@ -21,7 +21,7 @@ static class Closing
     const long MostWork = 1L << 31;
 
     /// <summary>The most words of bits.</summary>
-    const long MostWords = 1L << 27;
+    const long MostWords = 1L << 25;
 
     /// <summary>Which of the values of some columns there are, numbered in their order, and the number of each row's.</summary>
     static (int[] Values, int[][] Numbers) Number((int[] Values, int Rows)[] columns, int turned, Workers workers)
@@ -142,6 +142,9 @@ static class Closing
         var (places, numbers) = Number([(from, links), (to, links), (moved, before)], movedSign, workers);
         var (startCount, placeCount) = (starts.Length, places.Length);
         if (links < (long)LinksForPlace * placeCount || (long)startCount * placeCount < FewestFacts) return null;
+
+        // Each start has a row of bits at least, if not one of its own then in the node of a place, so this is told before nodes are found.
+        if (((long)(isKeptFirst ? placeCount : startCount) + 63) / 64 * (isKeptFirst ? startCount : 1) > Math.Min(MostWords, memory / 64)) return null;
         var (fromPlaces, toPlaces, movedPlaces) = (numbers[0], numbers[1], numbers[2]);
 
         // Places that lead to each other are one node.

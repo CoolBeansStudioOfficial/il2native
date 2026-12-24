@@ -81,4 +81,56 @@ public class IncrementalTests
         var alone = await project.WithAnalyzers([new CanopyAnalyzer()]).GetAnalyzerDiagnosticsAsync();
         Assert.Contains(alone, d => d.Id == "CANOPY006");
     }
+
+    /// <summary>Everything that a run gives: its files, and what it says with where and how loudly.</summary>
+    static List<string> All(GeneratorDriver driver) =>
+        [.. Files(driver), .. driver.GetRunResult().Diagnostics.Select(d => $"{d.Severity} {d.Id} {d.Location.GetLineSpan()} {d.GetMessage()}").Order(StringComparer.Ordinal)];
+
+    /// <summary>A run after a change gives what a run that has seen nothing else gives, and not what was given before it.</summary>
+    static void IsAsNew(Compilation before, Compilation after, (string, string)[] set, (string, string)[] then)
+    {
+        var first = Driver().WithUpdatedAnalyzerConfigOptions(new Build.Properties(set)).RunGenerators(before);
+        var second = first.WithUpdatedAnalyzerConfigOptions(new Build.Properties(then)).RunGenerators(after);
+        Assert.Equal(All(Driver().WithUpdatedAnalyzerConfigOptions(new Build.Properties(then)).RunGenerators(after)), All(second));
+        Assert.NotEqual(All(first), All(second));
+    }
+
+    [Theory]
+    [InlineData("CanopyMerging", "false")]
+    [InlineData("CanopyCards", "false")]
+    [InlineData("CanopyReport", "true")]
+    [InlineData("CanopyMostKernels", "1")]
+    [InlineData("CanopyMostKernelSize", "100")]
+    public void A_property_that_is_set_between_two_runs_counts(string property, string value) =>
+        IsAsNew(Project(Rules, Elsewhere), Project(Rules, Elsewhere), [], [(property, value)]);
+
+    [Fact]
+    public void A_pipeline_that_moves_to_a_namespace_is_written_there() =>
+        IsAsNew(Project(Rules, Elsewhere), Project(Rules.Replace("[Table]", "namespace Somewhere; [Table]"), Elsewhere), [], []);
+
+    [Fact]
+    public void A_message_follows_the_pipeline_it_is_about() =>
+        IsAsNew(Project(Rules, Elsewhere), Project("\n" + Rules, Elsewhere), [], []);
+
+    [Fact]
+    public void A_table_that_is_no_longer_public_is_written_as_it_now_is()
+    {
+        var after = Project(Rules.Replace("public readonly partial record struct N", "internal readonly partial record struct N").Replace("public readonly partial record struct A", "internal readonly partial record struct A").Replace("public static", "internal static"), Elsewhere);
+        var second = Driver().RunGenerators(Project(Rules, Elsewhere)).RunGenerators(after);
+        Assert.Equal(All(Driver().RunGenerators(after)), All(second));
+    }
+
+    [Fact]
+    public void A_rule_of_a_referenced_library_that_changes_is_written_again()
+    {
+        const string Stages = """
+            [Table] public readonly partial record struct N(int X);
+            [Fact(Combine.Any)] public readonly partial record struct A(Ref<N> N);
+            [Stage(Reads = [typeof(N)])] public static class One { [Rule] public static Facts<A> R(Table<N> ns) => from n in ns.Rows where n.X == 1 select new A(n); }
+            """;
+        const string Pipeline = "[Pipeline(Inputs = [typeof(N)], Stages = [typeof(One)], Outputs = [typeof(A)])] public static partial class P;";
+        Compilation With(string stages) => Project(Pipeline, Elsewhere)
+            .AddReferences(MetadataReference.CreateFromImage(Build.Emit(Build.Compile(stages, "Stages").Compilation)));
+        IsAsNew(With(Stages), With(Stages.Replace("n.X == 1", "n.X == 2")), [], []);
+    }
 }

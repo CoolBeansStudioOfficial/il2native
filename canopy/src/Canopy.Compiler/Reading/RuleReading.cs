@@ -84,13 +84,12 @@ public static partial class RuleReading
             foreach (var part in output.Holds) (parts[part.Of.Index] ??= []).Add(part);
             courses = output.CourseOf.ToDictionary(c => c.Loop.Index, c => c.Course);
             states = output.StatesIn.ToDictionary(s => s.Tree.Index, s => s.Count);
+            sameAs = output.FirstTotal.ToDictionary(f => f.Total.Index, f => f.First.Index);
             foreach (var code in refused) soundness[code] = false;
             for (var i = 0; i < made.Count; i++)
             {
                 if (made[i].Kind is NodeKind.Rule or NodeKind.Function or NodeKind.Description) roots[CodeOf(i)] = i;
                 if (made[i].Kind == NodeKind.Total) totalOf[made[i].By.Index] = i;
-                if (made[i].Kind == NodeKind.Group)
-                    foreach (var part in In(i, 3)) groupOf[part.Part.Index] = i;
             }
 
             orders = Enumerable.Range(0, made.Count).Where(i => made[i].Kind is NodeKind.Number or NodeKind.RunningTotal or NodeKind.WriteBytes).ToLookup(CodeOf);
@@ -280,24 +279,24 @@ public static partial class RuleReading
 
         int PartAt(int at, int role) => In(at, role).First().Part.Index;
 
-        /// <summary>The first total of the same group that says the same, for a total or what stands for it.</summary>
+        /// <summary>The first total of the same group that is the same one, for a total or what stands for it. See <see cref="Totalling"/>.</summary>
         Total? SameTotal(int at)
         {
             var item = made[at].By.Index;
             var total = made[at].Kind == NodeKind.Total ? at : totalOf.TryGetValue(item, out var found) ? found : -1;
             if (total < 0) return null;
             if (first.TryGetValue(total, out var known)) return known;
-            var group = groupOf[total];
-            var same = new Total(new(TypeOf(PartAt(total, 0)), IdOf(PartAt(total, 0))), (Combining)made[total].Number, Value(total, 1));
-            if (!distinct.TryGetValue((group, same.Combine, same.Value), out var before)) distinct[(group, same.Combine, same.Value)] = before = same;
-            return first[total] = before;
+            var own = new Total(new(TypeOf(PartAt(total, 0)), IdOf(PartAt(total, 0))), (Combining)made[total].Number, Value(total, 1));
+            var earliest = sameAs.GetValueOrDefault(total, total);
+            return first[total] = earliest == total ? own : SameTotal(earliest)!;
         }
 
-        /// <summary>The total that an operation makes, and the group that it is of.</summary>
-        readonly Dictionary<int, int> totalOf = [], groupOf = [];
+        /// <summary>The total that an operation makes.</summary>
+        readonly Dictionary<int, int> totalOf = [];
+
+        readonly Dictionary<int, int> sameAs;
 
         readonly Dictionary<int, Total> first = [];
-        readonly Dictionary<(int Group, Combining Combine, Expr Value), Total> distinct = [];
 
         /// <summary>A constant that has no text: a number, a bool, or what a type begins with.</summary>
         Expr Constant(PlanType type, long number) => type switch

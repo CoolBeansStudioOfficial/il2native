@@ -267,9 +267,16 @@ public readonly record struct Extent(int Ways, int Rows);
 [Fact(Combine.Any)] public readonly partial record struct MustTakeOver(Ref<Clause> Clause);
 
 /// <summary>All that is looked at, as one row, for what holds of all of it.</summary>
-[Table] public readonly partial record struct AllOfIt(int Nothing);
+/// <param name="ForCards">Whether what is found is for graphics cards, which keep what a tree finds for them.</param>
+[Table] public readonly partial record struct AllOfIt(bool ForCards);
 
 [Fact(Combine.Any)] public readonly partial record struct GoesByRowsSomewhere(Ref<AllOfIt> All);
+
+/// <summary>A fact that a tree finds.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MadeByTree(Ref<Declared> Fact);
+
+/// <summary>That rounds could take over what a tree finds, so that graphics cards are to be solved for again.</summary>
+[Fact(Combine.Any)] public readonly partial record struct TreeTakenOver(Ref<AllOfIt> All);
 
 /// <summary>A rule that is taken out now.</summary>
 [Fact(Combine.Only)] public readonly partial record struct SpareNow(Ref<Turn> Step, Ref<Clause> Clause);

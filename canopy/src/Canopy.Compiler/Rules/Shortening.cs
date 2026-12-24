@@ -374,7 +374,18 @@ public static class Shortening
 
     [Rule] static Facts<FirstSpare> Spare(Table<IsLeftOut> all) => from one in all select new FirstSpare(one.Clause.Of.In, one.Clause);
 
-    [Rule] static Facts<FirstSpare> SpareToTake(Table<TakesOver> all) => from one in all where !one.Clause.MustTakeOver select new FirstSpare(one.Clause.Of.In, one.Clause);
+    // A tree finds in few steps what rounds find one link at a time. One core is better off without it, because the rounds visit every row
+    // once all the same. A graphics card has to wait between rounds, so there the tree stays and the rounds begin with what it found.
+    [Rule]
+    static Facts<MadeByTree> ByTree(Table<Saying> all) => from one in all.Rows where one.Kind == SayingKind.Tree from fact in one.Makes select new MadeByTree(fact);
+
+    [Rule]
+    static Facts<TreeTakenOver> OfTree(Table<TakesOver> all) =>
+        from one in all where !one.Clause.MustTakeOver && one.From.MadeByTree select new TreeTakenOver(one.Clause.Of.In.All);
+
+    [Rule]
+    static Facts<FirstSpare> SpareToTake(Table<TakesOver> all) =>
+        from one in all where !one.Clause.MustTakeOver && !(one.Clause.Of.In.All.ForCards && one.From.MadeByTree) select new FirstSpare(one.Clause.Of.In, one.Clause);
 
     // Rules that are written anew.
 
@@ -1080,5 +1091,5 @@ static class Costing
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Turn), typeof(Saying), typeof(Clause), typeof(Item), typeof(Grouping), typeof(Mention), typeof(IsOutput),
         typeof(AllOfIt), typeof(byte)],
     Stages = [typeof(Shortening), typeof(Rewriting)],
-    Outputs = [typeof(Term), typeof(At), typeof(Basis), typeof(IsSaidAs), typeof(SpareNow), typeof(GoesByRows), typeof(NewRule), typeof(NewCondition)])]
+    Outputs = [typeof(Term), typeof(At), typeof(Basis), typeof(IsSaidAs), typeof(SpareNow), typeof(GoesByRows), typeof(NewRule), typeof(NewCondition), typeof(TreeTakenOver)])]
 public static partial class DetourFinding;
