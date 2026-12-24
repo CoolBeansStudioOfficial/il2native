@@ -695,12 +695,12 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
         if (value is long n && target is not (Primitive.F32 or Primitive.F64)) return Fit(n, to);
         if (value is long whole)
             return target == Primitive.F64
-                ? source == Primitive.U64 ? (double)(ulong)whole : whole
+                ? (object)(source == Primitive.U64 ? (double)(ulong)whole : whole)
                 : source == Primitive.U64 ? (float)(ulong)whole : (float)whole;
         var wide = value is float f ? f : (double)value!;
         return target switch
         {
-            Primitive.F64 => wide,
+            Primitive.F64 => (object)wide,
             Primitive.F32 => (float)wide,
             Primitive.U64 => (long)(ulong)wide,
             Primitive.I64 => (long)wide,
