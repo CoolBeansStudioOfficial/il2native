@@ -14,13 +14,19 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
     readonly Dictionary<string, List<KernelWriter>> functions = [];
     readonly List<KernelWriter> finished = [];
 
+    readonly Dictionary<TablePlace, int> placed = [];
+
     public Bodies Bodies => bodies;
+
+    /// <summary>The number that expressions name the place of a table by, as it is now.</summary>
+    /// <param name="learn">Says where it is, if nobody has asked before.</param>
+    public int NumberOf(TablePlace place, Func<Placing> learn) => placed.TryGetValue(place, out var known) ? known : placed[place] = bodies.Expressions.Add(learn(), layouts, bodies);
 
     public Layouts Layouts => layouts;
 
     public Target Target => target;
 
-    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
+    /// <summary>The columns of starts whose places the runtime chooses.</summary>
     public HashSet<int> Indexes { get; } = [];
 
     /// <summary>The growing sets in which kernels look for something, by their numbers.</summary>
@@ -28,6 +34,9 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     /// <summary>The row functions in the order of their ranks.</summary>
     public IReadOnlyList<KernelWriter> Functions => finished;
+
+    /// <summary>How many row counts there are, once all is divided.</summary>
+    public int Counts { get; set; }
 
     /// <summary>What kind of number each column has.</summary>
     public IEnumerable<Primitive> Columns => storage.Select((_, i) => StoredAs(i));
@@ -48,6 +57,7 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
     public KernelWriter Record(
         Func<KernelWriter, IReadOnlyList<Leaf>> body, IEnumerable<int>? changes = null, bool mayBeVectors = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null)
     {
+        bodies.Expressions.Learn(layouts.Contents);
         var writer = new KernelWriter(this, changes, mayBeVectors, spreads);
         writer.Give(body(writer));
         writer.CloseLoops();

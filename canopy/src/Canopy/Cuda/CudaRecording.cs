@@ -374,7 +374,7 @@ sealed class CudaRecording
                 }
 
                 Add(Step.If, copied, known, made);
-                Run(CudaCommands.Append, [copied, nothing, spares.Length, .. fact.Columns.Zip(spares, (c, s) => new[] { Slot(c), s, SizeOf(c) }).SelectMany(c => c)]);
+                RunCopy(CudaCommands.Append, copied, nothing, fact.Columns.Zip(spares, (c, s) => new[] { Slot(c), s, SizeOf(c) }));
                 Widen(fact.Ready, all, 0);
                 foreach (var first in fact.Firsts) Widen(first, places[i], -1);
                 if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);

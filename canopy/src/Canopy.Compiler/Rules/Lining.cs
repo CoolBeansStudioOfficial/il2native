@@ -18,10 +18,11 @@ public enum LineRank { Value, Effect, Choice, Result }
 
 /// <summary>One line, or a piece of one. Their order in an area is that of their columns.</summary>
 /// <param name="At">The number of the effect that it is for, or that first needs what it computes.</param>
+/// <param name="Turn">When the quantity that it is for was first said.</param>
 /// <param name="Piece">Which piece of the step's or the effect's line it is.</param>
 /// <param name="Opens">The area that follows it.</param>
 [Fact(Combine.Any)] public readonly partial record struct KernelLine(
-    Ref<Area> Area, int At, LineRank Rank, Ref<Quantity>? Of, int Number, int Piece, Act Do, Ref<Deed>? Step, Ref<Effect>? Effect, Ref<Area>? Opens);
+    Ref<Area> Area, int At, LineRank Rank, long Turn, Ref<Quantity>? Of, int Number, int Piece, Act Do, Ref<Deed>? Step, Ref<Effect>? Effect, Ref<Area>? Opens);
 
 /// <summary>That a step's value has the name of a line in an area, and in all that are in it. Without a step it is whether the quantity is known.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Called(Ref<Quantity> Of, Ref<Deed>? Step, Ref<Area> Area, Ref<KernelLine> Line);
@@ -63,7 +64,8 @@ public enum LineRank { Value, Effect, Choice, Result }
 /// <summary>Puts what bodies do into lines.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity),
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
         typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle)],
     Rules = [typeof(Nesting), typeof(AreasIn)])]
@@ -81,7 +83,7 @@ public static class Lining
         piece == 0 ? act
         : IsHashed(act) ? (piece <= listed ? Act.Hash : piece == listed + 1 ? Act.NoHash : piece <= 2 * listed + 1 ? Act.Hashed : act == Act.Bucket ? Act.EndOfBucket : act == Act.OverChain ? Act.EndOfChain : Act.EndOfLine)
         : piece > listed ? (act == Act.ReturnAll && target == Target.Cuda ? Act.EndOfLine : Act.EndOfCall)
-        : act is Act.Has or Act.Place ? (piece == 1 && (act == Act.Place || target != Target.Cpu) ? Act.FirstWord : Act.NextWord)
+        : act is Act.Has or Act.Place or Act.HasKey ? (piece == 1 && (act != Act.Has || target != Target.Cpu) ? Act.FirstWord : Act.NextWord)
         : act == Act.ReturnAll && target == Target.Cuda ? Act.ReturnField
         : piece == 1 && (act == Act.ReturnAll || target != Target.Cpu) ? Act.FirstOperand : Act.NextOperand;
 
@@ -94,7 +96,9 @@ public static class Lining
 
     static int ListedBy(Ref<Quantity> q) => q.A is { } list ? list.Size : 0;
 
-    static int ListedByEffect(Ref<Effect> effect) => effect.A is { } list ? list.Size : 0;
+    static long TurnOf(Ref<Quantity> q) => q.FirstSaid ?? 0;
+
+    static int ListedByEffect(Ref<Effect> effect) => Lower.PartAt(effect, 0) is { } list ? list.Size : 0;
 
     /// <summary>Whether a step has a line where it is done.</summary>
     static bool HasLine(Ref<Due> due) => !due.IsCovered && due.Step.Is.Do is not (Act.Result or Act.Item) && (!Placing.HasOwnZones(due.Step.Of) || due.Zone.Of == due.Step.Of);
@@ -110,7 +114,7 @@ public static class Lining
         where HasLine(due) && !due.Step.IsShared
         join area in areas.Rows on due.Zone equals area.Zone
         from slot in due.Step.Of.Body.Slots.Part(0, PiecesOf(due.Step.Is.Do, ListedBy(due.Step.Of))).Rows
-        select new KernelLine(area, due.At, LineRank.Value, due.Step.Of, due.Step.Number, slot.Number, PieceOf(due.Step.Of.Body.Target, ActOf(due.Step), ListedBy(due.Step.Of), slot.Number), due.Step, null, null);
+        select new KernelLine(area, due.At, LineRank.Value, TurnOf(due.Step.Of), due.Step.Of, due.Step.Number, slot.Number, PieceOf(due.Step.Of.Body.Target, ActOf(due.Step), ListedBy(due.Step.Of), slot.Number), due.Step, null, null);
 
     [Rule]
     static Facts<KernelLine> OfSharedSteps(Table<Due> dues, Table<Seen> seen, Table<Area> areas) =>
@@ -119,7 +123,7 @@ public static class Lining
         join first in seen on new { due.Step, due.Zone } equals new { first.Step, first.Zone }
         join area in areas.Rows on due.Zone equals area.Zone
         from slot in due.Step.Of.Body.Slots.Part(0, PiecesOf(due.Step.Is.Do, ListedBy(due.Step.Of))).Rows
-        select new KernelLine(area, first.At, LineRank.Value, due.Step.Of, due.Step.Number, slot.Number, PieceOf(due.Step.Of.Body.Target, ActOf(due.Step), ListedBy(due.Step.Of), slot.Number), due.Step, null, null);
+        select new KernelLine(area, first.At, LineRank.Value, TurnOf(due.Step.Of), due.Step.Of, due.Step.Number, slot.Number, PieceOf(due.Step.Of.Body.Target, ActOf(due.Step), ListedBy(due.Step.Of), slot.Number), due.Step, null, null);
 
     static Act VectorFormOf(Act act) => act switch
     {
@@ -130,6 +134,11 @@ public static class Lining
         Act.Binary => Act.VectorBinary,
         Act.Convert => Act.VectorConvert,
         Act.Word => Act.VectorWord,
+        Act.SkipUnless => Act.VectorKeep,
+        Act.Grow => Act.VectorGrow,
+        Act.GrowColumn or Act.EndOfGrow => act,
+        Act.StoreMade => Act.VectorPut,
+        Act.CountMade => Act.VectorMade,
         _ => Act.VectorStore,
     };
 
@@ -139,7 +148,7 @@ public static class Lining
         from due in dues.Rows
         where due.Step.Of.Body.MayBeVectors && !due.Step.Of.Body.IsSingle
         join area in areas.Rows on new { due.Zone.Body, Side = Side.Vectors } equals new { area.Zone.Body, area.Zone.Side }
-        select new KernelLine(area, 0, LineRank.Value, due.Step.Of, due.Step.Number, 0, VectorFormOf(due.Step.Is.Do), due.Step, null, null);
+        select new KernelLine(area, 0, LineRank.Value, TurnOf(due.Step.Of), due.Step.Of, due.Step.Number, 0, VectorFormOf(due.Step.Is.Do), due.Step, null, null);
 
     // Effects.
 
@@ -150,7 +159,7 @@ public static class Lining
         where one.Effect.Opens is null
         join area in areas.Rows on zone equals area.Zone
         from slot in one.Effect.Block.Body.Slots.Part(0, PiecesOf(one.Effect.Do, ListedByEffect(one.Effect))).Rows
-        select new KernelLine(area, one.Effect.Number, LineRank.Effect, null, 0, slot.Number, PieceOf(one.Effect.Block.Body.Target, one.Effect.Do, ListedByEffect(one.Effect), slot.Number), null, one.Effect, null);
+        select new KernelLine(area, one.Effect.Number, LineRank.Effect, 0, null, 0, slot.Number, PieceOf(one.Effect.Block.Body.Target, one.Effect.Do, ListedByEffect(one.Effect), slot.Number), null, one.Effect, null);
 
     [Rule]
     static Facts<KernelLine> OfOpeningEffects(Table<IsWanted> wanted, Table<Area> areas) =>
@@ -159,14 +168,14 @@ public static class Lining
         from zone in block.ZoneOf
         join area in areas.Rows on zone equals area.Zone
         from outer in area.In
-        select new KernelLine(outer, one.Effect.Number, LineRank.Effect, null, 0, 0, one.Effect.Do, null, one.Effect, area);
+        select new KernelLine(outer, one.Effect.Number, LineRank.Effect, 0, null, 0, 0, one.Effect.Do, null, one.Effect, area);
 
     [Rule]
     static Facts<KernelLine> OfEffectsOfVectors(Table<IsWanted> wanted, Table<Area> areas) =>
         from one in wanted
         where one.Effect.Block.Body.MayBeVectors && !one.Effect.Block.Body.IsSingle
         join area in areas.Rows on new { one.Effect.Block.Body, Side = Side.Vectors } equals new { area.Zone.Body, area.Zone.Side }
-        select new KernelLine(area, one.Effect.Number, LineRank.Effect, null, 0, 0, VectorFormOf(one.Effect.Do), null, one.Effect, null);
+        select new KernelLine(area, one.Effect.Number, LineRank.Effect, 0, null, 0, 0, VectorFormOf(one.Effect.Do), null, one.Effect, null);
 
     // Quantities with zones of their own.
 
@@ -177,7 +186,7 @@ public static class Lining
         from q in area.Zone.Of
         from outer in area.In
         join site in sites on new { Of = q, outer.Zone } equals new { site.Of, site.Zone }
-        select new KernelLine(outer, site.At, LineRank.Value, q, 0, 0, q.IsRemembered ? Act.UnlessBegin : Act.Enter, null, null, area);
+        select new KernelLine(outer, site.At, LineRank.Value, TurnOf(q), q, 0, 0, q.IsRemembered ? Act.UnlessBegin : Act.Enter, null, null, area);
 
     [Rule]
     static Facts<KernelLine> EndsOfSites(Table<Area> areas, Table<SeenSite> sites) =>
@@ -187,7 +196,7 @@ public static class Lining
         where q.IsRemembered
         from outer in area.In
         join site in sites on new { Of = q, outer.Zone } equals new { site.Of, site.Zone }
-        select new KernelLine(outer, site.At, LineRank.Value, q, 0, 1, Act.End, null, null, null);
+        select new KernelLine(outer, site.At, LineRank.Value, TurnOf(q), q, 0, 1, Act.End, null, null, null);
 
     /// <summary>The lines around the sides of a choice.</summary>
     [Rule]
@@ -196,11 +205,11 @@ public static class Lining
         where area.Zone.Side is Side.First or Side.Second
         from q in area.Zone.Of
         from outer in area.In
-        select new KernelLine(outer, 0, LineRank.Choice, q, area.Zone.Side == Side.First ? 0 : 1, 0, area.Zone.Side == Side.First ? Act.IfBegin : Act.ElseBegin, null, null, area);
+        select new KernelLine(outer, 0, LineRank.Choice, TurnOf(q), q, area.Zone.Side == Side.First ? 0 : 1, 0, area.Zone.Side == Side.First ? Act.IfBegin : Act.ElseBegin, null, null, area);
 
     [Rule]
     static Facts<KernelLine> EndsOfChoices(Table<Area> areas) =>
-        from area in areas.Rows where area.Zone.Side == Side.Second from q in area.Zone.Of from outer in area.In select new KernelLine(outer, 0, LineRank.Choice, q, 2, 0, Act.End, null, null, null);
+        from area in areas.Rows where area.Zone.Side == Side.Second from q in area.Zone.Of from outer in area.In select new KernelLine(outer, 0, LineRank.Choice, TurnOf(q), q, 2, 0, Act.End, null, null, null);
 
     [Rule]
     static Facts<KernelLine> ResultsOfChoices(Table<Area> areas, Table<Due> dues) =>
@@ -210,7 +219,7 @@ public static class Lining
         from all in q.AllOf
         join due in dues.Rows on all equals due.Zone
         where due.Step.Of == q
-        select new KernelLine(area, 0, LineRank.Result, q, due.Step.Number, 0, Act.Set, due.Step, null, null);
+        select new KernelLine(area, 0, LineRank.Result, TurnOf(q), q, due.Step.Number, 0, Act.Set, due.Step, null, null);
 
     // What is remembered: a variable for each value, and one that says whether they are known.
 
@@ -225,14 +234,14 @@ public static class Lining
         from zone in one.Of.AllOf
         join due in dues.Rows on zone equals due.Zone
         where due.Step.Of == one.Of && IsGiven(due.Step)
-        select new KernelLine(area, site.At, LineRank.Value, one.Of, due.Step.Number, 0, Act.Vary, due.Step, null, null);
+        select new KernelLine(area, site.At, LineRank.Value, TurnOf(one.Of), one.Of, due.Step.Number, 0, Act.Vary, due.Step, null, null);
 
     [Rule]
     static Facts<KernelLine> KnownAtFirst(Table<Memory> all, Table<SeenSite> sites, Table<Area> areas) =>
         from one in all
         join site in sites on new { one.Of, one.Zone } equals new { site.Of, site.Zone }
         join area in areas.Rows on one.Zone equals area.Zone
-        select new KernelLine(area, site.At, LineRank.Value, one.Of, Known, 0, Act.Vary, null, null, null);
+        select new KernelLine(area, site.At, LineRank.Value, TurnOf(one.Of), one.Of, Known, 0, Act.Vary, null, null, null);
 
     [Rule]
     static Facts<KernelLine> Remembering(Table<Area> areas, Table<Due> dues) =>
@@ -242,11 +251,11 @@ public static class Lining
         where q.IsRemembered
         join due in dues.Rows on area.Zone equals due.Zone
         where due.Step.Of == q && IsGiven(due.Step)
-        select new KernelLine(area, 0, LineRank.Result, q, due.Step.Number, 0, Act.Set, due.Step, null, null);
+        select new KernelLine(area, 0, LineRank.Result, TurnOf(q), q, due.Step.Number, 0, Act.Set, due.Step, null, null);
 
     [Rule]
     static Facts<KernelLine> KnownNow(Table<Area> areas) =>
-        from area in areas.Rows where area.Zone.Side == Side.All from q in area.Zone.Of where q.IsRemembered select new KernelLine(area, 0, LineRank.Result, q, Known, 0, Act.Set, null, null, null);
+        from area in areas.Rows where area.Zone.Side == Side.All from q in area.Zone.Of where q.IsRemembered select new KernelLine(area, 0, LineRank.Result, TurnOf(q), q, Known, 0, Act.Set, null, null, null);
 
     // Names.
 
@@ -424,7 +433,9 @@ static class AreasIn
 /// <summary>Finds how each body does what it does, line by line.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity), typeof(byte)],
-    Stages = [typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
-    Outputs = [typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(byte),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
+        typeof(Setting), typeof(Standing), typeof(Definition), typeof(OwnRow), typeof(Placement), typeof(PlacedColumn), typeof(Sees), typeof(Callee), typeof(LooksIn), typeof(TypeShape), typeof(FieldPlace)],
+    Stages = [typeof(Questions), typeof(Quantities), typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
+    Outputs = [typeof(Quantity), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
 public static partial class BodyLowering;

@@ -15,7 +15,8 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Finds what has to be there for each body. Only what its lines do counts, because what nothing needs has none.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity),
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Setting),
         typeof(Deed), typeof(Zone), typeof(Area), typeof(KernelLine)],
     Rules = [typeof(Reaching)])]
 public static class ReadingBodies
@@ -34,12 +35,12 @@ public static class ReadingBodies
     [Rule]
     static Facts<BodyReads> OfLines(Table<KernelLine> lines) =>
         from line in lines.Rows
-        where Says(line) && line.Do is Act.Load or Act.HasBit or Act.Await or Act.TakeOne or Act.OverChain or Act.OverSet
+        where Says(line) && line.Do is Act.Load or Act.HasBit or Act.Await or Act.TakeOne or Act.OverChain or Act.OverSet or Act.HasKey or Act.RowOf
         select new BodyReads(line.Area.Zone.Body, First(line));
 
     [Rule]
     static Facts<BodyReads> OfSeconds(Table<KernelLine> lines) =>
-        from line in lines.Rows where Says(line) && line.Do is Act.OverChain or Act.WriteRange select new BodyReads(line.Area.Zone.Body, Second(line));
+        from line in lines.Rows where Says(line) && line.Do is Act.OverChain or Act.WriteRange or Act.HasKey or Act.RowOf select new BodyReads(line.Area.Zone.Body, Second(line));
 
     // What finds something in a growing set.
     [Rule]

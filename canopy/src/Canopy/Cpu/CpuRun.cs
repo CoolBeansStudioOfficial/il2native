@@ -311,6 +311,7 @@ class CpuRun
             case Walk walk: Execute(walk); break;
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
+            case Lookup lookup: Execute(lookup); break;
             case Settle settle: Execute(settle); break;
             case Merge merge:
                 if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new Grown(merge, columns, counts, workers, arrays, Replace));
@@ -563,12 +564,7 @@ class CpuRun
             for (var i = from; i < to; i++) places[part] += BitOperations.PopCount((uint)bits[i]);
         });
         var index = NewNarrow(unpack.Index, counts[unpack.Kept] = (int)Workers.Accumulate(places));
-        workers.For(words, (part, from, to) =>
-        {
-            var at = (int)places[part];
-            for (var i = from; i < to; i++)
-                for (var word = (uint)bits[i]; word != 0; word &= word - 1) index[at++] = 32 * i + BitOperations.TrailingZeroCount(word);
-        });
+        workers.For(words, (part, from, to) => Compacting.Unpack(bits, from, to, index, (int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[unpack.Kept]));
     }
 
     void Execute(Produce produce)
@@ -1007,42 +1003,65 @@ class CpuRun
 
     void Execute(Gather gather)
     {
-        var (rows, places) = (counts[gather.Rows], PlacesOf(gather));
+        // There is always one place, even if it is empty.
+        var (rows, places) = (counts[gather.Rows], Math.Max(counts[gather.Places], 1));
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
-        Lists.Make(keys, values, rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
+        Lists.Make(new ByColumn(keys, values), rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
     }
 
-    /// <summary>
-    /// How many places there are to look in. There is always one, even if it is empty. If rows are found by numbers, this also
-    /// gives each the place of its own.
-    /// </summary>
-    protected int PlacesOf(Gather gather)
+    void Execute(Lookup lookup)
     {
-        if (gather.Words is null) return Math.Max(counts[gather.Places], 1);
-        const int Apart = 4;
-        var (rows, keys, first) = (counts[gather.Rows], columns.Narrow(gather.Key), columns.Narrow(gather.Words[0]));
-        var second = gather.Words.Length > 1 ? columns.Narrow(gather.Words[1]) : null;
-        var (one, two) = (RangeOf(first), second is null ? (0, 0) : RangeOf(second));
-        var places = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
-        var isHashed = places > Math.Min((long)Apart * rows, Array.MaxLength - 2);
-        if (isHashed) places = rows;
-        var index = columns.Indexes[gather.Start] = new(one.Least, two.Least, second is null || isHashed ? 1 : two.Most - two.Least + 1, (int)places, isHashed);
-        workers.For(rows, (_, from, to) =>
+        var rows = counts[lookup.Rows];
+        var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
+        int[][] words = [.. lookup.Words.Select(columns.Narrow)];
+        var (index, places, shift) = IndexOf(lookup);
+        var starts = NewNarrow(lookup.Start, places + 1);
+        switch (words)
         {
-            for (var i = from; i < to; i++)
-                if (keys[i] >= 0) keys[i] = second is null ? index.Place(first[i]) : index.Place(first[i], second[i]);
-        });
-        return (int)places + 1;
+            case [var word] when shift == 0: Make(new ByNumber(index, left, word)); break;
+            case [var first, var second] when shift == 0: Make(new ByNumbers(index, left, first, second)); break;
+            case [var word]: Make(new ByWord(index, left, word)); break;
+            case [var first, var second]: Make(new ByTwoWords(index, left, first, second)); break;
+            default: Make(new ByWords(index, left, words)); break;
+        }
+
+        void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)total << shift, 4)), workers, arrays);
+    }
+
+    /// <summary>Chooses how rows are found by their keys.</summary>
+    /// <returns>How many places there are to look in, even if one is always empty, and how many numbers there are for each row, as a power of two.</returns>
+    protected (KeyIndex Index, int Places, int Shift) IndexOf(Lookup lookup)
+    {
+        const int Apart = 4;
+        var (rows, left) = (counts[lookup.Rows], lookup.Left < 0 ? null : columns.Narrow(lookup.Left));
+        if (lookup.Words.Length > 2) return Hashed();
+        var one = RangeOf(columns.Narrow(lookup.Words[0]));
+        var two = lookup.Words.Length > 1 ? RangeOf(columns.Narrow(lookup.Words[1])) : (0, 0);
+        var numbers = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
+        if (numbers > Math.Min((long)Apart * rows, Array.MaxLength - 2)) return Hashed();
+        return (columns.Indexes[lookup.Start] = new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 0), (int)numbers + 1, 0);
+
+        (KeyIndex, int, int) Hashed()
+        {
+            var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(lookup.Words.Length));
+            return (columns.Indexes[lookup.Start] = new(0, 0, 0, places, shift), places, shift);
+        }
 
         (uint Least, uint Most) RangeOf(int[] words)
         {
             var ranges = new (uint Least, uint Most)[workers.PartsOf(rows)];
             workers.For(rows, (part, from, to) =>
             {
+                if (left is null)
+                {
+                    ranges[part] = Sorting.RangeOf(words.AsSpan(from, to - from));
+                    return;
+                }
+
                 var (low, high) = (uint.MaxValue, 0u);
                 for (var i = from; i < to; i++)
-                    if (keys[i] >= 0) (low, high) = (Math.Min(low, (uint)words[i]), Math.Max(high, (uint)words[i]));
+                    if (left[i] >= 0) (low, high) = (Math.Min(low, (uint)words[i]), Math.Max(high, (uint)words[i]));
                 ranges[part] = (low, high);
             });
             return (ranges.Min(r => r.Least), ranges.Max(r => r.Most));
@@ -1053,6 +1072,15 @@ class CpuRun
     {
         var rows = counts[keep.Rows];
         var flags = columns.Narrow(keep.Flags);
+
+        // Few rows may have room for all of them. Then they need not be counted first.
+        const int Few = 1 << 20;
+        if (rows <= Few && workers.PartsOf(rows) == 1)
+        {
+            counts[keep.Kept] = Compacting.Keep(flags, 0, rows, NewNarrow(keep.Index, rows), 0, rows);
+            return;
+        }
+
         var places = new long[workers.PartsOf(rows)];
         workers.For(rows, (part, from, to) =>
         {
@@ -1063,16 +1091,7 @@ class CpuRun
             places[part] = rest;
         });
         var index = NewNarrow(keep.Index, counts[keep.Kept] = (int)Workers.Accumulate(places));
-        workers.For(rows, (part, from, to) =>
-        {
-            // Whether a row stays cannot be foreseen, so every one is written, and the next one over it if it does not.
-            var (at, end) = ((int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[keep.Kept]);
-            for (var i = from; at < end; i++)
-            {
-                index[at] = i;
-                at += flags[i];
-            }
-        });
+        workers.For(rows, (part, from, to) => Compacting.Keep(flags, from, to, index, (int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[keep.Kept]));
     }
 
     void Expand(int[] starts, int[] sizes, int rows, int expanded, int ownerColumn, int rowColumn)

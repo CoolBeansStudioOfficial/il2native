@@ -1,4 +1,3 @@
-using System.Text;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 
@@ -12,7 +11,6 @@ sealed class Bodies
 {
     readonly BodyLowering.Input input = new();
     readonly List<KernelWriter> writers = [];
-    readonly Dictionary<string, Range<byte>> texts = [];
     readonly Dictionary<string, Ref<Shape>> shapes = [];
     readonly Dictionary<string, Ref<Kept>> kept = [];
     readonly Dictionary<FactPlace, Ref<FactPlace>> places = [];
@@ -24,15 +22,52 @@ sealed class Bodies
     /// <summary>What each body reads and which row counts it looks at, with what the functions that it calls do, by its number.</summary>
     ILookup<int, int> columns = Array.Empty<int>().ToLookup(n => n), counts = Array.Empty<int>().ToLookup(n => n);
 
-    /// <summary>Everything that is computed, with what it is called if it has a name or is a constant.</summary>
-    readonly List<(Quantity Quantity, string Text)> quantities = [];
+    /// <summary>Everything that is computed, what is called or is a number among that, and for expressions their numbers.</summary>
+    readonly List<Recorded> quantities = [];
+    readonly List<Ref<Recorded>> recorded = [];
+    readonly List<string> texts = [];
+    readonly List<int> asked = [];
+    readonly Dictionary<(int Setting, int Expression), Ref<Recorded>> askedBefore = [];
     readonly List<Effect> effects = [];
 
-    public Ref<Quantity> Add(Quantity quantity, string text = "")
+    public Bodies() => Expressions = new(input);
+
+    /// <summary>The expressions that kernels ask for.</summary>
+    public Expressions Expressions { get; }
+
+    public Ref<Recorded> Add(Recorded quantity, string text = "", int expression = -1)
     {
-        quantities.Add((quantity with { Text = Text(text) }, text));
+        quantities.Add(quantity with { Order = quantities.Count });
+        texts.Add(text);
+        asked.Add(expression);
         most = Math.Max(most, quantity.Size);
-        return input.Quantity.Add(quantities[^1].Quantity);
+        recorded.Add(input.Recorded.Add(quantities[^1]));
+        return recorded[^1];
+    }
+
+    /// <summary>The value of an expression with what is around it.</summary>
+    /// <param name="expression">Its number.</param>
+    public Ref<Recorded> Ask(Ref<Body> body, Around around, int expression, Ref<Shape>? shape, int size, Primitive kind)
+    {
+        var setting = Expressions.Add(around, body, quantities.Count);
+        return askedBefore.TryGetValue((setting.Index, expression), out var known) ? known : askedBefore[(setting.Index, expression)] = Add(
+            new(body, 0, QuantityKind.Named, shape, size, kind, 0, null, null, null, null, null, null, null, setting, null), expression: expression);
+    }
+
+    /// <summary>What a name or a constant is.</summary>
+    public string TextOf(Ref<Name>? one) => one is null ? "" : Expressions.Names[one.Index];
+
+    /// <summary>What the leaves of a type are together, or null if it has only one.</summary>
+    public Ref<Shape>? ShapeOf(PlanType type, Layouts layouts)
+    {
+        var form = type switch
+        {
+            OptionalType { Of: RefType } => Grouped.Reference,
+            OptionalType optional => layouts.Structure(optional.Of) is null ? Grouped.Optional : Grouped.OptionalStruct,
+            _ => layouts.Structure(type) is null ? Grouped.Plain : Grouped.Struct,
+        };
+        var leaves = layouts.Leaves(type);
+        return form == Grouped.Plain && leaves.Count == 1 ? null : Shape(form, leaves);
     }
 
     public Ref<Effect> Add(Effect effect)
@@ -43,7 +78,7 @@ sealed class Bodies
 
     public TableBuilder<Block> Blocks => input.Block;
 
-    public (Quantity Quantity, string Text) this[Ref<Quantity> quantity] => quantities[quantity.Index];
+    public Recorded this[Ref<Recorded> quantity] => quantities[quantity.Index];
 
     public Effect this[Ref<Effect> effect] => effects[effect.Index];
 
@@ -67,8 +102,6 @@ sealed class Bodies
                 foreach (var other in writers[one].Lines.Functions) left.Push(other);
         return [.. all.Select(f => writers[f]).OrderBy(f => f.Rank)];
     }
-
-    Range<byte> Text(string text) => text.Length == 0 ? Range<byte>.Empty : texts.TryGetValue(text, out var known) ? known : texts[text] = input.Bytes.AddRange(Encoding.UTF8.GetBytes(text));
 
     public Ref<Shape> Shape(Grouped form, IReadOnlyList<Primitive> leaves)
     {
@@ -107,6 +140,11 @@ sealed class Bodies
 
     void FindLines()
     {
+        // Names have their places in the order of all of them, and so everything that has one gets it now.
+        var nodes = Expressions.Fill(texts.Where(text => text.Length > 0));
+        for (var i = 0; i < quantities.Count; i++)
+            if (texts[i].Length > 0 || asked[i] >= 0)
+                input.Recorded[recorded[i]] = quantities[i] with { Said = texts[i].Length > 0 ? Expressions.NameOf(texts[i]) : null, Node = asked[i] >= 0 ? nodes[asked[i]] : null };
 
         // No quantity has more steps than eight for each leaf and some more, and no line more pieces than two for each operand.
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))]);

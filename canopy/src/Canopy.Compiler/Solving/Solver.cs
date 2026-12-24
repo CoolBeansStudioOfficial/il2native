@@ -1,4 +1,3 @@
-using Canopy.Compiler.Checks;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 
@@ -34,6 +33,9 @@ sealed class Solver
 
     /// <summary>Facts that a rule reads although it could compute them itself.</summary>
     readonly HashSet<(string Rule, string Fact)> kept;
+
+    /// <summary>For each step those that make what it reads.</summary>
+    List<List<int>> needs = [];
 
     /// <summary>What was put into rules in place of facts and looks at memory more than once.</summary>
     readonly HashSet<(string Rule, string Fact)> replaced = [];
@@ -83,13 +85,47 @@ sealed class Solver
         _ => [],
     };
 
-    static IEnumerable<object> PartsOf(Step step) =>
-        step.General is { } general ? [general.Rows, .. general.Parts, general.Condition, general.Output] : RulesOf(step.Plan).SelectMany(r => new object[] { r.Rows, r.Output });
-
-    IEnumerable<string> Produces(Step step) =>
+    static IEnumerable<string> Produces(Step step) =>
         (step.General is { } general ? [general.Output] : RulesOf(step.Plan).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct();
 
-    IEnumerable<string> Reads(Step step) => PartsOf(step).SelectMany(p => Dependencies.TablesReadBy(p, f => functions[f], t => tables[t])).Distinct();
+    /// <summary>Puts all steps into the tables that Canopy's own rules read.</summary>
+    FlatTables Fill(
+        FlatTables names, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into, TableBuilder<Equation> equations, TableBuilder<HeldByStep> parts, TableBuilder<GivenOut> given)
+    {
+        foreach (var fact in plan.Outputs) names.LearnTable(fact);
+        var plain = steps.Index().Where(s => s.Item.General is null).ToList();
+        var solved = steps.Index().Where(s => s.Item.General is not null).ToList();
+        IReadOnlyList<(IReadOnlyList<Rule>, bool)> groups = [.. plain.Select(s => ((IReadOnlyList<Rule>)[.. RulesOf(s.Item.Plan)], s.Item.Plan is Repeat))];
+        var flat = new Flat(names, into, groups, [.. solved.Select(s => s.Item.General!.AsSolution())], name => functions[name], out var owners);
+        var all = equations.AddRange([.. steps.Select((_, i) => new Equation(i, -1))]);
+        var stepOf = plain.SelectMany(s => RulesOf(s.Item.Plan).Select(_ => s.Index)).Concat(solved.Select(s => s.Index)).ToList();
+        parts.AddRange([.. flat.Owners.Index().Where(o => o.Item is Rule or Solved).Zip(stepOf, (owner, step) => new HeldByStep(owners[owner.Index], all[step]))]);
+        given.AddRange([.. plan.Outputs.Select(f => new GivenOut(names.TableOf(f)))]);
+        return names;
+    }
+
+    FlatTables NamesFor(TableBuilder<byte> bytes, TableBuilder<Name> names, TableBuilder<Typed> typed, TableBuilder<Field> fields, TableBuilder<Declared> declared)
+    {
+        var types = plan.Contents.Types.ToDictionary(t => t.Name);
+        return new(bytes, names, typed, fields, declared, name => tables[name], name => types.GetValueOrDefault(name));
+    }
+
+    /// <summary>Which steps need which others, and the tables that something needs which is not in the general form.</summary>
+    (List<List<int>> Needs, HashSet<string> Plainly) UsesOf()
+    {
+        var input = new StepUses.Input();
+        var names = Fill(NamesFor(input.Bytes, input.Name, input.Typed, input.Field, input.Declared), (input.Node, input.Inside, input.Together, input.Owner), input.Equation, input.HeldByStep, input.GivenOut);
+        var result = StepUses.Run(input, Device.SingleCore);
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        return (NeedsIn(output.StepNeeds), [.. output.IsNeededPlainly.Select(n => names.Tables[n.Table.Index].Name)]);
+    }
+
+    /// <summary>For each step those that make what it reads.</summary>
+    List<List<int>> NeedsIn(IEnumerable<StepNeeds> all)
+    {
+        var needs = all.ToLookup(n => n.Step.Index, n => n.For.Index);
+        return [.. steps.Select((_, i) => needs[i].ToList())];
+    }
 
     // Rows.
 
@@ -127,35 +163,27 @@ sealed class Solver
         var others = steps.Where(s => s.General is null).ToList();
         HashSet<string> madeOtherwise = [.. others.SelectMany(Produces)];
 
-        // What functions read is read by whoever calls them.
-        HashSet<string> needed = [.. plan.Outputs, .. others.SelectMany(Reads), .. others.SelectMany(PartsOf).SelectMany(RowsNamedBy),
-            .. general.SelectMany(PartsOf).SelectMany(p => Dependencies.FunctionsCalledBy(p, f => functions[f])).Distinct().SelectMany(f => Dependencies.TablesReadBy(functions[f], g => functions[g], t => tables[t]))];
-        var result = Passes.Eliminate([.. general.Select(s => s.General!)], plan.Contents, Whole, madeOtherwise, needed, kept);
+        var result = Passes.Eliminate([.. general.Select(s => s.General!)], plan.Contents, Whole, madeOtherwise, UsesOf().Plainly, kept);
         replaced.UnionWith(result.Often);
         for (var i = 0; i < general.Count; i++) general[i].General = result.Rules[i];
         steps = [.. steps.Where(s => s.General is not null || others.Contains(s))];
     }
 
-    /// <summary>The facts whose rows themselves are used, which must then exist.</summary>
-    static IEnumerable<string> RowsNamedBy(object part) =>
-        Nodes.All(part).OfType<Expr>().Select(e => ((e.Type is OptionalType optional ? optional.Of : e.Type) as RefType)?.Table).OfType<string>().Distinct();
-
     /// <summary>Lets repeats go over the rows that facts are made from, and not over the facts. See <see cref="Bypassing"/>.</summary>
     void PassThrough()
     {
-        var repeats = steps.Select(s => s.Plan).OfType<Repeat>().ToList();
-        if (repeats.Count == 0) return;
-        var (types, others) = (plan.Contents.Types.ToDictionary(t => t.Name), steps.Where(s => s.Plan is not Repeat).ToList());
-        var made = others.SelectMany(s => Produces(s).Select(f => (Fact: f, IsPlain: s.General is { Carries: false }))).ToList();
-        var needed = plan.Outputs.Concat(others.SelectMany(Reads)).Concat(others.SelectMany(PartsOf).SelectMany(RowsNamedBy)).Distinct().Where(t => tables[t] is FactTable).ToList();
+        if (!steps.Any(s => s.Plan is Repeat))
+        {
+            needs = UsesOf().Needs;
+            return;
+        }
+
         var input = new FactBypassing.Input();
-        var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
-        foreach (var fact in made.Select(m => m.Fact).Concat(needed)) names.LearnTable(fact);
-        _ = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [.. repeats.Select(r => ((IReadOnlyList<Rule>)r.Rules, true))], [], name => functions[name], out _);
-        input.MadeOutside.AddRange([.. made.Select(m => new MadeOutside(names.TableOf(m.Fact), m.IsPlain))]);
-        input.NeededOutside.AddRange([.. needed.Select(f => new NeededOutside(names.TableOf(f)))]);
+        var names = Fill(NamesFor(input.Bytes, input.Name, input.Typed, input.Field, input.Declared), (input.Node, input.Inside, input.Together, input.Owner), input.Equation, input.HeldByStep, input.GivenOut);
         var result = FactBypassing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        needs = NeedsIn(output.StepNeeds);
+        if (output.IsBypassed.Count == 0) return;
         foreach (var fact in output.IsBypassed.Select(f => (FactTable)names.Tables[f.Fact.Index]))
         {
             var producers = steps.Where(s => Produces(s).Contains(fact.Name)).ToList();
@@ -163,6 +191,8 @@ sealed class Solver
                 if (step.Plan is Repeat repeat) step.Plan = repeat with { Rules = repeat.Rules.SelectMany(rule => producers.Select(p => Through(fact, rule, p.General!)).Distinct()).ToSeq() };
             steps = [.. steps.Except(producers)];
         }
+
+        needs = UsesOf().Needs;
     }
 
     /// <summary>A rule that goes over what one rule makes a fact from, and not over the fact.</summary>
@@ -192,13 +222,11 @@ sealed class Solver
         var sharing = steps.Index().Where(s => s.Item.MayShare).ToList();
         if (sharing.Count < 2) return;
         var pairs = sharing.SelectMany(one => sharing.Where(other => other.Index > one.Index).Select(other => (One: one.Index, Other: other.Index))).ToList();
-        var types = plan.Contents.Types.ToDictionary(t => t.Name);
         var input = new RepeatSharing.Input();
         var flat = new Flat(
-            new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name)), (input.Node, input.Inside, input.Together, input.Owner),
+            NamesFor(input.Bytes, input.Name, input.Typed, input.Field, input.Declared), (input.Node, input.Inside, input.Together, input.Owner),
             [.. pairs.Select(p => ((IReadOnlyList<Rule>)[.. RulesOf(steps[p.One].Plan), .. RulesOf(steps[p.Other].Plan)], true))], [], name => functions[name], out _);
         var all = input.Equation.AddRange([.. steps.Select((_, i) => new Equation(i, -1))]);
-        var needs = NeedsOf();
         for (var i = 0; i < steps.Count; i++) input.Need.AddRange([.. needs[i].Select(n => new Need(all[i], all[n]))]);
         input.Pair.AddRange([.. pairs.Select((p, i) => new Pair(all[p.One], all[p.Other], flat.Groups[i]))]);
         var result = RepeatSharing.Run(input, Device.SingleCore);
@@ -216,14 +244,13 @@ sealed class Solver
 
         // What needs none of the repeats that end next comes before them.
         HashSet<Step> joined = [.. groups.SelectMany(g => g.Skip(1)).Select(s => s.Item)];
-        steps = [.. steps.Index().OrderBy(s => before[s.Index]).ThenBy(s => s.Item.MayShare).Select(s => s.Item).Where(s => !joined.Contains(s))];
-    }
-
-    /// <summary>For each step those that make what it reads, which come before it.</summary>
-    List<List<int>> NeedsOf()
-    {
-        var producers = steps.SelectMany((s, i) => Produces(s).Select(f => (Fact: f, Step: i))).ToLookup(p => p.Fact, p => p.Step);
-        return [.. steps.Select((s, i) => Reads(s).SelectMany(f => producers[f]).Where(p => p != i).Distinct().ToList())];
+        List<int> order = [.. steps.Index().OrderBy(s => before[s.Index]).ThenBy(s => s.Item.MayShare).Where(s => !joined.Contains(s.Item)).Select(s => s.Index)];
+        var placeOf = order.Index().ToDictionary(o => o.Item, o => o.Index);
+        foreach (var group in groups)
+            foreach (var other in group.Skip(1)) placeOf.Add(other.Index, placeOf[group.First().Index]);
+        var after = order.Select(_ => new SortedSet<int>()).ToList();
+        for (var i = 0; i < steps.Count; i++) after[placeOf[i]].UnionWith(needs[i].Select(n => placeOf[n]).Where(n => n != placeOf[i]));
+        (steps, needs) = ([.. order.Select(i => steps[i])], [.. after.Select(a => a.ToList())]);
     }
 
     // Combination.
@@ -233,11 +260,12 @@ sealed class Solver
     /// </summary>
     Pipeline Combined()
     {
-        var kinds = new List<General>();
+        var numbers = new RelationNumbers();
+        var over = steps.Select(s => s.General is { } general ? numbers[general.Rows] : -1).ToList();
         List<(string Rule, string Fact)> again = [.. replaced];
         IReadOnlyList<int> Those(Func<Step, bool> isOne) => [.. steps.Index().Where(s => isOne(s.Item)).Select(s => s.Index)];
         var (levels, toRead) = Fused.Levels(
-            [.. steps.Zip(NeedsOf(), (s, needs) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)needs))],
+            [.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))],
             [.. again.Select(a => (Those(s => s.General?.Rule == a.Rule), Those(s => Produces(s).Contains(a.Fact))))]);
         atHand = [.. toRead.Select(i => again[i])];
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
@@ -248,16 +276,10 @@ sealed class Solver
 
         // Steps that are no pass stay what they are, and come before the passes of their level.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
-        foreach (var level in steps.GroupBy(s => s.Level).OrderBy(g => g.Key))
+        foreach (var level in steps.Zip(over, (step, rows) => (Step: step, Over: rows)).GroupBy(s => s.Step.Level).OrderBy(g => g.Key))
         {
-            var groups = new List<List<General>>();
-            foreach (var step in level)
-            {
-                if (step.General is not { } general) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
-                else if (groups.FirstOrDefault(g => HaveSameRows(g[0], general)) is { } group) group.Add(general);
-                else groups.Add([general]);
-            }
-
+            foreach (var (step, _) in level.Where(s => s.Step.General is null)) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
+            var groups = level.Where(s => s.Step.General is not null).GroupBy(s => s.Over, s => s.Step.General!).Select(g => g.ToList()).ToList();
             passes.AddRange(groups);
             solved.AddRange(groups.Select(_ => (PlanStep?)null));
         }
@@ -275,30 +297,25 @@ sealed class Solver
                 Stages = Seq.Of(stage),
             },
         };
-
-        int KindOf(General general)
-        {
-            var known = kinds.FindIndex(k => HaveSameRows(k, general));
-            if (known >= 0) return known;
-            kinds.Add(general);
-            return kinds.Count - 1;
-        }
     }
 
-    static bool HaveSameRows(General a, General b) => AreSameRows(a.Rows, b.Rows);
-
-    /// <summary>Whether two relations have the same rows in the same order.</summary>
-    public static bool AreSameRows(Relation a, Relation b)
+    /// <summary>
+    /// Relations by numbers. Two have the same one if they are written the same but for the names of their variables, and so have the same rows in
+    /// the same order.
+    /// </summary>
+    public sealed class RelationNumbers
     {
-        return Compared(a).Equals(Compared(b));
+        readonly Dictionary<Relation, int> known = [];
 
-        // Variables numbered by where they are.
-        static Relation Compared(Relation rows)
+        public int this[Relation rows]
         {
-            var map = new Dictionary<int, Expr>();
-            var variables = General.VariablesOf(rows);
-            for (var i = 0; i < variables.Count; i++) map[variables[i].Id] = new Local(variables[i].Type, i);
-            return Nodes.Replace(rows, map);
+            get
+            {
+                var map = General.VariablesOf(rows).Index().ToDictionary(v => v.Item.Id, v => (Expr)new Local(v.Item.Type, v.Index));
+                var written = Nodes.Replace(rows, map);
+                if (!known.TryGetValue(written, out var number)) known.Add(written, number = known.Count);
+                return number;
+            }
         }
     }
 }

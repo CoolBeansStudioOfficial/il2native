@@ -25,8 +25,8 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
 
     public string Rule { get; set; } = "";
 
-    /// <summary>Whether a row's results need anything that other rows give, so that they cannot be computed for one row alone.</summary>
-    public bool Carries => Parts.Any(p => p is not Named);
+    /// <summary>The same as a step of a plan.</summary>
+    public Solved AsSolution() => new(Rule, Rows, Parts.ToSeq(), Seq.Of(new Result(Rule, Condition, Output)));
 
     public static bool DependsOnTotal(IReadOnlyList<Part> parts, Expr expr)
     {
