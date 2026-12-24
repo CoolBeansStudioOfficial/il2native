@@ -419,7 +419,8 @@ sealed class KernelWriter
         // Members are not in order yet. The first one says whose they are.
         recorder.Sets[layout.Grown] = layout;
         var owner = new Value(fact.Columns[0].Type, [ColumnAtOrNothing(layout.Owners, set.Leaves[0])]);
-        return Only(QuantityKind.Contains, Primitive.Bool, layout.Grown, List([.. Words(owner), .. Words(member)]), Of(set));
+        var finding = layout.Slots < 0 ? null : KeptIn([.. layout.Held, layout.Slots]);
+        return new(Add(QuantityKind.Contains, Primitive.Bool, layout.Grown, kept: finding, a: List([.. Words(owner), .. Words(member)]), b: Of(set)), 0, Primitive.Bool);
     }
 
     /// <summary>The variables of the row being computed.</summary>

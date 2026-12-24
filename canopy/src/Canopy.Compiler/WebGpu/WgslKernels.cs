@@ -48,7 +48,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     KernelReads Later(Func<CardText> kernel, IEnumerable<KernelWriter> parts, IEnumerable<int>? counts = null, bool isShared = false)
     {
         kernels.Add(() => (kernel(), isShared));
-        return Bodies.ReadsOf(parts, counts ?? []);
+        return recorder.Bodies.ReadsOf(parts, counts ?? []);
     }
 
     /// <summary>What a body does, with the functions that it calls among those of the kernel.</summary>
@@ -198,16 +198,11 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
 
     const string Shared = "// shared\n";
 
-    /// <summary>Whether a thread that gives a row a better value may go on with it at once. Whoever looks at two such facts must see both, so that is left to the next round.</summary>
-    static bool IsGoneOnWith(Spreading fact) => fact.Words >= 0 && fact.Uses.Count > 0 && fact.Uses.All(u => u.IsOnlyWait);
-
     /// <summary>The functions that mark a row of each fact.</summary>
-    /// <param name="goesOn">Whether there is a function <c>arrive</c> that takes rows with better values.</param>
-    static void Marks(CardText text, IReadOnlyList<Spreading> facts, int changed, bool goesOn = false)
+    static void Marks(CardText text, IReadOnlyList<Spreading> facts, int changed)
     {
-        for (var i = 0; i < facts.Count; i++)
+        foreach (var fact in facts)
         {
-            var fact = facts[i];
             text.Fill(fact.Words >= 0 ? "fn mark§n0§(row: u32, value: u32) {\n" : "fn mark§n0§(row: u32) {\n", fact.Known)
                 .Fill("    if (row >= §r0§) { return; }\n    let bit = 1u << (row & 31u);\n    let word = row >> 5u;\n", fact.Rows);
 
@@ -221,8 +216,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                     fact.Words, fact.Known);
             else
                 text.Fill("    if ((atomicLoad(&heap[§p0§ + word]) & bit) != 0u) { return; }\n    if ((atomicOr(&heap[§p0§ + word], bit) & bit) != 0u) { return; }\n", fact.Known);
-            if (goesOn && IsGoneOnWith(fact)) text.Fill("    arrive(§n0§u, row);\n", i);
-            else if (fact.Uses.Count > 0) text.Fill("    atomicOr(&heap[select(§p0§, §p1§, phase == 0u) + word], bit);\n    atomicOr(&heap[§p2§], 1u);\n", fact.Next[0], fact.Next[1], changed);
+            if (fact.Uses.Count > 0) text.Fill("    atomicOr(&heap[select(§p0§, §p1§, phase == 0u) + word], bit);\n    atomicOr(&heap[§p2§], 1u);\n", fact.Next[0], fact.Next[1], changed);
             text.Fill("}\n");
         }
     }
@@ -244,9 +238,27 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     /// shares that out evenly among its members. A thread then goes on with what it finds for a while, so that a round gets many
     /// steps ahead and not one. Rows that many wait for, and what a thread does not get to, are left to the next round.
     /// </summary>
-    public override bool HasShortcuts(IReadOnlyList<Spreading> given) => false;
+    public override bool HasShortcuts(IReadOnlyList<Spreading> given) => true;
 
-    public override KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link) => throw new NotSupportedException();
+    public override KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link)
+    {
+        // Its script: links, where all links are, how many are before these, the numbers of the first rows of the fact that it waits for and of the one it
+        // gives, and how many rows those have.
+        var writer = recorder.Record(link);
+        return Later(() =>
+        {
+            var text = Begin();
+            var code = Code(writer).ToList();
+            var leaves = writer.Lines.Given;
+            text.Fill(Script).Add(called).Fill(Main + "    let row = (group.y * 32768u + group.x) * 64u + member;\n    if (row >= state[script[0]]) { return; }\n    let i = bitcast<i32>(row);\n");
+            Body(text, writer, code, [], 1);
+            text.Fill("    let link = state[script[1]] + 5u * (state[script[2]] + row);\n    let from_ = bitcast<u32>(").Do(Act.Put, operands: leaves[0]).Fill(");\n    let to_ = bitcast<u32>(").Do(Act.Put, operands: leaves[1])
+                .Fill(");\n    let own = from_ + state[script[3]];\n    let other = to_ + state[script[4]];\n    heap[link] = own;\n")
+                .Fill("    heap[link + 1u] = select(0xffffffffu, other, from_ < state[script[5]] && to_ < state[script[6]] && own != other);\n");
+            for (var i = 2; i < 5; i++) text.Fill("    heap[link + §n0§u] = ", i).Do(Act.Put, operands: leaves[i]).Fill(";\n");
+            return text.Fill("}\n");
+        }, [writer]);
+    }
 
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing)
     {
@@ -288,6 +300,13 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                     bodies.Fill("                    return;\n                }\n                left -= count;\n            }\n");
                 }
 
+                if (passing > 0)
+                {
+                    degrees.Fill(" + shortcuts_of(§n0§u, row)", i);
+                    if (facts[i].Words < 0) bodies.Fill("            go_far(§n0§u, row, left, 0u);\n", i);
+                    else bodies.Fill(facts[i].IsSmallest ? "            go_far(§n0§u, row, left, heap[§p1§ + row]);\n" : "            go_far(§n0§u, row, left, ~heap[§p1§ + row]);\n", i, facts[i].Words);
+                }
+
                 degrees.Fill(";\n        }\n");
                 bodies.Fill("        }\n");
             }
@@ -310,23 +329,21 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
             bodies.Fill("        default: { }\n    }\n    atomicOr(&heap[§p0§], 1u);\n}\n", changed).Fill("""
                 var<private> kept: array<vec2<u32>, 32>;
                 var<private> held: u32;
-                var<private> taken: u32;
-                fn arrive(part: u32, row: u32) {
+                fn chase(part: u32, row: u32) {
+                    if (!fresh(part, row)) { return; }
                     let count = waiting(part, row);
                     if (count == 0u) { return; }
                     if (count <= 16u && held < 32u) {
-                        kept[(taken + held) & 31u] = vec2<u32>(part, row);
+                        kept[held] = vec2<u32>(part, row);
                         held++;
                         return;
                     }
                     enlist(part, row);
                 }
-                fn chase(part: u32, row: u32) { if (fresh(part, row)) { arrive(part, row); } }
                 fn go_on() {
                     for (var step = 0u; held > 0u; step++) {
                         held--;
-                        let next = kept[(taken + select(held, 0u, FIRST_COMES_FIRST)) & 31u];
-                        if (FIRST_COMES_FIRST) { taken++; }
+                        let next = kept[held];
                         if (step >= §n0§u) {
                             enlist(next.x, next.y);
                             continue;
@@ -337,9 +354,22 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                 }
 
                 """, StepsAlone);
-            // What spreads with a value is better gone on with in the order in which it was found, because what is found late has come a longer way.
-            text.Fill(Shared + Script + $"var<private> phase: u32;\nconst FIRST_COMES_FIRST = {(all.Any(f => f.Words >= 0) ? "true" : "false")};\n");
-            Marks(text, all, changed, goesOn: true);
+            text.Fill(Shared + Script + "var<private> phase: u32;\n");
+            Marks(text, all, changed);
+            if (passing > 0)
+            {
+                text.Fill(Canopy.WebGpu.GpuShortcuts.Along + "fn come(to_: u32, word: u32) {\n");
+                for (var i = 0; i < facts.Count; i++)
+                {
+                    text.Fill("    if (to_ - state[script[§n0§]] < §r1§) {\n", 4 + i, facts[i].Rows);
+                    if (facts[i].Words < 0) text.Fill("        chase(§n0§u, to_ - state[script[§n1§]]);\n", i, 4 + i);
+                    else text.Fill(facts[i].IsSmallest ? "        mark§n0§(to_ - state[script[§n1§]], word);\n" : "        mark§n0§(to_ - state[script[§n1§]], ~word);\n", facts[i].Known, 4 + i);
+                    text.Fill("        return;\n    }\n");
+                }
+
+                text.Fill("}\n");
+            }
+
             text.Add(called).Add(degrees).Add(bodies).Fill("""
                 var<workgroup> before: array<u32, 512>;
                 var<workgroup> sums: array<u32, 64>;
@@ -348,6 +378,8 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                 @compute @workgroup_size(64)
                 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
                     phase = script[0];
+
+                """).Fill(passing > 0 ? Canopy.WebGpu.GpuShortcuts.FindShortcuts : "").Fill("""
                     var number = group.y * 32768u + group.x;
                     var part = 1000u;
                     var next = 0u;
@@ -412,7 +444,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
                 """);
             return text;
         }, writers.Values, given.Select(f => f.Rows), isShared: true);
-        return reads with { Columns = [.. reads.Columns, .. facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0).Distinct()] };
+        return reads with { Columns = reads.Columns.With(facts.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)) };
     }
 
     /// <summary>The same text with every read of the heap atomic.</summary>

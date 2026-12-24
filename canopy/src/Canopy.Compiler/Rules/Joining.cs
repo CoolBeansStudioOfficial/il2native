@@ -89,6 +89,14 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That two joins that follow each other could be done the other way round, with some of the keys of the second.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CanTurn(Ref<WalkStep> Near, Ref<WalkStep> Far);
 
+/// <summary>The first join of the same rows after one that could turn with it, if that could turn with the join after it.</summary>
+[Fact(Combine.Min)] public readonly partial record struct NextCircle(Ref<WalkStep> Far, int Number);
+
+[Fact(Combine.Min)] public readonly partial record struct FirstCircle(Ref<Walk> Walk, int Number);
+
+/// <summary>Two joins that some rows take one way round and others the other way, by their place among those of a rule. No join is in two of them.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Circle(Ref<WalkStep> Near, Ref<WalkStep> Far, int Place);
+
 /// <summary>
 /// Puts the steps of rules in the order in which they do the least. A condition is tested as soon as all it needs is known. Rows that are only
 /// asked whether there are any are looked up and not gone over. And rows that will meet none further on are dropped before they meet others, so
@@ -98,7 +106,7 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 [Stage(
     Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
-    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling)])]
+    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting)])]
 public static class Joining
 {
     /// <summary>How deep joins may be inside the other rows of joins.</summary>
@@ -251,6 +259,29 @@ public static class Joining
         join key in early on pair.Far equals key.Join
         from late in pair.Far.LateKeys
         select new CanTurn(pair.Near, pair.Far);
+
+    [Rule] static Facts<FirstCircle> FirstOfAll(Table<CanTurn> all) => from one in all select new FirstCircle(one.Near.Of, one.Near.Number);
+
+    [Rule]
+    static Facts<NextCircle> After(Table<CanTurn> all, Table<CanTurn> others) =>
+        from one in all join other in others on one.Far.Of equals other.Near.Of where other.Near.Number > one.Far.Number select new NextCircle(one.Far, other.Near.Number);
+}
+
+[Repeat(BoundedBy = "how many circles of a rule are split")]
+static class Splitting
+{
+    /// <summary>How many that may be. Each doubles the kernels of the rule.</summary>
+    const int Most = 2;
+
+    [Rule] static Facts<Circle> First(Table<CanTurn> all) => from one in all where one.Near.Number == one.Near.Of.FirstCircle select new Circle(one.Near, one.Far, 0);
+
+    [Rule]
+    static Facts<Circle> Next(Table<Circle> all, Table<CanTurn> pairs) =>
+        from before in all
+        where before.Place + 1 < Most
+        from number in before.Far.NextCircle
+        join one in pairs on new { before.Far.Of, Number = number } equals new { one.Near.Of, one.Near.Number }
+        select new Circle(one.Near, one.Far, before.Place + 1);
 }
 
 [Repeat(BoundedBy = "how many values are computed from each other")]
@@ -348,5 +379,5 @@ static class Tabling
 [Pipeline(
     Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
     Stages = [typeof(Joining)],
-    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(Rank), typeof(KeepsWhatMeets), typeof(CanTurn), typeof(IsEarlyKey)])]
+    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(Rank), typeof(KeepsWhatMeets), typeof(Circle), typeof(IsEarlyKey)])]
 public static partial class JoinPlacing;

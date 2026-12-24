@@ -28,7 +28,7 @@ sealed class CSharpKernels(KernelRecorder recorder)
     KernelReads Later(Action kernel, IEnumerable<KernelWriter> parts, params IEnumerable<int> counts)
     {
         later.Add(kernel);
-        return Bodies.ReadsOf(parts, counts);
+        return recorder.Bodies.ReadsOf(parts, counts);
     }
 
     void Do(int depth, Act act, int a = 0, int b = 0, Primitive kind = default, Primitive from = default, params Spelled[] operands) =>
@@ -179,7 +179,7 @@ sealed class CSharpKernels(KernelRecorder recorder)
             Do(2, Act.End);
             Do(0, Act.EndOfKernel);
         }, writers.Values, facts.Select(f => f.Rows));
-        return reads with { Columns = [.. reads.Columns, .. lists.Distinct()] };
+        return reads with { Columns = reads.Columns.With(lists) };
     }
 
     /// <summary>

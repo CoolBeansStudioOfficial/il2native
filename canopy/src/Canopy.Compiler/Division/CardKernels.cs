@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Division;
 public enum Target { Cpu, WebGpu, Cuda }
 
 /// <summary>What a kernel reads: columns and row counts.</summary>
-readonly record struct KernelReads(IReadOnlyCollection<int> Columns, IReadOnlyCollection<int> Counts);
+readonly record struct KernelReads(Reads Columns, Reads Counts);
 
 /// <summary>The sizes that a recording needs to know of a fold.</summary>
 /// <param name="GroupRows">How many rows a group of threads takes together.</param>

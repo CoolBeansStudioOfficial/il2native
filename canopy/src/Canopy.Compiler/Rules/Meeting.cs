@@ -1,0 +1,179 @@
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
+
+// Steps that look for rows of another relation by some keys: joins, and conditions that ask whether there are any or how many. If the keys are
+// the first columns of a table of facts, rows are found by where those about each row begin, and among them by halves, because facts are kept
+// in the order of their columns. Otherwise the rows are put into buckets by their keys. Either is done once, before the step runs.
+
+/// <summary>Rows that a step looks for.</summary>
+/// <param name="Number">Which of them, if the step looks for several.</param>
+[Fact(Combine.Any)] public readonly partial record struct Seek(Ref<Node> User, int Number, Ref<Node> Relation);
+
+/// <summary>A key by which it does: an expression over those rows.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SideKey(Ref<Seek> Side, int Place, Ref<Node> Key);
+
+[Fact(Combine.Sum)] public readonly partial record struct KeysOfSide(Ref<Seek> Side, long Number);
+
+/// <summary>How many words all keys together have.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct WordsOfSide(Ref<Seek> Side, long Number);
+
+/// <summary>That one of the keys is a column of a table of facts whose rows these are.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsKeyed(Ref<Seek> Side, int Column);
+
+/// <summary>How many of the first columns are keys, of as many as there are keys.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct FirstKeyed(Ref<Seek> Side, long Number);
+
+/// <summary>That the rows are found in the order of their table.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSearched(Ref<Seek> Side);
+
+/// <summary>That another step has put the rows into buckets.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSharedSide(Ref<Seek> Side);
+
+/// <summary>That a join may leave out rows that it goes over.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MeetsSome(Ref<Node> Join);
+
+/// <summary>That a route may leave out rows after the last step that goes over others.</summary>
+[Fact(Combine.Any)] public readonly partial record struct LeavesOutLast(Ref<Node> Relation);
+
+/// <summary>Rows that are put into buckets for a step.</summary>
+/// <param name="Place">The place of the first command for that. The next one is that after it.</param>
+/// <param name="From">What the route of the rows begins with, or the rows themselves if they are stored.</param>
+/// <param name="Words">How many words the keys have.</param>
+[Fact(Combine.Any)] public readonly partial record struct Bucketing(Ref<Partition> In, int Step, int Place, Ref<Seek> Side, Ref<Node> From, int Words, Ref<Owner> Rule);
+
+/// <summary>For whoever records what kernels do: what the rows are that a step looks for, and how it finds them.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SideRows(Ref<Owner> Rule, Ref<Node> User, int Number, Ref<Node> From, bool IsSearched);
+
+/// <summary>What is still to be done with a row of them that was found.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SideStep(Ref<Node> User, int Number, Ref<Node> Step);
+
+[Stage(Reads = [
+    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SameSide), typeof(Slot),
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut)])]
+public static class Meeting
+{
+    /// <summary>Which side a part of a step is, or -1.</summary>
+    static int SideOf(NodeKind kind, int role) => kind is NodeKind.Join or NodeKind.Exists or NodeKind.Fewer && role == 1 ? 0 : kind == NodeKind.Fewer && role == 4 ? 1 : -1;
+
+    [Rule] static Facts<Seek> Sides(Table<Inside> parts) => from part in parts.Rows where SideOf(part.Of.Kind, part.Role) >= 0 select new Seek(part.Of, SideOf(part.Of.Kind, part.Role), part.Part);
+
+    [Rule]
+    static Facts<SideKey> Keys(Table<Seek> sides, Table<Inside> parts) =>
+        from side in sides.Rows join part in parts.Rows on new { Of = side.User, Role = 3 + 3 * side.Number } equals new { part.Of, part.Role } select new SideKey(side, part.Place, part.Part);
+
+    [Rule] static Facts<KeysOfSide> CountKeys(Table<SideKey> keys) => from key in keys select new KeysOfSide(key.Side, 1);
+
+    [Rule]
+    static Facts<WordsOfSide> CountWords(Table<SideKey> keys, Table<TypeColumn> columns) =>
+        from key in keys from type in key.Key.Type join column in columns.Rows on type equals column.Type select new WordsOfSide(key.Side, column.As == Stored.Wide ? 2 : 1);
+
+    // Which rows are found in their order.
+
+    static bool IsInOrder(Ref<Declared> table) =>
+        table.IsFact && table.Nesting == 0 && table.Limit == 0 && table.Columns.At(0) is { } first && first.Type.Form == TypeForm.Ref;
+
+    [Rule]
+    static Facts<IsKeyed> Columns(Table<SideKey> keys) =>
+        from key in keys
+        where key.Key.Kind == NodeKind.ColumnOf && key.Side.Relation.LastOver is null
+        from first in key.Side.Relation.RouteFrom
+        where first.Kind == NodeKind.Scan && key.Key.First == first.First
+        from table in first.Declared
+        where IsInOrder(table)
+        from field in table.Columns.Rows
+        where field.Name == key.Key.Name
+        select new IsKeyed(key.Side, table.Columns.IndexOf(field) ?? 0);
+
+    [Rule] static Facts<FirstKeyed> CountColumns(Table<IsKeyed> keyed) => from one in keyed where one.Column < one.Side.KeysOfSide select new FirstKeyed(one.Side, 1);
+
+    static int MostKeys(Ref<Declared> table) => table.Combine == Combining.Union ? table.Columns.Count : table.Keys;
+
+    // Whether there are any is asked of the table itself, or in a bucket that has only rows that meet their conditions.
+    [Rule]
+    static Facts<IsSearched> Searched(Table<Seek> sides) =>
+        from side in sides.Rows
+        where side.KeysOfSide > 0 && side.FirstKeyed == side.KeysOfSide && (side.User.Kind != NodeKind.Exists || side.Relation.Kind == NodeKind.Scan)
+        from first in side.Relation.RouteFrom
+        from table in first.Declared
+        where side.KeysOfSide <= MostKeys(table)
+        select new IsSearched(side);
+
+    [Rule]
+    static Facts<IsSharedSide> Shared(Table<Seek> sides, Table<SameSide> same) =>
+        from side in sides.Rows join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number } select new IsSharedSide(side);
+
+    // What is left out.
+
+    [Rule]
+    static Facts<MeetsSome> Meets(Table<Seek> sides) => from side in sides.Rows where side.User.Kind == NodeKind.Join && (!side.IsSearched || side.Relation.LeavesOut) select new MeetsSome(side.User);
+
+    [Rule]
+    static Facts<LeavesOutLast> Leaving(Table<Node> nodes) =>
+        from node in nodes.Rows where node.LeavesOut from step in node.RouteOf where Shaping.Tests(step.Kind) && Shaping.IsAfter(step, node.LastOver) select new LeavesOutLast(node);
+
+    [Rule] static Facts<LeavesOutLast> LeavingLast(Table<Node> nodes) => from node in nodes.Rows from step in node.LastOver where step.MeetsSome select new LeavesOutLast(node);
+
+    // For the kernels.
+
+    /// <summary>Whether the rows are stored first, because a step of theirs goes over others.</summary>
+    static bool IsStored(Ref<Seek> side) => side.Relation.LastOver is not null;
+
+    [Rule]
+    static Facts<SideRows> Rows(Table<Seek> sides) =>
+        from side in sides.Rows from first in side.Relation.RouteFrom select new SideRows(side.User.Owner, side.User, side.Number, IsStored(side) ? side.Relation : first, side.IsSearched);
+
+    [Rule] static Facts<SideStep> Steps(Table<Seek> sides) => from side in sides.Rows where !IsStored(side) from step in side.Relation.RouteOf select new SideStep(side.User, side.Number, step);
+
+    // Buckets.
+
+    [Rule]
+    static Facts<Bucketing> Buckets(Table<DividedRule> rules, Table<Seek> sides) =>
+        from one in rules.Rows
+        join side in sides.Rows on one.Rule equals side.User.Owner
+        where !side.IsSearched && !side.IsSharedSide
+        from first in side.Relation.RouteFrom
+        select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
+
+    [Rule]
+    static Facts<Running> Storing(Table<Bucketing> all) =>
+        from one in all
+        select new Running(
+            one.In, new Time(one.Step, one.Place, 0), 0, CommandKind.Apply, !IsStored(one.Side) && one.Side.Relation.LeavesOut ? KernelForm.Some : KernelForm.Each, Routing.BodyAt(one.Place), Labels.RowsOf(one.From), null,
+            IsStored(one.Side) ? null : Shaping.RouteOrNone(one.Side.Relation), one.From, Purpose.Keys, one.Side.User, one.Side.Number);
+
+    /// <summary>The bucket comes after the words.</summary>
+    [Rule]
+    static Facts<Argument> KeysWritten(Table<Bucketing> all) =>
+        from one in all
+        from slot in one.In.Slots.Part(1, one.Words + 1).Rows
+        select new Argument(one.In, new Time(one.Step, one.Place, 0), Parameter.ApplyWrites, 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
+
+    [Rule]
+    static Facts<Command> Gathering(Table<Bucketing> all) => from one in all select new Command(one.In, new Time(one.Step, one.Place + 1, 0), CommandKind.Gather, one.Rule);
+
+    static Handed ArgumentOf(int place, int words, Label rows, int number) => number switch
+    {
+        0 => Hand.Column(new Label(Parameter.ApplyWrites, place, words + 1)),
+        1 => Hand.Column(Labels.RowNumber()),
+        2 or 3 => Hand.Count(rows),
+        _ => Hand.NewColumn(Stored.Narrow),
+    };
+
+    [Rule]
+    static Facts<Argument> Gathered(Table<Bucketing> all) =>
+        from one in all
+        from slot in one.In.Slots.Part(0, 6).Rows
+        select new Argument(
+            one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherKey + slot.Number, 0, 0, 0, ArgumentOf(one.Place, one.Words, Labels.RowsOf(one.From), slot.Number), null);
+
+    // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
+    [Rule]
+    static Facts<Argument> NumbersGathered(Table<Bucketing> all) =>
+        from one in all
+        where one.In.Target == Target.Cpu && one.Words <= 2
+        from slot in one.In.Slots.Part(0, one.Words + 1).Rows
+        select new Argument(
+            one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherWords, 0, 0, slot.Number, slot.Number == 0 ? Hand.LastList() : Hand.Column(new Label(Parameter.ApplyWrites, one.Place, slot.Number)), null);
+}
