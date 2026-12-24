@@ -44,8 +44,12 @@ sealed partial class Divider
         Parameter.RuleRounds => rules[costs[label.Of]].Rounds,
         Parameter.PartRows => PartOf(label).Rows,
         Parameter.PartColumn => PartOf(label).Columns[ColumnsOf(Fact(divided.Tables[label.Of / 1024]), part => part).ToList().IndexOf(label.Part)],
+        Parameter.AtHandColumn => NumberOf(partition, new(Parameter.PartColumn, label.Of * 1024 + atHand, label.Part)),
         _ => named[label],
     };
+
+    /// <summary>For commands that are there once for each of those that have made a fact: which one the kernel is for.</summary>
+    int atHand;
 
     /// <summary>What one of those that make a fact has made.</summary>
     (int Rows, IReadOnlyList<int> Columns) PartOf(Label label) => produced[divided.Tables[label.Of / 1024]][label.Of % 1024];
@@ -288,6 +292,7 @@ sealed partial class Divider
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
             List<int> handed = [.. divided.Handed[(partition, kernel.Label)].Select(l => NumberOf(partition, l))];
             var told = divided.Tells.GetValueOrDefault((partition, kernel.Label));
+            atHand = part;
             IReadOnlyList<Leaf> Give(KernelWriter w) => told is null ? Do(w, tasks, handed) : Tell(w, partition, told);
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
             var writes = Writes(command);
@@ -304,7 +309,6 @@ sealed partial class Divider
             {
                 _ when tasks is [{ Do: Task.Solve }] => Climb(),
                 _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, (KernelForm)kernel.Number),
-                _ when tasks is [{ Do: Task.Unite }] => AddUnited(step, tasks[0].Number, rows, writes, changes, part),
                 KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
                 KernelForm.Each when isGpu => card.Add(Store, writes, rows),
@@ -317,7 +321,7 @@ sealed partial class Divider
                 KernelForm.Pieces => card.Add(w =>
                 {
                     Give(w);
-                    var pieces = PiecesOf(layouts, (WriteBytes)tasks[^1].Node);
+                    var pieces = divided.Pieces[tasks[^1].Of];
                     for (var i = 0; i < pieces.Count; i++)
                     {
                         var leaves = LeavesOf(w, pieces[i]);

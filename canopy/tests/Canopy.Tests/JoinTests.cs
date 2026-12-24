@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using Canopy;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
@@ -230,6 +230,35 @@ public class JoinTests
         var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size, ends, middles])!;
         var expected = Agreement.Run(pipeline, input, Device.Scalar);
         foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {device.Name}");
+    }
+
+    /// <summary>Bits for pairs help where many rows of both sides have one key. A side whose keys tell its rows apart meets each row once at most.</summary>
+    [Fact]
+    public void Pairs_are_found_as_bits_only_where_keys_repeat_on_both_sides()
+    {
+        static int Composed(Combine combine)
+        {
+            var (compiled, errors) = Build.Compile($$"""
+                [Table] public readonly partial record struct N(int X);
+                [Table] public readonly partial record struct P(Ref<N> A);
+                [Table] public readonly partial record struct Q(Ref<P> P, Ref<N> Z);
+                [Fact(Combine.{{combine}})] public readonly partial record struct Of(Ref<P> P, Ref<N> Z);
+                [Fact(Combine.Any)] public readonly partial record struct Pairs(Ref<N> A, Ref<N> Z);
+                static class Rules
+                {
+                    [Rule] static Facts<Of> Each(Table<Q> qs) => from q in qs.Rows select new Of(q.P, q.Z);
+                    [Rule] static Facts<Pairs> Pair(Table<P> ps, Table<Of> ofs) => from p in ps.Rows join o in ofs.Rows on p equals o.P select new Pairs(p.A, o.Z);
+                }
+                [Stage(Reads = [typeof(N), typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
+                [Pipeline(Inputs = [typeof(N), typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(Pairs)])] public static partial class Joined;
+                """);
+            Assert.Empty(errors);
+            return compiled.SyntaxTrees.Sum(t => t.ToString().Split("Canopy.Parallel.Compose(").Length - 1);
+        }
+
+        // A P has one Z at most if the fact is Only, and as many as rules give it if it is Any.
+        Assert.NotEqual(0, Composed(Combine.Any));
+        Assert.Equal(0, Composed(Combine.Only));
     }
 
     [Fact]

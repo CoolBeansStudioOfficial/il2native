@@ -10,13 +10,47 @@ namespace Canopy.Compiler.Rules;
 // A result that every row has goes to the place of its row. Where only some have one, a total counts them and says where each goes. If that
 // is not possible, each row says whether it has one, and they are gathered afterwards. What goes to other rows' places has a pass of its own.
 
-/// <summary>How many values all that is carried in a solution can have together.</summary>
-[Table] public readonly partial record struct StatesIn(Ref<Node> Solution, int Number);
+/// <summary>A state that a rule carries, and how many values it can have.</summary>
+/// <param name="Place">Its place among those of the rule.</param>
+[Table] public readonly partial record struct CarriedCount(Ref<Node> State, Ref<Owner> Owner, int Place, int Number);
 
-/// <summary>The places for the pieces that a row writes.</summary>
-/// <param name="Number">How many: as many as the longest row needs.</param>
-/// <param name="Input">The bytes that some of them are copied from, if any are.</param>
-[Table] public readonly partial record struct PiecesIn(Ref<Node> Output, int Number, Ref<Declared>? Input);
+/// <summary>A solution, its rule, and how many states that carries.</summary>
+[Table] public readonly partial record struct SolutionStates(Ref<Node> Solution, Ref<Owner> Owner, int Count);
+
+/// <summary>How many values the states of a rule before one have together, up to the largest number there is.</summary>
+[Fact(Combine.Only)] public readonly partial record struct CarriedUpTo(Ref<Owner> Owner, int Place, long Count);
+
+/// <summary>How many values all that is carried in a solution can have together.</summary>
+[Fact(Combine.Any)] public readonly partial record struct StatesIn(Ref<Node> Solution, int Number);
+
+/// <summary>A carried state as a digit of the number of all of them. The first counts for the least.</summary>
+/// <param name="Number">How many values it has.</param>
+/// <param name="Base">How much one of them counts for.</param>
+[Fact(Combine.Any)] public readonly partial record struct DigitOf(Ref<Node> State, int Number, int Base);
+
+[Repeat(BoundedBy = "how many states a rule carries")]
+static class CarriedMultiplying
+{
+    [Rule] static Facts<CarriedUpTo> Begin(Table<SolutionStates> all) => from one in all.Rows select new CarriedUpTo(one.Owner, 0, 1);
+
+    [Rule]
+    static Facts<CarriedUpTo> Next(Table<CarriedUpTo> all, Table<CarriedCount> states) =>
+        from one in all.Rows
+        join state in states.Rows on new { one.Owner, one.Place } equals new { state.Owner, state.Place }
+        select new CarriedUpTo(one.Owner, one.Place + 1, Math.Min(one.Count * state.Number, int.MaxValue));
+}
+
+[Stage(Reads = [typeof(CarriedCount), typeof(SolutionStates), typeof(Node), typeof(Owner), typeof(Together)], Rules = [typeof(CarriedMultiplying)])]
+public static class StateCounting
+{
+    [Rule]
+    static Facts<DigitOf> Digits(Table<CarriedCount> states, Table<CarriedUpTo> before) =>
+        from state in states.Rows join one in before.Rows on new { state.Owner, state.Place } equals new { one.Owner, one.Place } select new DigitOf(state.State, state.Number, (int)one.Count);
+
+    [Rule]
+    static Facts<StatesIn> Solutions(Table<SolutionStates> all, Table<CarriedUpTo> before) =>
+        from one in all.Rows join last in before.Rows on new { one.Owner, Place = one.Count } equals new { last.Owner, last.Place } select new StatesIn(one.Solution, (int)last.Count);
+}
 
 /// <summary>That something needs a total of the rows before a row, or anything else that is carried to it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsFromTotal(Ref<Node> Node);

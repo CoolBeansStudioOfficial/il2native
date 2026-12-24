@@ -92,11 +92,11 @@ public static class Uniting
     {
         CommandKind.Apply => number switch
         {
-            0 => Hand.Kernel(KernelForm.Unite, new Label(Parameter.ApplyKernel, one.At.At, 0)), 1 => Hand.Count(one.Rows), 2 => Hand.Number(1), 3 => Hand.ColumnsRead(), 4 => Hand.CountsRead(), _ => Hand.Nothing(),
+            0 => Hand.Kernel(one.What is Unite.From or Unite.To ? KernelForm.Some : KernelForm.Each, new Label(Parameter.ApplyKernel, one.At.At, 0)), 1 => Hand.Count(one.Rows), 2 => Hand.Number(1), 3 => Hand.ColumnsRead(), 4 => Hand.CountsRead(), _ => Hand.Nothing(),
         },
         CommandKind.Update => number switch
         {
-            0 => Hand.Kernel(KernelForm.Unite, new Label(Parameter.ApplyKernel, one.At.At, 0)), 1 => Hand.Said(Giving.Earlier), 2 => Hand.ColumnsRead(), 3 => Hand.CountsRead(), _ => Hand.Nothing(),
+            0 => Hand.Kernel(KernelForm.SharedChange, new Label(Parameter.ApplyKernel, one.At.At, 0)), 1 => Hand.Said(Giving.Earlier), 2 => Hand.ColumnsRead(), 3 => Hand.CountsRead(), _ => Hand.Nothing(),
         },
         CommandKind.Collapse => number switch
         {

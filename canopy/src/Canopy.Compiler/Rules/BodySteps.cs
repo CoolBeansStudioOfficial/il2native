@@ -41,7 +41,7 @@ public static class Marks
     /// What a mark is of that is not of a node: the kernel's row, the table that a body finishes, one of that table's columns, or nothing,
     /// as it is only a number, which is its role. All of them are here, so that no two are the same.
     /// </summary>
-    public const int OfKernel = -1, OfTable = -2, OfTableColumn = -3, Literal = -4;
+    public const int OfKernel = -1, OfTable = -2, OfTableColumn = -3, Literal = -4, OfUnited = -5;
 
     /// <summary>The row that the kernel is at.</summary>
     public static Mark Kernel() => new(OfKernel, 0);
@@ -331,7 +331,7 @@ public static class Untelling
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join or NodeKind.FactOf),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
-        Task.GiveWordsOfKeys => true,
+        Task.GiveWordsOfKeys or Task.Unite => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
         _ => false,
     };

@@ -168,6 +168,12 @@ sealed class PlanDivision
     public IReadOnlyDictionary<int, (Rule Rule, int Leaf)> References { get; } = new Dictionary<int, (Rule, int)>();
 
     /// <summary>For rules of repeats whose facts spread, by the numbers of their owners: what reads the facts that they wait for, the relation that they begin with, and the columns that are laid out for them.</summary>
+    /// <summary>The places for the pieces of each output that writes bytes, by the number of its node.</summary>
+    public IReadOnlyDictionary<int, IReadOnlyList<Divider.Slot>> Pieces { get; } = new Dictionary<int, IReadOnlyList<Divider.Slot>>();
+
+    /// <summary>How many values all that is carried in each solution can have together.</summary>
+    public IReadOnlyDictionary<object, int> StatesIn { get; } = new Dictionary<object, int>();
+
     public ILookup<int, int> WaitsOf { get; } = Array.Empty<int>().ToLookup(_ => 0);
 
     public IReadOnlyDictionary<int, int> SpreadsFrom { get; } = new Dictionary<int, int>();
@@ -241,6 +247,8 @@ sealed class PlanDivision
         var trees = new Dictionary<(int Plan, object Tree), Ref<Node>>();
         var contents = plans.Select(p => new Layouts(p.Plan.Contents)).ToList();
         var digits = new Dictionary<int, int>();
+        var rowsOfPieces = new List<(int Output, int Number)>();
+        var writtenPieces = new Dictionary<int, List<(Piece Piece, int Choice, int Branch)>>();
         foreach (var (plan, step, owner) in divided.Select((d, at) => (d.Plan, 2 * d.Number + 1, owners[at])))
         {
             var nodes = input.Owner[owner].Nodes;
@@ -248,16 +256,36 @@ sealed class PlanDivision
                 switch (flat.Parts[nodes[i].Index])
                 {
                     case Climbed: climbed.Add((plan, step, nodes[i], TreeOf(plan, input.Node[nodes[i]].First!))); break;
-                    case Solved solved: input.StatesIn.Add(new(nodes[i], Divider.StatesOf(solved, contents[plan]))); break;
+                    case Solved solved:
+                        input.SolutionStates.Add(new(nodes[i], owner, solved.Parts.OfType<CarriedState>().Count()));
+                        break;
                     case CarriedState state:
-                        // Each is a digit in the number of all of them. The first of them counts for the least.
-                        var own = new Divider.States(contents[plan], state.Before.Type).Count;
-                        input.DigitOf.Add(new(nodes[i], own, digits.GetValueOrDefault(owner.Index, 1)));
-                        digits[owner.Index] = Math.Min(own * digits.GetValueOrDefault(owner.Index, 1), 1 << 16);
+                        var place = digits.GetValueOrDefault(owner.Index);
+                        input.CarriedCount.Add(new(nodes[i], owner, place, new Divider.States(contents[plan], state.Before.Type).Count));
+                        digits[owner.Index] = place + 1;
                         break;
                     case Plan.WriteBytes write:
-                        var pieces = Divider.PiecesOf(contents[plan], write);
-                        input.PiecesIn.Add(new(nodes[i], pieces.Count, pieces.Any(p => p.HasRange) ? tables.TableOf(Reading.Model.Bytes.Name) : null));
+                        input.WritesBytes.Add(new(nodes[i]));
+                        List<(Piece Piece, int Choice, int Branch)> listed = [];
+                        writtenPieces.Add(nodes[i].Index, listed);
+                        List(write.Pieces, -1, 0);
+
+                        // Every piece is told to the rules, with what it is a part of.
+                        void List(Seq<Piece> pieces, int choice, int branch)
+                        {
+                            var place = 0;
+                            foreach (var piece in Divider.Expanded(contents[plan], pieces))
+                            {
+                                var number = listed.Count;
+                                listed.Add((piece, choice, branch));
+                                rowsOfPieces.Add((nodes[i].Index, number));
+                                input.PieceRow.Add(new(nodes[i], number, choice, branch, place++, piece is ChoosePiece, piece is RangePiece or TextPiece ? tables.TableOf(Reading.Model.Bytes.Name) : null));
+                                if (piece is not ChoosePiece choose) continue;
+                                List(choose.IfTrue, number, 0);
+                                List(choose.IfFalse, number, 1);
+                            }
+                        }
+
                         break;
                     case SolveSequence: inputs.Add(nodes[i].Index, input.Node[nodes[i]].First!.Index); break;
                     case SolveUp up when Together.TryGetValue(up, out var known): input.ChildrenOf.Add(new(nodes[i], known.States, known.Start, input.Joined.AddRange([.. known.All.Select(s => new Joined(s))]))); break;
@@ -321,6 +349,10 @@ sealed class PlanDivision
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));
         References = output.ReferenceList.ToDictionary(r => r.Reference.Index, r => ((Rule)flat.Owners[r.Rule.Index], r.Leaf.Index));
+        var width = output.PieceWidth.ToDictionary(w => (rowsOfPieces[w.Of.Index].Output, rowsOfPieces[w.Of.Index].Number), w => w.Width);
+        var pieceAt = output.PieceAt.ToDictionary(a => (rowsOfPieces[a.Of.Index].Output, rowsOfPieces[a.Of.Index].Number), a => a.At);
+        Pieces = writtenPieces.ToDictionary(w => w.Key, w => Divider.PiecesOf(w.Value, number => pieceAt[(w.Key, number)], number => width[(w.Key, number)]));
+        StatesIn = output.StatesIn.DistinctBy(s => Parts[s.Solution.Index]).ToDictionary(s => Parts[s.Solution.Index], s => s.Number);
         ruleNodes = [.. Parts.Index().Where(p => p.Item is Rule).Select(p => p.Index)];
         Handed = output.HandedTo.ToLookup(h => (h.In.Index, h.Body), h => h.Is);
         Counted = output.CountedPart.ToLookup(c => (c.In.Index, c.Body.Of), c => (c.Body, c.Rows));
