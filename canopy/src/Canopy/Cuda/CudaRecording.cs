@@ -1083,7 +1083,7 @@ sealed class CudaRecording
             case GroupTotal total:
                 PlaceColumn(total.Total, Rows(total.Groups));
                 Run(CudaCommands.Fill, [Rows(total.Groups), Slot(total.Total), 0, 8]);
-                Run(CudaCommands.GroupTotal, [Rows(total.Rows), Slot(total.Start), Rows(total.Groups), SlotOrNone(total.Order), Slot(total.Total), Slot(total.Value)]);
+                Run(CudaCommands.GroupTotal, [Rows(total.Rows), Slot(total.Start), Rows(total.Groups), SlotOrNone(total.Order), Slot(total.Total), Slot(total.Value)], rows: Rows(total.Rows));
                 break;
 
             case Parallel.RunningTotal running:
@@ -1156,25 +1156,52 @@ sealed class CudaRecording
                 Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
                 Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
 
-                // Where a total decides the places of results, every row could have one until it is known how many do.
+                // Where a total decides the places of results, there is room for one of every fourth row, or of every one if they are few.
+                var (one, isMany, part, room) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
+                List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
+                if (counted.Count > 0)
+                {
+                    Add(Step.IfMore, isMany, Rows(fold.Rows), 4096, one);
+                    Add(Step.Divide, part, Rows(fold.Rows), 4);
+                    Add(Step.If, room, part, isMany, Rows(fold.Rows));
+                }
+
                 int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
                 foreach (var result in fold.Results)
                 {
-                    var entries = Entries(result, Rows(result.Counted < 0 ? result.Rows : fold.Rows));
+                    var entries = Entries(result, result.Counted < 0 ? Rows(result.Rows) : room);
                     foreach (var column in result.Columns) PlaceColumn(column, entries);
                     if (result.Flags >= 0) PlaceColumn(result.Flags, Rows(fold.Rows));
                 }
 
-                RunChain(null, [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))], fold.Kernel);
-                finished.Add(maps);
-                if (fold.Results.All(r => r.Counted < 0)) break;
-                yield return default;
-                foreach (var result in fold.Results.Where(r => r.Counted >= 0))
+                int[] numbers = [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))];
+                RunChain(null, numbers, fold.Kernel);
+                if (counted.Count > 0)
                 {
-                    var entries = Entries(result, Rows(result.Rows));
-                    foreach (var column in result.Columns) TrimColumn(column, entries);
+                    yield return default;
+
+                    // Whoever has more results than room gets as much as they need, and then all of it is done again.
+                    var again = NewCount();
+                    Add(Step.Subtract, again, one, one);
+                    foreach (var result in counted)
+                    {
+                        var more = NewCount();
+                        Add(Step.Above, more, Rows(result.Rows), room);
+                        Add(Step.Add, again, again, more);
+                        var entries = Entries(result, more);
+                        foreach (var column in result.Columns) Add(Step.Renew, Slot(column), entries, SizeOf(column), NewCount());
+                    }
+
+                    RunChain(null, numbers, fold.Kernel, total: 0, rows: again);
+                    yield return default;
+                    foreach (var result in counted)
+                    {
+                        var entries = Entries(result, Rows(result.Rows));
+                        foreach (var column in result.Columns) TrimColumn(column, entries);
+                    }
                 }
 
+                finished.Add(maps);
                 break;
             }
 
@@ -1287,7 +1314,7 @@ sealed class CudaRecording
         var (tiles, sums) = (NewCount(), NewSlot());
         Add(Step.Divide, tiles, rows, 2048);
         Place(sums, tiles, 16, 16);
-        RunChain(CudaCommands.TotalWide, [rows, source, result, sums], each: 2048);
+        RunChain(CudaCommands.TotalWide, [rows, source, result, sums], total: 0, each: 2048);
         finished.Add(sums);
     }
 

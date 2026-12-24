@@ -323,6 +323,15 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
         protected override void StoreColumn(int column, string place, Leaf value) => Do(Act.Store, [place, value], a: Place(column), b: IsWide(column));
 
+        /// <summary>Whether columns may have less room than there are places. What has no room is not stored.</summary>
+        public bool ChecksRoom { get; init; }
+
+        public override void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
+        {
+            if (!ChecksRoom || columns.Count == 0) base.StoreAt(columns, values, place);
+            else When(new($"((uint){place.Text} < n{Size(columns[0])})", Primitive.Bool), () => base.StoreAt(columns, values, place));
+        }
+
         /// <summary>Stores the words of a key, and gives their hash.</summary>
         public string Store(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
         {

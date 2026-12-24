@@ -6,7 +6,7 @@ namespace Canopy.Cuda;
 /// <summary>A small step between commands. What <c>a</c> to <c>e</c> are is said at <see cref="CudaPreparing.Operands"/>.</summary>
 enum Step
 {
-    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part,
+    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap, IfAtMost, PlaceIfAllowed, Part, Above,
 }
 
 /// <summary>A kernel that follows a preparation.</summary>
@@ -87,7 +87,7 @@ static class CudaPreparing
     /// <summary>The kernels of commands whose work one block can do for few rows. Whatever follows only needs to know that all of them have ended.</summary>
     static readonly string[] Few =
     [
-        CudaCommands.Fill, CudaCommands.CopyFew, CudaCommands.Scatter, CudaCommands.Expand, CudaCommands.Pick, CudaCommands.GroupTotal, CudaCommands.Total, CudaCommands.Keep,
+        CudaCommands.Fill, CudaCommands.CopyFew, CudaCommands.Scatter, CudaCommands.Expand, CudaCommands.Pick, CudaCommands.Total, CudaCommands.Keep,
         CudaGrowing.Widen, CudaGrowing.Rehash, CudaGrowing.Find, CudaGrowing.FindRow, CudaGrowing.Add, CudaGrowing.Link, CudaGrowing.Limit, CudaGrowing.Best, CudaGrowing.Improve,
         CudaGrowing.ListNew, CudaGrowing.ListSets, CudaGrowing.Unstamp, CudaFlowing.Split, CudaFlowing.MoveKeys,
     ];
@@ -113,9 +113,9 @@ static class CudaPreparing
         Step.Scale or Step.Divide or Step.Shift => "wr---",
         Step.Add or Step.Subtract => "wrr--",
 
-        // a = c is not zero ? b : d or 0, a = c is zero ? b : 0, a = b > c or d is zero ? 1 : 0.
+        // a = c is not zero ? b : d or 0, a = c is zero ? b : 0, a = b > c ? b : 0, a = b > c or d is zero ? 1 : 0.
         Step.If => "wrrr-",
-        Step.IfNot => "wrr--",
+        Step.IfNot or Step.Above => "wrr--",
         Step.IfMore => "wr-r-",
 
         // a = b <= c ? d : 0, and the address a = b + c * d of a part of another column.
@@ -146,7 +146,7 @@ static class CudaPreparing
 
     static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap;
 
-    static bool OnlyComputes(Step step) => step is Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Break or Step.EndRound;
+    static bool OnlyComputes(Step step) => step is Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.IfAtMost or Step.Part or Step.Above or Step.Break or Step.EndRound;
 
     /// <summary>Writes the scripts of a preparation, each for one launch of the kernel.</summary>
     /// <param name="steps">Its steps, each six words.</param>
@@ -643,6 +643,7 @@ static class CudaPreparing
             else if (step == {{(int)Step.Subtract}}u) { near[a] = near[b] - near[c]; }
             else if (step == {{(int)Step.IfAtMost}}u) { near[a] = near[b] <= near[c] ? near[d] : 0ul; }
             else if (step == {{(int)Step.Part}}u) { near[a] = near[b] + near[c] * d; }
+            else if (step == {{(int)Step.Above}}u) { near[a] = near[b] > near[c] ? near[b] : 0ul; }
             else { near[1] = near[a] == 0ul ? 1ul : 0ul; }
         }
 
@@ -905,6 +906,7 @@ static class CudaPreparing
         var isEach = kernel.EndsWith(CudaLibrary.EachRow, StringComparison.Ordinal);
         var text = isEach ? kernel[..^CudaLibrary.EachRow.Length] : kernel[..kernel.IndexOf("kernel(256)", StringComparison.Ordinal)];
         var names = Regex.Matches(text, @"^(?:const )?(?:void|bool|uint|ulong|int) (\w+)(?=\(| = )", RegexOptions.Multiline).Select(m => m.Groups[1].Value).Distinct().ToList();
+        if (!isEach && !names.Contains("value_of")) throw new NotSupportedException("A command that is not made of what each row does cannot be carried out by a preparation.");
         foreach (var name in names)
             text = Regex.Replace(text, $@"\b{name}\b", $"{name}_{number}");
         text = Regex.Replace(text.Replace("state[arg(", "few[few_of("), @"\b(arg|at|words|wides|bytes)\(", "few_$1(");

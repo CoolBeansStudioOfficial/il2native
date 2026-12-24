@@ -224,7 +224,7 @@ abstract class KernelWriter(Layouts layouts)
     public void Bind(IReadOnlyDictionary<int, Source> row) => sources = row;
 
     /// <summary>Stores a row of columns at a place.</summary>
-    public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
+    public virtual void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
     {
         for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place.Text, values[i]);
     }

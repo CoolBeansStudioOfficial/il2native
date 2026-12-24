@@ -6,7 +6,8 @@ namespace Canopy.Compiler.Cuda;
 /// <summary>
 /// The CUDA back end's kernels for the general form. A row is a map: from each state to the next one, with what it adds to each
 /// total. The lanes of a warp combine theirs in registers, and each tile waits for what is carried to it from the one before.
-/// So one pass over the rows is all there is. Where a total decides the places of results, there is room for one of every row until their number is known.
+/// So one pass over the rows is all there is. Where a total decides the places of results, they first have room for a part of the rows. If there are more, the pass says how many,
+/// and is made once more with exactly that room.
 /// </summary>
 sealed partial class CudaKernels
 {
@@ -196,7 +197,7 @@ sealed partial class CudaKernels
 
         string Finishing()
         {
-            var making = new CudaWriter(layouts, this);
+            var making = new CudaWriter(layouts, this) { ChecksRoom = counted.Any(c => c >= 0) };
             var made = finish(making, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
             writers.Add(making);
             pointers.UnionWith(writes);

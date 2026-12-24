@@ -44,7 +44,7 @@ static class Limits
         return command switch
         {
             Along => Proven(EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
-            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries", "Merrill and Garland, NVR-2016-002"),
+            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries, and the same again if more results come out of it than one for every fourth row", "Merrill and Garland, NVR-2016-002"),
             Fold => Proven(EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
             Apply or Count or Mark => Proven(EachRow, "one look at each row"),
             Produce => BestKnown(
