@@ -103,6 +103,9 @@ public enum Reckoned
 
     /// <summary>The first operand itself.</summary>
     Same,
+
+    /// <summary>Zero, of the type of the node.</summary>
+    Nought,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -124,6 +127,9 @@ public enum BoundAs
 
     /// <summary>What there is in the node, which has something.</summary>
     Inner,
+
+    /// <summary>What is taken from the node, which has something, once it is used.</summary>
+    Taken,
 
     /// <summary>What a row of the solution that the node is finds of it, which is said by <see cref="HeldFor"/>.</summary>
     Held,
@@ -302,7 +308,7 @@ public static class Untelling
     /// <summary>Whether there are rules for a task.</summary>
     static bool IsTold(Ref<BodyTask> one) => one.Do switch
     {
-        Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew => true,
+        Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || (LooksForRows(one.Node.Kind) && !IsInRounds(one.Node)),
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.Join && !IsInRounds(one.Node))),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
@@ -656,6 +662,68 @@ public static class BodyTelling
         where one.Do == Task.GiveKeys
         select new Happens(
             one.In, one.Body, new Moment(one.Place, 1, 0), Happening.Give, 0, Nowhere(), Of(one.Node, one.In.Target == Target.Cpu ? Marks.Zero : Marks.Bucket), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    // Both sides of a join that another one is composed with: the words of the keys of one side, and then what the rule gives of it.
+
+    [Rule]
+    static Facts<Happens> GivesSideKeys(Table<BodyTask> all, Table<Inside> parts) =>
+        from one in all.Rows
+        where one.Do == Task.GiveSide
+        join part in parts.Rows on new { Of = one.Node, Role = 2 + one.Number % 2 } equals new { part.Of, part.Role }
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, part.Place), Happening.GiveWords, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> GivesSideValue(Table<BodyTask> all, Table<Node> nodes, Table<Inside> parts) =>
+        from one in all.Rows
+        where one.Do == Task.GiveSide
+        join emit in nodes.Rows on one.Number / 4 equals emit.Number
+        join part in parts.Rows on new { Of = emit, Place = one.Number / 2 % 2 } equals new { part.Of, part.Place }
+        select new Happens(one.In, one.Body, new Moment(one.Place, 1, 0), Happening.GiveValue, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+
+    // Whether an amount is less than zero. The row that it is about, if any, is the kernel's own, and names stand for what they are defined as.
+
+    const int Nought = 210, IsLess = 211;
+
+    [Rule]
+    static Facts<Binding> NegativeRow(Table<BodyTask> all, Table<Node> nodes) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsNegative
+        join row in nodes.Rows on one.Number equals row.Number
+        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), row, BoundAs.Row, null, Marks.Kernel(), Nowhere());
+
+    [Rule]
+    static Facts<Binding> NegativeNames(Table<BodyTask> all, Table<Node> nodes) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsNegative
+        join named in nodes.Rows on one.Node.Owner equals named.Owner
+        where named.Kind == NodeKind.Let
+        from variable in named.Second
+        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), variable, BoundAs.Value, named.Third, Marks.Kernel(), Nowhere());
+
+    [Rule]
+    static Facts<Binding> NegativeTaken(Table<BodyTask> all, Table<Node> nodes) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsNegative
+        join named in nodes.Rows on one.Node.Owner equals named.Owner
+        where named.Kind == NodeKind.Present
+        from variable in named.Third
+        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), variable, BoundAs.Taken, named.Second, Marks.Kernel(), Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> NegativeAmount(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsNegative
+        from slot in one.In.Slots.Part(0, 3).Rows
+        let role = slot.Number
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, role == 0 ? Marks.Test : role == 1 ? Nought : IsLess), role == 0 ? Reckoned.Leaf : role == 1 ? Reckoned.Nought : Reckoned.Operation, role == 2 ? (int)BinaryKind.Less : 0,
+            Nowhere(), Nowhere(), one.Node, role == 2 ? Of(one.Node, Marks.Test) : Marks.Kernel(), role == 2 ? Of(one.Node, Nought) : Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesNegative(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsNegative
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, Tests), Happening.Give, 0, Nowhere(), Of(one.Node, IsLess), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
     // Words by which something is put in an order, and what is added up.
 
