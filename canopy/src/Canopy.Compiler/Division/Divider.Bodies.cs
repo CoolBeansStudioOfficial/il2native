@@ -118,6 +118,14 @@ sealed partial class Divider
                 case Happening.From: known[one.C] = w.LoadArray(Of(one.A), Of(one.B)); break;
                 case Happening.Into: w.StoreArray(Of(one.A), Of(one.B), Of(one.C)); break;
                 case Happening.Stop: w.StopRow(); break;
+                case Happening.Assume:
+                    var assumed = (Expr)divided.Parts[one.Node!.Index];
+                    if (one.Number == 0) w.Suppose(assumed);
+                    else w.Suppose(assumed, w.ReadAt(new(assumed.Type, [.. layouts.Storage(assumed.Type).Select((_, leaf) => NumberOf(partition, one.Column with { Part = one.Column.Part + leaf }))]), Of(one.A)));
+                    break;
+                case Happening.SetBit: w.SetBit(Of(one.A), NumberOf(partition, one.Column), Of(one.B)); break;
+                case Happening.SetWord: w.SetWord(Of(one.A), NumberOf(partition, one.Column), Of(one.B), w.Words(ValueOf(one))[0]); break;
+                case Happening.Count: w.CountRow(Of(one.A), NumberOf(partition, one.Column), one.Number); break;
                 case Happening.Make or Happening.MakeIf:
                     var emitted = ((Emit)divided.Parts[one.Node!.Index]).Columns;
                     List<Leaf> values = [.. emitted.SelectMany(c => w.Parts(w.Evaluate(c)))];
@@ -207,6 +215,12 @@ sealed partial class Divider
                 Reckoned.RowOf => w.RowOf(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A)),
                 Reckoned.IsRow => IsRow(w, Of(one.A)),
                 Reckoned.IsSampled => w.IsSampled(Of(one.A)),
+                Reckoned.True => w.Bool(true),
+                Reckoned.Bit => w.Bit(NumberOf(partition, one.Column), Of(one.A)),
+                Reckoned.Unsigned => w.As(Primitive.U32, Of(one.A)),
+                Reckoned.Word32 => w.Constant(Primitive.U32, ((uint)one.Number).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                Reckoned.Order => w.Words(w.Evaluate((Expr)divided.Parts[one.Node!.Index]))[one.Number],
+                Reckoned.Member => w.Member,
                 Reckoned.Entry => Entry(w, Of(one.A), one.Number, Of(one.B)),
                 Reckoned.NumberOfState => Whole(one.A) is var state ? new States(layouts, state.Type).NumberOf(w, state) : default,
                 _ => throw new NotSupportedException(one.As.ToString()),

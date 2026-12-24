@@ -84,46 +84,38 @@ sealed partial class Divider
         IReadOnlyList<(int Read, Wait Wait)> WaitsFor(Rule rule) => [.. divided.WaitsOf[step.Rules[IndexOf(rule)].Owner].Select(read => (read, WaitAt(read)))];
         Wait WaitAt(int read) => divided.Parts[read] is FactOf fact ? new(fact.Fact, fact) : new(((Scan)divided.Parts[read]).Table, null);
 
+        var told = divided.Tells[(step.Partition, body)];
+        var ruled = divided.SpreadParts[(step.Partition, body)].ToList();
+        void Told(KernelWriter w)
+        {
+            if (Tell(w, step.Partition, told) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
+        }
+
         KernelReads Compute(Action<KernelWriter> kernel) => isGpu ? card.Add(kernel, writes, rows) : cpu.Add(kernel, writes);
-        KernelReads Counted(IReadOnlyList<(int Rows, Func<KernelWriter, Leaf> Flag)> parts)
+        KernelReads Counted(IReadOnlyList<(int Rows, Func<KernelWriter, Leaf>? Flag, int Part)> counted)
         {
             var numbers = named[new(Parameter.CountNumbers, body.Of, 0)];
-            var all = parts.Select((p, i) => (p.Rows, (Action<KernelWriter>)(w => w.CountRow(p.Flag(w), numbers, i)))).ToList();
+            var all = counted.Select((p, i) => (p.Rows, (Action<KernelWriter>)(w =>
+            {
+                if (p.Flag is null) Tell(w, step.Partition, told, p.Part);
+                else w.CountRow(p.Flag(w), numbers, i);
+            }))).ToList();
             return isGpu ? card.AddCount(all, numbers, rows) : cpu.AddSweep(all, [numbers], isCount: true);
         }
 
+        if (isRead && form != KernelForm.Link)
+        {
+            if (task.Number == Spread.Waiting) return Counted([.. ruled.Select(p => (NumberOf(step.Partition, p.Rows), (Func<KernelWriter, Leaf>?)null, p.Part))]);
+            return Compute(Told);
+        }
+
+        if (task.Number == Spread.Given) return Compute(Told);
         if (isRead)
         {
             var (rule, wait) = (divided.RuleOf(task.Of), WaitAt(task.Of));
             var frame = FrameFor(rule);
-            if (form == KernelForm.Link)
-            {
-                var (reads, counts) = card.AddLinks(LinkOf(rule, wait, frame, growing, (w, isKnown) => Walk(w, rule, isKnown ? wait : null, !isKnown))!);
-                return new(reads, counts.With([frame.Rows]));
-            }
-
-            var (key, value) = (Column(Spread.KeyOf(task.Of)), Column(Spread.MarkedBy(task.Of)));
-            switch (task.Number)
-            {
-                case Spread.Keys:
-                    return Compute(w =>
-                    {
-                        w.Bind(frame.Variables);
-                        var holds = Walk(w, rule, value >= 0 ? wait : null, onlyFinished: value < 0);
-                        if (key >= 0) w.Store(key, w.If(holds, w.Evaluate(wait.Read!.Row).Only, w.Int(-1)));
-                        if (value >= 0) w.Store(value, w.If(holds, w.Evaluate(((Emit)rule.Output).Columns[0]).Only, w.Int(-1)));
-                    });
-                case Spread.Waiting: return Counted([(rows, w => IsRow(w, w.Column(key)))]);
-                default:
-                    // What the body reads of its rows is laid out in the order in which they are visited.
-                    var laid = LaidOut(rule);
-                    var row = (Local)laid[0].Row;
-                    return Compute(w =>
-                    {
-                        w.Bind(new Dictionary<int, Source> { [row.Id] = new(row.Type, [named[Spread.MembersOf(task.Of)]]) });
-                        for (var i = 0; i < laid.Count; i++) w.Store(ColumnsLaid(task.Of, i, laid[i].Type), w.Evaluate(laid[i]));
-                    });
-            }
+            var (reads, counts) = card.AddLinks(LinkOf(rule, wait, frame, growing, (w, isKnown) => Walk(w, rule, isKnown ? wait : null, !isKnown))!);
+            return new(reads, counts.With([frame.Rows]));
         }
 
         switch (task.Number)
@@ -156,18 +148,14 @@ sealed partial class Divider
                 return Counted([.. step.Rules.Skip(IndexOf((Rule)task.Node)).Take(Spread.MostCounted).Select(r =>
                 {
                     var frame = FrameFor(r.Rule);
-                    return (frame.Rows, (Func<KernelWriter, Leaf>)(w =>
+                    return (frame.Rows, (Func<KernelWriter, Leaf>?)(w =>
                     {
                         w.Bind(frame.Variables);
                         return Walk(w, r.Rule, null, false);
-                    }));
+                    }), 0);
                 })]);
 
-            default:
-                // The place says which fact it is.
-                var number = step.Grows.First(n => Spread.PlaceOf(Spread.Given, n, 0) == body.Of);
-                var type = ((FactTable)divided.Declared[divided.Grown[number]]).Columns[1].Type;
-                return Compute(w => w.Store(writes, w.FromWord(type, w.ColumnAt(named[Spread.ValuesOf(number)], w.Column(named[Spread.IndexOf(number)]), Primitive.U32))));
+            default: throw new NotSupportedException(task.Number.ToString());
         }
 
         // The columns of its own row that a rule reads, as far as they are laid out.

@@ -41,7 +41,7 @@ public static class Marks
     /// What a mark is of that is not of a node: the kernel's row, the table that a body finishes, one of that table's columns, or nothing,
     /// as it is only a number, which is its role. All of them are here, so that no two are the same.
     /// </summary>
-    public const int OfKernel = -1, OfTable = -2, OfTableColumn = -3, Literal = -4, OfUnited = -5;
+    public const int OfKernel = -1, OfTable = -2, OfTableColumn = -3, Literal = -4, OfUnited = -5, OfSpread = -6;
 
     /// <summary>The row that the kernel is at.</summary>
     public static Mark Kernel() => new(OfKernel, 0);
@@ -112,6 +112,17 @@ public enum Reckoned
 
     /// <summary>Zero, of the type of the node.</summary>
     Nought,
+
+    // What only kernels of repeats whose facts spread have. See SpreadBodies.cs.
+
+    /// <summary>That something holds, and whether the column, one bit for each row, has that of the row that is the first operand.</summary>
+    True, Bit,
+
+    /// <summary>The first operand as a number that is not less than zero, such a number itself, and a word that orders the value of the node. The number says which.</summary>
+    Unsigned, Word32, Order,
+
+    /// <summary>The row that waits for what is new.</summary>
+    Member,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -237,6 +248,19 @@ public enum Happening
 
     /// <summary>The kernel is done with the row.</summary>
     Stop,
+
+    // What only kernels of repeats whose facts spread have. See SpreadBodies.cs.
+
+    /// <summary>The node is taken as true. If the number is 1, it is what the columns have at the row that is the first mark.</summary>
+    Assume,
+
+    /// <summary>
+    /// If the first mark holds, the row that is the second one gets its bit in the column, or a value: that of the node or of the field, if it is better than what it has.
+    /// </summary>
+    SetBit, SetWord,
+
+    /// <summary>The row is counted if the first mark holds, for the part with the number.</summary>
+    Count,
 }
 
 /// <summary>Something that happens in a body.</summary>
@@ -366,7 +390,7 @@ public static class Untelling
         Task.PutIn => true,
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
-        Task.GiveWordsOfKeys or Task.Unite => true,
+        Task.GiveWordsOfKeys or Task.Unite or Task.Spread => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
         _ => false,
     };
