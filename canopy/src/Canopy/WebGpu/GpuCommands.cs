@@ -129,6 +129,8 @@ static class GpuCommands
             state[b + 1u] = size;
         }
 
+        // Whether what is placed now may be left out.
+        var<private> can_fail: bool;
         fn place(slot: u32, size: u32) {
             state[slot] = 0u;
             state[slot + 1u] = 0u;
@@ -151,8 +153,10 @@ static class GpuCommands
                 }
             }
             let used = add(state[2], size);
+            let is_full = i == count && state[4] - start < size;
+            if (is_full && can_fail) { return; }
             state[3] = max(state[3], used);
-            if (i == count && state[4] - start < size) {
+            if (is_full) {
                 state[0] = 1u;
                 state[6] = select(used, add(state[4], size), used <= state[4]);
                 return;
@@ -275,6 +279,23 @@ static class GpuCommands
                     // One number if another one is not zero, and otherwise a third or zero.
                     case 21u: { state[a] = select(select(0u, state[d], d != 0u), state[b], state[c] != 0u); }
                     case 22u: { state[a] = select(0u, state[b], state[c] == 0u); }
+                    // A place for something that others can do without: only if the host allows it with what is needed besides. It stays where it is if it is large enough.
+                    case 26u: {
+                        let size = multiply(state[b], c);
+                        if (size > state[a + 1u]) {
+                            release(a);
+                            state[a] = 0u;
+                            if (add(add(state[2], size), state[d]) <= state[e]) {
+                                can_fail = state[4] >= state[e];
+                                place(a, size);
+                                can_fail = false;
+                            }
+                        }
+                    }
+                    // One number if another is at most a third, and otherwise zero.
+                    case 27u: { state[a] = select(0u, state[d], state[b] <= state[c]); }
+                    // A place inside another one.
+                    case 28u: { state[a] = state[b] + state[c] * d; }
                     // Rows and the next power of two, if there have been about as many rounds as take as long. A round takes as long as
                     // eight thousand rows.
                     case 23u: {
@@ -398,6 +419,9 @@ static class GpuCommands
 
     public static readonly string ReduceNarrow = Total(Narrow, true);
     public static readonly string ReduceBits = Total(Narrow.Replace("return heap[place + row];", "return countOneBits(heap[place + row]);"), true);
+    /// <summary>The same for an amount that is worked out from <c>place + row</c>.</summary>
+    public static string ReduceOf(string amount) => Total(Narrow.Replace("return heap[place + row];", $"return {amount};"), true);
+
     public static readonly string ReduceWide = Total(Wide, true);
     public static readonly string TotalNarrow = Total(Narrow, false);
     public static readonly string TotalWide = Total(Wide, false);
@@ -1325,6 +1349,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All,
     ];
 }
