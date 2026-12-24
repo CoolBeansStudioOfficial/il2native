@@ -58,7 +58,7 @@ static class PipelineWriter
         var plans = program.Pipelines.Select(p => (p.Plan, Solved: isMerged ? Solving.Solver.Solve(p.Plan) : null, Depth: DepthOf(p.Symbol))).ToList();
         var byRules = new PlanDivision([.. plans.SelectMany(p => p.Solved is null ? new[] { (p.Plan, false) } : [(p.Plan, false), (p.Solved, true)])], isMerged, hasCards);
         var divisions = plans.ConvertAll(p => (
-            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards, p.Depth), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards, p.Depth) : null));
+            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards, p.Depth), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards, p.Depth) with { Unsolved = p.Plan } : null));
         bodies.Lower();
         var schedules = new ScheduleWriter(input, tables);
         foreach (var ((symbol, plan), divided) in program.Pipelines.Zip(divisions))

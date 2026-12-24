@@ -283,13 +283,17 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         var ops = input.Op.AddRange([.. Enumerable.Range(0, 100).Select(i => new Op((OpKind)(i % 3)))]);
         input.Method.Add(new(default, ops));
         var solved = Encoded.Run(input, Device.SingleCore);
-        var cost = Assert.Single(solved.Costs);
+        var cost = Assert.Single(solved.Costs, c => c.Rows >= 0);
         Assert.Equal((100, 2, 1200), (cost.Rows, cost.States, cost.Memory));
+
+        // What was solved away is listed, with what took it in.
+        Assert.Equal(3, solved.Costs.Count);
+        Assert.All(solved.Costs.Where(c => c.Rows < 0), c => Assert.Equal((cost.Operation, TimeSpan.Zero), (c.Operation, c.Time)));
         Assert.All(solved.Operations, o => Assert.Equal(Standing.Proven, o.Standing));
         Assert.Contains(solved.Operations, o => o.Name == "Along");
 
         var unsolved = Encoded.Run(input, Device.SingleCore, new() { Unsolved = true });
-        Assert.Equal(3, unsolved.Costs.Count);
+        Assert.Equal(3, unsolved.Costs.Count(c => !c.Rule.Contains(' ')));
 
         // Every command that looks at rows says how good it is.
         string[] books = ["Carry", "Break", "Tally", "MustEqual", "Cover", "Quotient", "Either", "Unsupported"];
