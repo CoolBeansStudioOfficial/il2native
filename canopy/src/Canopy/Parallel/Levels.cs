@@ -90,6 +90,7 @@ static class Levels
         Quotient c => ([c.Rows], [c.Result]),
         Gather c => ([c.Rows, c.Places], []),
         Lookup c => ([c.Rows], []),
+        Compose c => ([c.FromRows, c.ToRows], [c.Made]),
         Unpack c => ([c.Words], [c.Kept]),
         Flow c => ([.. c.Given, .. c.Counts, .. c.Facts.Select(f => f.Candidates), .. c.Facts.Select(f => f.Places).Where(p => p >= 0)], [.. c.Facts.Select(f => f.Rows), .. c.Made]),
         Advance c => ([.. c.Given, .. c.Counts, .. c.Facts.Select(f => f.Places).Where(p => p >= 0)], [.. c.Facts.Select(f => f.Rows), .. c.Made]),
