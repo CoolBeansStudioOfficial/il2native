@@ -20,6 +20,8 @@ sealed partial class Divider
 
     bool IsReducible(Combining combine, PlanType? type) => uses.IsReducible(combine, type);
 
+    static bool IsReducible(Layouts layouts, Combining combine, PlanType? type) => FactUses.IsReducible(layouts, combine, type);
+
     bool IsReducible(FactTable fact) => isMerged && uses.IsReducible(fact);
 
     public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);

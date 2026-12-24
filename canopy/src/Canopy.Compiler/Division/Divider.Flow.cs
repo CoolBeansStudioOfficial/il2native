@@ -2,7 +2,9 @@ using Canopy.Compiler.Cuda;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.WebGpu;
 using AdvancePart = Canopy.Parallel.AdvancePart;
+using Canopy.Compiler.Rules;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using Task = Canopy.Compiler.Rules.Task;
 using FlowTable = Canopy.Parallel.FlowTable;
 
 namespace Canopy.Compiler.Division;
@@ -33,98 +35,102 @@ sealed record FlowFact(
 sealed record FlowStage(Action<KernelWriter, IReadOnlyList<Leaf>> Body, int Next);
 
 /// <summary>
-/// Repeats without rounds, for a card whose threads go on whatever others do. Rounds that find little take as long as starting all of their
-/// kernels, and most rules find nothing in most rounds. So one kernel stays until nothing is left. Whoever takes a new fact goes through every
-/// rule that reads it, and what that gives is a new fact for others to take. A fact can be found before it is taken, so of two that belong
-/// together whoever comes later finds the other one. The facts of a repeat only grow, so the order in which they come makes no difference.
-/// Where threads may not wait for each other there are rounds, but with the same few kernels for all rules and facts together.
+/// Takes over the repeats that rules make at once, in one kernel or in a few for all rules together: the parts of their rules, and the tables
+/// of their facts with all that finds rows in them.
 /// </summary>
 sealed partial class Divider
 {
-    /// <summary>The repeat that is being made by one kernel, or by a few for all rules together, by its facts.</summary>
-    Dictionary<string, FlowFact>? flow;
+    /// <summary>Whether the facts being made are new rows themselves, and not places in lists of what is new.</summary>
+    bool isAtOnce;
 
-    /// <summary>Whether all rules of a repeat can be in the same kernels.</summary>
-    bool CanFlow(Repeat repeat, Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Drive>> drives) =>
-        isGpu && IsSolved && (cuda is not null || !AsksForMembers(repeat)) && growing.Count <= CudaFlow.MostFacts && drives.Values.Sum(d => d.Count) + growing.Count + drives.Count <= CudaFlow.MostUses
-        && drives.Values.All(d => d.All(one => one.Fact is not null))
-        && growing.Values.All(f => f.Fact.Limit == 0 && (f.Fact.Combine is Combining.Union or Combining.Only || (f.Fact.Combine == Combining.Any && !f.Fact.HasValue)));
-
-    /// <summary>Whether a rule asks if a set has a member.</summary>
-    static bool AsksForMembers(Repeat repeat) => repeat.Rules.Any(r => Nodes.All(r).Any(n => n is SetContains));
-
-    void Flow(Repeat repeat, Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Drive>> drives)
+    /// <summary>The columns of the growing tables, which no command makes by itself then.</summary>
+    void PlaceFlow(PlanDivision.Step step)
     {
-        // What rules find that read no growing fact. There are no tables yet to look into.
-        flow = [];
-        List<Rule> begins = [];
-        var numbers = new Dictionary<Rule, int>();
-        List<int> counted = [];
-        foreach (var step in repeat.Rules)
+        foreach (var number in step.Grows)
         {
-            // What a helper costs is no cost of a rule that anyone wrote.
-            numbers.Add(step, rule = helpers.ContainsKey(((Emit)step.Output).Fact) ? -1 : rules.Count);
-            if (rule >= 0) rules.Add((step.Name, Count(), RowNumber, One));
-            if (!NeedsFacts(step, growing) && !Reads(step, growing)) Produce(step, growing);
-            else if (rule >= 0) counted.Add(rule);
-            if (!NeedsFacts(step, growing) && Reads(step, growing)) begins.Add(step);
-            rule = -1;
+            var fact = (FactTable)divided!.Declared[divided.Grown[number]];
+            var growing = new Growing(fact) { Known = (Count(), [.. ColumnsFor(fact).SelectMany(c => c), .. fact.Nesting > 0 ? [Column()] : new int[0]]) };
+            layouts.Tables.Add(fact.Name, Layout(growing, [.. SourcesOf(fact, growing.Known.Columns).Select(s => s.Columns)]));
+            var (place, next) = (Repeating.MergedAt(number), 0);
+            named[new(Parameter.MergeKnownRows, place, 0)] = growing.Known.Rows;
+            for (var column = 0; column < fact.Columns.Count; column++)
+                foreach (var leaf in Enumerable.Range(0, layouts.Storage(fact, column).Length)) named[new(Parameter.MergeKnown, place, Labels.PartOf(column, leaf))] = growing.Known.Columns[next++];
+            if (fact.Nesting > 0) named[new(Parameter.MergeKnown, place, Unfolding.DepthPart)] = growing.Known.Columns[next];
         }
+    }
 
-        foreach (var fact in growing.Values)
+    delegate IReadOnlyList<Leaf> Running(KernelWriter w, IReadOnlyList<PlanDivision.Does> tasks, IReadOnlyList<int> handed, IReadOnlyList<Leaf>? met);
+
+    void AddFlow(PlanDivision.Step step, CommandKind kind, Running run)
+    {
+        var partition = step.Partition;
+        var asksForMembers = step.Rules.Any(r => Nodes.All(r.Rule).Any(n => n is SetContains));
+        List<int> counted = [.. step.Rules.Where(r => !r.IsHelper && step.Flows.Any(f => divided!.RuleOf(f.Read) == r.Rule)).Select(r => costsOf[r.Owner])];
+        var all = new List<FlowFact>();
+        puts.Clear();
+        foreach (var number in step.Grows)
         {
-            fact.Parts.AddRange(produced[fact.Fact.Name]);
-            fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
-            fact.Parts.Clear();
-            var sources = SourcesOf(fact.Fact, fact.Candidates.Columns);
-            var layout = layouts.Tables[fact.Fact.Name];
-            var identity = fact.Fact.Columns.Take(fact.Fact.Combine == Combining.Union ? fact.Fact.Columns.Count : fact.Fact.Keys).ToList();
-            var keys = IsKeyed(fact.Fact) ? layout.Columns.SelectMany(c => c).ToList() : [];
-            flow.Add(fact.Fact.Name, new(
-                layout, fact.Known.Rows, fact.Candidates, fact.Known.Columns, keys.Count > 0 ? [] : layout.Held, identity.Sum(c => WordCount(c.Type)), keys,
-                identity.Sum(c => layouts.Storage(c.Type).Length), cuda is null ? -1 : Column(),
-                fact.Fact.Nesting, w => Made(w, fact.Fact, [.. sources.Select(w.Read)]), [], []));
-        }
+            var fact = (FactTable)divided!.Declared[divided.Grown[number]];
+            var layout = layouts.Tables[fact.Name];
+            var place = Repeating.CandidatesAt(number);
+            var candidates = ColumnsAt(partition, new(Parameter.ConcatTo, place, 0), fact);
+            var sources = SourcesOf(fact, candidates);
+            var identity = fact.Columns.Take(fact.Combine == Combining.Union ? fact.Columns.Count : fact.Keys).ToList();
+            List<int> known = [.. layout.Columns.SelectMany(c => c)];
+            var keys = IsKeyed(fact) ? known : [];
+            var part = new FlowFact(
+                layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], keys.Count > 0 ? [] : layout.Held, identity.Sum(c => WordCount(c.Type)), keys,
+                identity.Sum(c => layouts.Storage(c.Type).Length), cuda is null ? -1 : Column(), fact.Nesting, w => Made(w, fact, [.. sources.Select(w.Read)]), [], []);
 
-        // Rules that only look whether there is a fact begin with all their rows.
-        var first = new List<(int Rows, IReadOnlyList<FlowStage> Stages)>();
-        foreach (var step in begins)
-        {
-            var route = RouteOf(step.Rows, VariablesOf(((Emit)step.Output).Columns));
-            first.Add((route.From.Rows, StagesOf(route, step)));
-        }
-
-        foreach (var step in repeat.Rules)
-            foreach (var begin in drives[step])
+            // Rows are put into lists by their words as they come.
+            foreach (var chain in step.Commands.Where(c => c.Do == CommandKind.Chain && c.At.Inside > 0))
             {
-                drive = begin;
-                var route = RouteOf(step.Rows, VariablesOf(((Emit)step.Output).Columns));
-                drive = null;
-                flow[begin.Fact!].Uses.Add(StagesOf(route, step));
+                List<PlanDivision.Does> tasks = [.. divided.Bodies[(partition, step.Arguments[chain.At].Single(a => a.Value.Is == Giving.Kernel).Value.Label)]];
+                if (((Scan)tasks[0].Node).Table != fact.Name) continue;
+                part.Indexes.Add(new(
+                    [.. step.Arguments[chain.At].Where(a => a.As == Parameter.ChainWords).Select(a => named[NameOf(a)])], named[new(Parameter.ChainHeads, chain.At.Inside, 0)], named[new(Parameter.ChainNext, chain.At.Inside, 0)],
+                    w => run(w, tasks, [], null)));
             }
 
-        List<FlowFact> all = [.. flow.Values];
-        var tables = growing.Values.Zip(all, (g, f) => TableOf(g.Fact, f)).ToList();
+            all.Add(part);
+            puts[fact.Name] = (puts.Count, (w, values) => Made(w, fact, values));
+        }
+
+        foreach (var (rule, i) in step.Rules.Where(r => counted.Contains(costsOf[r.Owner])).Select((r, i) => (r, i))) countedAs[rule.Node] = i;
+
+        var first = new List<(int Rows, IReadOnlyList<FlowStage> Stages)>();
+        foreach (var use in step.Flows.GroupBy(f => (f.Of, f.Drive, divided!.RuleOf(f.Read))))
+        {
+            List<FlowStage> stages = [.. use.OrderBy(f => f.End).Select(StageOf)];
+            if (use.Key.Of is { } of) all[step.Grows.ToList().IndexOf(of)].Uses.Add(stages);
+            else first.Add((FrameOf(partition, use.First().Read).Rows, stages));
+        }
+
+        var tables = all.ConvertAll(TableOf);
         var made = counted.Select(r => rules[r].Rows);
         if (cuda is null)
         {
             var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, out var starts, out var uses, out var parts, out var recordWords);
-            Command(CommandKind.Advance, kernels, columns, counts, starts, uses, parts.Select(p => new AdvancePart(p.HasFacts, p.GoesOn, p.HasLists)).ToList(), recordWords, tables, made);
+            Command(kind, kernels, columns, counts, starts, uses, parts.Select(p => new AdvancePart(p.HasFacts, p.GoesOn, p.HasLists)).ToList(), recordWords, tables, made);
             kernels += parts.Count + 3;
-            flow = null;
             return;
         }
 
         var control = Column();
-        var (reads, looked) = cuda.AddFlow(all, first, counted.Count, control, out var given, out var tasks, out var taskWords);
-        Command(CommandKind.Flow, kernels++, reads, looked, given, control, tasks, taskWords, tables, made);
-        flow = null;
+        var (reads, looked) = cuda.AddFlow(all, first, counted.Count, control, out var given, out var tasksOfAll, out var taskWords);
+        Command(kind, kernels++, reads, looked, given, control, tasksOfAll, taskWords, tables, made);
 
-        FlowTable TableOf(FactTable fact, FlowFact f)
+        FlowStage StageOf(PlanDivision.FlowUse use)
+        {
+            List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, use.Body)]];
+            var before = tasks.Where(t => t.Do == Task.Enter).Select(t => GoesOf(partition, t.Node, t.Of, t.Number)).FirstOrDefault();
+            return new((w, members) => run(w, tasks, [], members), before is { Range: null } ? before.Next : -1);
+        }
+
+        FlowTable TableOf(FlowFact f)
         {
             int[] Many(IEnumerable<int> list) => [.. list.Where(c => c >= 0)];
-            var layout = f.Layout;
+            var (layout, fact) = (f.Layout, (FactTable)f.Layout.Table);
             var places = IsAboutRow(fact) ? KeyRows(fact) : RowNumber;
             var held = cuda is null ? [] : f.Held;
             return new(
@@ -133,53 +139,35 @@ sealed partial class Divider
                 fact.Combine == Combining.Only ? OnlyOne(fact) : null, fact.Nesting > 0 ? TooDeep(fact) : null);
         }
 
-        IReadOnlyList<FlowStage> StagesOf(Route route, Rule step)
-        {
-            List<int> ends = [.. Enumerable.Range(0, route.Steps.Count).Where(i => route.Steps[i].Goes is not null), route.Steps.Count];
-            var emit = (Emit)step.Output;
-            return ends.ConvertAll(end =>
-            {
-                var stage = ends.IndexOf(end);
-                var before = stage == 0 ? null : route.Steps[ends[stage - 1]].Goes;
-                return new FlowStage((w, members) => Write(w, members, stage, end), before is { Range: null } ? before.Next : -1);
-            });
-
-            void Write(KernelWriter w, IReadOnlyList<Leaf> members, int stage, int end)
-            {
-                w.Bind(route.From.Variables);
-                var met = 0;
-                for (var i = 0; i < end; i++)
-                {
-                    var isOver = stage > 0 && i < ends[stage - 1];
-                    if (route.Steps[i].Goes is { } goes) (isOver ? goes.Define : goes.Enter)(w, members[met++]);
-                    else (isOver ? route.Steps[i].Define! : route.Steps[i].Run!)(w);
-                }
-
-                if (end < route.Steps.Count)
-                {
-                    var next = route.Steps[end].Goes!;
-                    if (next.Range is { } range && range(w) is var (start, count)) w.Go(start, count);
-                    else w.Follow(next.First!(w));
-                    return;
-                }
-
-                if (counted.IndexOf(numbers[step]) is >= 0 and var number) w.CountFor(number);
-                var (values, words) = Made(w, growing[emit.Fact].Fact, [.. emit.Columns.Select(w.Evaluate)]);
-                w.Insert(growing.Keys.ToList().IndexOf(emit.Fact), values, words);
-            }
-        }
+        // Rules that ask whether a set has a member compare words.
+        bool IsKeyed(FactTable fact) => fact.Columns.All(c => IsExact(c.Type))
+            && (cuda is null || (layouts.Tables[fact.Name].Slots >= 0 && fact.Combine != Combining.Only && fact.Columns.Sum(c => WordCount(c.Type)) <= 2 && !asksForMembers));
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, IReadOnlyList<Value> values) => (
             [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], IsKeyed(fact) ? [] : [.. values.SelectMany(v => w.Words(v))]);
-
-        // Rules that ask whether a set has a member compare words.
-        bool IsKeyed(FactTable fact) => fact.Columns.All(c => IsExact(c.Type))
-            && (cuda is null || (layouts.Tables[fact.Name].Slots >= 0 && fact.Combine != Combining.Only && fact.Columns.Sum(c => WordCount(c.Type)) <= 2 && !AsksForMembers(repeat)));
 
         // Whether values are the same exactly if what is stored of them is.
         bool IsExact(PlanType type) =>
             type is OptionalType optional ? optional.Of is RefType
             : layouts.Structure(type) is { } structure ? structure.Fields.All(f => IsExact(f.Type))
             : layouts.Leaves(type).All(k => k is not (Primitive.F32 or Primitive.F64));
+    }
+
+    /// <summary>Ends a part of a rule: says for which rows the next one is, or puts in a fact.</summary>
+    void HandOn(KernelWriter w, Goes goes)
+    {
+        if (goes.Range is { } range && range(w) is var (start, count)) w.Go(start, count);
+        else w.Follow(goes.First!(w));
+    }
+
+    readonly Dictionary<string, (int Number, Func<KernelWriter, IReadOnlyList<Value>, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Made)> puts = [];
+    readonly Dictionary<int, int> countedAs = [];
+
+    void PutIn(KernelWriter w, Emit emit, int number)
+    {
+        if (countedAs.TryGetValue(divided!.RuleNodeOf(number), out var rule)) w.CountFor(rule);
+        var (fact, made) = puts[emit.Fact];
+        var (values, words) = made(w, [.. emit.Columns.Select(w.Evaluate)]);
+        w.Insert(fact, values, words);
     }
 }

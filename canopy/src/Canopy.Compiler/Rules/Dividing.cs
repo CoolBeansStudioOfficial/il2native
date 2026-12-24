@@ -107,6 +107,12 @@ public enum Giving
     /// <summary>What <see cref="ArgumentKind"/> says for them.</summary>
     True, False, Null, Combine, Rounds, List, Record, LastList,
 
+    /// <summary>The number of a growing fact, by that among all of them.</summary>
+    Grown,
+
+    /// <summary>In place of a row count, or of the list of the columns that go with it: all that earlier steps gave for the table.</summary>
+    Earlier,
+
     /// <summary>What is said to whoever wrote the rules if something is wrong: that there are two values for a key of the table, that references between its rows form a loop, or that a row is nested too deep.</summary>
     TwoValues, FormsLoop, TooDeep,
 
@@ -154,11 +160,15 @@ static class Hand
 
     public static Handed Combine(Parallel.GrownCombine combine) => new(Giving.Combine, Labels.One(), Stored.Narrow, (int)combine);
 
-    /// <summary>What is said if something is wrong with the table that the argument has.</summary>
-    public static Handed Saying(Giving what) => new(what, Labels.One(), Stored.Narrow, 0);
-
     /// <summary>Says that the command has its last argument, which is a list.</summary>
     public static Handed LastList() => new(Giving.LastList, Labels.One(), Stored.Narrow, 0);
+
+    public static Handed Rounds(Parallel.Rounds rounds) => new(Giving.Rounds, Labels.One(), Stored.Narrow, (int)rounds);
+
+    public static Handed Grown(int number) => new(Giving.Grown, Labels.One(), Stored.Narrow, number);
+
+    /// <summary>For something that the table alone says.</summary>
+    public static Handed Said(Giving what) => new(what, Labels.One(), Stored.Narrow, 0);
 
     public static Handed Flag(bool isSo) => new(isSo ? Giving.True : Giving.False, Labels.One(), Stored.Narrow, 0);
 }
@@ -186,8 +196,8 @@ public enum KernelForm
     /// <summary>Rows make any number of others, or change something, and give the values that they make. On the CPU one kernel does that at once.</summary>
     Stream,
 
-    /// <summary>The same in two kernels: how many each row makes, and then the rows.</summary>
-    Counting, Storing,
+    /// <summary>The same in two kernels: how many each row makes, and then the rows. One command may have both.</summary>
+    Counting, Storing, CountingAndStoring,
 
     /// <summary>Each row makes one or none.</summary>
     Compact,
@@ -245,6 +255,42 @@ public enum Task
     /// <summary>Does what the command with a number does for the tree that is the node. See <see cref="Climbing"/>.</summary>
     Solve,
 
+    /// <summary>The variables are those of what is new in a round: the row of a scan, or the one that a new fact is about. The node is the scan, or what reads the fact.</summary>
+    BindNew,
+
+    /// <summary>The member that the node, a step, gives is the new one that its rule has begun with.</summary>
+    DefineMember,
+
+    /// <summary>Leaves out what the node, an output, emits if there is such a fact already.</summary>
+    RequireNew,
+
+    /// <summary>Gives the words of the fact that the node emits. Its columns are handed to the body.</summary>
+    GiveWordsOfFact,
+
+    /// <summary>For the nested fact that the node emits: how deep a candidate is, from its columns, and whether a depth is more than the fact states. These are handed to the body.</summary>
+    GiveDepth, GiveIsTooDeep,
+
+    /// <summary>Whether a depth is a row count, what comes after a row count for each row, and the place of the row that a column refers to, from all places. These are handed to the body in that order.</summary>
+    GiveIsAtDepth, GiveNextPlace, GiveFinalPlace,
+
+    /// <summary>In kernels that make all of a repeat: says for which rows the next part is that the node, a step or a read, gives the row at hand, and puts in the fact that the node emits.</summary>
+    HandOn, PutIn,
+
+    /// <summary>Goes over the rows that the node, a step or a read, gives the row at hand one after another, and gives that one and each of them.</summary>
+    GiveMembers,
+
+    /// <summary>Gives the fact that the node emits which is about the row at hand, if there is one.</summary>
+    GiveInOrder,
+
+    /// <summary>Gives the row that the node, an expression, refers to.</summary>
+    GiveReference,
+
+    /// <summary>Says whether the amount that the node is, an expression, is negative. The number is that of the variable of the row that says so, or -1.</summary>
+    GiveIsNegative,
+
+    /// <summary>The same as <see cref="GiveKeys"/> without the bucket.</summary>
+    GiveWordsOfKeys,
+
     /// <summary>Gives the variable that the node is, for the relation that has the number. There is one for each that is stored.</summary>
     GiveVariable,
 
@@ -262,8 +308,8 @@ public enum Task
     /// <summary>Gives what the places of the node, a group, have before anything is given to them, and what is at the place of a row in the end.</summary>
     GiveStart, GiveTotals,
 
-    /// <summary>For a fact whose rows are put in an order: how deep each is nested, and whether that is deeper than it states.</summary>
-    GiveDepth, CountDeep,
+    /// <summary>For a fact whose rows are put in an order: whether one is nested deeper than it states. How deep it is, is <see cref="GiveDepth"/>.</summary>
+    CountDeep,
 
     /// <summary>For sets with a limit: whether each is unknown, how many members it keeps, and that with 64 bits.</summary>
     GiveSizes,
@@ -271,8 +317,6 @@ public enum Task
     /// <summary>For sets: the row that each is about, where its members begin, and how many there are, or -1 if it is unknown.</summary>
     GiveLists,
 
-    /// <summary>Gives the fact of a row that has one, whose place says where it is.</summary>
-    GiveInOrder,
 
     /// <summary>Gives the words of the keys that the node, a step, looks for rows by, and their bucket after them. The number says which rows.</summary>
     GiveKeys,
@@ -281,7 +325,10 @@ public enum Task
 /// <summary>What the body of a kernel does.</summary>
 /// <param name="Body">The label of the body: the command that it is for, and the parameter that has the kernel.</param>
 /// <param name="Place">When it does it. What is less comes first. For a step that is the number of the node.</param>
-/// <param name="Number">Which of several things of the node it is for, or what <see cref="Task"/> says.</param>
+/// <param name="Number">
+/// Which of several things of the node it is for, or what <see cref="Task"/> says. If it is negative, the row at hand is one of the second side of the
+/// join that the node is, and those of the first are looked for. What it says otherwise is then -1 less it.
+/// </param>
 [Fact(Combine.Any)] public readonly partial record struct Doing(Ref<Partition> In, Label Body, int Place, Task Do, Ref<Node> Node, int Number);
 
 // Between rules and C#, for as long as there is some of both.

@@ -372,7 +372,7 @@ public static class Completing
         from slot in one.In.Slots.Part(0, 3).Rows
         select new TableArgument(
             one, one.Last, RequiredDeep, Parameter.MustEqualExpected + slot.Number, 0, 0,
-            slot.Number == 0 ? Hand.Count(Labels.Never()) : slot.Number == 1 ? Hand.Count(At(one, Parameter.CountResults, CountedDeep, 1)) : Hand.Saying(Giving.TooDeep), slot.Number == 2);
+            slot.Number == 0 ? Hand.Count(Labels.Never()) : slot.Number == 1 ? Hand.Count(At(one, Parameter.CountResults, CountedDeep, 1)) : Hand.Said(Giving.TooDeep), slot.Number == 2);
 
     // Sorting, and what is about the same.
 
@@ -429,7 +429,7 @@ public static class Completing
         from slot in one.In.Slots.Part(0, 3).Rows
         select new TableArgument(
             one, one.Last, Required, Parameter.MustEqualExpected + slot.Number, 0, 0,
-            slot.Number == 2 ? Hand.Saying(Giving.TwoValues) : Hand.Count(At(one, Parameter.DivideGroups, slot.Number == 0 ? DividedKeys : DividedAll, 0)), slot.Number == 2);
+            slot.Number == 2 ? Hand.Said(Giving.TwoValues) : Hand.Count(At(one, Parameter.DivideGroups, slot.Number == 0 ? DividedKeys : DividedAll, 0)), slot.Number == 2);
 
     [Rule] static Facts<TableCommand> Picks(Table<Finishing> all) => from one in all.Rows where IsSorted(one.Way) select new TableCommand(one, one.Last, Picked, CommandKind.Pick);
 
@@ -643,7 +643,7 @@ public static class Completing
         4 => Hand.Count(KeyRows(of)),
         5 => Hand.NewCount(),
         7 => of.IsRead ? Hand.NewColumn(Stored.Narrow) : Hand.Number(-1),
-        8 => Hand.Saying(Giving.TwoValues),
+        8 => Hand.Said(Giving.TwoValues),
         _ => Hand.Nothing(),
     };
 
@@ -673,8 +673,8 @@ public static class Completing
         10 or 16 or 18 => Hand.NewCount(),
         12 or 17 or 19 => Hand.NewColumn(Stored.Narrow),
         13 or 14 or 15 or 22 or 24 => Hand.Number(-1),
-        20 => Hand.Saying(Giving.TwoValues),
-        21 => Hand.Saying(Giving.TooDeep),
+        20 => Hand.Said(Giving.TwoValues),
+        21 => Hand.Said(Giving.TooDeep),
         _ => Hand.Nothing(),
     };
 

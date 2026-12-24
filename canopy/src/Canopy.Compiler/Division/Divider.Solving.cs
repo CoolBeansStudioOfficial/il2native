@@ -45,8 +45,8 @@ sealed partial class Divider
         var (made, tree) = divided![plan, target, relation];
         if (!solvedTrees.ContainsKey(tree))
         {
-            if (relation is SolveSequence { Input: not (Scan or Unit) } sequence) given.TryAdd(divided.InputOf(tree), Rows(sequence.Input, VariablesOf([sequence.Input, sequence.Range, sequence.Start])));
-            Take(made);
+            if (relation is SolveSequence { Input: not (Scan or Unit) } sequence) foreign.TryAdd(divided.InputOf(tree), Rows(sequence.Input, VariablesOf([sequence.Input, sequence.Range, sequence.Start])));
+            Add(made);
             solvedTrees.Add(tree, FrameOf(made.Partition, tree));
         }
 
