@@ -58,6 +58,9 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Words">How many words the keys have.</param>
 [Fact(Combine.Any)] public readonly partial record struct Bucketing(Ref<Partition> In, int Step, int Place, Ref<Seek> Side, Ref<Node> From, int Words, Ref<Owner> Rule);
 
+/// <summary>Buckets whose rows must be in order, because a join that looks in them makes pairs in order.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOrderedBucket(Ref<Partition> In, int Step, int Place);
+
 /// <summary>For whoever records what kernels do: what the rows are that a step looks for, and how it finds them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SideRows(Ref<Owner> Rule, Ref<Node> User, int Number, Ref<Node> From, bool IsSearched);
 
@@ -66,7 +69,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(Reads = [
     typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SideOfStep), typeof(Slot),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(RunsInRounds), typeof(ComesFrom), typeof(ComesFromSecond), typeof(IsPaired)], Rules = [typeof(OfTables)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(RunsInRounds), typeof(ComesFrom), typeof(ComesFromSecond), typeof(IsPaired), typeof(IsOrderedJoin)], Rules = [typeof(OfTables)])]
 public static class Meeting
 {
     /// <summary>Which side a part of a step is, or -1.</summary>
@@ -246,6 +249,25 @@ public static class Meeting
         from slot in one.In.Slots.Part(0, 6).Rows
         select new Argument(
             one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherKey + slot.Number, 0, 0, 0, ArgumentOf(one.Place, one.Words, Labels.RowsOf(one.From), slot.Number), null);
+
+    [Rule]
+    static Facts<IsOrderedBucket> OrderedOwn(Table<Bucketing> all, Table<IsOrderedJoin> joins) =>
+        from one in all where one.Side.Number == 0 join join_ in joins on new { one.In, Join = one.Side.User } equals new { join_.In, join_.Join } select new IsOrderedBucket(one.In, one.Step, one.Place);
+
+    // The buckets that another step made for the same rows are the ones that are looked in.
+    [Rule]
+    static Facts<IsOrderedBucket> OrderedShared(Table<Bucketing> all, Table<SameSide> same, Table<IsOrderedJoin> joins) =>
+        from one in all
+        join other in same on new { User = one.Side.User, one.Side.Number } equals new { User = other.First, Number = other.FirstNumber }
+        where other.Number == 0
+        join join_ in joins on new { one.In, Join = other.User } equals new { join_.In, join_.Join }
+        select new IsOrderedBucket(one.In, one.Step, one.Place);
+
+    [Rule]
+    static Facts<Argument> GatheredInOrder(Table<IsOrderedBucket> all) =>
+        from one in all
+        from slot in one.In.Slots.Part(0, 1).Rows
+        select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherInOrder + slot.Number, 0, 0, 0, Hand.Flag(true), null);
 
     static Handed LookedUp(Bucketing one, int number) => number switch
     {

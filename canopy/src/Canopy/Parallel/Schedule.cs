@@ -146,7 +146,8 @@ public sealed record Collapse(int From, int To, int Links, int Rows, int Group, 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
 /// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
-public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members) : Command;
+/// <param name="InOrder">Whether the rows of each key must be in their order, which the CPU always does.</param>
+public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, bool? InOrder = null) : Command;
 
 /// <summary>
 /// On the CPU, puts rows with equal keys together, in their order, so that they can be found by the words of a key. The command chooses the
