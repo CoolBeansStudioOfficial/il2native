@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>A step of a pipeline: a rule or a repeat. They are in the order in which they run.</summary>
 /// <param name="Rules">How many rules it has.</param>
-[Table] public readonly partial record struct Turn(bool IsRepeat, int Rules);
+[Table] public readonly partial record struct Turn(bool IsRepeat, int Rules, Ref<AllOfIt> All);
 
 /// <summary>How much of a rule clauses say.</summary>
 public enum SayingKind
@@ -265,6 +265,14 @@ public readonly record struct Extent(int Ways, int Rows);
 
 /// <summary>That a repeat cannot find for itself what a rule takes over.</summary>
 [Fact(Combine.Any)] public readonly partial record struct MustTakeOver(Ref<Clause> Clause);
+
+/// <summary>All that is looked at, as one row, for what holds of all of it.</summary>
+[Table] public readonly partial record struct AllOfIt(int Nothing);
+
+[Fact(Combine.Any)] public readonly partial record struct GoesByRowsSomewhere(Ref<AllOfIt> All);
+
+/// <summary>A rule that is taken out now.</summary>
+[Fact(Combine.Only)] public readonly partial record struct SpareNow(Ref<Turn> Step, Ref<Clause> Clause);
 
 /// <summary>The first rule of a repeat that it does not need.</summary>
 [Fact(Combine.Min)] public readonly partial record struct FirstSpare(Ref<Turn> Step, Ref<Clause> Clause);

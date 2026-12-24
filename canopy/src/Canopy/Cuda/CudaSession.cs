@@ -384,7 +384,7 @@ sealed unsafe class CudaSession : IDisposable
     static ulong Aligned(ulong size) => (size + CudaState.Alignment - 1) / CudaState.Alignment * CudaState.Alignment;
 
     /// <param name="longest">For how many nanoseconds a kernel goes on that works until nothing is left.</param>
-    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, ulong longest)
+    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, ulong longest, Action? launched)
     {
         Check(Driver.ContextSetCurrent(context));
         var schedule = program.CudaSchedule;
@@ -495,6 +495,7 @@ sealed unsafe class CudaSession : IDisposable
         try
         {
             Check(Driver.GraphLaunch(prepared.Run, 0));
+            launched?.Invoke();
             final = Read<ulong>(state.Address, initial.Length);
         }
         catch (DeviceLostException) when (checks?.Problem is not null)
@@ -517,7 +518,7 @@ sealed unsafe class CudaSession : IDisposable
             learned[program] = needed * 2.0 / Math.Max(used, 1);
 
             // Only a guess of the memory was too small, and not what the host allows. The attempt left nothing behind.
-            if (room < allowed) return Run(program, input, options, longest);
+            if (room < allowed) return Run(program, input, options, longest, launched);
             return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs);
         }
 
@@ -542,8 +543,24 @@ sealed unsafe class CudaSession : IDisposable
     /// Gives everything back one by one, because the driver keeps what a context still has when it is destroyed. If the card
     /// is gone, none of that works, and nothing more can be done.
     /// </summary>
+    bool isDestroyed;
+
+    /// <summary>Takes everything on the card away at once, as a card that is gone would.</summary>
+    public void Destroy()
+    {
+        Driver.ContextDestroy(context);
+        isDestroyed = true;
+    }
+
     public void Dispose()
     {
+        // With the card goes all that this had on it, and none of its names means anything any more.
+        if (isDestroyed)
+        {
+            checks?.Dispose();
+            return;
+        }
+
         Driver.ContextSetCurrent(context);
         foreach (var prepared in programs.Values)
         {

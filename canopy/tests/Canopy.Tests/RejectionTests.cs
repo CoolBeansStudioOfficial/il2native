@@ -217,4 +217,31 @@ public class RejectionTests
             [Rule] static Facts<Low> Falls(Table<N> ns) => from n in ns.Rows from v in n.Low from next in n.Next select new Low(next, Arithmetic.AddSaturating(Math.Min(v, 9), n.X));
         }
         """).Errors);
+
+    /// <summary>Sections 2.3 to 2.9: what the build rejects and no test tries.</summary>
+    [Theory]
+    [InlineData("CANOPY003", "allocates an array", "static class R { static int F(int x) => new int[3].Length + x; [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY003", "allocates an object", "static class R { static int F(int x) => new object() is null ? 0 : x; [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY00", "uses a delegate", "static class R { static int F(int x) { Func<int, int> f = y => y + 1; return f(x); } [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY003", "has a local function", "static class R { static int F(int x) { return G(x); static int G(int y) => y + 1; } [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY004", "takes an argument by reference", "static class R { static int F(in int x) => x; [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY007", "calls itself through another", "static class R { static int F(int x) => x < 0 ? 0 : G(x - 1); static int G(int x) => F(x); [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY007", "loops with do", "static class R { static int F(int x) { do { x--; } while (x > 0); return x; } [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n, F(n.X)); }")]
+    [InlineData("CANOPY004", "takes the smaller of two doubles", "static class R { [Rule] static Facts<Hit> A(Table<N> ns) => from n in ns.Rows where Math.Min(n.D, 1.0) > 0 select new Hit(n); }")]
+    [InlineData("CANOPY003", "orders by a double", "static class R { [Rule] static Facts<One> A(Table<N> ns) => from p in (from n in ns.Rows orderby n.D, n select n).Number() select new One(p.Row, p.Position); }")]
+    [InlineData("CANOPY005", "leaves its rows in an order with ties", "static class R { [Rule] static Facts<Hit> A(Table<N> ns) => from n in ns.Rows orderby n.X select new Hit(n); }")]
+    [InlineData("CANOPY008", "writes bytes in a repeat", "[Repeat(BoundedBy = \"a\")] static class R { [Rule] static Facts<Hit> A(Table<N> ns) => from n in ns.Rows select new Hit(n); [Rule] static Bytes B(Table<N> ns) => (from n in ns.Rows orderby n select n).WriteBytes(n => Write.Byte(1)); }")]
+    [InlineData("CANOPY008", "makes a nested fact outside of its repeat", "[Repeat(BoundedBy = \"a\")] static class R { [Rule] static Facts<Box> A(Table<Box> all) => from b in all.Rows where b.Nesting < 2 select new Box(b.X, b); } [Stage(Reads = [typeof(N)], Rules = [typeof(R)])] static class S { [Rule] static Facts<Box> B(Table<N> ns) => from n in ns.Rows select new Box(n.X, null); }")]
+    [InlineData("CANOPY001", "nests a sum", "[Fact(Combine.Sum, Nesting = 2)] public readonly partial record struct T(int X, int Y);")]
+    public void What_the_language_leaves_out(string id, string does, string source)
+    {
+        var errors = Build.Compile("""
+            [Table] public readonly partial record struct N(int X, double D);
+            [Fact(Combine.Any)] public readonly partial record struct Hit(Ref<N> N);
+            [Fact(Combine.Only)] public readonly partial record struct One(Ref<N> N, int V);
+            [Fact(Combine.Any, Nesting = 2)] public readonly partial record struct Box(int X, Ref<Box>? In);
+
+            """ + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+        Assert.True(errors.Count > 0 && errors.All(e => e.Id.StartsWith(id, StringComparison.Ordinal)), $"{does}: {string.Join("\n", errors)}");
+    }
 }

@@ -48,6 +48,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>How many steps between two that go over rows must follow each other before one can be done, itself counted.</summary>
 [Fact(Combine.Max)] public readonly partial record struct Rank(Ref<WalkStep> Step, int Number);
 
+/// <summary>Where a step is among those that come after the same: by its rank, and one that goes over other rows after one that does not.</summary>
+[Fact(Combine.Only)] public readonly partial record struct PlaceAmong(Ref<WalkStep> Step, int Number);
+
 /// <summary>
 /// Which of the tables that are joined a step uses alone: 0 for what all begins with, one more than its number for a join, or -1 for several
 /// or none.
@@ -109,6 +112,10 @@ namespace Canopy.Compiler.Rules;
     Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting)])]
 public static class Joining
 {
+    [Rule]
+    static Facts<PlaceAmong> Among(Table<WalkStep> steps) =>
+        from step in steps.Rows from rank in step.Rank select new PlaceAmong(step, Arithmetic.AddSaturating(Arithmetic.AddSaturating(rank, rank), step.Other != null ? 1 : 0));
+
     /// <summary>How deep joins may be inside the other rows of joins.</summary>
     const int Deepest = 64;
 
@@ -379,5 +386,5 @@ static class Tabling
 [Pipeline(
     Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
     Stages = [typeof(Joining)],
-    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(Rank), typeof(KeepsWhatMeets), typeof(Circle), typeof(IsEarlyKey)])]
+    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(PlaceAmong), typeof(KeepsWhatMeets), typeof(Circle), typeof(IsEarlyKey)])]
 public static partial class JoinPlacing;

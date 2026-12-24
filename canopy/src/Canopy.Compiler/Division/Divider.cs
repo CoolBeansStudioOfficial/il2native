@@ -109,7 +109,7 @@ sealed partial class Divider
             var (first, before) = (commands.Count, rules.Count);
             if (step is Repeat repeat)
             {
-                Run(repeat);
+                RunRepeat();
             }
             else if (step is Solved solved)
             {

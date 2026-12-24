@@ -4,6 +4,9 @@ using Task = Canopy.Compiler.Rules.Task;
 
 namespace Canopy.Compiler.Division;
 
+/// <summary>How a repeat is divided, as <see cref="WayFinding"/> says.</summary>
+enum RepeatWay { Grows, Spreads, Unites }
+
 /// <summary>
 /// What Canopy's own rules make of the rules of plans: commands and what their kernels do, for all plans of a program and all back ends at
 /// once. Steps that rules do not divide yet are left to the <see cref="Divider"/>, which also gives everything its number.
@@ -19,6 +22,12 @@ sealed class PlanDivision
     {
         /// <summary>For a repeat: its rules, with the numbers of their owners and of their nodes.</summary>
         public IReadOnlyList<(int Owner, int Node, Rule Rule, bool IsHelper)> Rules { get; init; } = [];
+
+        /// <summary>How it is divided.</summary>
+        public RepeatWay Way { get; init; }
+
+        /// <summary>If rows that are linked are put in groups: the rule that hands the fact on along the links.</summary>
+        public Rule? There { get; init; }
 
         /// <summary>The facts that it makes, by their numbers in <see cref="Grown"/>.</summary>
         public IReadOnlyList<int> Grows { get; init; } = [];
@@ -73,7 +82,8 @@ sealed class PlanDivision
     public static (int, int, int) WhenIs(Moment one) => (one.Place, one.Part, one.Order);
 
     /// <summary>What a body computes, what variables mean in it, and what happens in it, in its order.</summary>
-    public sealed record Told(IReadOnlyDictionary<Mark, Reckoning> Reckoned, IReadOnlyList<Rules.Binding> Bound, IReadOnlyList<Happens> All);
+    /// <param name="Node">The number of what the body is for, if its marks are of that.</param>
+    public sealed record Told(int Node, IReadOnlyDictionary<Mark, Reckoning> Reckoned, ILookup<Mark, Supposed> Supposed, IReadOnlyList<Rules.Binding> Bound, IReadOnlyList<Happens> All);
 
     /// <summary>The type of a column of a table.</summary>
     public PlanType TypeOf(Ref<Field> field) => fields[field.Index];
@@ -112,9 +122,6 @@ sealed class PlanDivision
     /// <param name="Solution">The number of its node.</param>
     /// <param name="HasMaps">Whether anything is carried along the rows.</param>
     public sealed record Folded(int Solution, bool HasMaps, IReadOnlyList<FoldedResult> Results);
-
-    /// <summary>What the CPU does for each row of a solution, in this order, by the number of the solution's node. See <see cref="Guarding"/>.</summary>
-    public ILookup<int, (AlongPhase Phase, object Node)> Along { get; } = Array.Empty<(AlongPhase, object)>().ToLookup(_ => 0);
 
     /// <summary>The solutions for which all of that is quick.</summary>
     public IReadOnlySet<(int Partition, int Solution)> Quick { get; } = new HashSet<(int, int)>();
@@ -187,12 +194,9 @@ sealed class PlanDivision
         // The rules come first among all owners, and then the solutions.
         var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
-        var library = new Layouts(new Library(
-            plans.SelectMany(p => p.Plan.Contents.Types).DistinctBy(t => t.Name).ToSeq(), plans.SelectMany(p => p.Plan.Contents.Tables).DistinctBy(t => t.Name).ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
         var helpers = new Dictionary<string, FactTable>();
         var repeats = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step)))
-            .Select(r => (Way: Divider.WayOf(plans[r.Plan].Plan, r.Repeat, plans[r.Plan].IsSolved, library), r.Plan, r.Number, r.Repeat)).Select(r => r.Way.Links is null && !r.Way.Spreads ? r with { Repeat = Divider.Separated(r.Repeat, helpers) } : r)
-            .ToList();
+            .Select(r => r with { Repeat = Divider.Separated(r.Repeat, helpers) }).ToList();
 
         var input = new RuleDividing.Input();
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
@@ -221,11 +225,10 @@ sealed class PlanDivision
             grown.Add(input.GrownFact.AddRange([.. repeat.Grows.Select((name, i) => new GrownFact(flat.Groups[number + 1], tables.TableOf(name), helpers.ContainsKey(name), before + i))]));
         }
 
-        foreach (var (at, (_, plan, number, repeat)) in repeats.Index())
+        foreach (var (at, (plan, number, repeat)) in repeats.Index())
         {
             var first = repeats.Take(at).Sum(r => r.Repeat.Rules.Count);
-            for (var i = 0; i < repeat.Rules.Count; i++)
-                if (repeats[at].Way.Spreads) input.RuleIn.Add(new(places[ruled + first + i], i));
+            for (var i = 0; i < repeat.Rules.Count; i++) input.RuleIn.Add(new(places[ruled + first + i], i));
             var earlier = StepsOf(plans[plan].Plan).Where(s => s.Number < number).SelectMany(s => Reading.Model.RulesOf(s.Step)).Select(r => r.Output).OfType<Emit>().Select(e => e.Fact).ToHashSet();
             for (var i = 0; i < repeat.Grows.Count; i++)
                 if (earlier.Contains(repeat.Grows[i])) input.MadeEarlier.Add(new(grown[at][i]));
@@ -238,6 +241,7 @@ sealed class PlanDivision
         var climbed = new List<(int Plan, int Step, Ref<Node> Part, Ref<Node> Tree)>();
         var trees = new Dictionary<(int Plan, object Tree), Ref<Node>>();
         var contents = plans.Select(p => new Layouts(p.Plan.Contents)).ToList();
+        var digits = new Dictionary<int, int>();
         foreach (var (plan, step, owner) in divided.Select((d, at) => (d.Plan, 2 * d.Number + 1, owners[at])))
         {
             var nodes = input.Owner[owner].Nodes;
@@ -246,6 +250,12 @@ sealed class PlanDivision
                 {
                     case Climbed: climbed.Add((plan, step, nodes[i], TreeOf(plan, input.Node[nodes[i]].First!))); break;
                     case Solved solved: input.StatesIn.Add(new(nodes[i], Divider.StatesOf(solved, contents[plan]))); break;
+                    case CarriedState state:
+                        // Each is a digit in the number of all of them. The first of them counts for the least.
+                        var own = new Divider.States(contents[plan], state.Before.Type).Count;
+                        input.DigitOf.Add(new(nodes[i], own, digits.GetValueOrDefault(owner.Index, 1)));
+                        digits[owner.Index] = Math.Min(own * digits.GetValueOrDefault(owner.Index, 1), 1 << 16);
+                        break;
                     case Plan.WriteBytes write:
                         var pieces = Divider.PiecesOf(contents[plan], write);
                         input.PiecesIn.Add(new(nodes[i], pieces.Count, pieces.Any(p => p.HasRange) ? tables.TableOf(Reading.Model.Bytes.Name) : null));
@@ -273,10 +283,7 @@ sealed class PlanDivision
 
                 foreach (var (at, number) in repeats.Index().Where(r => r.Item.Plan == i).Select(r => (r.Index, r.Item.Number)))
                 {
-                    var way = repeats[at].Way;
-                    if (way.Links is { } links) input.UnitedRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at][0], tables.TableOf(links)));
-                    else if (way.Spreads) input.SpreadRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at]));
-                    else input.DividedRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at]));
+                    input.RepeatStep.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at]));
                     dividedRepeats.Add((place.Index, 2 * number + 1), at);
                 }
 
@@ -321,6 +328,8 @@ sealed class PlanDivision
         foreach (var (number, name) in Tables.Index()) numbers.Add(name, number);
         var untold = output.IsUntold.Select(u => (u.In.Index, u.Body)).ToHashSet();
         var reckoned = output.Reckoning.ToLookup(k => (k.In.Index, k.Body));
+        var supposed = output.Supposed.ToLookup(s => (s.In.Index, s.Body));
+        var about = output.Doing.Where(d => d.Do is Rules.Task.Solve or Rules.Task.Carry or Rules.Task.Fold).ToDictionary(d => (d.In.Index, d.Body), d => d.Node.Index);
         var bound = output.Binding.ToLookup(b => (b.In.Index, b.Body));
         var happens = output.Happens.ToLookup(h => (h.In.Index, h.Body));
         foreach (var table in tables.Tables)
@@ -330,9 +339,8 @@ sealed class PlanDivision
         }
 
         Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Concat(output.Happens.Select(h => (h.In.Index, h.Body))).Distinct().Where(b => !untold.Contains(b)).ToDictionary(
-            b => b, b => new Told(reckoned[b].ToDictionary(k => k.Is), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
+            b => b, b => new Told(about.GetValueOrDefault(b, -1), reckoned[b].ToDictionary(k => k.Is), supposed[b].ToLookup(s => s.Of), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
-        Along = output.AlongStep.ToLookup(a => a.Solved.Index, a => (a.Phase, Parts[a.Node.Index]));
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         shared = output.SameSide.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
@@ -354,12 +362,15 @@ sealed class PlanDivision
         Cuts = output.CutAt.ToLookup(c => Parts[c.Rule.Index], c => (((Local)Parts[c.Member.Index]).Id, c.Most));
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
+        var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
         var shapes = output.FlowShape.ToLookup(s => (s.In.Index, s.Step));
         var tasks = output.FlowTasks.ToDictionary(t => (t.In.Index, t.Step));
         foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
             this.steps.Add(step.Key, new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. results[step.Key].OrderBy(r => r.Number)], [.. OwnersFor(step.Key).SelectMany(o => searched[o]).Distinct()])
             {
                 Rules = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. OwnersOf(dividedRepeats[step.Key]).Select(o => (o, ruleNodes[o], (Rule)flat.Owners[o], helpers.ContainsKey(((Emit)((Rule)flat.Owners[o]).Output).Fact)))],
+                There = united.GetValueOrDefault(step.Key),
+                Way = united.ContainsKey(step.Key) ? RepeatWay.Unites : spreading.Contains(step.Key) ? RepeatWay.Spreads : RepeatWay.Grows,
                 Grows = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
                 Flows = [.. flows[step.Key]],
                 Shapes = [.. shapes[step.Key].OrderBy(s => s.Item)],

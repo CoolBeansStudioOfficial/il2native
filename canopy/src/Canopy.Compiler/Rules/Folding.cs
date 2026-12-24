@@ -299,9 +299,9 @@ public static class FoldDividing
 
     // Arguments.
 
-    static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
+    internal static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
 
-    static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
+    internal static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
 
     /// <summary>The rows that a command goes over.</summary>
     static Label Over(Ref<FoldCommand> one) =>

@@ -1,7 +1,6 @@
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 using Emit = Canopy.Compiler.Plan.Emit;
-using Expand = Canopy.Compiler.Plan.Expand;
 using Fold = Canopy.Compiler.Rules.Fold;
 using Result = Canopy.Compiler.Plan.Result;
 
@@ -43,129 +42,18 @@ sealed partial class Divider
         }
     }
 
-    /// <summary>Adds the kernel of a command, or the kernels of the fold.</summary>
-    KernelReads AddFold(int partition, PlanDivision.Folded folded, Solved solved, int number, int rows, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
+    /// <summary>Adds the kernels of a fold.</summary>
+    KernelReads AddFold(int partition, PlanDivision.Folded folded, PlanDivision.Told told, Solved solved, int rows, IReadOnlyList<int> writes)
     {
-        var along = solved.Rows as Expand;
-        var owner = (Scan)(along?.Input ?? solved.Rows);
-        int Of(Label name) => NumberOf(partition, name);
-        var n = folded.Solution;
-        switch (number)
-        {
-            case Fold.Ranges:
-                return card.Add(w =>
-                {
-                    w.Bind(new Dictionary<int, Source> { [owner.Row.Id] = new(owner.Row.Type, []) });
-                    w.Store(writes, w.Evaluate(along!.Range));
-                }, writes, rows);
-            case Fold.HasRows: return card.Add(w => w.Store(writes[0], w.Op(BinaryKind.Greater, w.Column(Of(Fold.Start(n, 2))), w.Int(0))), writes, rows);
-            case Fold.BeginsHere:
-                return card.Add(w =>
-                {
-                    var (from, before) = (Of(Fold.OwnerOf(n)), w.Op(BinaryKind.Subtract, w.Here, w.Int(1)));
-                    var isSame = w.Op(BinaryKind.And, IsRow(w, before), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(from, before), w.Column(from)));
-                    w.Store(writes[0], w.If(isSame, w.Int(-1), w.Int(0)));
-                }, writes, rows);
-        }
-
-        var variables = HeldFor(partition, n);
-        if (number < Fold.All)
-        {
-            var result = solved.Results[number - Fold.Update];
-            var emit = (Emit)result.Output;
-            var (isThere, places) = ReducedOf(Fact(emit.Fact));
-            return card.AddStage(w =>
-            {
-                w.Bind(variables);
-                foreach (var part in solved.Parts.OfType<Named>()) w.DefineLater(part.Variable.Id, part.Value);
-                w.Require(w.Evaluate(result.Condition).Only);
-                Reduce(w, isThere, places, w.Evaluate(emit.Columns[0]).Only, [.. emit.Columns.Skip(1).Select(w.Evaluate)]);
-            }, [], rows, changes, isShared: true);
-        }
-
-        var states = solved.Parts.OfType<CarriedState>().ToList();
-        var kinds = states.ConvertAll(s => new States(layouts, s.Before.Type));
-
-        // Nothing may be carried. Then each row is only looked at.
-        if (!folded.HasMaps) return card.Add(w => Along(w, w.Int(0), []), writes, rows);
         var stored = folded.Results.Where(r => r.Goes != Landing.Place).ToList();
-        List<bool> totals = [.. solved.Parts.OfType<CarriedTotal>().Select(_ => true), .. stored.Where(r => r.IsCounted).Select(_ => false)];
+        var types = solved.Parts.OfType<CarriedTotal>().Select(t => t.Before.Type).ToList();
+        Value Number(Leaf leaf) => new(new PrimitiveType(Primitive.I32), [leaf]);
         return card.AddFold(
-            rows, StatesOf(solved, layouts), totals, writes, [.. stored.Select(CountedBy)],
-            w => states.Select((s, i) => kinds[i].NumberOf(w, w.Evaluate(s.Start))).Zip(Bases(), (n, b) => w.Op(BinaryKind.Multiply, n, w.Int(b))).Aggregate(w.Int(0), (a, b) => w.Op(BinaryKind.Add, a, b)),
-            (w, state) => Along(w, state, null), (w, state, before) => Along(w, state, before));
+            rows, StatesOf(solved, layouts), [.. types.Select(_ => true), .. stored.Where(r => r.IsCounted).Select(_ => false)], writes,
+            [.. stored.Select(r => r.IsCounted ? types.Count + stored.Count(o => o.IsCounted && o.Number < r.Number) : -1)], w => Tell(w, partition, told, 0)[0],
+            (w, state) => Apart(Tell(w, partition, told, 1, Number(state))),
+            (w, state, before) => Apart(Tell(w, partition, told, 2, [Number(state), .. before.Select((leaf, i) => i < types.Count ? new Value(types[i], [leaf]) : Number(leaf))])));
 
-        // Which total counts a result, or -1.
-        int CountedBy(FoldedResult result) => result.IsCounted ? solved.Parts.OfType<CarriedTotal>().Count() + folded.Results.Count(r => r.IsCounted && r.Number < result.Number) : -1;
-
-        IEnumerable<int> Bases()
-        {
-            var by = 1;
-            foreach (var kind in kinds)
-            {
-                yield return by;
-                by *= kind.Count;
-            }
-        }
-
-        // One row: what it does to what is carried and, if the totals before it are known, its results.
-        (Leaf, IReadOnlyList<Leaf>) Along(KernelWriter w, Leaf state, IReadOnlyList<Leaf>? before)
-        {
-            w.Bind(variables);
-            var (nexts, amounts, digits) = (new List<Leaf>(), new List<Leaf>(), 0);
-            var bases = folded.HasMaps ? Bases().ToList() : [];
-            foreach (var part in solved.Parts)
-                switch (part)
-                {
-                    case Named named: w.DefineLater(named.Variable.Id, named.Value); break;
-                    case CarriedTotal total:
-                        if (before is not null) w.Define(total.Before.Id, new(total.Before.Type, [before[amounts.Count]]));
-                        amounts.Add(w.Evaluate(total.Amount).Only);
-                        break;
-                    case CarriedState carried:
-                        var kind = kinds[digits];
-                        var digit = kinds.Count == 1 ? state : w.Op(BinaryKind.Remainder, w.Op(BinaryKind.Divide, state, w.Int(bases[digits])), w.Int(kind.Count));
-                        if (carried.Restarts) digit = w.If(IsRow(w, w.Column(Of(Fold.BeginsAt(n, named.ContainsKey(Fold.BeginsAt(n, isCovered: true)))))), kind.NumberOf(w, w.Evaluate(carried.Start)), digit);
-                        w.Define(carried.Before.Id, kind.ValueOf(w, digit));
-                        var next = w.Evaluate(carried.Next);
-                        w.Define(carried.After.Id, next);
-                        nexts.Add(w.Op(BinaryKind.Multiply, kind.NumberOf(w, next), w.Int(bases[digits++])));
-                        break;
-                }
-
-            foreach (var where in folded.Results.Where(r => r.Goes != Landing.Place))
-            {
-                var (result, flags, staysInPlace) = (solved.Results[where.Number], where.HasFlags ? Of(Fold.Flags(n, folded.HasMaps, where.Number)) : -1, where.Goes == Landing.OwnPlace);
-                var counted = CountedBy(where);
-                var condition = counted >= 0 || (before is not null && (flags >= 0 || staysInPlace)) ? w.Evaluate(result.Condition).Only : w.Bool(true);
-                if (counted >= 0) amounts.Add(w.If(condition, w.Int(1), w.Int(0)));
-                if (before is null) continue;
-                if (flags >= 0) w.Store(flags, condition);
-                var place = counted >= 0 ? before[counted] : w.Here;
-                IReadOnlyList<int> Columns(IEnumerable<int> parts) => [.. parts.Select(part => Of(Fold.Column(n, folded.HasMaps, where.Number, part)))];
-                w.When(counted >= 0 ? condition : w.Bool(true), () =>
-                {
-                    if (result.Output is Emit emit)
-                    {
-                        // A row without a fact that stays with it has no reference.
-                        var columns = Columns(ColumnsOf(Fact(emit.Fact), part => part).Where(part => !staysInPlace || part > 64));
-                        IReadOnlyList<Leaf> leaves = [.. emit.Columns.Skip(staysInPlace ? 1 : 0).SelectMany(c => w.Parts(w.Evaluate(c)))];
-                        w.StoreAt(columns, !staysInPlace || flags >= 0 || condition == w.Bool(true) ? leaves : [w.If(condition, leaves[0], w.Int(-1))], place);
-                        return;
-                    }
-
-                    // A row that writes nothing has pieces without a length.
-                    var pieces = PiecesOf(layouts, (WriteBytes)result.Output);
-                    for (var j = 0; j < pieces.Count; j++)
-                    {
-                        var leaves = LeavesOf(w, pieces[j]).ToList();
-                        if (flags >= 0) leaves[0] = w.If(condition, leaves[0], w.Int(0));
-                        w.StoreAt(Columns([1, 2, 3, 4]), leaves, w.Op(BinaryKind.Add, w.Op(BinaryKind.Multiply, place, w.Int(pieces.Count)), w.Int(j)));
-                    }
-                });
-            }
-
-            return (nexts.Aggregate(w.Int(0), (a, b) => w.Op(BinaryKind.Add, a, b)), amounts);
-        }
+        static (Leaf, IReadOnlyList<Leaf>) Apart(IReadOnlyList<Leaf> given) => (given[0], [.. given.Skip(1)]);
     }
 }
