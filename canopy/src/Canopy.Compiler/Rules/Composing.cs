@@ -1,0 +1,155 @@
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
+
+// Joins whose results leave out what rows were joined by: x and z are a pair if some y is with both. Many y can lead to one pair, so going over
+// all rows that meet may take far longer than there are pairs. Where each side says one column of a set, what both sides say goes to one command,
+// which finds all that one x leads to together. That each side has its own column follows from the variables that the columns use.
+
+/// <summary>That a column of an output uses a variable of one side of the join that its rows come from.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ColumnFrom(Ref<Node> Output, int Column, int Side);
+
+/// <summary>That a column of an output uses both sides, or that it cannot be known from one.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsMixed(Ref<Node> Output);
+
+/// <summary>That a rule is divided in this way.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsComposed(Ref<DividedRule> Rule);
+
+/// <summary>The same, for what is said of a rule in whatever step it is.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsPaired(Ref<OwnerIn> Rule);
+
+/// <summary>That another step looks for rows in the buckets that this one makes.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsGivenOn(Ref<Node> User);
+
+[Stage(Reads = [
+    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(UsesVariable),
+    typeof(Has), typeof(HasOneWord), typeof(OwnerIn)])]
+public static class Pairing
+{
+    [Rule]
+    static Facts<ColumnFrom> Columns(Table<Owner> owners, Table<Inside> columns, Table<Inside> sides) =>
+        from owner in owners.Rows
+        where owner.Kind == OwnerKind.Rule
+        from output in owner.Root.Second
+        where output.Kind == NodeKind.Emit
+        from rows in owner.Root.First
+        where rows.Kind == NodeKind.Join
+        join column in columns.Rows on output equals column.Of
+        join side in sides.Rows on rows equals side.Of
+        where side.Role <= 1
+        from variable in column.Part.UsesVariable
+        from known in side.Part.Has
+        where known == variable
+        select new ColumnFrom(output, column.Place, side.Role);
+
+    [Rule]
+    static Facts<IsMixed> Mixed(Table<ColumnFrom> all, Table<ColumnFrom> others) =>
+        from one in all join other in others on new { one.Output, one.Column } equals new { other.Output, other.Column } where one.Side != other.Side select new IsMixed(one.Output);
+
+    static bool IsPair(Ref<Declared> fact) =>
+        fact.Combine == Combining.Any && fact.Nesting == 0 && fact.Keys == 2 && fact.Columns.Count == 2
+        && fact.Columns.At(0) is { } first && first.Type.HasOneWord && fact.Columns.At(1) is { } second && second.Type.HasOneWord;
+
+    [Rule]
+    static Facts<IsComposed> Pairs(Table<DividedRule> rules, Table<ColumnFrom> firsts, Table<ColumnFrom> seconds) =>
+        from one in rules.Rows
+        where one.In.Target == Target.Cpu && one.In.IsSolved && one.In.IsMerged && !one.GoesToPlaces
+        from output in one.Rule.Root.Second
+        where !output.IsMixed
+        from fact in output.Declared
+        where IsPair(fact)
+        join first in firsts on new { Output = output, Column = 0 } equals new { first.Output, first.Column }
+        join second in seconds on new { Output = output, Column = 1 } equals new { second.Output, second.Column }
+        where first.Side != second.Side
+        select new IsComposed(one);
+
+    [Rule]
+    static Facts<IsPaired> Paired(Table<DividedRule> rules, Table<OwnerIn> owners) =>
+        from one in rules.Rows where one.IsComposed join owner in owners.Rows on new { one.In, one.Step, one.Rule } equals new { owner.In, owner.Step, owner.Rule } select new IsPaired(owner);
+}
+
+/// <summary>What stores what a side of a composed join says.</summary>
+/// <param name="Place">The place of its command.</param>
+/// <param name="Rows">How many rows it goes over: those of <paramref name="From"/>, which is what the route of the side begins with or the rows themselves.</param>
+/// <param name="Column">Which column of the output the side says.</param>
+[Fact(Combine.Any)] public readonly partial record struct PairSide(Ref<DividedRule> Rule, Ref<Node> Output, Ref<Node> Join, int Place, CommandKind Do, Ref<Node>? Route, Ref<Node> From, int Column, int Side);
+
+[Stage(Reads = [
+    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RouteOf), typeof(RouteFrom),
+    typeof(LastOver), typeof(LeavesOut), typeof(ColumnFrom), typeof(IsComposed), typeof(Seek), typeof(WordsOfSide)])]
+public static class Composing
+{
+    // The numbers of the commands for an output, after those that others have for it.
+    const int SideBy = 10, ComposedBy = 12;
+
+    static Time TimeOf(Ref<PairSide> side) => new(side.Rule.Step, Times.Of(side.Output.Number, ComposedBy), 0);
+
+    /// <summary>The rows of the right side are stored already if a step of theirs goes over others.</summary>
+    static bool IsStored(Ref<Node> relation, int side) => side == 1 && relation.LastOver is not null;
+
+    static CommandKind KindOf(Ref<Node> relation, int side) => !IsStored(relation, side) && (relation.LeavesOut || relation.LastOver is not null) ? CommandKind.Produce : CommandKind.Apply;
+
+    [Rule]
+    static Facts<PairSide> Sides(Table<DividedRule> rules, Table<ColumnFrom> columns, Table<Inside> sides) =>
+        from one in rules.Rows
+        where one.IsComposed
+        from output in one.Rule.Root.Second
+        from rows in one.Rule.Root.First
+        join column in columns on output equals column.Output
+        join side in sides.Rows on new { Of = rows, Role = column.Side } equals new { side.Of, side.Role }
+        from first in side.Part.RouteFrom
+        let isStored = IsStored(side.Part, side.Role)
+        select new PairSide(
+            one, output, rows, Times.Of(output.Number, SideBy + side.Role), KindOf(side.Part, side.Role), isStored ? null : Shaping.RouteOrNone(side.Part), isStored ? side.Part : first, column.Column, side.Role);
+
+    [Rule]
+    static Facts<Running> Runs(Table<PairSide> sides) =>
+        from side in sides.Rows
+        select new Running(
+            side.Rule.In, new Time(side.Rule.Step, side.Place, 0), 0, side.Do, Routing.FormOf(side.Do), Routing.BodyAt(side.Place), Labels.RowsOf(side.From), null, side.Route, side.From, Purpose.Pairs, side.Join,
+            4 * side.Output.Number + 2 * side.Column + side.Side);
+
+    /// <summary>What a side stores: the words of the key, and then its column.</summary>
+    [Rule]
+    static Facts<Argument> SidesWritten(Table<PairSide> sides, Table<Seek> keys) =>
+        from side in sides.Rows
+        join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
+        from slot in side.Rule.In.Slots.Part(1, (int)key.WordsOfSide + 1).Rows
+        select new Argument(side.Rule.In, new Time(side.Rule.Step, side.Place, 0), Routing.WritesOf(side.Do), 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
+
+    static Parameter ParameterOf(Ref<PairSide> side, int number) => (side.Column == 0 ? Parameter.ComposeFromWords : Parameter.ComposeToWords) + number;
+
+    [Rule]
+    static Facts<Argument> KeysComposed(Table<PairSide> sides, Table<Seek> keys) =>
+        from side in sides.Rows
+        join key in keys.Rows on new { User = side.Join, Number = 0 } equals new { key.User, key.Number }
+        from slot in side.Rule.In.Slots.Part(1, (int)key.WordsOfSide + 1).Rows
+        let isKey = slot.Number <= (int)key.WordsOfSide
+        select new Argument(
+            side.Rule.In, TimeOf(side), ParameterOf(side, isKey ? 0 : 1), 0, 0, isKey ? slot.Number : 0, Hand.Column(new Label(Routing.WritesOf(side.Do), side.Place, slot.Number)), null);
+
+    [Rule]
+    static Facts<Argument> RowsComposed(Table<PairSide> sides) =>
+        from side in sides.Rows
+        select new Argument(
+            side.Rule.In, TimeOf(side), ParameterOf(side, 2), 0, 0, 0, Hand.Count(side.Do == CommandKind.Apply ? Labels.RowsOf(side.From) : new Label(Parameter.ProduceMade, side.Place, 0)), null);
+
+    [Rule]
+    static Facts<Command> Commands(Table<PairSide> sides) => from side in sides.Rows where side.Column == 0 select new Command(side.Rule.In, TimeOf(side), CommandKind.Compose, side.Rule.Rule);
+
+    [Rule]
+    static Facts<Argument> Counted(Table<PairSide> sides) => from side in sides.Rows where side.Column == 0 select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeMade, 0, 0, 0, Hand.NewCount(), null);
+
+    [Rule]
+    static Facts<Argument> Written(Table<PairSide> sides) =>
+        from side in sides.Rows
+        select new Argument(side.Rule.In, TimeOf(side), Parameter.ComposeWrites, 0, 0, Labels.PartOf(side.Column, 0), Hand.NewColumn(Stored.Narrow), null);
+
+    [Rule]
+    static Facts<MadeFacts> Made(Table<PairSide> sides) =>
+        from side in sides.Rows
+        where side.Column == 0
+        let place = Times.Of(side.Output.Number, ComposedBy)
+        select new MadeFacts(side.Rule.In, TimeOf(side), side.Output, new Label(Parameter.ComposeMade, place, 0), new Label(Parameter.ComposeWrites, place, 0));
+}

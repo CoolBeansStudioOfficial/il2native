@@ -50,7 +50,7 @@ static class Limits
             Produce => BestKnown(
                 "look at each row and each match once, or what a circle of joins can have at most",
                 "no row is gone over that leads to nothing, and in a circle each row takes the shorter way. Without circles that is proven to be the least if results keep what the rows were joined by. "
-                + "Where they do not, many matches can give one result, and a method that needs fewer steps in the worst case is proven but not used here. "
+                + "Where they do not, many matches can give one result. The CPU then finds pairs as bits if a rule joins two sides, and otherwise a method that needs fewer steps in the worst case is proven but not used. "
                 + "It is proven for the worst case of a single circle too. For inputs with few results in it, better may be possible, and for several circles through each other this is not proven",
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles"),
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
@@ -66,6 +66,11 @@ static class Limits
                 "a total of the sizes, and then one search among all pieces for each 1,024 bytes. Each word is looked for only among the pieces between, which takes no more steps than there are words and pieces, up to a constant"),
             PickBest or GroupTotal => Proven(EachRow, "one pass over the groups that were found already. Only what a group has of several cores' rows is put together in the end"),
             Divide or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
+            Compose => BestKnown(
+                "look at each row of both sides once, and give each pair once",
+                "all that one row leads to is found together, as bits, so no pair is stored more often than it is given. Keys that lead to many have rows of bits, which are taken together 512 at a time. "
+                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven, but it was not found to be faster anywhere",
+                "Hu, arXiv 2406.05536, for the fewest steps. Deep, Hu and Koutris, SIGMOD 2020, for keys with many rows as matrices. Huang and Chen, PVLDB 15, 2022, for bits in place of numbers, which was faster"),
             Lookup => Proven(
                 EachRow, "a count for each place, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves. Otherwise a hash gives the place, and the words of the key are kept with the row, "
                 + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together",

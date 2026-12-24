@@ -762,7 +762,8 @@ static class Making
     /// <summary>What stands for the same as an operation that adds nothing.</summary>
     internal static Ref<Operation>? SameAs(Ref<Operation> op) => op.Form switch
     {
-        Form.Item or Form.Clause => op.Next is null ? op.A : null,
+        Form.Clause => op.Before is null ? op.A : null,
+        Form.Parts => op.Last,
         Form.Case => op.B is null ? op.A : null,
         Form.Test => op.B,
         Form.Switch => op.First,

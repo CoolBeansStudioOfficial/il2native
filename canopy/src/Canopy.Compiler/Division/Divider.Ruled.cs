@@ -447,6 +447,10 @@ sealed partial class Divider
                         break;
                     case Task.GiveIsNegative: given.Add(IsNegative(w, (Expr)node, of, number)); break;
                     case Task.GiveWordsOfKeys: given.AddRange(WordsOf(w, KeysOf(node, number))); break;
+                    case Task.GiveSide:
+                        var both = (Join)node;
+                        given.AddRange([.. WordsOf(w, number % 2 == 0 ? both.LeftKeys : both.RightKeys), .. w.Parts(w.Evaluate(((Emit)divided.Parts[number / 4]).Columns[number / 2 % 2]))]);
+                        break;
                     case Task.GiveKeys:
                         var keys = KeysOf(node, number);
                         var side = SideOf(partition, of, number, keys);
