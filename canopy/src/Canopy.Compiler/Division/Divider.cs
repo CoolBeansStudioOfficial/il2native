@@ -108,7 +108,7 @@ sealed partial class Divider
             now = 2 * number + 1;
             if (step is Repeat repeat)
             {
-                Run(repeat);
+                RunRepeat();
             }
             else if (step is Solved solved)
             {

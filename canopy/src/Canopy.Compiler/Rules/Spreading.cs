@@ -9,7 +9,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>A repeat of the plan whose facts spread.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
-[Table] public readonly partial record struct SpreadRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Range<GrownFact> Grows);
+[Fact(Combine.Any)] public readonly partial record struct SpreadRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Range<GrownFact> Grows);
 
 /// <summary>That rules before the repeat have made some of a fact.</summary>
 [Table] public readonly partial record struct MadeEarlier(Ref<GrownFact> Fact);

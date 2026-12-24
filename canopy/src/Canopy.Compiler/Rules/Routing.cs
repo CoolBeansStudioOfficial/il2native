@@ -467,14 +467,14 @@ public static class Routing
 /// <summary>Divides the rules of plans.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact),
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(RepeatStep), typeof(GrownFact),
         typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn),
-        typeof(PiecesIn), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(MadeEarlier), typeof(RuleIn), typeof(byte)],
+        typeof(PiecesIn), typeof(MadeEarlier), typeof(RuleIn), typeof(byte)],
     Stages = [
-        typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
+        typeof(Beginning), typeof(Choosing), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(Guarding), typeof(SpreadDividing), typeof(Uniting), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList),
-        typeof(MadeTable), typeof(HandedTo), typeof(GuardedBy), typeof(IsSpared), typeof(SpreadsFrom), typeof(WaitsOn), typeof(LaidColumn)])]
+        typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(GuardedBy), typeof(IsSpared), typeof(SpreadsFrom), typeof(WaitsOn), typeof(LaidColumn)])]
 public static partial class RuleDividing;

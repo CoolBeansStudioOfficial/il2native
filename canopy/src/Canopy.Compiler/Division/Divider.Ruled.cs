@@ -422,7 +422,8 @@ sealed partial class Divider
                     case Task.Enter: GoesOf(partition, node, of, number).Enter(w, members[of]); break;
                     case Task.At: GoesOf(partition, node, of, number).Define(w, members[of]); break;
                     case Task.StoreRange:
-                        var (start, count) = GoesOf(partition, node, of, number).Range!(w);
+                        var ranged = GoesOf(partition, node, of, number).Range ?? throw new InvalidOperationException($"The rows of node {of} at step {now} for {target} are not next to each other (grown {string.Join(",", step.Grows)}, flows {step.Flows.Count}, tasks {string.Join(",", tasks.Select(t => $"{t.Do}:{t.Of}"))}): {node}");
+                        var (start, count) = ranged(w);
                         given.AddRange([start, count]);
                         break;
                     case Task.GiveFact: given.AddRange(((Emit)node).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))); break;

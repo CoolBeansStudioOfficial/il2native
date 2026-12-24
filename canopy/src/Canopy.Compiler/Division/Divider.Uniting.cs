@@ -11,21 +11,7 @@ namespace Canopy.Compiler.Division;
 sealed partial class Divider
 {
     /// <summary>A rule that hands a value on along the rows of a table.</summary>
-    sealed record Handing(string Links, Local Link, Expr From, Expr To, IReadOnlyList<Expr> Conditions)
-    {
-        /// <summary>Whether another one hands values back along the same links.</summary>
-        public bool IsBackOf(Handing other)
-        {
-            if (Links != other.Links) return false;
-            Expr In(Expr expr) => Nodes.Replace(expr, new Dictionary<int, Expr> { [Link.Id] = other.Link });
-            return In(From).Equals(other.To) && In(To).Equals(other.From) && Conditions.Select(In).ToHashSet().SetEquals(other.Conditions);
-        }
-    }
-
-    /// <summary>How a repeat hands its one fact on, if it does so both ways along the same links and nothing else. Otherwise null.</summary>
-    static Handing? LinkedBothWays(Repeat repeat, Dictionary<string, Growing> growing, bool isSolved, Layouts layouts) =>
-        isSolved && growing.Count == 1 && growing.Values.Single() is { Fact: var fact } known && (known.IsFlag || HasWord(fact, layouts))
-        && repeat.Rules.Where(r => Reads(r, growing)).Select(r => HandingOf(r, fact.Name)).ToList() is [{ } there, { } back] && back.IsBackOf(there) ? there : null;
+    sealed record Handing(string Links, Local Link, Expr From, Expr To, IReadOnlyList<Expr> Conditions);
 
     /// <summary>What a rule does if it only hands a fact on to other rows, or null.</summary>
     static Handing? HandingOf(Rule rule, string fact)

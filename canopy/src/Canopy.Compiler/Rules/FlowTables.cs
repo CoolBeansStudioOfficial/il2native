@@ -50,7 +50,7 @@ namespace Canopy.Compiler.Rules;
 [Stage(
     Reads = [
         typeof(Partition), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TableColumn), typeof(Slot),
-        typeof(GrownOf), typeof(StillGrows), typeof(BeginsAnew), typeof(FlowRepeat), typeof(FlowStretch), typeof(Driving), typeof(AsksForMembers), typeof(KeyWordsOf), typeof(ValueWordsOf), typeof(ReferenceList), typeof(IsLookedFor),
+        typeof(GrownOf), typeof(StillGrows), typeof(IsGrowingSet), typeof(BeginsAnew), typeof(FlowRepeat), typeof(FlowStretch), typeof(Driving), typeof(AsksForMembers), typeof(KeyWordsOf), typeof(ValueWordsOf), typeof(ReferenceList), typeof(IsLookedFor),
         typeof(Seek), typeof(WordsOfSide), typeof(RouteFrom), typeof(ComesFromSecond)],
     Rules = [typeof(Comparing)])]
 public static class FlowTables
