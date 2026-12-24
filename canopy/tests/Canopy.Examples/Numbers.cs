@@ -26,7 +26,10 @@ public static class Arithmetics
         select new Doubles(p, new(p.D + p.E, p.D - p.E, p.D * p.E, p.D / p.E, -p.D, p.F, p.L, p.U));
 
     [Rule] static Facts<Floats> OnFloats(Table<Pair> pairs) => from p in pairs.Rows
-        select new Floats(p, new(p.F + p.G, p.F - p.G, p.F * p.G, p.F / p.G, -p.F, (float)p.D, p.L, p.U));
+        select new Floats(p, new(p.F + p.G, p.F - p.G, p.F * p.G, p.F / p.G, -p.F, (float)p.D, Single(p.L), p.U));
+
+    // A conversion in a row function, which scalar has to get right as well.
+    static float Single(long number) => number;
 
     [Rule] static Facts<Compared> Compare(Table<Pair> pairs) => from p in pairs.Rows
         select new Compared(p, new(p.D < p.E, p.D <= p.E, p.D == p.E, p.D != p.E, p.F < p.G, p.F <= p.G, p.F == p.G, p.L < p.M, p.U < p.V, p.U <= p.V));

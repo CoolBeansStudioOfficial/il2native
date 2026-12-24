@@ -84,7 +84,7 @@ static class PipelineWriter
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         return
         [
-            .. Files(classes.Select(c => $"{c.Name}.Rules.g.cs"), output.Rules, output.RuleCodeSize.Select(s => s.Bytes)),
+            .. Files(classes.Select(c => $"{c.Name}.Rules.g.cs"), output.Rules, output.RuleCodeSize.Select(s => s.Bytes)).Zip(classes, Exactly),
             .. Files(program.Pipelines.Select(p => $"{p.Plan.Name}.Pipeline.g.cs"), output.Pipelines, output.PipeCodeSize.Select(s => s.Bytes)),
         ];
 
@@ -109,6 +109,15 @@ static class PipelineWriter
 
     /// <summary>How deep everything is that is in the class of a pipeline.</summary>
     static int DepthOf(DeclaredPipeline pipeline) => pipeline.Namespace.Length == 0 ? 1 : 2;
+
+    /// <summary>A class of rules whose calls of rules with copies go to what chooses between a rule and its copy: see <see cref="ExactRules"/>.</summary>
+    static (string, byte[]) Exactly((string Name, byte[] Code) file, DeclaredClass type)
+    {
+        if (type.Exact.Count == 0) return file;
+        var code = Encoding.UTF8.GetString(file.Code);
+        foreach (var (rule, call) in type.Exact) code = code.Replace($"run.Emit(Call{rule}(null", $"run.Emit({call}(null");
+        return (file.Name, Encoding.UTF8.GetBytes(code));
+    }
 
     static IEnumerable<(string, byte[])> Files(IEnumerable<string> names, ReadOnlyMemory<byte> code, IEnumerable<long> sizes)
     {
