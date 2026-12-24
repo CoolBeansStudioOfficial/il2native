@@ -124,10 +124,8 @@ static class Limits
             Lookup => BestKnown(
                 "2 lg(places) for the totals. Rows of one place add to its count one after another, so at most the rows of the fullest place, which for keys that a hash spreads evenly is lg n / lg lg n with high probability (Pagh, Pagh and Ruzic)",
                 EachRow, "a count for each place, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves. Otherwise a hash gives the place, and the words of the key are kept with the row, "
-                + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together. "
-                + "Keys of one word that no two rows share are found in one table of keys and rows, half of it empty, so that a look reads one place of memory: 10 M looks among 1 M keys on one core of a Ryzen 7 7800X3D took 41 to 62 ms so, and 57 to 125 with lists",
-                "Richter, Alvarez and Dittrich, PVLDB 9, 2015, for one table with keys tried one after another, which with most slots empty was the fastest where most looks find their key, and lists where most find nothing. Here the table was faster for both. "
-                + "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
+                + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together.",
+                "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
             // Where the rows of a key must be in order, those of a short list are put in order by one thread, and a long list is sorted for. Of 10 M
             // rows joined with 10 M, on an RTX 4070 SUPER: four pairs for each row take 27.6 ms and 20.8 ms with skewed keys, where sorting the pairs again
             // took 48.7 ms and 45 ms. cuDF takes 26.5 ms and 14.9 ms.
