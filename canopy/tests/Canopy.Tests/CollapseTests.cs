@@ -29,6 +29,25 @@ public class CollapseTests
         }
     }
 
+    /// <summary>Rounds are recorded before a run, and one that needs more begins again. Along chains that branch rows only learn step by step, so chains are taken out first.</summary>
+    [Fact]
+    public void Chains_that_branch_take_few_rounds()
+    {
+        const int Nodes = 400_000;
+        var input = Graph(Nodes, Enumerable.Range(0, Nodes - 4).Select(i => i % 4 == 3 ? (i - 3, i + 1) : (i, i + 1)), 2);
+        var tries = Devices.Parallel.Select(d => (d.Name, Count: TriesOn(d))).ToList();
+        Assert.True(tries.All(t => t.Count <= 3), string.Join(", ", tries.Select(t => $"{t.Name}: {t.Count} tries")));
+
+        int TriesOn(Device device)
+        {
+            for (var tries = 1; ; tries++)
+            {
+                var result = typeof(Collapsed).GetMethod("Run")!.Invoke(null, [input, device, new RunOptions()])!;
+                if (!RunStatus.NeedsMoreRounds.Equals(result.GetType().GetProperty("Status")!.GetValue(result))) return tries;
+            }
+        }
+    }
+
     [Theory]
     [InlineData("sparse")]
     [InlineData("dense")]

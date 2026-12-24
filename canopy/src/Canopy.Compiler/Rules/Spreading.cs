@@ -114,9 +114,12 @@ static class Spread
     /// <summary>How many columns of its rows a kernel has laid out at most. Each is one more to read at once.</summary>
     public const int MostLaid = 6;
 
+    /// <summary>The first phases after those for nodes are for amounts by which values change. See <see cref="Preferring"/>.</summary>
+    const int AfterAmounts = 4;
+
     /// <summary>The place of a command. The number says which of several of its kind it is, if that is not said by what it is for.</summary>
     public static int PlaceOf(int what, int of, int number) =>
-        what < Keys ? Times.BeforeNodes(what, of, 0) : what < New ? Times.Of(of, what) : Times.AfterNodes(what - New, of, number);
+        what < Keys ? Times.BeforeNodes(what, of, 0) : what < New ? Times.Of(of, what) : Times.AfterNodes(what - New + AfterAmounts, of, number);
 
     static Label Made(Parameter by, int what, int of, int part) => new(by, PlaceOf(what, of, 0), part);
 

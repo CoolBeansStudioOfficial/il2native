@@ -716,7 +716,7 @@ public static class Repeating
 /// <summary>What a repeat does with what its rules have made.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TableColumn), typeof(Slot), typeof(GrownOf),
-    typeof(MadeFacts), typeof(Running), typeof(RouteOf), typeof(Seek), typeof(WordsOfSide)])]
+    typeof(MadeFacts), typeof(Running), typeof(RouteOf), typeof(Seek), typeof(WordsOfSide), typeof(RunsInRounds)])]
 public static class Collecting
 {
     /// <summary>Which of these takes what a rule gave.</summary>
@@ -725,6 +725,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> FromRules(Table<MadeFacts> all) =>
         from made in all.Rows
+        where made.Output.Owner.In.RunsInRounds
         from fact in made.Output.GrownOf
         from slot in made.In.Slots.Part(0, 2).Rows
         select new Argument(
@@ -734,6 +735,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> ColumnsFromRules(Table<MadeFacts> all, Table<TableColumn> columns) =>
         from made in all.Rows
+        where made.Output.Owner.In.RunsInRounds
         from fact in made.Output.GrownOf
         join column in columns.Rows on fact.Fact equals column.Table
         let part = Labels.PartOf(column.Column, column.Leaf)
@@ -745,6 +747,7 @@ public static class Collecting
     [Rule]
     static Facts<Command> RowsCounted(Table<MadeFacts> all) =>
         from made in all.Rows
+        where made.Output.Owner.In.RunsInRounds
         from fact in made.Output.GrownOf
         where !fact.IsHelper
         select new Command(made.In, Routing.After(made.At), CommandKind.Tally, made.Output.Owner);
@@ -752,6 +755,7 @@ public static class Collecting
     [Rule]
     static Facts<Argument> RowsTallied(Table<MadeFacts> all) =>
         from made in all.Rows
+        where made.Output.Owner.In.RunsInRounds
         from fact in made.Output.GrownOf
         where !fact.IsHelper
         from slot in made.In.Slots.Part(0, 2).Rows

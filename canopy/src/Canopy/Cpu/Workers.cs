@@ -40,54 +40,6 @@ sealed record Workers(int Count, int Grain)
             }
     }
 
-    /// <summary>
-    /// Goes over rows of which each needs to know what those before it come to. Every core takes the next few rows, finds what they
-    /// come to by themselves, waits until that is known of all before them, and then goes on with the same few while they are near. So all
-    /// rows come from memory once.
-    /// </summary>
-    /// <param name="few">How many rows are taken at a time.</param>
-    /// <param name="measure">What some rows come to by themselves.</param>
-    /// <param name="add">What those before some rows and those rows come to together.</param>
-    /// <param name="go">Goes over some rows, with what those before them come to.</param>
-    public void InTurn<TOwn, TBefore>(int rows, int few, TBefore first, Func<int, int, TOwn> measure, Func<TBefore, TOwn, TBefore> add, Action<int, int, TBefore, TOwn> go)
-    {
-        var turns = TurnsOf(rows, few);
-        var (before, isKnown) = (new TBefore[turns + 1], new bool[turns + 1]);
-        (before[0], isKnown[0]) = (first, true);
-        var (next, hasFailed) = (0, false);
-
-        // Rows are taken in order, so whoever has those before is at work on them.
-        Each(Math.Min(Count, turns), _ =>
-        {
-            try
-            {
-                while (Interlocked.Increment(ref next) - 1 is var turn && turn < turns)
-                {
-                    var (from, to) = (turn * few, (int)Math.Min((turn + 1L) * few, rows));
-                    var own = measure(from, to);
-                    var spin = new SpinWait();
-                    while (!Volatile.Read(ref isKnown[turn]))
-                    {
-                        if (Volatile.Read(ref hasFailed)) return;
-                        spin.SpinOnce(sleep1Threshold: -1);
-                    }
-
-                    before[turn + 1] = add(before[turn], own);
-                    Volatile.Write(ref isKnown[turn + 1], true);
-                    go(from, to, before[turn], own);
-                }
-            }
-            catch
-            {
-                Volatile.Write(ref hasFailed, true);
-                throw;
-            }
-        });
-    }
-
-    /// <summary>How many times a few rows are taken until there are no more.</summary>
-    public static int TurnsOf(int rows, int few) => (int)(((long)rows + few - 1) / few);
-
     /// <summary>Turns a number for each part into the total of the parts before it, and returns the whole.</summary>
     public static long Accumulate(long[] parts)
     {

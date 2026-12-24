@@ -1,4 +1,3 @@
-using System.Text;
 using Canopy.WebGpu;
 
 namespace Canopy.Compiler.Rules;
@@ -33,40 +32,12 @@ static class WgslFrames
             // The others are not made for this back end.
             _ => "",
         };
-        return (IsAtomic(kernel, variant) ? Atomic(text) : text).TrimEnd('\n') + "\n\0";
+        return text.TrimEnd('\n') + "\n\0";
     }
 
     /// <summary>Whether threads work with what others change. Then all that a kernel does with the heap is atomic.</summary>
     public static bool IsAtomic(Role kernel, int variant) =>
         kernel is Role.Chain or Role.Count or Role.Begin or Role.Push or Role.Adding or Role.Claiming or Role.Placing || (kernel == Role.Stage && variant != 0);
-
-    /// <summary>The same text with every read of the heap atomic.</summary>
-    internal static string Atomic(string text)
-    {
-        const string Read = "heap[";
-        var result = new StringBuilder();
-        var at = 0;
-        while (text.IndexOf(Read, at, StringComparison.Ordinal) is >= 0 and var next)
-        {
-            result.Append(text, at, next - at);
-            var (end, depth) = (next + Read.Length, 1);
-            for (; depth > 0 && end < text.Length; end++) depth += text[end] switch { '[' => 1, ']' => -1, _ => 0 };
-
-            var place = text.Substring(next, end - next);
-            if (string.CompareOrdinal(text, end, " = ", 0, 3) == 0)
-            {
-                var stop = text.IndexOf(';', end);
-                result.Append($"atomicStore(&{place}, {Atomic(text.Substring(end + 3, stop - end - 3))})");
-                at = stop;
-                continue;
-            }
-
-            result.Append(next > 0 && text[next - 1] == '&' ? place : $"atomicLoad(&{place})");
-            at = end;
-        }
-
-        return result.Append(text, at, text.Length - at).ToString();
-    }
 
     /// <summary>What a kernel is given, and what it needs of the library.</summary>
     const string Given = """
@@ -87,9 +58,9 @@ static class WgslFrames
             if (size == 0u) { return false; }
             var place = §for held§hash_word(§end§0u§for held§, w§held§)§end§ % size;
             loop {
-                let row = heap[§place slots_of§ + place];
+                let row = §if atomic§atomicLoad(&heap[§place slots_of§ + place])§else§heap[§place slots_of§ + place]§end§;
                 if (row == 0xffffffffu) { return false; }
-                if (§for held§§unless first§ && §end§heap[§place column§ + row] == w§held§§end§) { return true; }
+                if (§for held§§unless first§ && §end§§if atomic§atomicLoad(&heap[§place column§ + row])§else§heap[§place column§ + row]§end§ == w§held§§end§) { return true; }
                 place += 1u;
                 if (place == size) { place = 0u; }
             }
@@ -130,11 +101,19 @@ static class WgslFrames
     /// <summary>May stop early at a row, or go over others for it. Without doing so, the row leaves nothing. It may count what it makes.</summary>
     const string Stage = Given + Each + Main + RowOfMain + """
             §for cleared§
+            §if atomic§
+            atomicStore(&heap[§place column§ + row], 0u);
+            §else§
             heap[§place column§ + row] = 0u;
+            §end§
             §end§
             each(bitcast<i32>(row));
             §if counts§
+            §if atomic§
+            atomicStore(&heap[§place made§ + row], made);
+            §else§
             heap[§place made§ + row] = made;
+            §end§
             §end§
         }
         """;
@@ -151,7 +130,7 @@ static class WgslFrames
 
         """ + Body + """
             let before = atomicExchange(&heap[§place heads§ + §hash§ % §size heads§], row);
-            heap[§place next§ + row] = before;
+            atomicStore(&heap[§place next§ + row], before);
         }
         """;
 
@@ -220,7 +199,7 @@ static class WgslFrames
             let had = (atomicOr(&heap[§place known§ + word], bit) & bit) != 0u;
             if (had && before §if least§<=§else§>=§end§ value) { return; }
             §else§
-            if ((heap[§place known§ + word] & bit) != 0u) { return; }
+            if ((atomicLoad(&heap[§place known§ + word]) & bit) != 0u) { return; }
             if ((atomicOr(&heap[§place known§ + word], bit) & bit) != 0u) { return; }
             §end§
             §if awaited§
@@ -270,7 +249,7 @@ static class WgslFrames
                 §if awaited§
                 case §fact§u: {
                     if (row >= §rows§) { return 0u; }
-                    return {{(isPassing ? "shortcuts_of(§fact§u, row)" : "0u")}}§for use§§if own§ + 1u§else§ + heap[§place start§ + row + 1u] - heap[§place start§ + row]§end§§end§;
+                    return {{(isPassing ? "shortcuts_of(§fact§u, row)" : "0u")}}§for use§§if own§ + 1u§else§ + atomicLoad(&heap[§place start§ + row + 1u]) - atomicLoad(&heap[§place start§ + row])§end§§end§;
                 }
                 §end§
                 §end§
@@ -296,22 +275,22 @@ static class WgslFrames
                         let begin = row;
                         let count = 1u;
                         §else§
-                        let begin = heap[§place start§ + row];
-                        let count = heap[§place start§ + row + 1u] - begin;
+                        let begin = atomicLoad(&heap[§place start§ + row]);
+                        let count = atomicLoad(&heap[§place start§ + row + 1u]) - begin;
                         §end§
                         if (left < count) {
                             let place = begin + left;
                             §if marks§
-                            chase(§to§u, §if itself§row§else§heap[§place members§ + place]§end§);
+                            chase(§to§u, §if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§);
                             §else§
-                            do§to§(bitcast<i32>(§if itself§row§else§heap[§place members§ + place]§end§), place);
+                            do§to§(bitcast<i32>(§if itself§row§else§atomicLoad(&heap[§place members§ + place])§end§), place);
                             §end§
                             return;
                         }
                         left -= count;
                     }
                     §end§
-                    {{(isPassing ? "go_far(§fact§u, row, left, §if valued§§unless least§~§end§heap[§place words§ + row]§else§0u§end§);" : "")}}
+                    {{(isPassing ? "go_far(§fact§u, row, left, §if valued§§unless least§~§end§atomicLoad(&heap[§place words§ + row])§else§0u§end§);" : "")}}
                 }
                 §end§
                 §end§
@@ -325,7 +304,7 @@ static class WgslFrames
                 §for fact§
                 case §fact§u: {
                     if (row >= §rows§) { return false; }
-                    if ((heap[§place known§ + word] & bit) != 0u) { return false; }
+                    if ((atomicLoad(&heap[§place known§ + word]) & bit) != 0u) { return false; }
                     return (atomicOr(&heap[§place known§ + word], bit) & bit) == 0u;
                 }
                 §end§
@@ -399,7 +378,7 @@ static class WgslFrames
             let word = number * 16u+ member / 4u;
             let first = (member & 3u) * 8u;
             var bits = 0u;
-            if (word < words) { bits = (heap[next + word] >> first) & 255u; }
+            if (word < words) { bits = (atomicLoad(&heap[next + word]) >> first) & 255u; }
             var sum = 0u;
             for (var i = 0u; i < 8u; i++) {
                 if ((bits & (1u << i)) != 0u) { sum += waiting(part, word * 32u + first + i); }
@@ -418,7 +397,7 @@ static class WgslFrames
             }
             let total = workgroupUniformLoad(&everything);
             if (first == 0u && word < words) {
-                if (heap[next + word] != 0u) { atomicStore(&heap[next + word], 0u); }
+                if (atomicLoad(&heap[next + word]) != 0u) { atomicStore(&heap[next + word], 0u); }
             }
             if (total == 0u) { return; }
             for (var i = member; i < total; i += 64u) {
@@ -736,31 +715,31 @@ static class WgslFrames
             §sizes§
             §lines§
             let before = atomicExchange(&heap[§place heads§ + §hash§ % §size heads§], row);
-            heap[§place next§ + row] = before;
+            atomicStore(&heap[§place next§ + row], before);
         }
         §end§
         §for grown§
         fn add§grown§(record: u32, row: u32) {
             §for held§
             §if wide§
-            heap[§place column§ + 2u * row] = heap[record + §register§u];
-            heap[§place column§ + 2u * row + 1u] = heap[record + §register§u + 1u];
+            atomicStore(&heap[§place column§ + 2u * row], atomicLoad(&heap[record + §register§u]));
+            atomicStore(&heap[§place column§ + 2u * row + 1u], atomicLoad(&heap[record + §register§u + 1u]));
             §else§
-            heap[§place column§ + row] = heap[record + §register§u];
+            atomicStore(&heap[§place column§ + row], atomicLoad(&heap[record + §register§u]));
             §end§
             §end§
             §for found§
             find§text§(row);
             §end§
             §if placed§
-            let key = heap[record + 1u];
-            heap[§place index§ + key] = row;
+            let key = atomicLoad(&heap[record + 1u]);
+            atomicStore(&heap[§place index§ + key], row);
             §end§
             §if listed§
             {
-                let about = heap[record + 1u];
+                let about = atomicLoad(&heap[record + 1u]);
                 let before_ = atomicExchange(&heap[§place first§ + about], row);
-                heap[§place follower§ + row] = before_;
+                atomicStore(&heap[§place follower§ + row], before_);
                 atomicAdd(&heap[§place count_of§ + about], 1u);
             }
             §end§
@@ -786,12 +765,12 @@ static class WgslFrames
         fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             let item = (group.y * 32768u + group.x) * 64u + member;
             var found = 0xffffffffu;
-            if (item < at(0u)) { found = heap[at(2u) + item]; }
+            if (item < at(0u)) { found = atomicLoad(&heap[at(2u) + item]); }
             var record = 0u;
             var kind = 0u;
             if (found != 0xffffffffu) {
                 record = record_of(item);
-                kind = heap[record] & 127u;
+                kind = atomicLoad(&heap[record]) & 127u;
             }
             kinds[member] = kind;
             workgroupBarrier();
@@ -808,10 +787,10 @@ static class WgslFrames
             if (kind == 0u) { return; }
             let fact = kind - 1u;
             let number = begins[kind] + before;
-            let logged = heap[at(4u) + fact] + number;
+            let logged = atomicLoad(&heap[at(4u) + fact]) + number;
             let entry = at(6u) + logged * script[1];
-            for (var j = 0u; j < script[1]; j++) { heap[entry + j] = heap[record + j]; }
-            heap[found] = logged;
+            for (var j = 0u; j < script[1]; j++) { atomicStore(&heap[entry + j], atomicLoad(&heap[record + j])); }
+            atomicStore(&heap[found], logged);
             let row = state[script[5] + fact] + number;
             switch (fact) {
                 §for grown§

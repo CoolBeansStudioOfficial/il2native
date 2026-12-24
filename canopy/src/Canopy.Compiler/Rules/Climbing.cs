@@ -433,7 +433,7 @@ public static class Climbing
 
     // Arguments that are one thing.
 
-    static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Count or CommandKind.Climb or CommandKind.Rise or CommandKind.Ascend;
+    internal static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Count or CommandKind.Climb or CommandKind.Rise or CommandKind.Ascend;
 
     /// <summary>Whether several threads change the same places.</summary>
     static KernelForm FormOf(CommandKind kind, int number) => kind switch

@@ -12,7 +12,7 @@ namespace Canopy.Compiler.Division;
 sealed partial class Divider
 {
     /// <summary>The values a state can have, numbered.</summary>
-    sealed class States(Layouts layouts, PlanType type)
+    internal sealed class States(Layouts layouts, PlanType type)
     {
         /// <summary>The values of each leaf.</summary>
         readonly IReadOnlyList<(Primitive Kind, IReadOnlyList<string> Values)> leaves = [.. LeavesOf(layouts, type)];
@@ -29,29 +29,12 @@ sealed partial class Divider
             : type is NamedType named ? [(layouts.Leaves(type)[0], [.. layouts.Enumeration(named).Values.Select(v => v.Number).Distinct()])]
             : [(Primitive.Bool, ["false", "true"])];
 
-        /// <summary>Every value, for computing with it while compiling. Null if a number is too large for that.</summary>
-        public IReadOnlyList<object>? Known(Layouts layouts)
+        /// <summary>Every value, as the numbers of its leaves. A bool is 0 or 1. Null if a number is too large for that.</summary>
+        public IReadOnlyList<IReadOnlyList<long>>? Known(Layouts layouts)
         {
-            IReadOnlyList<object>? Of(PlanType part)
-            {
-                if (layouts.Structure(part) is { } structure)
-                {
-                    IReadOnlyList<object[]>? all = [[]];
-                    foreach (var field in structure.Fields)
-                    {
-                        var values = Of(field.Type);
-                        all = values is null || all is null ? null : [.. all.SelectMany(a => values.Select(v => (object[])[.. a, v]))];
-                    }
-
-                    return all;
-                }
-
-                if (part is not NamedType named) return [false, true];
-                var numbers = layouts.Enumeration(named).Values.Select(v => v.Number).Distinct().ToList();
-                return numbers.All(n => long.TryParse(n, out _)) ? [.. numbers.Select(n => (object)long.Parse(n, System.Globalization.CultureInfo.InvariantCulture))] : null;
-            }
-
-            return Of(type);
+            var numbers = LeavesOf(layouts, type).Select(leaf => leaf.Item2.Select(v => v == "true" ? 1 : v == "false" ? 0 : long.TryParse(v, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : (long?)null).ToList()).ToList();
+            return numbers.Any(leaf => leaf.Contains(null)) ? null
+                : numbers.Aggregate((IReadOnlyList<IReadOnlyList<long>>)[[]], (before, leaf) => [.. before.SelectMany(b => leaf.Select(v => (IReadOnlyList<long>)[.. b, v!.Value]))]);
         }
 
         public Leaf NumberOf(KernelWriter w, Value value)
@@ -98,18 +81,4 @@ sealed partial class Divider
 
     static Leaf Entry(KernelWriter w, Leaf row, int scale, Leaf state) =>
         w.Op(BinaryKind.Add, w.Op(BinaryKind.Multiply, row, w.Int(scale)), state);
-
-    /// <summary>
-    /// What two states of children are together, by their numbers, and the number of the start. Null if there are too many, or if it cannot be
-    /// computed here.
-    /// </summary>
-    internal static (int States, int Start, IReadOnlyList<int> All)? Together(Layouts layouts, SolveUp up)
-    {
-        var (states, finite) = (new States(layouts, up.Start.Type), new Solving.Finite(layouts));
-        if (states.Count > Rules.Tree.Few || states.Known(layouts) is not { } values || finite.Of(up.Start) is not { } first) return null;
-        int NumberOf(object? value) => value is null ? -1 : values.ToList().FindIndex(v => Solving.Finite.AreEqual(v, value));
-        var start = NumberOf(first);
-        int[] all = [.. values.SelectMany(a => values.Select(b => NumberOf(finite.Of(up.Combined, (up.SoFar.Id, a), (up.Child.Id, b)))))];
-        return start < 0 || all.Contains(-1) ? null : (values.Count, start, all);
-    }
 }

@@ -19,18 +19,6 @@ static unsafe class Moving
     /// <summary>Gives the first entries of a column one value.</summary>
     public static void Fill<T>(T[] to, T value, int rows, Workers workers) => workers.For(rows, (_, begin, end) => to.AsSpan(begin, end - begin).Fill(value));
 
-    public static void AddTo(Span<long> numbers, long amount)
-    {
-        foreach (ref var several in MemoryMarshal.Cast<long, Vector<long>>(numbers)) several += new Vector<long>(amount);
-        for (var i = numbers.Length / Vector<long>.Count * Vector<long>.Count; i < numbers.Length; i++) numbers[i] = unchecked(numbers[i] + amount);
-    }
-
-    public static void AddTo(Span<int> numbers, int amount)
-    {
-        foreach (ref var several in MemoryMarshal.Cast<int, Vector<int>>(numbers)) several += new Vector<int>(amount);
-        for (var i = numbers.Length / Vector<int>.Count * Vector<int>.Count; i < numbers.Length; i++) numbers[i] = unchecked(numbers[i] + amount);
-    }
-
     public static long Total(ReadOnlySpan<long> numbers)
     {
         var all = Vector<long>.Zero;

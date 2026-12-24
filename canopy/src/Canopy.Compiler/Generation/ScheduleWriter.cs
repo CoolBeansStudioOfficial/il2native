@@ -50,14 +50,13 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
                 tables.Bytes(divided.Texts.Length == 0 ? "" : Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(divided.Texts, true))));
         }
 
-        // How wide a rule's rows are, how many states it has, and what it became part of.
         PlacedRule Placed((string Name, int Rows, int Bytes, int Rounds) rule)
         {
             var found = plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(step => Model.RulesOf(step).Where(r => r.Name == rule.Name).Select(r => (Step: step, Rule: r))).First();
-            var states = (found.Step is Solved one ? one.Parts.OfType<CarriedState>().Select(p => p.States).Concat(one.Parts.OfType<Climbed>().SelectMany(Nodes.All).OfType<Transition>().Select(t => t.States)) : Nodes.All(found.Rule).OfType<Transition>().Select(t => t.States))
-                .Aggregate(1, (all, s) => all * s);
-            var width = found.Rule.Output is Emit emit ? cpu.Facts.First(f => f.Table.Name == emit.Fact).Columns.SelectMany(c => c).Sum(c => cpu.Columns[c] == 'w' ? 8 : 4) : 1;
-            return new(tables.NameOf(rule.Name), rule.Rows, rule.Bytes, rule.Rounds, width, states, tables.Bytes(found.Step is Solved { Results.Count: > 1 } solved ? solved.Name : found.Step is Repeat repeat ? repeat.Name : ""));
+            var states = Nodes.All(found.Step is Solved ? found.Step : found.Rule).Select(n => n switch { CarriedState state => state.States, Transition state => state.States, _ => 0 }).Where(n => n > 0);
+            return new(
+                tables.NameOf(rule.Name), rule.Rows, rule.Bytes, rule.Rounds, found.Rule.Output is Emit emit ? tables.TableOf(emit.Fact) : null, Numbers(states),
+                tables.Bytes(found.Step is Solved { Results.Count: > 1 } solved ? solved.Name : found.Step is Repeat repeat ? repeat.Name : ""));
         }
     }
 

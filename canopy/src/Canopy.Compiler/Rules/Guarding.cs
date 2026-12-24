@@ -54,10 +54,44 @@ public enum Certain { False, True, None }
 /// <summary>A result, or something that is carried, that nothing happens to where one of the conditions does not hold.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSpared(Ref<Node> Item);
 
+/// <summary>What the CPU does with something of a solution for a row, in this order.</summary>
+public enum AlongPhase
+{
+    /// <summary>A state is what it was before the row, until something changes it.</summary>
+    Keep,
+
+    /// <summary>What happens for every row: a change of what is carried, or a result.</summary>
+    Always,
+
+    /// <summary>A condition is asked. What follows is only done if it holds.</summary>
+    Ask,
+
+    /// <summary>The same as for every row.</summary>
+    IfAsked,
+}
+
+/// <param name="Place">Its place among those of its phase.</param>
+[Fact(Combine.Any)] public readonly partial record struct AlongStep(Ref<Node> Solved, AlongPhase Phase, int Place, Ref<Node> Node);
+
+/// <summary>That something is computed for every row.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsAlwaysDone(Ref<Node> Node);
+
+/// <summary>That an expression is not made only of small numbers that a row has, and of what is quick to do with them.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSlow(Ref<Node> Node);
+
+/// <summary>That a type has a number of 64 bits, or one with a fraction.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsWideType(Ref<Typed> Type);
+
+/// <summary>The partitions in which some of what is done for a row of a solution is not quick.</summary>
+[Fact(Combine.Union)] public readonly partial record struct HasSlowPart(Ref<Node> Solved, Ref<Partition> In);
+
+/// <summary>That all that is done for a row is quick, and only with what the row itself has, and that all results go after those of the row before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsQuickAlong(Ref<Partition> In, Ref<Node> Solved);
+
 /// <summary>Finds the conditions that the most results and totals of a solution share, and what they spare.</summary>
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name)],
-    Rules = [typeof(Demanding), typeof(TakingPart), typeof(Sparing)])]
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Partition), typeof(DividedRule), typeof(ResultAlong), typeof(TypeColumn), typeof(byte)],
+    Rules = [typeof(Demanding), typeof(TakingPart), typeof(Sparing), typeof(AlwaysDoing), typeof(Slowing)])]
 public static class Guarding
 {
     /// <summary>The most that is worth asking first. What takes longer to find out is mostly what the results themselves are made of.</summary>
@@ -126,6 +160,50 @@ public static class Guarding
     [Rule] static Facts<StaysCount> CountedParts(Table<StaysWithout> all) => from one in all group one by one.Part into conditions select new StaysCount(conditions.Key, conditions.Count());
 
     [Rule] static Facts<IsSpared> Parts(Table<StaysCount> all) => from one in all where one.Part.Owner.GuardCount == one.Conditions select new IsSpared(one.Part);
+
+    // In which order all of it is done.
+
+    internal static bool IsDone(NodeKind kind) => kind is NodeKind.CarriedTotal or NodeKind.CarriedState or NodeKind.Result;
+
+    [Rule]
+    static Facts<AlongStep> Things(Table<Inside> parts) =>
+        from part in parts.Rows
+        where part.Of.Kind == NodeKind.Solved && IsDone(part.Part.Kind)
+        select new AlongStep(part.Of, part.Part.IsSpared ? AlongPhase.IfAsked : AlongPhase.Always, (part.Part.Kind == NodeKind.Result ? 1 << 20 : 0) + part.Place, part.Part);
+
+    // One after another, so that most rows need only the first.
+    [Rule] static Facts<AlongStep> Questions(Table<GuardedBy> all) => from one in all select new AlongStep(one.Condition.Owner.Root, AlongPhase.Ask, one.Parts, one.Condition);
+
+    [Rule]
+    static Facts<AlongStep> Kept(Table<IsSpared> all) =>
+        from one in all where one.Item.Kind == NodeKind.CarriedState from after in one.Item.Second where after.IsAlwaysDone select new AlongStep(one.Item.Owner.Root, AlongPhase.Keep, one.Item.Number, one.Item);
+
+    // Whether it is quick.
+
+    [Rule] static Facts<IsWideType> Wide(Table<TypeColumn> columns) => from column in columns where column.As == Stored.Wide select new IsWideType(column.Type);
+
+    [Rule] static Facts<IsWideType> Fractions(Table<Typed> types) => from type in types.Rows where type.Form == TypeForm.Primitive && type.Primitive == Primitive.F32 select new IsWideType(type);
+
+    [Rule] static Facts<HasSlowPart> ByCarrying(Table<DividedRule> rules, Table<Inside> parts) =>
+        from one in rules join part in parts.Rows on one.Rule.Root equals part.Of where part.Part.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState select new HasSlowPart(part.Of, one.In);
+
+    [Rule]
+    static Facts<HasSlowPart> ByResult(Table<ResultAlong> results) =>
+        from one in results
+        where one.Goes != Landing.Next || (one.Result.First is { } condition && condition.IsSlow)
+        select new HasSlowPart(one.Result.Owner.Root, one.In);
+
+    [Rule]
+    static Facts<HasSlowPart> ByColumn(Table<ResultAlong> results, Table<Inside> columns) =>
+        from one in results from output in one.Result.Second join column in columns.Rows on output equals column.Of where column.Part.IsSlow select new HasSlowPart(one.Result.Owner.Root, one.In);
+
+    [Rule]
+    static Facts<IsQuickAlong> Quick(Table<DividedRule> rules) =>
+        from one in rules
+        where one.Rule.Root.Kind == NodeKind.Solved
+        from rows in one.Rule.Root.First
+        where rows.Kind == NodeKind.Scan && !one.Rule.Root.HasSlowPart.Contains(one.In)
+        select new IsQuickAlong(one.In, one.Rule.Root);
 }
 
 [Repeat(BoundedBy = "how deep conditions are")]
@@ -261,4 +339,36 @@ static class Sparing
         from third in node.Third
         join other in others on new { one.Condition, Node = third, one.Is } equals new { other.Condition, other.Node, other.Is }
         select new EndsUpAs(one.Condition, node, one.Is);
+}
+
+[Repeat(BoundedBy = "how deep expressions are")]
+static class AlwaysDoing
+{
+    [Rule] static Facts<IsAlwaysDone> Itself(Table<Node> nodes) => from node in nodes.Rows where node.Owner.Kind == OwnerKind.Solution && Guarding.IsDone(node.Kind) && !node.IsSpared select new IsAlwaysDone(node);
+
+    [Rule] static Facts<IsAlwaysDone> Below(Table<IsAlwaysDone> all, Table<Inside> parts) => from one in all join part in parts.Rows on one.Node equals part.Of select new IsAlwaysDone(part.Part);
+
+    [Rule] static Facts<IsAlwaysDone> ByName(Table<IsAlwaysDone> all) => from one in all from value in one.Node.DefinedAs select new IsAlwaysDone(value);
+}
+
+[Repeat(BoundedBy = "how deep expressions are")]
+static class Slowing
+{
+    static bool IsQuick(NodeKind kind) =>
+        kind is NodeKind.Local or NodeKind.ColumnOf or NodeKind.Const or NodeKind.Unary or NodeKind.Binary or NodeKind.Convert or NodeKind.Choose or NodeKind.HasValue or NodeKind.ValueOf or NodeKind.Some or NodeKind.None;
+
+    /// <summary>The row that a solution is at, if it goes over a table.</summary>
+    static Ref<Node>? RowOf(Ref<Node> node) => node.Owner.Root.First is { } rows && rows.Kind == NodeKind.Scan ? rows.First : null;
+
+    [Rule]
+    static Facts<IsSlow> Itself(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where node.Owner.Kind == OwnerKind.Solution && Ordering.IsExpression(node.Kind)
+            && (!IsQuick(node.Kind) || (node.Type is { } type && type.IsWideType) || (node.Kind == NodeKind.ColumnOf && node.First != RowOf(node))
+                || (node.Kind == NodeKind.Local && node.DefinedAs is null && (Ref<Node>?)node != RowOf(node)))
+        select new IsSlow(node);
+
+    [Rule] static Facts<IsSlow> ByPart(Table<IsSlow> all, Table<Inside> parts) => from one in all join part in parts.Rows on one.Node equals part.Part where Ordering.IsExpression(part.Of.Kind) select new IsSlow(part.Of);
+
+    [Rule] static Facts<IsSlow> ByName(Table<IsSlow> all, Table<DefinedAs> names) => from one in all join name in names on one.Node equals name.Value select new IsSlow(name.Variable);
 }
