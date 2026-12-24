@@ -40,7 +40,7 @@ static class Separating
         var flat = new Flat(
             tables, (input.Node, input.Inside, input.Together, input.Owner), [.. open.Select(c => ((IReadOnlyList<Rule>)[.. c.Given, .. c.Made], true))], [], null, out var owners);
         input.GrowsHere.AddRange([.. open.SelectMany((c, i) => c.Grows.Select(name => new GrowsHere(flat.Groups[i], tables.TableOf(name))))]);
-        var result = FactPlacing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => FactPlacing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var given = output.NameGivenUp.ToDictionary(n => n.Rule.Index, n => (Let)flat.Parts[n.Let.Index]);
         var cuts = output.RuleCut.ToDictionary(c => c.Rule.Index, c => (Relation)flat.Parts[c.Rows.Index]);
