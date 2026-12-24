@@ -64,8 +64,8 @@ public enum LineRank { Value, Effect, Choice, Result }
 /// <summary>Puts what bodies do into lines.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
-        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Setting),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
         typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle)],
     Rules = [typeof(Nesting), typeof(AreasIn)])]
@@ -98,7 +98,7 @@ public static class Lining
 
     static long TurnOf(Ref<Quantity> q) => q.FirstSaid ?? 0;
 
-    static int ListedByEffect(Ref<Effect> effect) => Lower.PartAt(effect, 0) is { } list ? list.Size : 0;
+    static int ListedByEffect(Ref<Effect> effect) => effect.Listing ?? 0;
 
     /// <summary>Whether a step has a line where it is done.</summary>
     static bool HasLine(Ref<Due> due) => !due.IsCovered && due.Step.Is.Do is not (Act.Result or Act.Item) && (!Placing.HasOwnZones(due.Step.Of) || due.Zone.Of == due.Step.Of);
@@ -113,7 +113,7 @@ public static class Lining
         from due in dues.Rows
         where HasLine(due) && !due.Step.IsShared
         join area in areas.Rows on due.Zone equals area.Zone
-        from slot in due.Step.Of.Body.Slots.Part(0, PiecesOf(due.Step.Is.Do, ListedBy(due.Step.Of))).Rows
+        from slot in due.Step.Of.Body.All.Slots.Part(0, PiecesOf(due.Step.Is.Do, ListedBy(due.Step.Of))).Rows
         select new KernelLine(area, due.At, LineRank.Value, TurnOf(due.Step.Of), due.Step.Of, due.Step.Number, slot.Number, PieceOf(due.Step.Of.Body.Target, ActOf(due.Step), ListedBy(due.Step.Of), slot.Number), due.Step, null, null);
 
     [Rule]
@@ -122,7 +122,7 @@ public static class Lining
         where HasLine(due) && due.Step.IsShared
         join first in seen on new { due.Step, due.Zone } equals new { first.Step, first.Zone }
         join area in areas.Rows on due.Zone equals area.Zone
-        from slot in due.Step.Of.Body.Slots.Part(0, PiecesOf(due.Step.Is.Do, ListedBy(due.Step.Of))).Rows
+        from slot in due.Step.Of.Body.All.Slots.Part(0, PiecesOf(due.Step.Is.Do, ListedBy(due.Step.Of))).Rows
         select new KernelLine(area, first.At, LineRank.Value, TurnOf(due.Step.Of), due.Step.Of, due.Step.Number, slot.Number, PieceOf(due.Step.Of.Body.Target, ActOf(due.Step), ListedBy(due.Step.Of), slot.Number), due.Step, null, null);
 
     static Act VectorFormOf(Act act) => act switch
@@ -158,7 +158,7 @@ public static class Lining
         from zone in one.Effect.Block.ZoneOf
         where one.Effect.Opens is null
         join area in areas.Rows on zone equals area.Zone
-        from slot in one.Effect.Block.Body.Slots.Part(0, PiecesOf(one.Effect.Do, ListedByEffect(one.Effect))).Rows
+        from slot in one.Effect.Block.Body.All.Slots.Part(0, PiecesOf(one.Effect.Do, ListedByEffect(one.Effect))).Rows
         select new KernelLine(area, one.Effect.Number, LineRank.Effect, 0, null, 0, slot.Number, PieceOf(one.Effect.Block.Body.Target, one.Effect.Do, ListedByEffect(one.Effect), slot.Number), null, one.Effect, null);
 
     [Rule]
@@ -294,7 +294,7 @@ public static class Lining
         from line in lines.Rows
         where line.Rank == LineRank.Value && line.Do is not (Act.Declare or Act.Vary)
         from step in line.Step
-        from slot in step.Of.Body.Slots.Part(0, 4).Rows
+        from slot in step.Of.Body.All.Slots.Part(0, 4).Rows
         join operand in operands on new { Of = step, Place = OperandOf(step.Is.Do, ListedBy(step.Of), line.Piece, slot.Number) } equals new { operand.Of, operand.Place }
         select new Wants(line, slot.Number, operand.Is);
 
@@ -302,7 +302,7 @@ public static class Lining
     static Facts<Wants> OfEffectLines(Table<KernelLine> lines, Table<Given> given) =>
         from line in lines.Rows
         from effect in line.Effect
-        from slot in effect.Block.Body.Slots.Part(0, 4).Rows
+        from slot in effect.Block.Body.All.Slots.Part(0, 4).Rows
         join operand in given on new { Of = effect, Place = OperandOf(effect.Do, ListedByEffect(effect), line.Piece, slot.Number) } equals new { operand.Of, operand.Place }
         select new Wants(line, slot.Number, operand.Is);
 
@@ -433,9 +433,9 @@ static class AreasIn
 /// <summary>Finds how each body does what it does, line by line.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(byte),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(byte),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
-        typeof(Setting), typeof(Standing), typeof(Definition), typeof(OwnRow), typeof(Placement), typeof(PlacedColumn), typeof(Sees), typeof(Callee), typeof(LooksIn), typeof(TypeShape), typeof(FieldPlace)],
+        typeof(SaidSetting), typeof(SaidStanding), typeof(SaidDefinition), typeof(SaidRow), typeof(Placement), typeof(PlacedColumn), typeof(SaidPlacement), typeof(SaidCallee), typeof(SaidGrowing), typeof(TypeShape), typeof(FieldPlace)],
     Stages = [typeof(Questions), typeof(Quantities), typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
-    Outputs = [typeof(Quantity), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
+    Outputs = [typeof(Quantity), typeof(Effect), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
 public static partial class BodyLowering;

@@ -49,8 +49,8 @@ sealed class Expressions(BodyLowering.Input input)
     /// <summary>Everything that is a part of one comes before it.</summary>
     readonly List<Expr> all = [];
     readonly Dictionary<Expr, int> numbers = [];
-    readonly Dictionary<string, Ref<Setting>> settings = [];
-    readonly List<(Ref<Setting> In, Around Is)> around = [];
+    readonly Dictionary<string, Ref<SaidSetting>> settings = [];
+    readonly List<(Ref<SaidSetting> In, Around Is)> around = [];
     readonly List<Placing> places = [];
     readonly Dictionary<PlanType, (Ref<Shape>? Shape, int Size, Primitive Kind, int Words, Ref<Shape>? WordShape, Primitive WordKind)> types = [];
     readonly Dictionary<(PlanType Struct, string Field), int> fields = [];
@@ -93,11 +93,11 @@ sealed class Expressions(BodyLowering.Input input)
     }
 
     /// <summary>What is around something, once for all that have the same.</summary>
-    public Ref<Setting> Add(Around one, Ref<Body> body, int order)
+    public Ref<SaidSetting> Add(Around one, Ref<SaidBody> body, int order)
     {
         var key = one.Key(body.Index);
         if (settings.TryGetValue(key, out var known)) return known;
-        var place = settings[key] = input.Setting.Add(new(body, order));
+        var place = settings[key] = input.SaidSetting.Add(new(body, order));
         around.Add((place, one));
         return place;
     }
@@ -140,12 +140,12 @@ sealed class Expressions(BodyLowering.Input input)
 
         foreach (var (at, one) in around)
         {
-            foreach (var (node, value) in one.Standing) input.Standing.Add(new(at, nodes[node], value));
-            foreach (var (node, value) in one.Defined) input.Definition.Add(new(at, nodes[node], nodes[value]));
-            foreach (var node in one.Own) input.OwnRow.Add(new(at, nodes[node]));
-            foreach (var place in one.Places) input.Sees.Add(new(at, placed[place]));
-            foreach (var (node, body) in one.Calls) input.Callee.Add(new(at, nodes[node], body));
-            foreach (var (node, place) in one.Looks) input.LooksIn.Add(new(at, nodes[node], placed[place]));
+            foreach (var (node, value) in one.Standing) input.SaidStanding.Add(new(at, nodes[node], value));
+            foreach (var (node, value) in one.Defined) input.SaidDefinition.Add(new(at, nodes[node], nodes[value]));
+            foreach (var node in one.Own) input.SaidRow.Add(new(at, nodes[node]));
+            foreach (var place in one.Places) input.SaidPlacement.Add(new(at, placed[place]));
+            foreach (var (node, body) in one.Calls) input.SaidCallee.Add(new(at, nodes[node], body));
+            foreach (var (node, place) in one.Looks) input.SaidGrowing.Add(new(at, nodes[node], placed[place]));
         }
 
         return nodes;
