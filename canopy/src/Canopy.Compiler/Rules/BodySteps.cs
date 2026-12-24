@@ -293,7 +293,13 @@ public enum Happening
 [Fact(Combine.Any)] public readonly partial record struct IsChainJoin(Ref<Node> Join);
 
 /// <summary>A side of a join whose rows still come in rounds.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsChainSide(Ref<Node> Join, int Number);
+[Fact(Combine.Union)] public readonly partial record struct IsChainSide(Ref<Node> Join, int Number);
+
+/// <summary>Where the first task is that comes from a row that an earlier step gave.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstCame(Ref<Partition> In, Label Body, int Place);
+
+/// <summary>For a task of a body that comes from the rows of earlier steps: the row that the body began with.</summary>
+[Fact(Combine.Only)] public readonly partial record struct RootRow(Ref<BodyTask> Of, Mark Is);
 
 /// <summary>That a task is in a body of a part of a rule that is at once.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsInFlow(Ref<Doing> Of);
@@ -323,6 +329,17 @@ public static class Arrivals
         where HasCome(other.Do) && other.Place > one.Place
         select new NextCame(one, other.Place);
 
+    [Rule] static Facts<FirstCame> CameFirst(Table<Doing> all) => from one in all.Rows where HasCome(one.Do) select new FirstCame(one.In, one.Body, one.Place);
+
+    [Rule]
+    static Facts<RootRow> Roots(Table<BodyTask> all, Table<FirstCame> first, Table<Doing> others) =>
+        from one in all.Rows
+        where !one.IsFlowTask
+        join came in first on new { one.In, one.Body } equals new { came.In, came.Body }
+        join other in others.Rows on new { came.In, came.Body, came.Place } equals new { other.In, other.Body, other.Place }
+        where HasCome(other.Do)
+        select new RootRow(one, new Mark(other.Node.Number, Marks.Owner));
+
     [Rule]
     static Facts<IsInFlow> InFlow(Table<Doing> all, Table<AtOnceBody> bodies) =>
         from one in all.Rows join body in bodies.Rows on new { one.In, one.Body } equals new { body.In, body.Body } select new IsInFlow(one);
@@ -351,13 +368,11 @@ public static class Arrivals
     static bool IsBucketed(Ref<Seek> side) => !side.IsSearched;
 
     /// <summary>Which side of a join a task looks for rows of: a turned one, whose number is below zero, for rows of the first.</summary>
-    internal static int TurnOf(Ref<BodyTask> one) => one.Number < 0 ? 1 : 0;
+    internal static int TurnOf(int number) => number < 0 ? 1 : 0;
 
     /// <summary>The number of the rows that a task goes over, which for a turned join is written below zero.</summary>
-    internal static int PlaceOf(Ref<BodyTask> one) => one.Number < 0 ? -1 - one.Number : one.Number;
+    internal static int PlaceOf(int number) => number < 0 ? -1 - number : number;
 
-    /// <summary>Whether what a task goes over still comes in rounds.</summary>
-    internal static bool GoesAlong(Ref<BodyTask> one) => one.Node.Kind == NodeKind.Join ? one.Node.IsChainSide.Contains(TurnOf(one)) : one.Node.IsChainJoin;
 
     internal static bool IsChain(Ref<Seek> side) => side.IsLookedFor && side.Relation.StillGrows;
 
@@ -371,7 +386,7 @@ public static class Arrivals
     static Facts<BodyTask> OfFound(Table<Doing> all, Table<Seek> sides, Table<SideStep> steps) =>
         from one in all.Rows
         where one.Node.Kind == NodeKind.Join && (GoesOnRows(one.Do) || HasCome(one.Do))
-        join side in sides.Rows on new { User = one.Node, Number = TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = TurnOf(one.Number) } equals new { side.User, side.Number }
         join step in steps.Rows on new { side.User, side.Number } equals new { step.User, step.Number }
         select new BodyTask(one.In, one.Body, one.Place, step.Step.Number + 1, (IsBucketed(side) && !IsChain(side)) || one.Do == Task.At ? Task.Define : Task.Run, step.Step, 0);
 
@@ -400,7 +415,7 @@ public static class Untelling
         Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide or Task.GiveKeys or Task.GiveReference => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.PutIn => true,
-        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && one.Node.Kind == NodeKind.Expand),
+        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.FactOf)),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveWordsOfKeys or Task.Unite or Task.Spread => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
@@ -452,7 +467,7 @@ public static class NestingOfBodies
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
-        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore)])]
+        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow)])]
 public static class BodyTelling
 {
     // The order of what is said for one step.
@@ -472,7 +487,7 @@ public static class BodyTelling
         where Arrivals.HasCome(one.Do) && !one.IsInFlow
         from slot in one.In.Slots.Part(Marks.Owner, 2).Rows
         select new Reckoning(
-            one.In, one.Body, Of(one.Node, slot.Number), Reckoned.Column, 0, new Label(slot.Number == Marks.Owner ? Parameter.ExpandOwner : Parameter.ExpandRow, Arrivals.PlaceOf(one), 0), Nowhere(), null, HandOf(one),
+            one.In, one.Body, Of(one.Node, slot.Number), Reckoned.Column, 0, new Label(slot.Number == Marks.Owner ? Parameter.ExpandOwner : Parameter.ExpandRow, Arrivals.PlaceOf(one.Number), 0), Nowhere(), null, HandOf(one),
             Marks.Kernel(), Marks.Kernel());
 
     // The rows that a body begins with.
@@ -539,7 +554,13 @@ public static class BodyTelling
     [Rule]
     static Facts<Happens> GoesOver(Table<BodyTask> all) =>
         from one in all.Rows
-        where Arrivals.GoesOnRows(one.Do) && !Arrivals.GoesAlong(one)
+        where Arrivals.GoesOnRows(one.Do) && one.Node.Kind != NodeKind.Join && !one.Node.IsChainJoin
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Over, 0, Nowhere(), Of(one.Node, Marks.Start), Of(one.Node, Marks.Count), Of(one.Node, Marks.Member), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> GoesOverJoined(Table<BodyTask> all) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.Kind == NodeKind.Join && !one.Node.IsChainSide.Contains(Arrivals.TurnOf(one.Number))
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Over, 0, Nowhere(), Of(one.Node, StartRole(one)), Of(one.Node, CountRole(one)), Of(one.Node, Marks.Member), null, null, Nowhere());
 
     static bool HasMember(Ref<BodyTask> one) => Arrivals.GoesOnRows(one.Do) || Arrivals.HasCome(one.Do);
@@ -553,9 +574,9 @@ public static class BodyTelling
 
     // Rows that a step looks for. They are found by halves, or in the bucket of their keys.
 
-    static int StartRole(Ref<BodyTask> one) => Marks.Start + Marks.OfSide * Arrivals.TurnOf(one);
+    static int StartRole(Ref<BodyTask> one) => Marks.Start + Marks.OfSide * Arrivals.TurnOf(one.Number);
 
-    static int CountRole(Ref<BodyTask> one) => Marks.Count + Marks.OfSide * Arrivals.TurnOf(one);
+    static int CountRole(Ref<BodyTask> one) => Marks.Count + Marks.OfSide * Arrivals.TurnOf(one.Number);
 
     static int RoleOf(Ref<Seek> side, int role) => role + Marks.OfSide * side.Number;
 
@@ -564,7 +585,7 @@ public static class BodyTelling
         Arrivals.GoesOnRows(one.Do) || one.Do is Task.StoreRange or Task.HandOn || (one.Do == Task.Run && (one.Node.Kind == NodeKind.Fewer || (one.Node.Kind == NodeKind.Exists && side.IsSearched)));
 
     /// <summary>Whether a side is the one that a task looks for. A step that is no join asks for all of its sides.</summary>
-    static bool IsAsked(Ref<BodyTask> one, Ref<Seek> side) => one.Node.Kind != NodeKind.Join || side.Number == Arrivals.TurnOf(one);
+    static bool IsAsked(Ref<BodyTask> one, Ref<Seek> side) => one.Node.Kind != NodeKind.Join || side.Number == Arrivals.TurnOf(one.Number);
 
     static Label StartOf(Ref<Partition> target, int place) => new(target.Target == Target.Cpu ? Parameter.LookupStart : Parameter.GatherStart, place + 1, 0);
 
@@ -616,7 +637,7 @@ public static class BodyTelling
     static Facts<Reckoning> RowsOfBuckets(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where HasMember(one) && one.Node.Kind == NodeKind.Join
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && !Arrivals.IsChain(side)
         from place in side.BucketsAt
         select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Row), Reckoned.RowOf, 0, StartOf(one.In, place), MembersOf(one.In, place), null, Of(one.Node, Marks.Member), Marks.Kernel(), Marks.Kernel());
@@ -625,7 +646,7 @@ public static class BodyTelling
     static Facts<Binding> RowsFound(Table<BodyTask> all, Table<Seek> sides, Table<SideRows> rows) =>
         from one in all.Rows
         where HasMember(one) && one.Node.Kind == NodeKind.Join
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         join found in rows.Rows on new { side.User, side.Number } equals new { found.User, found.Number }
         where found.From.Kind == NodeKind.Scan
         from row in found.From.First
@@ -635,7 +656,7 @@ public static class BodyTelling
     static Facts<Binding> KeptOfFound(Table<BodyTask> all, Table<Seek> sides, Table<SideRows> rows, Table<Keeps> kept) =>
         from one in all.Rows
         where HasMember(one) && one.Node.Kind == NodeKind.Join
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         join found in rows.Rows on new { side.User, side.Number } equals new { found.User, found.Number }
         where found.From.Kind != NodeKind.Scan
         join variable in kept.Rows on found.From equals variable.Relation
@@ -649,7 +670,7 @@ public static class BodyTelling
     static Facts<Reckoning> HasKeys(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where AsksForKey(one) && one.In.Target == Target.Cpu
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && !Arrivals.IsChain(side)
         from place in side.BucketsAt
         select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Test), Reckoned.HasKey, side.Number, StartOf(one.In, place), MembersOf(one.In, place), one.Node, Of(one.Node, Marks.Member), Marks.Kernel(), Marks.Kernel());
@@ -658,7 +679,7 @@ public static class BodyTelling
     static Facts<Happens> RequiresKey(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where AsksForKey(one) && one.In.Target == Target.Cpu
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && !Arrivals.IsChain(side)
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Require, 0, Nowhere(), Of(one.Node, Marks.Test), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
@@ -666,7 +687,7 @@ public static class BodyTelling
     static Facts<Reckoning> WordsOfKeys(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where AsksForKey(one) && one.In.Target != Target.Cpu
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && !Arrivals.IsChain(side)
         from place in side.BucketsAt
         from word in one.In.Slots.Part(0, (int)side.WordsOfSide).Rows
@@ -682,7 +703,7 @@ public static class BodyTelling
     static Facts<Reckoning> WordsInChains(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where AsksForKey(one)
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where Arrivals.IsChain(side)
         from place in side.BucketsAt
         from word in one.In.Slots.Part(0, (int)side.WordsOfSide).Rows
@@ -697,7 +718,7 @@ public static class BodyTelling
     static Facts<Happens> GoesAlongChains(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where Arrivals.GoesOnRows(one.Do)
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where Arrivals.IsChain(side)
         from place in side.BucketsAt
         select new Happens(
@@ -708,7 +729,7 @@ public static class BodyTelling
     static Facts<Happens> RequiresWords(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where AsksForKey(one)
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && (one.In.Target != Target.Cpu || Arrivals.IsChain(side))
         from word in one.In.Slots.Part(0, (int)side.WordsOfSide).Rows
         select new Happens(
@@ -1307,7 +1328,7 @@ public static class BodyTelling
     static bool AsksWhereReferring(Task task) => Arrivals.GoesOnRows(task) || task is Task.StoreRange or Task.HandOn;
 
     /// <summary>The row that a body began with, which is the one that the new fact is read at.</summary>
-    static Mark RootOf(Ref<BodyTask> one) => Arrivals.HasCome(one.Do) && !one.IsFlowTask ? Of(one.Node, Marks.Owner) : Marks.Kernel();
+    static Mark RootOf(Ref<BodyTask> one) => one.RootRow is { } root ? root : Marks.Kernel();
 
     static Mark ReferredRow(Ref<BodyTask> one) => Of(one.Node, one.Node.IsOnlyGoneThrough && !one.IsFlowTask ? RefOwn : RefNew);
 
@@ -1411,19 +1432,23 @@ public static class BodyTelling
         where one.IsInFlow && Arrivals.HasCome(one.Do)
         select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Member), Reckoned.Met, (int)one.MetBefore, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
-    static bool HandsRange(Ref<BodyTask> one) => one.Do == Task.HandOn && !Arrivals.GoesAlong(one);
-
     [Rule]
     static Facts<Happens> HandsOn(Table<BodyTask> all) =>
         from one in all.Rows
-        where HandsRange(one)
+        where one.Do == Task.HandOn && one.Node.Kind != NodeKind.Join && !one.Node.IsChainJoin
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Go, 0, Nowhere(), Of(one.Node, Marks.Start), Of(one.Node, Marks.Count), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> HandsOnJoined(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.HandOn && one.Node.Kind == NodeKind.Join && !one.Node.IsChainSide.Contains(Arrivals.TurnOf(one.Number))
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Go, 0, Nowhere(), Of(one.Node, StartRole(one)), Of(one.Node, CountRole(one)), Marks.Kernel(), null, null, Nowhere());
 
     [Rule]
     static Facts<Happens> HandsOnChains(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
         where one.Do == Task.HandOn
-        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one) } equals new { side.User, side.Number }
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where Arrivals.IsChain(side)
         from place in side.BucketsAt
         select new Happens(
