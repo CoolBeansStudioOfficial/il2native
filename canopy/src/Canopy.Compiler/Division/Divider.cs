@@ -346,5 +346,8 @@ sealed partial class Divider
         type is OptionalType { Of: RefType } ? 1 : layouts.Leaves(type).Sum(k => Layouts.IsWide(k) ? 2 : 1);
 
     /// <summary>Gives a value columns of its own, unless it already has some.</summary>
-    int KeyRows(FactTable fact) => layouts.Tables[((RefType)fact.Columns[fact.Keys - 1].Type).Table].Rows;
+    int KeyRows(FactTable fact) => layouts.Tables[((RefType)fact.Columns[0].Type).Table].Rows;
+
+    /// <summary>How many rows a fact that spreads could have: its last key says which.</summary>
+    int SpreadRows(FactTable fact) => layouts.Tables[((RefType)fact.Columns[fact.Keys - 1].Type).Table].Rows;
 }
