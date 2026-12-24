@@ -37,6 +37,16 @@ static class CudaLibrary
         }
         """;
 
+    /// <summary>How many rows a thread has in flight in a kernel that waits for memory for every one.</summary>
+    public const int Together = 8;
+
+    /// <summary>
+    /// The kernel whose threads each take several rows at a time: <c>each(row, end)</c> has <c>row</c> and every 32nd after it that is before
+    /// <c>end</c>. It reads all of them before it waits for any.
+    /// </summary>
+    public static string RowsTogether(string rows, string before = "") => RowsOf(rows, before: before)
+        .Replace("row += 32u) { each(row); }", $"row += {32 * Together}u) {{ each(row, end); }}");
+
     /// <summary>The same text for each of a few numbers, because registers have no index.</summary>
     public static string Each(int count, Func<int, string> text) => string.Concat(Enumerable.Range(0, count).Select(text));
 

@@ -175,6 +175,24 @@ public static class Refusing
         where why != Reason.None
         select new Refusal(op, why, op.In.Name);
 
+    // Which fact a set is of is known when kernels are written, so no variable takes a second one, and no function hands one on.
+
+    [Rule]
+    static Facts<Refusal> ChangedSets(Table<Operation> all) =>
+        from op in all.Rows
+        where Knowing.IsChange(op.Form)
+        from goal in op.A from variable in goal.Variable from bound in variable.Bound from type in bound.Type
+        where type.Form == TypeForm.Set
+        select new Refusal(op, Reason.ChangesSet, op.In.Name);
+
+    [Rule]
+    static Facts<Refusal> ReturnedSets(Table<Operation> all) =>
+        from op in all.Rows
+        where op.Form == Form.Return && op.In.Kind == BodyKind.Function
+        from value in op.A from made in value.Value from type in made.Type
+        where type.Form == TypeForm.Set
+        select new Refusal(op, Reason.ReturnsSet, op.In.Name);
+
     [Rule]
     static Facts<Refusal> Counts(Table<Operation> all) =>
         from op in all.Rows

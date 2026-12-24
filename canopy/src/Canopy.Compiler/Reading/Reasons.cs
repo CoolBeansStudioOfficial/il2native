@@ -27,7 +27,7 @@ public enum Reason
     CannotUsePattern, PatternOfSeveral,
 
     // Statements.
-    RefVariable, ChangesOther, CountsOther, Unlimited, BreakInSwitch, Useless, OtherStatement, DescribesOnly,
+    RefVariable, ChangesOther, CountsOther, Unlimited, BreakInSwitch, Useless, OtherStatement, DescribesOnly, ChangesSet, ReturnsSet,
 
     // Queries.
     NotQuery, UnknownRows, CannotBegin, CannotUseHere, NotOrdered, PairsAll, QueryInQuery, UnknownMembers, NotExpandable, NotOverTable, SeveralSequences, NotSelected, ColumnOfSeveral, NotKey, NeedsLambda,
