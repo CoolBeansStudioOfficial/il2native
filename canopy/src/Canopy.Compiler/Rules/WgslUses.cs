@@ -15,34 +15,11 @@ public enum LibraryPart
     None,
 }
 
-/// <param name="Shared">The same for kernels in which threads work with what others change.</param>
-/// <param name="Needs">What it calls itself.</param>
-[Table] public readonly partial record struct LibraryText(LibraryPart Part, Range<byte> Text, Range<byte> Shared, Range<LibraryNeed> Needs);
-
-[Table] public readonly partial record struct LibraryNeed(Ref<LibraryText> Of);
-
-/// <summary>That a line of a kernel calls something of the library.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Calls(Ref<CardKernel> Kernel, LibraryPart Part);
-
-/// <summary>That a kernel needs something of the library, itself or through what it calls.</summary>
-[Fact(Combine.Any)] public readonly partial record struct NeedsText(Ref<CardKernel> Kernel, Ref<LibraryText> Text);
-
-[Stage(Reads = [typeof(CardKernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed)], Rules = [typeof(Needing)])]
-public static class WgslUses
+/// <summary>Which functions of the library the lines of kernels call. A line calls at most three.</summary>
+static class WgslUses
 {
-    // A line calls at most three functions.
-
-    [Rule]
-    static Facts<Calls> First(Table<CardKernel> kernels) =>
-        from kernel in kernels.Rows from line in kernel.Lines.Rows let part = Main(line) where part != LibraryPart.None select new Calls(kernel, part);
-
-    [Rule]
-    static Facts<Calls> Before(Table<CardKernel> kernels) =>
-        from kernel in kernels.Rows from line in kernel.Lines.Rows let part = ForOperands(line) where part != LibraryPart.None select new Calls(kernel, part);
-
-    [Rule]
-    static Facts<Calls> After(Table<CardKernel> kernels) =>
-        from kernel in kernels.Rows from line in kernel.Lines.Rows where line.Do == Act.Binary && KindOf(line) == Primitive.F32 && line.Kind == Primitive.F32 select new Calls(kernel, LibraryPart.F32FromF64);
+    /// <summary>Whether what a line computes is rounded in the end.</summary>
+    public static bool IsRounded(Ref<Instruction> line) => line.Do == Act.Binary && KindOf(line) == Primitive.F32 && line.Kind == Primitive.F32;
 
     static Primitive KindOf(Ref<Instruction> line) => line.Operands.At(0) is { } operand ? operand.Kind : Primitive.Bool;
 
@@ -53,7 +30,7 @@ public static class WgslUses
     static bool IsWidened(Primitive kind) => kind is Primitive.I8 or Primitive.I16 or Primitive.I32;
 
     /// <summary>What turns an operand into something with 64 bits.</summary>
-    static LibraryPart ForOperands(Ref<Instruction> line) => line.Do switch
+    public static LibraryPart ForOperands(Ref<Instruction> line) => line.Do switch
     {
         Act.Binary when KindOf(line) == Primitive.F32 => LibraryPart.F64FromF32,
         Act.Convert when IsWidened(KindOf(line)) && (IsWide(line.Kind) || line.Kind == Primitive.F32) => LibraryPart.Widen,
@@ -62,7 +39,7 @@ public static class WgslUses
         _ => LibraryPart.None,
     };
 
-    static LibraryPart Main(Ref<Instruction> line) => line.Do switch
+    public static LibraryPart Main(Ref<Instruction> line) => line.Do switch
     {
         Act.Load => line.B == 0 ? LibraryPart.None : line.From == Primitive.I64 ? LibraryPart.WideAt : line.From == Primitive.U8 ? LibraryPart.ByteAt : LibraryPart.NarrowAt,
         Act.HasBit => LibraryPart.BitAt,
@@ -70,7 +47,6 @@ public static class WgslUses
         Act.Hash => LibraryPart.HashWord,
         Act.OverSet => LibraryPart.NextOfSet,
         Act.Leb => line.A == 1 ? LibraryPart.LebSigned : LibraryPart.LebUnsigned,
-        Act.SumOpen => IsWide(line.Kind) ? LibraryPart.Add64 : LibraryPart.None,
         Act.Unary => OfUnary((UnaryKind)line.A, line.Kind, KindOf(line)),
         Act.Binary => OfBinary((BinaryKind)line.A, KindOf(line)),
         Act.Convert => OfConvert(KindOf(line), line.Kind),
@@ -139,14 +115,4 @@ public static class WgslUses
             : to == Primitive.F64 ? (from is Primitive.I8 or Primitive.I16 or Primitive.I32 or Primitive.I64 ? LibraryPart.F64FromI64 : LibraryPart.F64FromU64)
             : LibraryPart.None,
     };
-}
-
-[Repeat(BoundedBy = "how the library's functions call each other")]
-static class Needing
-{
-    [Rule]
-    static Facts<NeedsText> Itself(Table<Calls> calls, Table<LibraryText> texts) =>
-        from call in calls join text in texts.Rows on call.Part equals text.Part select new NeedsText(call.Kernel, text);
-
-    [Rule] static Facts<NeedsText> Further(Table<NeedsText> needs) => from need in needs from other in need.Text.Needs.Rows select new NeedsText(need.Kernel, other.Of);
 }

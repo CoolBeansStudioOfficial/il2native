@@ -23,7 +23,9 @@ static class CudaFrames
         Role.Spread => Spread((SpreadForm)variant),
         Role.Finishing => Finishing((StateForm)variant),
         Role.Flow => CudaFlowFrame.Text,
-        _ => "kernel(1) { }",
+
+        // The others are not made for this back end.
+        _ => "",
     }).TrimEnd('\n') + "\n\0";
 
     /// <summary>What a kernel begins with: where its columns are, and how many values some of them have.</summary>

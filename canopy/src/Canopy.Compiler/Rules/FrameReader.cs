@@ -19,13 +19,16 @@ static class Roles
         Role.Rise => ("column link, column words, number begin", "combined, next", ""),
         Role.Function => ("", "", "writes, several"),
         Role.Sizes or Role.Emplace or Role.Compact => ("rows rows", "", ""),
+        Role.Stage => ("rows rows, column made", "", "counts"),
         Role.Chain => ("column next, sized heads", "hash", ""),
         Role.Links => ("", "from, to, first, least, most", ""),
-        Role.Count => ("rows all, column numbers", "", ""),
+        Role.Count => ("rows all, column numbers, number tables", "", ""),
         Role.Begin => ("rows all, column changed", "", ""),
         Role.Push => ("column changed", "", ""),
         Role.Spread => ("number facts, number passing", "", ""),
-        Role.Folding or Role.Finishing => ("rows rows, number states", "first, moved, made", ""),
+        Role.Folding or Role.Carrying or Role.Finishing => ("rows rows, number states, number threads, number words, number group", "first, moved, made", ""),
+        Role.Advance => ("number stage, number record, number uses, number sources", "", "begins, goes, gives"),
+        Role.Adding or Role.Claiming or Role.Placing => ("number record, number facts", "first, count, others", ""),
         Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers", "counts, awaits"),
         Role.Part => ("rows rows", "", ""),
         Role.Fact => ("column known, column words, rows rows, column next, column other", "", "awaited, valued, least"),
@@ -37,8 +40,9 @@ static class Roles
         Role.Set => ("number grown, sized slots_of", "", ""),
         Role.Held => ("column column, number register", "", ""),
         Role.Cleared or Role.Kept or Role.Live => ("column column", "", ""),
-        Role.Case => ("", "at", "many"),
-        Role.Total => ("", "moved, made", ""),
+        Role.Case => ("", "at, which", "many"),
+        Role.Total => ("number offset", "moved, made", ""),
+        Role.Library => ("", "text, shared", ""),
         Role.Counted => ("number script, number by", "", ""),
         Role.Bounded => ("sized column", "", ""),
         Role.Grown => ("sized slots_of, column index, sized ready, column first, column count_of, column follower", "one, two, depth, deepest", "keyed, hashed, placed, paired, listed, nested, awaited"),
@@ -55,8 +59,8 @@ static class Roles
     };
 
     /// <summary>Whether a role has those of another, or else they are the kernel's.</summary>
-    public static bool Has(Role outer, Role inner) => inner == Role.Name || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
-        or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
+    public static bool Has(Role outer, Role inner) => inner is Role.Name or Role.Size || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
+        or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index or Role.Found) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
 
     static string[] Split(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
@@ -84,8 +88,11 @@ static class Roles
     /// <summary>A bit for each of A to F that is a column, and further on one for those whose size has a name.</summary>
     public static int ColumnsOf(Role role) => columns[(int)role];
 
-    /// <summary>Whether something of a role can have a trait. What is so of its kind, and whether it is the first, can be so of all that kernels have.</summary>
-    public static bool MayBe(Role role, string trait) => trait is "first" or "truth" or "wide" ? role >= Role.Body : Split(Of(role).Traits).Contains(trait);
+    /// <summary>Whether fillers of a role have a kind.</summary>
+    public static bool HasKind(Role role) => role is Role.State or Role.Given or Role.Parameter or Role.Result or Role.Cleared or Role.Kept or Role.Total or Role.Register or Role.Held;
+
+    /// <summary>Whether something of a role can have a trait. What is so of its kind, and whether it is the first, can be so of all that kernels have, and any kernel can be atomic.</summary>
+    public static bool MayBe(Role role, string trait) => trait == "first" ? role >= Role.Body : trait == "atomic" ? role is > Role.None and < Role.Body : trait is "truth" or "wide" ? HasKind(role) : Split(Of(role).Traits).Contains(trait);
 }
 
 /// <summary>A place of a frame, before it is in a table.</summary>
@@ -213,9 +220,9 @@ sealed class FrameReader
                 if (parts.Length > 1) repeated.RemoveAt(repeated.Count - 1);
                 break;
             case "number" when !Roles.FieldsOf(kernel).ContainsKey("number"): Add(Filling.Kernel, 0, Roles.Index); break;
-            case "kind": Add(Filling.Kind, repeated.Count, 0); break;
+            case "kind": Add(Filling.Kind, Enumerable.Range(1, repeated.Count).Last(level => Roles.HasKind(RoleAt(level))), 0); break;
             case "slots": Add(Filling.Slots, 0, Roles.Index); break;
-            case "stored" or "size" or "pointer" when parts.Length > 1: Place(parts[1], Enum.Parse<Filling>(parts[0], ignoreCase: true)); break;
+            case "stored" or "size" or "pointer" or "place" when parts.Length > 1: Place(parts[1], Enum.Parse<Filling>(parts[0], ignoreCase: true)); break;
             default: Place(word.TrimStart('#'), word[0] == '#' ? Filling.Number : null); break;
         }
     }
