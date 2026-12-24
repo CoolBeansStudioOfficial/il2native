@@ -101,6 +101,11 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
         }
     }
 
+    /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
+    internal int Submissions { get; private set; }
+
+    internal int Waits { get; private set; }
+
     /// <summary>For tests: called after a run is launched, before its end is waited for.</summary>
     internal Action? AfterSubmit { get; set; }
 
@@ -121,10 +126,11 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                     opened = Stopwatch.GetElapsedTime(start);
                 }
                 session.Preparing = default;
-                (session.Attempts, session.MostBytes) = (0, MostBytes);
+                session.MostBytes = MostBytes;
                 var result = session.Run(program, input, options, LongestKernel, AfterSubmit);
                 ready[program] = true;
-                return result with { Preparation = opened + session.Preparing, Submissions = session.Attempts };
+                (Submissions, Waits) = (session.Submissions, session.Waits);
+                return result with { Preparation = opened + session.Preparing };
             }
             catch (DeviceLostException lost)
             {

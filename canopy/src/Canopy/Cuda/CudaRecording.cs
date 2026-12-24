@@ -1,4 +1,4 @@
-using Canopy.Parallel;
+﻿using Canopy.Parallel;
 
 namespace Canopy.Cuda;
 
@@ -95,8 +95,21 @@ sealed class CudaRecording
 
         outputs.AddRange(schedule.Rules.Where(r => r.Bytes >= 0).Select(r => new CudaOutput(r.Bytes, Slot(r.Bytes), Rows(r.Rows))));
 
-        // The last preparation also notes when the last kernel ended.
+        // The last preparation also notes when the last kernel ended. After it the outputs go to the host, one after another, which
+        // needs no other wait than the one for the end.
         ReleaseFinished();
+        (PublishTo, PublishRoom) = (NewCount(), NewCount());
+        var before = NewCount();
+        foreach (var output in outputs)
+        {
+            // A division on the card rounds up.
+            var (words, after) = (NewCount(), NewCount());
+            Add(Step.Divide, words, Scaled(output.Rows, SizeOf(output.Column)), 8);
+            Run(CudaCommands.Publish, [words, Slot(output.Column), before, PublishTo, PublishRoom]);
+            Add(Step.Add, after, before, words);
+            before = after;
+        }
+
         Add(Step.Scale, NewCount(), Rows(Schedule.One), 1);
         Flush();
         TimesStart = TemporaryCounts + counts + CudaPreparing.Followed;
@@ -146,6 +159,11 @@ sealed class CudaRecording
     public int Longest { get; }
 
     public int Counters => counters;
+
+    /// <summary>Where the state has the address of the host's memory for the outputs, and how many words of 64 bits it has.</summary>
+    public int PublishTo { get; private set; }
+
+    public int PublishRoom { get; private set; }
 
     /// <summary>Where the state says how many bytes the host allows.</summary>
     public int Allowed { get; }

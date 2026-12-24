@@ -234,7 +234,7 @@ static class GpuCommands
                         }
                     }
                     case 9u: {
-                        isIdle = state[a] > b;
+                        isIdle = state[a] > state[b];
                         state[7] = select(1u, 0u, isIdle);
                     }
                     case 10u: { hand(a, b); }
