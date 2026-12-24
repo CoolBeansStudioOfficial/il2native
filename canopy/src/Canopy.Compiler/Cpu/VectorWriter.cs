@@ -81,7 +81,7 @@ sealed class VectorWriter(Layouts layouts, IReadOnlyList<char> storage) : Kernel
 
     protected override IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned) => throw new NoVectorForm();
 
-    protected override string Variable(string? value, Primitive kind) => throw new NoVectorForm();
+    protected override string NewVariable(string? value, Primitive kind) => throw new NoVectorForm();
 
     protected override Value Call(Function function, IReadOnlyList<Value> arguments) => throw new NoVectorForm();
 

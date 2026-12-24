@@ -470,7 +470,7 @@ sealed partial class CudaKernels(Layouts layouts, IReadOnlyList<char> storage) :
 
         protected override string Let(string value, Primitive kind) => Compute(Act.Copy, kind, [value]).Text;
 
-        protected override string Variable(string? value, Primitive kind) => Compute(value is null ? Act.Declare : Act.Vary, kind, value is null ? [] : [value]).Text;
+        protected override string NewVariable(string? value, Primitive kind) => Compute(value is null ? Act.Declare : Act.Vary, kind, value is null ? [] : [value]).Text;
 
         protected override Value Call(Function function, IReadOnlyList<Value> arguments)
         {

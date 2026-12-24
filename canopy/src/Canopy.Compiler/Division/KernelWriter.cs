@@ -32,6 +32,15 @@ abstract class KernelWriter(Layouts layouts)
 
     /// <summary>Lines where something begins that is taken out again, the innermost last.</summary>
     readonly List<int> aside = [];
+
+    /// <summary>What was computed where the kernel is now, and in the blocks around that, by how it was. The innermost block is last.</summary>
+    readonly List<Dictionary<Computed, Leaf>> computed = [[]];
+
+    /// <summary>What chose between two values, and these.</summary>
+    readonly Dictionary<string, (string Condition, Leaf IfTrue, Leaf IfFalse)> chosen = [];
+
+    /// <summary>Names of what can still change.</summary>
+    readonly HashSet<string> changing = [];
     int names;
     int depth;
     bool isFunction;
@@ -47,12 +56,39 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>Does something that every back end has.</summary>
     protected void Do(Act act, params Leaf[] operands) => lines.Add(new(act, depth, "", operands));
 
-    /// <summary>Computes a value, and gives it a name.</summary>
+    /// <summary>
+    /// Computes a value, and gives it a name. What was computed already is there once. Drivers would find that too, but the time they take grows
+    /// faster than the text does.
+    /// </summary>
     protected Leaf Compute(Act act, Primitive kind, IReadOnlyList<Leaf> operands, Primitive from = default, int a = 0, int b = 0)
     {
+        string Operand(int number) => number < operands.Count ? operands[number].Text : "";
+        var how = new Computed(act, kind, from, a, b, Operand(0), Operand(1), Operand(2));
+        var isSame = !isFunction && IsAlwaysSame(act) && operands.All(o => !changing.Contains(o.Text));
+        if (isSame)
+            for (var i = computed.Count - 1; i >= 0; i--)
+                if (computed[i].TryGetValue(how, out var before)) return before;
+
         var name = NewName();
         lines.Add(new(act, depth, name, operands, kind, from, a, b));
-        return new(name, kind);
+        var result = new Leaf(name, kind);
+        if (isSame) computed[computed.Count - 1].Add(how, result);
+        return result;
+    }
+
+    /// <summary>How a value was computed.</summary>
+    readonly record struct Computed(Act Act, Primitive Kind, Primitive From, int A, int B, string First, string Second, string Third);
+
+    /// <summary>Whether something depends on nothing but its operands, of which it has no more than three.</summary>
+    static bool IsAlwaysSame(Act act) => act is Act.RowCount or Act.Choose or Act.Unary or Act.Binary or Act.Convert or Act.Word or Act.Narrow
+        or Act.VectorRowCount or Act.VectorChoose or Act.VectorUnary or Act.VectorBinary or Act.VectorConvert or Act.VectorWord;
+
+    /// <summary>A name for something that can change.</summary>
+    protected string Variable(string? value, Primitive kind)
+    {
+        var name = NewVariable(value, kind);
+        changing.Add(name);
+        return name;
     }
 
     protected void Do(Act act, IReadOnlyList<Leaf> operands, Primitive kind = default, Primitive from = default, int a = 0, int b = 0) =>
@@ -109,7 +145,7 @@ abstract class KernelWriter(Layouts layouts)
 
     protected abstract string Let(string value, Primitive kind);
 
-    protected abstract string Variable(string? value, Primitive kind);
+    protected abstract string NewVariable(string? value, Primitive kind);
 
     protected abstract Value Call(Function function, IReadOnlyList<Value> arguments);
 
@@ -150,7 +186,17 @@ abstract class KernelWriter(Layouts layouts)
 
     public Leaf Not(Leaf value) => Named(Unary(UnaryKind.Not, value, Primitive.Bool));
 
-    public Leaf If(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Named(Select(condition, ifTrue, ifFalse));
+    public Leaf If(Leaf condition, Leaf ifTrue, Leaf ifFalse)
+    {
+        // What the same condition chose before is known on each side.
+        if (chosen.TryGetValue(ifTrue.Text, out var yes) && yes.Condition == condition.Text) ifTrue = yes.IfTrue;
+        if (chosen.TryGetValue(ifFalse.Text, out var no) && no.Condition == condition.Text) ifFalse = no.IfFalse;
+        if (ifTrue == ifFalse || condition.Text == Bool(true).Text) return ifTrue;
+        if (condition.Text == Bool(false).Text) return ifFalse;
+        var result = Named(Select(condition, ifTrue, ifFalse));
+        if (!isFunction && !new[] { condition, ifTrue, ifFalse }.Any(o => changing.Contains(o.Text))) chosen[result.Text] = (condition.Text, ifTrue, ifFalse);
+        return result;
+    }
 
     public Leaf As(Primitive kind, Leaf value) => value.Kind == kind ? value : Named(Convert(value, kind));
 
@@ -563,6 +609,7 @@ abstract class KernelWriter(Layouts layouts)
         lines.AddRange(body);
         depth++;
         for (var i = 0; i < results.Count; i++) Do(Act.Set, results[i].Text, value.Leaves[i].Text);
+        changing.ExceptWith(results.Select(r => r.Text));
         Do(Act.Set, isKnown.Text, Bool(true).Text);
         depth--;
         Do(Act.End);
@@ -834,6 +881,7 @@ abstract class KernelWriter(Layouts layouts)
         Do(Act.ElseBegin);
         Finish(after, ifFalse);
         Do(Act.End);
+        changing.ExceptWith(results.Select(r => r.Text));
         return new(choose.Type, results, ifTrue.Set);
 
         void Finish(List<CodeLine> body, Value value)
@@ -865,12 +913,14 @@ abstract class KernelWriter(Layouts layouts)
     void Enter()
     {
         known.Add([]);
+        computed.Add([]);
         depth++;
     }
 
     void Leave()
     {
         known.RemoveAt(known.Count - 1);
+        computed.RemoveAt(computed.Count - 1);
         depth--;
     }
 
