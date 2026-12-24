@@ -1,6 +1,9 @@
 using Canopy.Compiler.Cuda;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.WebGpu;
+using AdvancePart = Canopy.Parallel.AdvancePart;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using FlowTable = Canopy.Parallel.FlowTable;
 
 namespace Canopy.Compiler.Division;
 
@@ -72,7 +75,7 @@ sealed partial class Divider
         {
             fact.Parts.AddRange(produced[fact.Fact.Name]);
             fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
+            Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
             fact.Parts.Clear();
             var sources = SourcesOf(fact.Fact, fact.Candidates.Columns);
             var layout = layouts.Tables[fact.Fact.Name];
@@ -102,12 +105,12 @@ sealed partial class Divider
             }
 
         List<FlowFact> all = [.. flow.Values];
-        var tables = $"[{string.Join(", ", growing.Values.Zip(all, (g, f) => TextOf(g.Fact, f)))}]";
+        var tables = growing.Values.Zip(all, (g, f) => TableOf(g.Fact, f)).ToList();
         var made = counted.Select(r => rules[r].Rows);
         if (cuda is null)
         {
             var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, out var starts, out var uses, out var parts, out var recordWords);
-            Command("Advance", kernels, columns, counts, starts, uses, $"[{string.Join(", ", parts.Select(p => $"new({Text(p.HasFacts)}, {Text(p.GoesOn)}, {Text(p.HasLists)})"))}]", recordWords, tables, made);
+            Command(CommandKind.Advance, kernels, columns, counts, starts, uses, parts.Select(p => new AdvancePart(p.HasFacts, p.GoesOn, p.HasLists)).ToList(), recordWords, tables, made);
             kernels += parts.Count + 3;
             flow = null;
             return;
@@ -115,17 +118,19 @@ sealed partial class Divider
 
         var control = Column();
         var (reads, looked) = cuda.AddFlow(all, first, counted.Count, control, out var given, out var tasks, out var taskWords);
-        Command("Flow", kernels++, reads, looked, given, control, tasks, taskWords, tables, made);
+        Command(CommandKind.Flow, kernels++, reads, looked, given, control, tasks, taskWords, tables, made);
         flow = null;
 
-        string TextOf(FactTable fact, FlowFact f)
+        FlowTable TableOf(FactTable fact, FlowFact f)
         {
-            string Many(IEnumerable<int> list) => $"[{string.Join(", ", list.Where(c => c >= 0))}]";
+            int[] Many(IEnumerable<int> list) => [.. list.Where(c => c >= 0)];
             var layout = f.Layout;
             var places = IsAboutRow(fact) ? KeyRows(fact) : RowNumber;
             var held = cuda is null ? [] : f.Held;
-            return $"new({f.Rows}, {f.Candidates.Rows}, {Many([.. f.Known, .. held, layout.Next, .. f.Indexes.SelectMany(i => i.Columns.Append(i.Next))])}, {f.Ready}, {(cuda is null ? -1 : layout.Slots)}, "
-                + $"{Many(f.Keys.Count > 0 ? f.Keys : held.Take(f.Identity))}, {Text(f.Keys.Count > 0)}, {Many(f.Indexes.Select(i => i.Heads))}, {places}, {Many([layout.Index, layout.First])}, {layout.Count}, {(fact.Combine == Combining.Only ? OnlyOne(fact) : "null")}, {(fact.Nesting > 0 ? $"\"{TooDeep(fact)}\"" : "null")})";
+            return new(
+                f.Rows, f.Candidates.Rows, Many([.. f.Known, .. held, layout.Next, .. f.Indexes.SelectMany(i => i.Columns.Append(i.Next))]), f.Ready, cuda is null ? -1 : layout.Slots,
+                Many(f.Keys.Count > 0 ? f.Keys : held.Take(f.Identity)), f.Keys.Count > 0, Many(f.Indexes.Select(i => i.Heads)), places, Many([layout.Index, layout.First]), layout.Count,
+                fact.Combine == Combining.Only ? OnlyOne(fact) : null, fact.Nesting > 0 ? TooDeep(fact) : null);
         }
 
         IReadOnlyList<FlowStage> StagesOf(Route route, Rule step)

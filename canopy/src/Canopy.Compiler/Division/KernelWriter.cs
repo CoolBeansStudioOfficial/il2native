@@ -1,168 +1,234 @@
+using System.Globalization;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Division;
 
+/// <summary>One number, bool or reference inside a kernel: a leaf of something that the kernel computes.</summary>
+readonly record struct Leaf(Ref<Quantity> Of, int Number, Primitive Kind);
+
 /// <summary>
-/// Writes the expressions of a plan as the statements of one kernel. A back end supplies the operations on leaves in
-/// its own language, and decides how each is done there.
+/// Records what a kernel does. It decides nothing: by which operations something is computed, where and in what order is found by rules, for
+/// all kernels together.
 /// </summary>
-abstract class KernelWriter(Layouts layouts)
+sealed class KernelWriter
 {
-    readonly List<CodeLine> lines = [];
-    readonly List<Dictionary<Expr, Value>> known = [[]];
+    readonly record struct Known(QuantityKind Form, int Shape, int Size, Primitive Kind, int Number, int Kept, int Place, string Text, int A, int B, int C);
+
+    readonly KernelRecorder recorder;
+    readonly Bodies bodies;
+    readonly Layouts layouts;
+    readonly HashSet<int> changes;
+    readonly IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads;
+    readonly Dictionary<Known, Ref<Quantity>> quantities = [];
     readonly Dictionary<int, Value> variables = [];
-    IReadOnlyDictionary<int, Source> sources = new Dictionary<int, Source>();
+    readonly Dictionary<int, Expr> later = [];
 
     /// <summary>Variables of rows that loops inside the kernel go over.</summary>
     readonly Dictionary<int, (Source Source, Leaf Row)> attached = [];
-    readonly Dictionary<int, Expr> later = [];
+    readonly Dictionary<Expr, Value> supposed = [];
+    IReadOnlyDictionary<int, Source> sources = new Dictionary<int, Source>();
 
-    /// <summary>In how many of the loops the kernel is that began before a variable got its value.</summary>
-    readonly Dictionary<int, int> within = [];
+    /// <summary>What changes while the kernel runs, and what each was when it was last looked at.</summary>
+    readonly HashSet<Ref<Quantity>> changing = [];
+    readonly Dictionary<Ref<Quantity>, Ref<Quantity>> looked = [];
+    readonly Stack<Ref<Block>> loops = new();
 
-    /// <summary>Places that something can still be put at: a line, and how many blocks that is in.</summary>
-    readonly List<(int Line, int Depth)> places = [];
+    /// <summary>The blocks that end with what they are in.</summary>
+    readonly HashSet<Ref<Block>> rests = [];
+    Ref<Block> block;
+    int effects;
 
-    /// <summary>Where each loop begins that the kernel is in.</summary>
-    readonly List<int> begun = [];
-
-    /// <summary>Variables that are remembered once they are computed, and where that is said.</summary>
-    readonly Dictionary<int, int> remembered = [];
-
-    /// <summary>Lines where something begins that is taken out again, the innermost last.</summary>
-    readonly List<int> aside = [];
-    int names;
-    int depth;
-    bool isFunction;
-
-    protected Layouts Layouts => layouts;
-
-    /// <summary>What the kernel does.</summary>
-    public IReadOnlyList<CodeLine> Code => lines;
-
-    /// <summary>Adds a line where the kernel is.</summary>
-    protected void Add(CodeLine line) => lines.Add(line with { Depth = line.Depth + depth });
-
-    /// <summary>Does something that every back end has.</summary>
-    protected void Do(Act act, params Leaf[] operands) => lines.Add(new(act, depth, "", operands));
-
-    /// <summary>Computes a value, and gives it a name.</summary>
-    protected Leaf Compute(Act act, Primitive kind, IReadOnlyList<Leaf> operands, Primitive from = default, int a = 0, int b = 0)
+    /// <param name="results">What a function gives. A kernel has none.</param>
+    public KernelWriter(KernelRecorder recorder, IEnumerable<int>? changes, bool mayBeVectors, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads, IReadOnlyList<Primitive>? results = null)
     {
-        var name = NewName();
-        lines.Add(new(act, depth, name, operands, kind, from, a, b));
-        return new(name, kind);
+        (this.recorder, bodies, layouts, this.changes, this.spreads, Results) = (recorder, recorder.Bodies, recorder.Layouts, [.. changes ?? []], spreads, results);
+        (Body, Number) = bodies.Add(this, recorder.Target, results is not null, mayBeVectors);
+        block = bodies.Blocks.Add(new(Body, null, 0, 0, 0));
+        Current = Only(QuantityKind.Row, Primitive.I32);
     }
 
-    protected void Do(Act act, IReadOnlyList<Leaf> operands, Primitive kind = default, Primitive from = default, int a = 0, int b = 0) =>
-        lines.Add(new(act, depth, "", operands, kind, from, a, b));
+    public Ref<Body> Body { get; }
 
-    /// <summary>The columns read, by this kernel and the functions it calls.</summary>
-    public SortedSet<int> Reads { get; } = [];
+    /// <summary>What the names of this part of a kernel begin with, if other parts share its scope.</summary>
+    public string Prefix { get; set; } = "t";
 
-    /// <summary>The row counts this kernel looks at.</summary>
-    public SortedSet<int> Counts { get; } = [];
+    /// <summary>The number of the body.</summary>
+    public int Number { get; }
 
-    /// <summary>The number of the row being computed.</summary>
-    protected abstract Leaf Row { get; }
+    public KernelRecorder Recorder => recorder;
 
-    /// <summary>Whether a choice computes both of its sides, as it must where one kernel handles many rows at once.</summary>
-    protected virtual bool ComputesBothSides => false;
+    /// <summary>For a function: its number among those of the same division. Those that it calls come before it.</summary>
+    public int Rank { get; set; }
 
-    // Operations on leaves.
+    /// <summary>For a function: what it gives, and what its parameters are called.</summary>
+    public IReadOnlyList<Primitive>? Results { get; }
 
-    protected abstract Leaf Literal(Primitive kind, string value);
+    public IReadOnlyList<Spelled> Parameters { get; set; } = [];
 
-    /// <param name="mayBeMissing">Whether the row may not exist. The result then has no meaning.</param>
-    protected abstract Leaf LoadColumn(int column, string row, Primitive kind, bool mayBeMissing);
+    /// <summary>The tables that it reads, and where each is, with those of the functions it calls.</summary>
+    public Dictionary<string, KernelRecorder.TablePlace> Tables { get; } = [];
 
-    protected abstract Leaf LoadRowCount(int rows);
+    /// <summary>The lines, once they are found.</summary>
+    public Lines Lines { get; set; } = Lines.None;
 
-    protected abstract void StoreColumn(int column, string place, Leaf value);
+    // Quantities.
 
-    /// <summary>Whether a growing set has a member, by the words of its key and the member.</summary>
-    protected abstract Leaf Has(int grown, IReadOnlyList<Leaf> words);
+    Ref<Quantity> Add(
+        QuantityKind form, Primitive kind, int number = 0, Ref<Shape>? shape = null, int size = 1, Ref<Kept>? kept = null, Ref<FactPlace>? place = null, string text = "",
+        Ref<Quantity>? a = null, Ref<Quantity>? b = null, Ref<Quantity>? c = null)
+    {
+        var key = new Known(form, shape?.Index ?? -1, size, kind, number, kept?.Index ?? -1, place?.Index ?? -1, text, a?.Index ?? -1, b?.Index ?? -1, c?.Index ?? -1);
+        if (quantities.TryGetValue(key, out var known)) return known;
+        return quantities[key] = bodies.Add(new Quantity(Body, form, shape, size, kind, number, kept, place, Range<byte>.Empty, null, a, b, c), text);
+    }
 
-    /// <summary>Whether a row has its bit. One that does not exist has none.</summary>
-    protected abstract Leaf LoadBit(int column, Leaf row);
+    Leaf Only(QuantityKind form, Primitive kind, int number = 0, Ref<Quantity>? a = null, Ref<Quantity>? b = null, Ref<Quantity>? c = null) => new(Add(form, kind, number, a: a, b: b, c: c), 0, kind);
 
-    /// <summary>Gives a row its bit if a condition holds, and lets those that wait for it know.</summary>
-    public abstract void SetBit(Leaf condition, int column, Leaf row);
+    static IReadOnlyList<Leaf> All(Ref<Quantity> of, IReadOnlyList<Primitive> kinds) => [.. kinds.Select((kind, i) => new Leaf(of, i, kind))];
 
-    /// <summary>Counts a row for a part of the kernel if a condition holds.</summary>
-    public abstract void CountRow(Leaf condition, int column, int part);
+    Value Whole(PlanType type, Ref<Quantity> of, string? set = null) => new(type, All(of, layouts.Leaves(type)), set);
 
-    protected abstract Leaf Select(Leaf condition, Leaf ifTrue, Leaf ifFalse);
+    Ref<Shape>? ShapeOf(PlanType type)
+    {
+        var form = type switch
+        {
+            OptionalType { Of: RefType } => Grouped.Reference,
+            OptionalType optional => layouts.Structure(optional.Of) is null ? Grouped.Optional : Grouped.OptionalStruct,
+            _ => layouts.Structure(type) is null ? Grouped.Plain : Grouped.Struct,
+        };
+        var leaves = layouts.Leaves(type);
+        return form == Grouped.Plain && leaves.Count == 1 ? null : bodies.Shape(form, leaves);
+    }
 
-    protected abstract Leaf Unary(UnaryKind kind, Leaf value, Primitive result);
+    /// <summary>A leaf as something of its own. One that changes is what it is now.</summary>
+    Ref<Quantity> Of(Leaf leaf)
+    {
+        if (changing.Contains(leaf.Of)) return Now(leaf);
+        return bodies[leaf.Of].Quantity.Size == 1 ? leaf.Of : Add(QuantityKind.Part, leaf.Kind, leaf.Number, a: leaf.Of);
+    }
 
-    protected abstract Leaf Binary(BinaryKind kind, Leaf left, Leaf right, Primitive result);
+    Ref<Quantity> Now(Leaf leaf) => looked.TryGetValue(leaf.Of, out var known) ? known : looked[leaf.Of] = Giving(Act.Copy, leaf.Kind, a: leaf.Of).Of;
 
-    protected abstract Leaf Convert(Leaf value, Primitive to);
+    /// <summary>Some leaves as a list, in which those that belong together are one part.</summary>
+    Ref<Quantity> List(IReadOnlyList<Leaf> leaves)
+    {
+        var parts = new List<Ref<Quantity>>();
+        for (var i = 0; i < leaves.Count;)
+        {
+            var (first, count) = (leaves[i], 1);
+            while (i + count < leaves.Count && leaves[i + count].Of == first.Of && leaves[i + count].Number == first.Number + count) count++;
+            if (changing.Contains(first.Of)) parts.Add(Now(first));
+            else if (first.Number == 0 && count == bodies[first.Of].Quantity.Size) parts.Add(first.Of);
+            else parts.Add(Add(QuantityKind.Part, first.Kind, first.Number, bodies.Shape(Grouped.Plain, [.. leaves.Skip(i).Take(count).Select(l => l.Kind)]), count, a: first.Of));
+            i += count;
+        }
 
-    /// <summary>The words that order a leaf, the most important first.</summary>
-    protected abstract IReadOnlyList<Leaf> WordsOf(Leaf value);
+        while (parts.Count > 1)
+        {
+            var next = new List<Ref<Quantity>>();
+            for (var i = 0; i < parts.Count; i += 2)
+                next.Add(i + 1 == parts.Count ? parts[i] : Add(QuantityKind.Both, default, size: bodies[parts[i]].Quantity.Size + bodies[parts[i + 1]].Quantity.Size, a: parts[i], b: parts[i + 1]));
+            parts = next;
+        }
 
-    /// <summary>A length and three words of bytes.</summary>
-    protected abstract IReadOnlyList<Leaf> Leb(Leaf value, bool isSigned);
+        return parts.Count == 0 ? Add(QuantityKind.None, default, size: 0) : parts[0];
+    }
 
-    protected abstract string Let(string value, Primitive kind);
+    /// <summary>A value as one thing with all its leaves.</summary>
+    Ref<Quantity> Of(Value value)
+    {
+        var shape = ShapeOf(value.Type);
+        if (shape is null) return Of(value.Only);
+        if (value.Leaves[0] is { Number: 0, Of: var whole } && bodies[whole].Quantity is var known && known.Shape == shape && value.Leaves.Select((l, i) => l.Of == whole && l.Number == i).All(isIt => isIt)) return whole;
+        return Add(QuantityKind.Make, value.Leaves[0].Kind, shape: shape, size: value.Leaves.Count, a: List(value.Leaves));
+    }
 
-    protected abstract string Variable(string? value, Primitive kind);
+    // Effects.
 
-    protected abstract Value Call(Function function, IReadOnlyList<Value> arguments);
+    Ref<Effect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<Block>? opens = null, int head = -1, params Ref<Quantity>?[] operands)
+    {
+        var number = effects++;
+        return bodies.Add(new Effect(
+            block, number, head < 0 ? number : head, act, kind, from, x, y, z, opens, operands.ElementAtOrDefault(0), operands.ElementAtOrDefault(1), operands.ElementAtOrDefault(2), operands.ElementAtOrDefault(3)));
+    }
 
-    protected abstract void ReturnLeaves(IReadOnlyList<Leaf> leaves);
+    Leaf Giving(Act act, Primitive kind, Primitive from = default, int x = 0, int y = 0, Ref<Quantity>? a = null, Ref<Quantity>? b = null, Ref<Quantity>? c = null)
+    {
+        var effect = Do(act, kind, from, x, y, operands: [a, b, c]);
+        return new(bodies.Add(new Quantity(Body, QuantityKind.Result, null, 1, kind, 0, null, null, Range<byte>.Empty, effect, null, null, null)), 0, kind);
+    }
+
+    /// <summary>Adds a block after an effect that begins it.</summary>
+    /// <param name="from">The number of the effect before which everything comes that is computed for the block and is there before it.</param>
+    Ref<Block> Inner(int from, bool isLoop) => bodies.Blocks[block] is var outer ? bodies.Blocks.Add(new(Body, block, from, outer.Loops + (isLoop ? 1 : 0), outer.Depth + 1)) : throw new InvalidOperationException();
+
+    void Begin(int from, bool isLoop, Act act = Act.Begin)
+    {
+        var inner = Inner(from, isLoop);
+        Do(act, opens: inner);
+        block = inner;
+        looked.Clear();
+    }
+
+    void End()
+    {
+        while (rests.Contains(block)) block = bodies.Blocks[block].Outer!;
+        block = bodies.Blocks[block].Outer!;
+        looked.Clear();
+        Do(Act.End);
+    }
 
     // What rules are made of.
 
-    public Leaf Int(int value) => Literal(Primitive.I32, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    /// <summary>The number of the row being computed, wherever it came from.</summary>
+    public Leaf Current { get; }
 
     /// <summary>
     /// The row whose variables are bound. It is the one being computed, unless the kernel goes over what rows expanded to.
     /// </summary>
-    public Leaf Here => Origin ?? Row;
+    public Leaf Here => Origin ?? Current;
 
     /// <summary>The row that the one being computed came from, if it is another one.</summary>
     public Leaf? Origin { get; set; }
 
-    /// <summary>The number of the row being computed, wherever it came from.</summary>
-    public Leaf Current => Row;
+    /// <summary>For what waits for a fact: where the row is among all that wait.</summary>
+    public Leaf Member => Only(QuantityKind.Member, Primitive.I32);
 
-    public Leaf Constant(Primitive kind, string value) => Literal(kind, value);
+    /// <summary>Something that the kernel around this has a name for.</summary>
+    public Leaf Named(string name, Primitive kind) => new(Add(QuantityKind.Named, kind, text: name), 0, kind);
 
-    /// <summary>Computes an expression as if some variables had certain values.</summary>
-    public Value Assume(IReadOnlyList<(int Variable, Value Value)> values, Expr expr)
+    /// <summary>The same for something that this changes.</summary>
+    public Leaf Variable(string name, Primitive kind)
     {
-        known.Add([]);
-        foreach (var (variable, value) in values) Define(variable, value);
-        var result = Evaluate(expr);
-        foreach (var (variable, _) in values) variables.Remove(variable);
-        known.RemoveAt(known.Count - 1);
-        return result;
+        var leaf = Named(name, kind);
+        changing.Add(leaf.Of);
+        return leaf;
     }
 
-    public Leaf Bool(bool value) => Literal(Primitive.Bool, value ? "true" : "false");
+    public Leaf Constant(Primitive kind, string value)
+    {
+        var text = kind == Primitive.Bool && value == "0" ? "false" : value;
+        return new(Add(QuantityKind.Const, kind, text switch { "true" => 1, "false" => 2, "0" => 3, _ => 0 }, text: text), 0, kind);
+    }
+
+    public Leaf Int(int value) => Constant(Primitive.I32, value.ToString(CultureInfo.InvariantCulture));
+
+    public Leaf Bool(bool value) => Constant(Primitive.Bool, value ? "true" : "false");
 
     public Leaf Op(BinaryKind kind, Leaf left, Leaf right) =>
-        Named(Binary(kind, left, right, IsComparison(kind) ? Primitive.Bool : left.Kind));
+        Only(QuantityKind.Binary, kind is >= BinaryKind.Equal and <= BinaryKind.GreaterOrEqual ? Primitive.Bool : left.Kind, (int)kind, Of(left), Of(right));
 
-    public Leaf Not(Leaf value) => Named(Unary(UnaryKind.Not, value, Primitive.Bool));
+    public Leaf Not(Leaf value) => Only(QuantityKind.Unary, Primitive.Bool, (int)UnaryKind.Not, Of(value));
 
-    public Leaf If(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Named(Select(condition, ifTrue, ifFalse));
+    public Leaf If(Leaf condition, Leaf ifTrue, Leaf ifFalse) => Only(QuantityKind.Select, ifTrue.Kind, 0, Of(condition), Of(ifTrue), Of(ifFalse));
 
-    public Leaf As(Primitive kind, Leaf value) => value.Kind == kind ? value : Named(Convert(value, kind));
+    public Leaf As(Primitive kind, Leaf value) => value.Kind == kind ? value : Only(QuantityKind.Convert, kind, 0, Of(value));
 
-    public Leaf RowCount(int rows)
-    {
-        Counts.Add(rows);
-        return Named(LoadRowCount(rows));
-    }
+    public Leaf RowCount(int rows) => Only(QuantityKind.RowCount, Primitive.I32, rows);
 
     /// <summary>A column at a distance from the row being computed.</summary>
-    public Leaf Column(int column, Primitive kind = Primitive.I32, int after = 0) =>
-        Load(column, after == 0 ? Here : Op(BinaryKind.Add, Here, Int(after)), kind, mayBeMissing: false);
+    public Leaf Column(int column, Primitive kind = Primitive.I32, int after = 0) => Load(column, after == 0 ? Here : Op(BinaryKind.Add, Here, Int(after)), kind, mayBeMissing: false);
 
     /// <summary>A column at another row.</summary>
     public Leaf ColumnAt(int column, Leaf row, Primitive kind = Primitive.I32) => Load(column, row, kind, mayBeMissing: false);
@@ -170,715 +236,23 @@ abstract class KernelWriter(Layouts layouts)
     /// <summary>A column at a row that may not exist. It then has no meaning.</summary>
     public Leaf ColumnAtOrNothing(int column, Leaf row) => Load(column, row, Primitive.I32, mayBeMissing: true);
 
-    /// <summary>A variable of the row being computed.</summary>
-    public Value Read(Source source) => Load(source);
-
-    /// <summary>A value of the same kind at another row.</summary>
-    public Value ReadAt(Source source, Leaf row) => Load(source, row, mayBeMissing: false);
-
-    public void Store(int column, Leaf value, int scale = 1, int piece = 0)
-    {
-        var place = scale == 1 ? Row : Op(BinaryKind.Add, Op(BinaryKind.Multiply, Row, Int(scale)), Int(piece));
-        StoreColumn(column, place.Text, value);
-    }
-
-    /// <summary>Gives a variable a value that is computed where it is first needed.</summary>
-    public void DefineLater(int variable, Expr value) => later[variable] = value;
-
-    /// <summary>A value as the leaves that are stored. A missing reference is -1.</summary>
-    public IReadOnlyList<Leaf> Parts(Value value) =>
-        value.Type is OptionalType { Of: RefType } ? [If(value.Leaves[0], value.Leaves[1], Int(-1))] : value.Leaves;
-
-    /// <summary>Whether a row has its bit.</summary>
-    public Leaf Bit(int column, Leaf row)
-    {
-        Reads.Add(column);
-        return Named(LoadBit(column, row));
-    }
-
-    /// <summary>Takes an expression as true for the rest of the kernel.</summary>
-    public void Suppose(Expr expr) => Suppose(expr, new(expr.Type, [Bool(true)]));
-
-    /// <summary>Uses a value wherever an expression is asked for.</summary>
-    public void Suppose(Expr expr, Value value) => known[0][expr] = value;
-
-    /// <summary>For what waits for a fact: where the row is among all that wait.</summary>
-    public virtual Leaf Member => throw new NotSupportedException();
-
-    /// <summary>Gives a variable a value for the rest of the kernel.</summary>
-    public void Define(int variable, Value value) => (variables[variable], within[variable]) = (value, loops);
-
-    /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
-    public void Store(IReadOnlyList<int> columns, Value value)
-    {
-        if (value.Type is OptionalType { Of: RefType })
-        {
-            Store(columns[0], If(value.Leaves[0], value.Leaves[1], Int(-1)));
-            return;
-        }
-
-        for (var i = 0; i < columns.Count; i++) Store(columns[i], value.Leaves[i]);
-    }
-
-    /// <summary>The variables of the row being computed.</summary>
-    public void Bind(IReadOnlyDictionary<int, Source> row) => sources = row;
-
-    /// <summary>Stores a row of columns at a place.</summary>
-    public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
-    {
-        for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place.Text, values[i]);
-    }
-
-    /// <summary>Does something again and again for as long as a condition holds.</summary>
-    public void Repeat(Func<Leaf> condition, Action body)
-    {
-        var outer = new HashSet<int>(variables.Keys);
-        Do(Act.Forever);
-        Enter();
-        Do(Act.BreakUnless, condition().Text);
-        body();
-        Leave();
-        Do(Act.End);
-        foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
-    }
-
-    /// <summary>A place for so many numbers that only this row uses.</summary>
-    public virtual string NewArray(int count) => throw new NotSupportedException();
-
-    public Leaf LoadArray(string array, Leaf place) => Compute(Act.LoadArray, Primitive.I32, [array, place]);
-
-    public void StoreArray(string array, Leaf place, Leaf value) => Do(Act.SetArray, array, place.Text, value.Text);
-
-    /// <summary>Ends what the kernel does for its row.</summary>
-    public virtual void StopRow() => throw new NotSupportedException();
-
-    /// <summary>A number that is negative until another thread has written it, or if that takes too long, or without a row.</summary>
-    public virtual Leaf Await(int column, Leaf row) => throw new NotSupportedException();
-
-    /// <summary>Takes one from a number that other threads change too, and gives what it was.</summary>
-    public virtual Leaf TakeOne(int column, Leaf row) => throw new NotSupportedException();
-
-    /// <summary>For facts that spread: gives a row a value, if the condition holds and the value is better than what it has.</summary>
-    public virtual void SetWord(Leaf condition, int bits, Leaf row, Leaf word) => throw new NotSupportedException();
-
-    /// <summary>Says that a row has something, which others may say too.</summary>
-    public virtual void Mark(int column, Leaf row) => throw new NotSupportedException();
-
-    /// <summary>Puts a word at a place if it is larger or, if that is asked for, smaller than what is there.</summary>
-    public virtual void Raise(int column, Leaf row, Leaf word, bool isSmallest) => throw new NotSupportedException();
-
-    /// <summary>Stores the one value that a row has. If it has another one already, the rules are wrong.</summary>
-    /// <param name="isThere">Says which rows have one, or -1 if a value of zero or more does.</param>
-    /// <param name="isOnce">Whether each row certainly gets one only once.</param>
-    public virtual void Claim(int isThere, IReadOnlyList<int> columns, Leaf row, IReadOnlyList<Leaf> parts, bool isOnce, string problem) => throw new NotSupportedException();
-
-    /// <summary>Adds to the 64-bit sum at a place.</summary>
-    public virtual void AddTo(int column, Leaf row, Leaf amount) => throw new NotSupportedException();
-
-    /// <summary>Whether a row is one of the few that are picked as if at random. It always is, or never.</summary>
-    public virtual Leaf IsSampled(Leaf row) => throw new NotSupportedException();
-
-    /// <summary>Counts one more row that the kernel makes.</summary>
-    public virtual void CountMade() => throw new NotSupportedException();
-
-    /// <summary>Stores a row that the kernel makes, after those it made before.</summary>
-    public virtual void StoreMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values) => throw new NotSupportedException();
-
-    /// <summary>A variable that later rows see changed.</summary>
-    public Leaf Declare(Leaf value) => new(Variable(value.Text, value.Kind), value.Kind);
-
-    public void Assign(Leaf variable, Leaf value) => Do(Act.Set, variable.Text, value.Text);
-
-    /// <summary>Gives a leaf a name of its own that keeps what it is now.</summary>
-    public Leaf Keep(Leaf value) => new(Let(value.Text, value.Kind), value.Kind);
-
-    /// <summary>Does something only if a condition holds. What is computed for that is computed only then.</summary>
-    public void When(Leaf condition, Action then, Action? otherwise = null)
-    {
-        if (condition.Text == "true")
-        {
-            then();
-            return;
-        }
-
-        if (condition.Text == "false")
-        {
-            otherwise?.Invoke();
-            return;
-        }
-
-        Do(Act.If, condition.Text);
-        Block(then);
-        if (otherwise is null) return;
-        Do(Act.Else);
-        Block(otherwise);
-
-        void Block(Action body)
-        {
-            var outer = new HashSet<int>(variables.Keys);
-            Do(Act.Begin);
-            Enter();
-            body();
-            Leave();
-            Do(Act.End);
-            foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
-        }
-    }
-
-    /// <summary>The variables of another row than the one being computed.</summary>
-    public void Attach(IReadOnlyDictionary<int, Source> row, Leaf at)
-    {
-        foreach (var variable in row)
-        {
-            attached[variable.Key] = (variable.Value, at);
-            within[variable.Key] = loops;
-            variables.Remove(variable.Key);
-        }
-    }
-
-    /// <summary>Goes on to the next row, of the innermost loop, unless a condition holds.</summary>
-    public void Require(Leaf condition)
-    {
-        HasRequired = true;
-        Do(Act.SkipUnless, condition.Text, SkipText(loops > 0));
-    }
-
-    /// <summary>Whether the kernel may leave out some rows.</summary>
-    public bool HasRequired { get; private set; }
-
-    /// <summary>Whether the kernel is inside a loop that it began.</summary>
-    public bool IsInLoop => loops > 0;
-
-    /// <summary>The statement that goes on to the next row.</summary>
-    protected virtual string SkipText(bool isInLoop) => "continue;";
-
-    /// <summary>Begins a loop over the members of a growing set, or over every row if it is unknown.</summary>
-    public Leaf AlongSet(int next, Leaf first, Leaf isUnknown, Leaf everything)
-    {
-        Reads.Add(next);
-        var row = NewName();
-        var start = If(isUnknown, If(Op(BinaryKind.Greater, everything, Int(0)), Int(0), Int(-1)), first);
-        BeginLoop();
-        BeginAlongSet(row, next, start, isUnknown, everything);
-        return Open(row);
-    }
-
-    /// <summary>Begins a loop over consecutive rows, which <see cref="CloseLoops"/> ends.</summary>
-    public Leaf Over(Leaf start, Leaf count)
-    {
-        var (row, end) = (NewName(), Named(Binary(BinaryKind.Add, start, count, Primitive.I32)));
-        BeginLoop();
-        Do(Act.OverRows, row, start.Text, end.Text);
-        return Open(row);
-    }
-
-    /// <summary>Begins a loop over the rows that a <see cref="Canopy.Compiler.Division"/> chain has for a hash.</summary>
-    public Leaf Along(int heads, int next, IReadOnlyList<Leaf> words)
-    {
-        Reads.Add(heads);
-        Reads.Add(next);
-        var row = NewName();
-        BeginLoop();
-        BeginAlong(row, heads, next, words);
-        return Open(row);
-    }
-
-    // What a part of a rule ends with, in the kernels for repeats that do everything together.
-
-    /// <summary>Says which rows, next to each other, the next part is for.</summary>
-    public virtual void Go(Leaf start, Leaf count) => throw new NotSupportedException();
-
-    /// <summary>The same for rows of which each leads to the next one.</summary>
-    public virtual void Follow(Leaf first) => throw new NotSupportedException();
-
-    /// <summary>Has a fact put into its table, by its number, the columns of its row, and the words that tell facts apart.</summary>
-    public virtual void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
-
-    /// <summary>Says for which rule what is put there counts.</summary>
-    public virtual void CountFor(int number) => throw new NotSupportedException();
-
-    /// <summary>The first row that a chain has for a hash, or a negative number.</summary>
-    public virtual Leaf FirstOf(int heads, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
-
-    /// <summary>Begins a loop over the rows that have a hash.</summary>
-    protected virtual void BeginAlong(string row, int heads, int next, IReadOnlyList<Leaf> words) => throw new NotSupportedException();
-
-    protected virtual void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything) => throw new NotSupportedException();
-
-    /// <summary>The bucket of a key by the hash of its words.</summary>
-    public virtual Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => throw new NotSupportedException();
-
-    /// <summary>The bucket of a key among those that some starts belong to.</summary>
-    public virtual Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => Bucket(words, buckets);
-
-    int loops;
-
-    void BeginLoop() => begun.Add(NewPlace());
-
-    int NewPlace()
-    {
-        places.Add((lines.Count, depth));
-        return places.Count - 1;
-    }
-
-    /// <summary>
-    /// Has variables that take long computed where one is first needed, and remembered for all of the kernel that follows. What is needed
-    /// in several places that not every row comes to is then computed at most once, and not at all for the other rows.
-    /// </summary>
-    public void Remember(IEnumerable<int> variables)
-    {
-        var place = NewPlace();
-        foreach (var variable in variables)
-            if (later.TryGetValue(variable, out var value) && TakesLong(value)) remembered.TryAdd(variable, place);
-    }
-
-    Leaf Open(string row)
-    {
-        Do(Act.Begin);
-        Enter();
-        loops++;
-        return new(row, Primitive.I32);
-    }
-
-    public void CloseLoops()
-    {
-        for (; loops > 0; loops--)
-        {
-            Leave();
-            Do(Act.End);
-            begun.RemoveAt(begun.Count - 1);
-        }
-    }
-
-    /// <summary>The words that order a value. Equal values, and only those, have equal words.</summary>
-    public IReadOnlyList<Leaf> Words(Value value, bool descending = false)
-    {
-        IEnumerable<Leaf> words;
-        if (value.Type is OptionalType { Of: RefType })
-            words = [If(value.Leaves[0], Op(BinaryKind.Add, value.Leaves[1], Int(1)), Int(0))];
-        else if (value.Type is OptionalType)
-            words = WordsOf(value.Leaves[0]).Concat(value.Leaves.Skip(1).SelectMany(WordsOf).Select(w => If(value.Leaves[0], w, As(w.Kind, Int(0)))));
-        else
-            words = value.Leaves.SelectMany(WordsOf);
-        return [.. words.Select(w => descending ? Named(Unary(UnaryKind.Complement, w, w.Kind)) : w)];
-    }
-
-    /// <summary>The value that one word orders, from that word.</summary>
-    public Value FromWord(PlanType type, Leaf word)
-    {
-        var kind = layouts.Leaves(type)[0];
-        return new(type,
-        [
-            kind switch
-            {
-                Primitive.Bool => Op(BinaryKind.NotEqual, word, Constant(Primitive.U32, "0")),
-                Primitive.I8 or Primitive.I16 or Primitive.I32 => As(kind, As(Primitive.I32, Op(BinaryKind.Xor, word, Constant(Primitive.U32, "2147483648")))),
-                _ => As(kind, word),
-            },
-        ]);
-    }
-
-    /// <summary>A piece of written bytes as a length and three words.</summary>
-    public IReadOnlyList<Leaf> Piece(Piece piece)
-    {
-        switch (piece)
-        {
-            case LebPiece leb: return Leb(Evaluate(leb.Value).Only, leb.Signed);
-            case RangePiece range:
-                var bytes = Evaluate(range.Bytes);
-                return [bytes.Leaves[1], bytes.Leaves[0], Int(0), Int(-1)];
-            default:
-                var number = (FixedPiece)piece;
-                var value = Evaluate(number.Value).Only;
-                var low = As(Primitive.U32, value);
-                var high = number.Size > 4
-                    ? As(Primitive.U32, Op(BinaryKind.ShiftRightUnsigned, As(Primitive.U64, value), Int(32)))
-                    : Int(0);
-                return [Int(number.Size), low, high, Int(0)];
-        }
-    }
-
-    /// <summary>Whether the values of two rows of one type are equal.</summary>
-    public Leaf AreEqual(Value left, Value right)
-    {
-        if (left.Type is OptionalType optional)
-        {
-            var (first, second) = (left.Part(1, optional.Of, left.Leaves.Count - 1), right.Part(1, optional.Of, right.Leaves.Count - 1));
-            var same = Op(BinaryKind.Equal, left.Leaves[0], right.Leaves[0]);
-            return Op(BinaryKind.And, same, Op(BinaryKind.Or, Not(left.Leaves[0]), AreEqual(first, second)));
-        }
-
-        var inStruct = layouts.Structure(left.Type) is not null;
-        return left.Leaves.Zip(right.Leaves, (a, b) =>
-        {
-            var equal = Op(BinaryKind.Equal, a, b);
-            if (!inStruct || a.Kind is not (Primitive.F32 or Primitive.F64)) return equal;
-
-            // Records compare fields with Equals, for which NaN equals NaN.
-            var bothMissing = Op(BinaryKind.And, Op(BinaryKind.NotEqual, a, a), Op(BinaryKind.NotEqual, b, b));
-            return Op(BinaryKind.Or, equal, bothMissing);
-        }).Aggregate((a, b) => Op(BinaryKind.And, a, b));
-    }
-
-    public Value Evaluate(Expr expr)
-    {
-        if (isFunction || expr is Local or Const) return Compute(expr);
-        for (var i = known.Count - 1; i >= 0; i--)
-            if (known[i].TryGetValue(expr, out var before))
-                return before;
-        return known[known.Count - 1][expr] = loops > 0 && !ComputesBothSides && TakesLong(expr) && LoopsOf(expr) is var outer && outer < loops ? ComputeOnce(expr, begun[outer]) : Compute(expr);
-    }
-
-    /// <summary>Whether something is worth remembering rather than computing it again.</summary>
-    static bool TakesLong(Expr expr) => Nodes.All(expr).Any(n => n is Plan.Call or SetContains);
-
-    /// <summary>In how many loops an expression must be, because of what it uses.</summary>
-    int LoopsOf(Expr expr) => Nodes.All(expr).OfType<Local>().Select(l => within.TryGetValue(l.Id, out var known) ? known : later.TryGetValue(l.Id, out var value) ? within[l.Id] = LoopsOf(value) : 0).Append(0).Max();
-
-    /// <summary>
-    /// Computes something that is the same from a place on where it is first needed, and remembers it. For a loop that is at most once for
-    /// each time it runs, and not at all if no row needs it.
-    /// </summary>
-    Value ComputeOnce(Expr expr, int place)
-    {
-        var (value, body) = Aside(() => Compute(expr));
-
-        // What is remembered is there before the loop begins.
-        var at = lines.Count;
-        var (line, blocks) = places[place];
-        var (inside, results) = (depth, new List<Leaf>());
-        depth = blocks;
-        var isKnown = new Leaf(Variable(Bool(false).Text, Primitive.Bool), Primitive.Bool);
-        foreach (var leaf in value.Leaves) results.Add(new(Variable(Literal(leaf.Kind, leaf.Kind == Primitive.Bool ? "false" : "0").Text, leaf.Kind), leaf.Kind));
-        depth = inside;
-        var before = lines.GetRange(at, lines.Count - at);
-        lines.RemoveRange(at, before.Count);
-        lines.InsertRange(line, before);
-        for (var i = 0; i < places.Count; i++)
-            if (places[i].Line >= line) places[i] = (places[i].Line + before.Count, places[i].Depth);
-        for (var i = 0; i < aside.Count; i++)
-            if (aside[i] >= line) aside[i] += before.Count;
-
-        Do(Act.IfBegin, Unary(UnaryKind.Not, isKnown, Primitive.Bool).Text);
-        lines.AddRange(body);
-        depth++;
-        for (var i = 0; i < results.Count; i++) Do(Act.Set, results[i].Text, value.Leaves[i].Text);
-        Do(Act.Set, isKnown.Text, Bool(true).Text);
-        depth--;
-        Do(Act.End);
-        return value with { Leaves = results };
-    }
-
-    Value Compute(Expr expr)
-    {
-        switch (expr)
-        {
-            case Local local:
-                if (variables.TryGetValue(local.Id, out var variable)) return variable;
-                if (later.TryGetValue(local.Id, out var definition)) return variables[local.Id] = remembered.TryGetValue(local.Id, out var place) && depth > places[place].Depth ? ComputeOnce(definition, place) : Evaluate(definition);
-                var loaded = attached.TryGetValue(local.Id, out var other)
-                    ? other.Source.Columns.Count == 0 ? new(other.Source.Type, [other.Row]) : Load(other.Source, other.Row, mayBeMissing: false)
-                    : Load(sources[local.Id]);
-                return isFunction ? loaded : variables[local.Id] = loaded;
-
-            case Const number: return new(expr.Type, [Literal(layouts.Leaves(number.Type)[0], number.Value)]);
-            case ColumnOf column: return ReadColumn(column);
-            case FactOf fact: return ReadFact(fact);
-            case NestingOf nesting: return new(expr.Type, [Load(layouts.Tables[nesting.Fact].Nesting, Evaluate(nesting.Row).Only, Primitive.I32, mayBeMissing: !IsOwnRow(nesting.Row))]);
-
-            case FieldOf field:
-                var whole = Evaluate(field.Value);
-                var start = 0;
-                foreach (var f in layouts.Structure(field.Value.Type)!.Fields)
-                {
-                    var count = layouts.Leaves(f.Type).Count;
-                    if (f.Name == field.Name) return whole.Part(start, f.Type, count);
-                    start += count;
-                }
-
-                break;
-
-            case Make make: return new(expr.Type, [.. make.Fields.SelectMany(f => Evaluate(f).Leaves)]);
-            case None: return Nothing(expr.Type);
-            case Some some: return new(expr.Type, [Literal(Primitive.Bool, "true"), .. Evaluate(some.Value).Leaves]);
-            case HasValue has: return new(expr.Type, [Evaluate(has.Optional).Leaves[0]]);
-            case ValueOf value: return Evaluate(value.Optional) is var from ? from.Part(1, expr.Type, from.Leaves.Count - 1) : from;
-            case RangeCount count: return new(expr.Type, [Evaluate(count.Range).Leaves[1]]);
-
-            case RangeAt at:
-            {
-                var range = Evaluate(at.Range);
-                var position = Evaluate(at.Position).Only;
-                var exists = Op(BinaryKind.And,
-                    Op(BinaryKind.GreaterOrEqual, position, Int(0)), Op(BinaryKind.Less, position, range.Leaves[1]));
-                return new(expr.Type, [exists, Op(BinaryKind.Add, range.Leaves[0], position)]);
-            }
-
-            case RangeContains contains:
-            {
-                var range = Evaluate(contains.Range);
-                var from0 = Op(BinaryKind.Subtract, Evaluate(contains.Row).Only, range.Leaves[0]);
-                return new(expr.Type, [Op(BinaryKind.And,
-                    Op(BinaryKind.GreaterOrEqual, from0, Int(0)), Op(BinaryKind.Less, from0, range.Leaves[1]))]);
-            }
-
-            case RangeIndex index:
-            {
-                var range = Evaluate(index.Range);
-                var from0 = Op(BinaryKind.Subtract, Evaluate(index.Row).Only, range.Leaves[0]);
-                return new(expr.Type, [Op(BinaryKind.And, Op(BinaryKind.GreaterOrEqual, from0, Int(0)), Op(BinaryKind.Less, from0, range.Leaves[1])), from0]);
-            }
-
-            case RangePart part:
-            {
-                var range = Evaluate(part.Range);
-                var from0 = Op(BinaryKind.Min, Op(BinaryKind.Max, Evaluate(part.From).Only, Int(0)), range.Leaves[1]);
-                var left = Op(BinaryKind.Subtract, range.Leaves[1], from0);
-                return new(expr.Type, [Op(BinaryKind.Add, range.Leaves[0], from0), Op(BinaryKind.Min, Op(BinaryKind.Max, Evaluate(part.Count).Only, Int(0)), left)]);
-            }
-
-            case SetIsUnknown unknown: return new(expr.Type, [Op(BinaryKind.Less, Evaluate(unknown.Set).Leaves[1], Int(0))]);
-            case SetContains contains: return new(expr.Type, [Contains(Evaluate(contains.Set), Evaluate(contains.Member))]);
-            case Choose choose: return Choice(choose);
-            case Plan.Convert convert: return new(expr.Type, [As(layouts.Leaves(expr.Type)[0], Evaluate(convert.Value).Only)]);
-
-            case SafeDivide divide:
-            {
-                var (value, divisor) = (Evaluate(divide.Value).Only, Evaluate(divide.Divisor).Only);
-                var ifZero = Evaluate(divide.IfZero).Only;
-                var kind = divide.Remainder ? BinaryKind.Remainder : BinaryKind.Divide;
-                var zero = Literal(value.Kind, "0");
-                var one = Literal(value.Kind, "1");
-                var isZero = Op(BinaryKind.Equal, divisor, zero);
-                if (value.Kind is not (Primitive.I32 or Primitive.I64))
-                    return new(expr.Type, [If(isZero, ifZero, Op(kind, value, If(isZero, one, divisor)))]);
-                var isMinusOne = Op(BinaryKind.Equal, divisor, Literal(value.Kind, "-1"));
-                var usual = Op(kind, value, If(Op(BinaryKind.Or, isZero, isMinusOne), one, divisor));
-                var ofMinusOne = divide.Remainder ? zero : Named(Unary(UnaryKind.Negate, value, value.Kind));
-                return new(expr.Type, [If(isZero, ifZero, If(isMinusOne, ofMinusOne, usual))]);
-            }
-
-            case Unary unary:
-                return new(expr.Type, [Named(Unary(unary.Kind, Evaluate(unary.Value).Only, layouts.Leaves(expr.Type)[0]))]);
-
-            case Binary { Kind: BinaryKind.Equal or BinaryKind.NotEqual } equality:
-                var equal = AreEqual(Evaluate(equality.Left), Evaluate(equality.Right));
-                return new(expr.Type, [equality.Kind == BinaryKind.Equal ? equal : Not(equal)]);
-
-            case Binary binary:
-                return new(expr.Type,
-                    [Named(Binary(binary.Kind, Evaluate(binary.Left).Only, Evaluate(binary.Right).Only, layouts.Leaves(expr.Type)[0]))]);
-
-            case Call call: return Call(layouts.Function(call.Function), [.. call.Arguments.Select(Evaluate)]);
-        }
-
-        throw new NotSupportedException(expr.GetType().Name);
-    }
-
-    Value ReadColumn(ColumnOf column)
-    {
-        var table = layouts.Tables[column.Table];
-        var position = table.Position(column.Name);
-        if (table.Words >= 0 && position == ((FactTable)table.Table).Keys) return FromWord(column.Type, Load(table.Words, Evaluate(column.Row).Only, Primitive.U32, mayBeMissing: true));
-        return Load(new Source(column.Type, table.Columns[position]), Evaluate(column.Row).Only, mayBeMissing: !IsOwnRow(column.Row));
-    }
-
-    /// <summary>Whether a row certainly exists, because the kernel goes over the rows of its table.</summary>
-    bool IsOwnRow(Expr row) => !isFunction && row is Local local
-        && (attached.TryGetValue(local.Id, out var other) ? other.Source.Columns.Count == 0 : sources.TryGetValue(local.Id, out var source) && source.Columns.Count == 0);
-
-    Value ReadFact(FactOf read)
-    {
-        var layout = layouts.Tables[read.Fact];
-        var fact = (FactTable)layout.Table;
-        var row = Evaluate(read.Row).Only;
-        if (layout.Words >= 0) return new(read.Type, [Bit(layout.Bits, row), .. FromWord(fact.Columns[fact.Keys].Type, Load(layout.Words, row, Primitive.U32, mayBeMissing: true)).Leaves]);
-        if (layout.Bits >= 0) return new(read.Type, [Bit(layout.Bits, row)]);
-        var mayBeMissing = !IsOwnRow(read.Row);
-        if (fact.Combine == Combining.Union)
-            return new(read.Type, [Load(layout.First, row, Primitive.I32, mayBeMissing), Load(layout.Count, row, Primitive.I32, mayBeMissing)], fact.Name);
-
-        if (layout.Direct is { } direct) return ReadDirect(read.Type, fact, direct, row, mayBeMissing);
-        var place = Load(layout.Index, row, Primitive.I32, mayBeMissing);
-        var exists = Op(BinaryKind.GreaterOrEqual, place, Int(0));
-        if (!fact.HasValue) return new(read.Type, [exists]);
-        var value = Load(new Source(fact.Columns[fact.Keys].Type, layout.Columns[fact.Keys]), place, mayBeMissing: true);
-        return fact.Combine switch
-        {
-            Combining.Any => new(read.Type, [Op(BinaryKind.And, exists, value.Only)]),
-            Combining.All => new(read.Type, [Op(BinaryKind.Or, Not(exists), value.Only)]),
-            Combining.Sum => new(read.Type, [If(exists, value.Only, Literal(value.Only.Kind, "0"))]),
-            _ => new(read.Type, [exists, .. value.Leaves]),
-        };
-    }
-
-    /// <summary>What a row has at its own place.</summary>
-    Value ReadDirect(PlanType type, FactTable fact, Direct direct, Leaf row, bool mayBeMissing)
-    {
-        if (!fact.HasValue) return new(type, [IsThere()]);
-        var own = fact.Columns[fact.Keys].Type;
-        if (fact.Combine == Combining.Sum)
-        {
-            var sum = As(layouts.Leaves(own)[0], Load(direct.Columns[0], row, Primitive.I64, mayBeMissing));
-            return new(type, [direct.IsWord ? sum : If(IsThere(), sum, Literal(sum.Kind, "0"))]);
-        }
-
-        var value = direct.IsWord ? FromWord(own, Load(direct.Columns[0], row, Primitive.U32, mayBeMissing)) : Load(new Source(own, direct.Columns), row, mayBeMissing);
-        return fact.Combine switch
-        {
-            Combining.Any => new(type, [direct.IsWord ? value.Only : Op(BinaryKind.And, IsThere(), value.Only)]),
-            Combining.All => new(type, [direct.IsWord && !mayBeMissing ? value.Only : Op(BinaryKind.Or, Not(IsThere()), value.Only)]),
-            _ => new(type, [IsThere(), .. value.Leaves]),
-        };
-
-        Leaf IsThere() => direct.IsThere switch
-        {
-            Direct.Always => mayBeMissing ? IsRow(row, layouts.Tables[((RefType)fact.Columns[0].Type).Table].Rows) : Bool(true),
-            -1 => Op(BinaryKind.GreaterOrEqual, Load(direct.Columns[0], row, Primitive.I32, mayBeMissing), Int(0)),
-            var column => Op(BinaryKind.NotEqual, Load(column, row, Primitive.I32, mayBeMissing), Int(0)),
-        };
-    }
-
-    Leaf IsRow(Leaf row, int rows) => Op(BinaryKind.And, Op(BinaryKind.GreaterOrEqual, row, Int(0)), Op(BinaryKind.Less, row, RowCount(rows)));
-
-    /// <summary>Finds a member among the sorted members of a set.</summary>
-    Leaf Contains(Value set, Value member)
-    {
-        var layout = layouts.Tables[set.Set!];
-        var fact = (FactTable)layout.Table;
-        if (layout.Grown >= 0)
-        {
-            // Members are not in order yet. The first one says whose they are.
-            Reads.Add(layout.Owners);
-            var owner = new Value(fact.Columns[0].Type, [ColumnAtOrNothing(layout.Owners, set.Leaves[0])]);
-            var isThere = Named(Has(layout.Grown, [.. Words(owner), .. Words(member)]));
-            return Op(BinaryKind.Or, Op(BinaryKind.Less, set.Leaves[1], Int(0)), Op(BinaryKind.And, Op(BinaryKind.Greater, set.Leaves[1], Int(0)), isThere));
-        }
-
-        var members = new Source(fact.Columns[fact.Keys].Type, layout.Columns[fact.Keys]);
-        var end = Op(BinaryKind.Add, set.Leaves[0], set.Leaves[1]);
-        var low = new Leaf(Variable(set.Leaves[0].Text, Primitive.I32), Primitive.I32);
-        var high = new Leaf(Variable(end.Text, Primitive.I32), Primitive.I32);
-        Do(Act.While, $"{low.Text} < {high.Text}");
-        Enter();
-        var middle = Op(BinaryKind.Add, low, Op(BinaryKind.ShiftRight, Op(BinaryKind.Subtract, high, low), Int(1)));
-        var isBefore = ComesBefore(Load(members, middle, mayBeMissing: true), member);
-        Do(Act.Halve, isBefore.Text, low.Text, Op(BinaryKind.Add, middle, Int(1)).Text, high.Text, middle.Text);
-        Leave();
-        Do(Act.End);
-        var isMember = Op(BinaryKind.And, Op(BinaryKind.Less, low, end), AreEqual(Load(members, low, mayBeMissing: true), member));
-        return Op(BinaryKind.Or, Op(BinaryKind.Less, set.Leaves[1], Int(0)), isMember);
-    }
-
-    /// <summary>Finds the rows with some values among sorted ones, by halves.</summary>
-    /// <param name="isOne">Whether there is at most one.</param>
-    public (Leaf Start, Leaf Count) Among(Leaf start, Leaf count, IReadOnlyList<Source> columns, IReadOnlyList<Value> values, bool isOne)
-    {
-        IReadOnlyList<Leaf> wanted = [.. values.SelectMany(v => Words(v))];
-        IReadOnlyList<Leaf> WordsAt(Leaf row) => [.. columns.SelectMany(c => Words(Load(c, row, mayBeMissing: true)))];
-        var end = Op(BinaryKind.Add, start, count);
-        var first = Search(start, (held, given) => ComesBefore(held, given));
-        if (isOne)
-        {
-            var isThere = WordsAt(first).Zip(wanted, (a, b) => Op(BinaryKind.Equal, a, b)).Aggregate(Op(BinaryKind.Less, first, end), (a, b) => Op(BinaryKind.And, a, b));
-            return (first, If(isThere, Int(1), Int(0)));
-        }
-
-        var last = Search(first, (held, given) => Not(ComesBefore(given, held)));
-        return (first, Op(BinaryKind.Subtract, last, first));
-
-        Leaf Search(Leaf from, Func<IReadOnlyList<Leaf>, IReadOnlyList<Leaf>, Leaf> isBefore)
-        {
-            var low = new Leaf(Variable(from.Text, Primitive.I32), Primitive.I32);
-            var high = new Leaf(Variable(end.Text, Primitive.I32), Primitive.I32);
-            Do(Act.While, $"{low.Text} < {high.Text}");
-            Enter();
-            var middle = Op(BinaryKind.Add, low, Op(BinaryKind.ShiftRight, Op(BinaryKind.Subtract, high, low), Int(1)));
-            var isLower = isBefore(WordsAt(middle), wanted);
-            Do(Act.Halve, isLower.Text, low.Text, Op(BinaryKind.Add, middle, Int(1)).Text, high.Text, middle.Text);
-            Leave();
-            Do(Act.End);
-            return low;
-        }
-    }
-
-    Leaf ComesBefore(Value left, Value right) => ComesBefore(Words(left), Words(right));
-
-    Leaf ComesBefore(IReadOnlyList<Leaf> a, IReadOnlyList<Leaf> b)
-    {
-        var result = Op(BinaryKind.Less, a[a.Count - 1], b[b.Count - 1]);
-        for (var i = a.Count - 2; i >= 0; i--)
-            result = If(Op(BinaryKind.Equal, a[i], b[i]), result, Op(BinaryKind.Less, a[i], b[i]));
-        return result;
-    }
-
-    /// <summary>Computes only the side that is chosen, unless both are at hand.</summary>
-    Value Choice(Choose choose)
-    {
-        var condition = Evaluate(choose.Condition).Only;
-        if (ComputesBothSides)
-        {
-            var (yes, no) = (Evaluate(choose.IfTrue), Evaluate(choose.IfFalse));
-            return new(choose.Type, [.. yes.Leaves.Zip(no.Leaves, (a, b) => If(condition, a, b))], yes.Set);
-        }
-
-        var (ifTrue, before) = Aside(() => Evaluate(choose.IfTrue));
-        var (ifFalse, after) = Aside(() => Evaluate(choose.IfFalse));
-        if (ifTrue.Set != ifFalse.Set) throw new NotSupportedException("A choice between sets of two facts.");
-        if (before.Count == 0 && after.Count == 0)
-            return new(choose.Type, [.. ifTrue.Leaves.Zip(ifFalse.Leaves, (a, b) => If(condition, a, b))], ifTrue.Set);
-
-        var results = ifTrue.Leaves.Select(leaf => new Leaf(Variable(null, leaf.Kind), leaf.Kind)).ToList();
-        Do(Act.IfBegin, condition.Text);
-        Finish(before, ifTrue);
-        Do(Act.ElseBegin);
-        Finish(after, ifFalse);
-        Do(Act.End);
-        return new(choose.Type, results, ifTrue.Set);
-
-        void Finish(List<CodeLine> body, Value value)
-        {
-            lines.AddRange(body);
-            depth++;
-            for (var i = 0; i < results.Count; i++) Do(Act.Set, results[i].Text, value.Leaves[i].Text);
-            depth--;
-        }
-    }
-
-    /// <summary>Evaluates apart from the statements so far.</summary>
-    (Value, List<CodeLine>) Aside(Func<Value> evaluate)
-    {
-        aside.Add(lines.Count);
-        var outer = new Dictionary<int, Value>(variables);
-        Enter();
-        var value = evaluate();
-        Leave();
-        if (!isFunction)
-            foreach (var loaded in variables.Keys.Except(outer.Keys).ToList()) variables.Remove(loaded);
-        var start = aside[^1];
-        aside.RemoveAt(aside.Count - 1);
-        var body = lines.GetRange(start, lines.Count - start);
-        lines.RemoveRange(start, body.Count);
-        return (value, body);
-    }
-
-    void Enter()
-    {
-        known.Add([]);
-        depth++;
-    }
-
-    void Leave()
-    {
-        known.RemoveAt(known.Count - 1);
-        depth--;
-    }
-
-    Value Nothing(PlanType type) => new(type, [.. layouts.Leaves(type).Select(k => Literal(k, k == Primitive.Bool ? "false" : "0"))]);
-
-    Value Load(Source source) => source.Columns.Count == 0 ? new(source.Type, [Here]) : Load(source, Here, mayBeMissing: false);
+    Ref<Kept> KeptIn(IReadOnlyList<int> columns, Storing form = Storing.Leaves) => bodies.Kept(form, [.. columns.Select(c => new KeptColumn(c, recorder.StoredAs(c), recorder.IsText(c)))]);
+
+    Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing) =>
+        changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing ? 1 : 0, Of(row))
+        : new(Add(QuantityKind.Load, kind, mayBeMissing ? 1 : 0, kept: KeptIn([column]), a: Of(row)), 0, kind);
 
     Value Load(Source source, Leaf row, bool mayBeMissing)
+    {
+        if (source.Columns.Count == 0) return new(source.Type, [row]);
+        if (source.Columns.Any(changes.Contains)) return LoadNow(source, row, mayBeMissing);
+        var form = source.Type is OptionalType { Of: RefType } ? Storing.Reference : source.IsInverted ? Storing.Inverted : Storing.Leaves;
+        var leaves = layouts.Leaves(source.Type);
+        return Whole(source.Type, Add(QuantityKind.Load, leaves[0], mayBeMissing ? 1 : 0, ShapeOf(source.Type), leaves.Count, KeptIn(source.Columns, form), a: Of(row)), source.Set);
+    }
+
+    /// <summary>The same for columns that the kernel changes.</summary>
+    Value LoadNow(Source source, Leaf row, bool mayBeMissing)
     {
         if (source.Type is OptionalType { Of: RefType })
         {
@@ -886,110 +260,569 @@ abstract class KernelWriter(Layouts layouts)
             return new(source.Type, [Op(BinaryKind.GreaterOrEqual, reference, Int(0)), reference]);
         }
 
-        var leaves = layouts.Leaves(source.Type).Select((kind, i) => Load(source.Columns[i], row, kind, mayBeMissing)).ToList();
+        List<Leaf> leaves = [.. layouts.Leaves(source.Type).Select((kind, i) => Load(source.Columns[i], row, kind, mayBeMissing))];
         if (source.IsInverted) leaves[0] = Not(leaves[0]);
         return new(source.Type, leaves, source.Set);
     }
 
-    Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing)
+    /// <summary>A variable of the row being computed.</summary>
+    public Value Read(Source source) => Load(source, Here, mayBeMissing: false);
+
+    /// <summary>A value of the same kind at another row.</summary>
+    public Value ReadAt(Source source, Leaf row) => Load(source, row, mayBeMissing: false);
+
+    /// <summary>The same at a row that may not exist. It then has no meaning.</summary>
+    public Value ReadAtOrNothing(Source source, Leaf row) => Load(source, row, mayBeMissing: true);
+
+    /// <summary>Whether a row has its bit.</summary>
+    public Leaf Bit(int column, Leaf row) => Only(QuantityKind.HasBit, Primitive.Bool, column, Of(row));
+
+    /// <summary>Whether a row is one of the few that are picked as if at random. It always is, or never.</summary>
+    public Leaf IsSampled(Leaf row) => Only(QuantityKind.IsSampled, Primitive.Bool, 0, Of(row));
+
+    /// <summary>A value as the leaves that are stored. A missing reference is -1.</summary>
+    public IReadOnlyList<Leaf> Parts(Value value) =>
+        value.Type is OptionalType { Of: RefType } ? [If(value.Leaves[0], value.Leaves[1], Int(-1))] : value.Leaves;
+
+    /// <summary>The words that order a value. Equal values, and only those, have equal words.</summary>
+    public IReadOnlyList<Leaf> Words(Value value, bool descending = false)
     {
-        Reads.Add(column);
-        return Named(LoadColumn(column, row.Text, kind, mayBeMissing));
+        IReadOnlyList<Primitive> words = value.Type is OptionalType { Of: RefType } ? [Primitive.I32] : [.. value.Leaves.SelectMany(l => Enumerable.Repeat(Primitive.U32, Layouts.IsWide(l.Kind) ? 2 : 1))];
+        var of = Of(value);
+        return All(Add(QuantityKind.Words, words[0], descending ? 1 : 0, words.Count == 1 ? null : bodies.Shape(Grouped.Plain, words), words.Count, a: of), words);
     }
 
-    /// <summary>Gives a computed leaf a name, so that it is computed once.</summary>
-    Leaf Named(Leaf leaf) => IsName(leaf.Text) ? leaf : new(Let(leaf.Text, leaf.Kind), leaf.Kind);
+    /// <summary>The value that one word orders, from that word.</summary>
+    public Value FromWord(PlanType type, Leaf word) => new(type, [Only(QuantityKind.FromWord, layouts.Leaves(type)[0], 0, Of(word))]);
 
-    static bool IsName(string text) => text.All(c => char.IsLetterOrDigit(c) || c == '_') || (text[0] == '(' && char.IsDigit(text[text.Length - 2]) && text.All(c => char.IsDigit(c) || c is '(' or ')' or '-'));
+    /// <summary>A piece of written bytes as a length and three words.</summary>
+    public IReadOnlyList<Leaf> Piece(Piece piece)
+    {
+        switch (piece)
+        {
+            case LebPiece leb:
+                IReadOnlyList<Primitive> kinds = [Primitive.I32, Primitive.U32, Primitive.U32, Primitive.U32];
+                return All(Add(QuantityKind.Leb, Primitive.I32, leb.Signed ? 1 : 0, bodies.Shape(Grouped.Plain, kinds), 4, a: Of(Evaluate(leb.Value))), kinds);
+            case RangePiece range:
+                var bytes = Evaluate(range.Bytes);
+                return [bytes.Leaves[1], bytes.Leaves[0], Int(0), Int(-1)];
+            default:
+                var number = (FixedPiece)piece;
+                var value = Evaluate(number.Value).Only;
+                return
+                [
+                    Int(number.Size), As(Primitive.U32, value),
+                    number.Size > 4 ? As(Primitive.U32, Op(BinaryKind.ShiftRightUnsigned, As(Primitive.U64, value), Int(32))) : Int(0), Int(0),
+                ];
+        }
+    }
 
-    /// <summary>What the names of this part of a kernel begin with, if other parts share its scope.</summary>
-    public string Prefix { get; init; } = "t";
+    /// <summary>The bucket of a key by the hash of its words.</summary>
+    public Leaf Bucket(IReadOnlyList<Leaf> words, Leaf buckets) => Only(QuantityKind.Bucket, Primitive.I32, -1, List(words), Of(buckets));
 
-    protected string NewName() => $"{Prefix}{names++}";
+    /// <summary>The bucket of a key among those that some starts belong to.</summary>
+    public Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => recorder.Indexes.Contains(start) ? Only(QuantityKind.Bucket, Primitive.I32, start, List(words)) : Bucket(words, buckets);
 
-    static bool IsComparison(BinaryKind kind) => kind is BinaryKind.Equal or BinaryKind.NotEqual or BinaryKind.Less
-        or BinaryKind.LessOrEqual or BinaryKind.Greater or BinaryKind.GreaterOrEqual;
+    /// <summary>Whether two values of one type are equal.</summary>
+    public Leaf AreEqual(Value left, Value right) => Only(QuantityKind.Binary, Primitive.Bool, (int)BinaryKind.Equal, Of(left), Of(right));
+
+    // Expressions, and what their variables are.
+
+    TableLayout Table(string name)
+    {
+        if (!Tables.ContainsKey(name)) Tables.Add(name, recorder.PlaceOf(name));
+        return layouts.Tables[name];
+    }
+
+    static readonly System.Collections.Frozen.FrozenDictionary<string, QuantityKind> Forms = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(Enum.GetValues<QuantityKind>(), f => f.ToString());
+
+    public Value Evaluate(Expr expr)
+    {
+        if (supposed.Count > 0 && supposed.TryGetValue(expr, out var known)) return known;
+        switch (expr)
+        {
+            case Const number: return new(expr.Type, [Constant(layouts.Leaves(number.Type)[0], number.Value)]);
+            case Local local: return Evaluate(local);
+            case ColumnOf column: return ReadColumn(column);
+            case FactOf fact: return ReadFact(fact);
+            case NestingOf nesting: return new(expr.Type, [Load(Table(nesting.Fact).Nesting, Evaluate(nesting.Row).Only, Primitive.I32, mayBeMissing: !IsOwnRow(nesting.Row))]);
+            case SetContains contains: return new(expr.Type, [Contains(Evaluate(contains.Set), Evaluate(contains.Member))]);
+            case Call call:
+                List<Value> arguments = [.. call.Arguments.Select(Evaluate)];
+                return Called(recorder.Function(layouts.Function(call.Function), arguments), expr.Type, arguments);
+            case Make make: return new(expr.Type, [.. make.Fields.SelectMany(f => Evaluate(f).Leaves)]);
+        }
+
+        // Everything else is the same with other parts.
+        List<Value> parts = [.. Nodes.Children(expr).Select(c => Evaluate((Expr)c))];
+        var leaves = layouts.Leaves(expr.Type);
+        return Whole(
+            expr.Type,
+            Add(
+                Forms[expr.GetType().Name], leaves[0],
+                expr switch { Unary unary => (int)unary.Kind, Binary binary => (int)binary.Kind, SafeDivide divide => divide.Remainder ? 1 : 0, FieldOf field => FirstLeaf(field), _ => 0 },
+                ShapeOf(expr.Type), leaves.Count, a: PartOf(0), b: PartOf(1), c: PartOf(2)),
+            expr is Choose ? parts[1].Set == parts[2].Set ? parts[1].Set : throw new NotSupportedException("A choice between sets of two facts.") : null);
+
+        Ref<Quantity>? PartOf(int place) => place < parts.Count ? Of(parts[place]) : null;
+    }
+
+    int FirstLeaf(FieldOf field) => layouts.Structure(field.Value.Type)!.Fields.TakeWhile(f => f.Name != field.Name).Sum(f => layouts.Leaves(f.Type).Count);
+
+    Value Called(KernelWriter function, PlanType type, IReadOnlyList<Value> arguments)
+    {
+        foreach (var read in function.Tables) Tables.TryAdd(read.Key, read.Value);
+        var leaves = layouts.Leaves(type);
+        return Whole(type, Add(QuantityKind.Call, leaves[0], function.Number, leaves.Count == 1 ? null : ShapeOf(type), leaves.Count, a: List([.. arguments.SelectMany(a => a.Leaves)])));
+    }
+
+    Value Evaluate(Local local) =>
+        variables.TryGetValue(local.Id, out var known) ? known
+        : variables[local.Id] = later.TryGetValue(local.Id, out var definition) ? Evaluate(definition)
+        : attached.TryGetValue(local.Id, out var other) ? Load(other.Source, other.Row, mayBeMissing: false)
+        : Load(sources[local.Id], Here, mayBeMissing: false);
+
+    /// <summary>Whether a row certainly exists, because the kernel goes over the rows of its table.</summary>
+    bool IsOwnRow(Expr row) => row is Local local && (attached.TryGetValue(local.Id, out var other) ? other.Source.Columns.Count == 0 : sources.TryGetValue(local.Id, out var source) && source.Columns.Count == 0);
+
+    Value ReadColumn(ColumnOf column)
+    {
+        var table = Table(column.Table);
+        var position = table.Position(column.Name);
+        var row = Evaluate(column.Row).Only;
+        return table.Words >= 0 && position == ((FactTable)table.Table).Keys
+            ? FromWord(column.Type, Load(table.Words, row, Primitive.U32, mayBeMissing: true))
+            : Load(new Source(column.Type, table.Columns[position]), row, mayBeMissing: !IsOwnRow(column.Row));
+    }
+
+    Value ReadFact(FactOf read)
+    {
+        var layout = Table(read.Fact);
+        var fact = (FactTable)layout.Table;
+        var (row, mayBeMissing) = (Evaluate(read.Row).Only, !IsOwnRow(read.Row));
+        if (fact.Combine == Combining.Union) return Load(new Source(read.Type, [layout.First, layout.Count], fact.Name), row, mayBeMissing);
+        var place = layout.Words >= 0 || layout.Bits >= 0 ? new FactPlace(Telling.Bit, fact.Combine, layout.Bits, Primitive.I32, 0, false, layout.Words >= 0 ? KeptIn([layout.Words], Storing.Word) : null)
+            : layout.Direct is { } direct ? new FactPlace(
+                direct.IsThere switch { Direct.Always => Telling.Always, -1 => Telling.Value, _ => Telling.Column }, fact.Combine, direct.IsThere, Primitive.I32,
+                direct.IsThere == Direct.Always ? Table(((RefType)fact.Columns[0].Type).Table).Rows : 0, direct.IsWord,
+                !fact.HasValue ? null : KeptIn(direct.Columns, fact.Combine == Combining.Sum ? Storing.Total : direct.IsWord ? Storing.Word : StoredBy(fact.Columns[fact.Keys].Type)))
+            : new(Telling.Place, fact.Combine, layout.Index, Primitive.I32, 0, false, fact.HasValue ? KeptIn(layout.Columns[fact.Keys], StoredBy(fact.Columns[fact.Keys].Type)) : null);
+        var leaves = layouts.Leaves(read.Type);
+        return Whole(read.Type, Add(QuantityKind.FactOf, leaves[0], mayBeMissing ? 1 : 0, ShapeOf(read.Type), leaves.Count, place: bodies.Place(place), a: Of(row)));
+    }
+
+    static Storing StoredBy(PlanType type) => type is OptionalType { Of: RefType } ? Storing.Reference : Storing.Leaves;
+
+    Leaf Contains(Value set, Value member)
+    {
+        var layout = Table(set.Set!);
+        var fact = (FactTable)layout.Table;
+        if (layout.Grown < 0) return Called(recorder.Search(fact, layout.Columns[fact.Keys], set.Set!), new PrimitiveType(Primitive.Bool), [set, member]).Only;
+
+        // Members are not in order yet. The first one says whose they are.
+        recorder.Sets[layout.Grown] = layout;
+        var owner = new Value(fact.Columns[0].Type, [ColumnAtOrNothing(layout.Owners, set.Leaves[0])]);
+        var finding = layout.Slots < 0 ? null : KeptIn([.. layout.Held, layout.Slots]);
+        return new(Add(QuantityKind.Contains, Primitive.Bool, layout.Grown, kept: finding, a: List([.. Words(owner), .. Words(member)]), b: Of(set)), 0, Primitive.Bool);
+    }
+
+    /// <summary>The variables of the row being computed.</summary>
+    public void Bind(IReadOnlyDictionary<int, Source> row) => sources = row;
+
+    /// <summary>The variables of another row than the one being computed.</summary>
+    public void Attach(IReadOnlyDictionary<int, Source> row, Leaf at)
+    {
+        foreach (var variable in row)
+        {
+            attached[variable.Key] = (variable.Value, at);
+            variables.Remove(variable.Key);
+        }
+    }
+
+    /// <summary>Gives a variable a value for the rest of the kernel.</summary>
+    public void Define(int variable, Value value) => variables[variable] = value;
+
+    /// <summary>Gives a variable a value that is computed where it is first needed.</summary>
+    public void DefineLater(int variable, Expr value) => later[variable] = value;
+
+    /// <summary>Takes an expression as true for the rest of the kernel.</summary>
+    public void Suppose(Expr expr) => Suppose(expr, new(expr.Type, [Bool(true)]));
+
+    /// <summary>Uses a value wherever an expression is asked for.</summary>
+    public void Suppose(Expr expr, Value value) => supposed[expr] = value;
+
+    /// <summary>Computes an expression as if some variables had certain values.</summary>
+    public Value Assume(IReadOnlyList<(int Variable, Value Value)> values, Expr expr) => Within(() =>
+    {
+        foreach (var (variable, value) in values) variables[variable] = value;
+        return Evaluate(expr);
+    });
+
+    /// <summary>The variables that get their value inside of something have none after it.</summary>
+    T Within<T>(Func<T> body)
+    {
+        var outer = new HashSet<int>(variables.Keys);
+        var result = body();
+        foreach (var inner in variables.Keys.Where(v => !outer.Contains(v)).ToList()) variables.Remove(inner);
+        return result;
+    }
+
+    // Variables that change, and arrays.
+
+    /// <summary>A variable that later rows see changed.</summary>
+    public Leaf Declare(Leaf value)
+    {
+        var leaf = Giving(Act.Vary, value.Kind, a: Of(value));
+        changing.Add(leaf.Of);
+        return leaf;
+    }
+
+    public void Assign(Leaf variable, Leaf value)
+    {
+        Do(Act.Set, value.Kind, operands: [variable.Of, Of(value)]);
+        looked.Remove(variable.Of);
+    }
+
+    /// <summary>What a leaf is now, whatever becomes of it.</summary>
+    public Leaf Keep(Leaf value) => changing.Contains(value.Of) ? new(Now(value), 0, value.Kind) : value;
+
+    /// <summary>A place for so many numbers that only this row uses.</summary>
+    public Leaf NewArray(int count) => Giving(Act.NewArray, Primitive.I32, x: count);
+
+    public Leaf LoadArray(Leaf array, Leaf place) => Giving(Act.LoadArray, Primitive.I32, a: array.Of, b: Of(place));
+
+    public void StoreArray(Leaf array, Leaf place, Leaf value) => Do(Act.SetArray, operands: [array.Of, Of(place), Of(value)]);
+
+    // Where things happen.
+
+    /// <summary>Whether the kernel may leave out some rows.</summary>
+    public bool HasRequired { get; private set; }
+
+    /// <summary>Whether the kernel goes over other rows for some.</summary>
+    public bool GoesOver { get; private set; }
+
+    /// <summary>Whether the kernel is inside a loop that it began.</summary>
+    bool IsInLoop => loops.Count > 0;
+
+    /// <summary>Goes on to the next row, of the innermost loop, unless a condition holds.</summary>
+    public void Require(Leaf condition)
+    {
+        HasRequired = true;
+        var asked = Of(condition);
+
+        // What follows is a block of its own, because not every row comes there. Something may mean nothing for the others.
+        var rest = Inner(effects, isLoop: false);
+        Do(Act.SkipUnless, x: IsInLoop || recorder.Target == Target.Cpu ? 1 : 0, opens: rest, operands: asked);
+        rests.Add(rest);
+        block = rest;
+    }
+
+    /// <summary>Does something only if a condition holds. What is computed for that is computed only then.</summary>
+    public void When(Leaf condition, Action then, Action? otherwise = null)
+    {
+        if (condition == Bool(true) || condition == Bool(false))
+        {
+            (condition == Bool(true) ? then : otherwise)?.Invoke();
+            return;
+        }
+
+        var asked = Of(condition);
+        var from = effects;
+        Do(Act.If, operands: asked);
+        Inside(then);
+        if (otherwise is null) return;
+        Do(Act.Else);
+        Inside(otherwise);
+
+        void Inside(Action body) => Within(() =>
+        {
+            Begin(from, isLoop: false);
+            body();
+            End();
+            return true;
+        });
+    }
+
+    /// <summary>Does something again and again for as long as a condition holds.</summary>
+    public void Repeat(Func<Leaf> condition, Action body) => Within(() =>
+    {
+        Begin(effects, isLoop: true, Act.Forever);
+        Do(Act.BreakUnless, operands: Of(condition()));
+        body();
+        End();
+        return true;
+    });
+
+    Leaf Open(Act act, int x, int y, params Ref<Quantity>?[] operands)
+    {
+        GoesOver = true;
+        var from = effects;
+        var row = Giving(act, Primitive.I32, x: x, y: y, a: operands.ElementAtOrDefault(0), b: operands.ElementAtOrDefault(1), c: operands.ElementAtOrDefault(2));
+        loops.Push(block);
+        Begin(from, isLoop: true);
+        return row;
+    }
+
+    /// <summary>Begins a loop over consecutive rows, which <see cref="CloseLoops"/> ends.</summary>
+    public Leaf Over(Leaf start, Leaf count) => Open(Act.OverRows, 0, 0, Of(start), Of(Op(BinaryKind.Add, start, count)));
+
+    /// <summary>Begins a loop over the rows that a chain has for a hash.</summary>
+    public Leaf Along(int heads, int next, IReadOnlyList<Leaf> words) => Open(Act.OverChain, heads, next, List(words));
+
+    /// <summary>Begins a loop over the members of a growing set, or over every row if it is unknown.</summary>
+    public Leaf AlongSet(int next, Leaf first, Leaf isUnknown, Leaf everything) => Open(
+        Act.OverSet, next, isUnknown == Bool(false) ? 0 : 1, Of(If(isUnknown, If(Op(BinaryKind.Greater, everything, Int(0)), Int(0), Int(-1)), first)), Of(isUnknown), Of(everything));
+
+    public void CloseLoops()
+    {
+        for (; loops.Count > 0; loops.Pop()) End();
+    }
+
+    /// <summary>Whether the kernel can leave a row from within a loop.</summary>
+    public bool CanStop { get; private set; }
+
+    /// <summary>Ends what the kernel does for its row.</summary>
+    public void StopRow()
+    {
+        CanStop = true;
+        Do(Act.StopRow);
+    }
+
+    // What rows store.
+
+    void StoreColumn(int column, Leaf place, Leaf value) => Do(Act.Store, value.Kind, x: column, y: recorder.IsWide(column) ? 1 : 0, operands: [Of(place), Of(value)]);
+
+    public void Store(int column, Leaf value, int scale = 1, int piece = 0) =>
+        StoreColumn(column, scale == 1 ? Current : Op(BinaryKind.Add, Op(BinaryKind.Multiply, Current, Int(scale)), Int(piece)), value);
+
+    /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
+    public void Store(IReadOnlyList<int> columns, Value value) => StoreAt(columns, Parts(value), Current);
+
+    /// <summary>Stores a row of columns at a place.</summary>
+    public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
+    {
+        for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place, values[i]);
+    }
+
+    /// <summary>Gives a row its bit if a condition holds, and lets those that wait for it know.</summary>
+    public void SetBit(Leaf condition, int column, Leaf row) => Do(Act.Reach, x: column, y: spreads?[column].Fact ?? 0, operands: [Of(condition), Of(row)]);
+
+    /// <summary>For facts that spread: gives a row a value, if the condition holds and the value is better than what it has.</summary>
+    public void SetWord(Leaf condition, int bits, Leaf row, Leaf word) => Do(
+        spreads is null || spreads[bits].Spreads.IsSmallest ? Act.SpreadLower : Act.SpreadRaise, x: bits, y: spreads?[bits].Fact ?? 0, z: spreads?[bits].Spreads.Words ?? 0,
+        operands: [Of(condition), Of(row), Of(word)]);
+
+    /// <summary>Counts a row for a part of the kernel if a condition holds.</summary>
+    public void CountRow(Leaf condition, int column, int part) => Do(Act.CountRow, x: column, y: part, operands: Of(condition));
+
+    /// <summary>A number that is negative until another thread has written it, or if that takes too long, or without a row.</summary>
+    public Leaf Await(int column, Leaf row) => Giving(Act.Await, Primitive.I32, x: column, a: Of(row));
+
+    /// <summary>Takes one from a number that other threads change too, and gives what it was.</summary>
+    public Leaf TakeOne(int column, Leaf row) => Giving(Act.TakeOne, Primitive.I32, x: column, a: Of(row));
+
+    /// <summary>Says that a row has something, which others may say too.</summary>
+    public void Mark(int column, Leaf row) => Do(Act.Mark, x: column, operands: Of(row));
+
+    /// <summary>Puts a word at a place if it is larger or, if that is asked for, smaller than what is there.</summary>
+    public void Raise(int column, Leaf row, Leaf word, bool isSmallest) => Do(isSmallest ? Act.Lower : Act.Raise, x: column, operands: [Of(row), Of(word)]);
+
+    /// <summary>Stores the one value that a row has. If it has another one already, the rules are wrong.</summary>
+    /// <param name="isThere">Says which rows have one, or -1 if a value of zero or more does.</param>
+    /// <param name="isOnce">Whether each row certainly gets one only once.</param>
+    public void Claim(int isThere, IReadOnlyList<int> columns, Leaf row, IReadOnlyList<Leaf> parts, bool isOnce, string problem)
+    {
+        if (isOnce)
+        {
+            StoreAt(columns, parts, row);
+            if (isThere >= 0) Do(Act.SetOne, x: isThere, operands: Of(row));
+            return;
+        }
+
+        var (at, said, values) = (Of(row), Named(problem, default).Of, parts.Select(Of).ToList());
+        if (isThere < 0)
+        {
+            Do(Act.ClaimOne, parts[0].Kind, x: columns[0], y: recorder.IsWide(columns[0]) ? 1 : 0, operands: [at, values[0], said]);
+            return;
+        }
+
+        // All of it is one statement.
+        var head = effects;
+        Do(Act.Claim, x: isThere, operands: at);
+        for (var i = 0; i < columns.Count; i++) Do(Act.ClaimColumn, parts[i].Kind, x: columns[i], y: recorder.IsWide(columns[i]) ? 1 : 0, head: head, operands: [at, values[i]]);
+        Do(Act.EndOfClaim, x: isThere, head: head, operands: at);
+        if (columns.Count == 0) return;
+        Do(Act.ElseClaimed, head: head);
+        for (var i = 0; i < columns.Count; i++) Do(i == 0 ? Act.Differs : Act.NextDiffers, parts[i].Kind, x: columns[i], y: recorder.IsWide(columns[i]) ? 1 : 0, head: head, operands: [at, values[i]]);
+        Do(Act.EndOfDiffers, head: head, operands: said);
+    }
+
+    /// <summary>Adds to the 64-bit sum at a place.</summary>
+    public void AddTo(int column, Leaf row, Leaf amount) => Do(Act.AddTo, x: column, operands: [Of(row), Of(amount)]);
+
+    /// <summary>Stores the words of a key, and gives their hash.</summary>
+    public Leaf StoreKey(IReadOnlyList<int> columns, IReadOnlyList<Leaf> words)
+    {
+        for (var i = 0; i < words.Count; i++) Store(columns[i], words[i]);
+        return Giving(Act.HashedKey, Primitive.U32, a: List(words));
+    }
+
+    /// <summary>Counts one more row that the kernel makes.</summary>
+    public void CountMade() => Do(Act.CountMade, x: -1);
+
+    /// <summary>Stores a row that the kernel makes, after those it made before.</summary>
+    public void StoreMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values) => StoreAt(columns, values, Named("made", Primitive.U32));
+
+    /// <summary>Keeps what a row makes for later.</summary>
+    public void KeepMade(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values)
+    {
+        for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, values[i].Kind, x: i, y: recorder.IsWide(columns[i]) ? 1 : 0, operands: Of(values[i]));
+        CountMade();
+    }
+
+    // What a part of a rule ends with, in the kernels for repeats that do everything together.
+
+    /// <summary>Says which rows, next to each other, the next part is for.</summary>
+    public void Go(Leaf start, Leaf count) => Do(Act.Go, operands: [Of(start), Of(count)]);
+
+    /// <summary>The same for rows of which each leads to the next one.</summary>
+    public void Follow(Leaf first) => Do(Act.Follow, operands: Of(first));
+
+    /// <summary>Has a fact put into its table, by its number, the columns of its row, and the words that tell facts apart.</summary>
+    public void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
+    {
+        var record = recorder.Records[fact];
+        for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, values[i].Kind, x: record.Values[i], y: recorder.IsWide(record.Columns[i]) ? 1 : 0, operands: Of(values[i]));
+        for (var i = 0; i < words.Count; i++) Do(Act.KeepMade, words[i].Kind, x: record.Words[i], operands: Of(words[i]));
+        Do(Act.Insert, x: fact);
+        if (record.Most > 0) Do(Act.TooDeep, x: record.Depth, y: record.Most);
+    }
+
+    /// <summary>Says for which rule what is put there counts.</summary>
+    public void CountFor(int number) => Do(Act.CountFor, x: number);
+
+    /// <summary>The columns whose size it needs besides those that its lines say.</summary>
+    public SortedSet<int> Sizes { get; } = [];
+
+    /// <summary>The first row that a chain has for a hash, or a negative number.</summary>
+    public Leaf FirstOf(int heads, IReadOnlyList<Leaf> words)
+    {
+        Sizes.Add(heads);
+        return ColumnAt(heads, Bucket(words, Named($"n{heads}", Primitive.U32)));
+    }
+
+    /// <summary>Adds a row to one result, or to the only one if that is -1.</summary>
+    public void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+    {
+        List<Ref<Quantity>> made = [.. values.Select(Of)];
+        var head = effects;
+        Do(Act.Grow, x: result);
+        for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, from: recorder.StoredAs(writes[i]), x: result, y: i, head: head);
+        Do(Act.EndOfGrow, head: head);
+        for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: made[i]);
+        Do(Act.CountMade, x: result);
+    }
+
+    /// <summary>Writes pieces of bytes to one result of the general form.</summary>
+    public void Write(int result, IEnumerable<Piece> pieces)
+    {
+        foreach (var piece in pieces)
+            switch (piece)
+            {
+                case TextPiece text: Do(Act.WriteText, x: result, operands: Named(Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(text.Text, true), default).Of); break;
+                case CallPiece call:
+                    List<Value> arguments = [.. call.Arguments.Select(Evaluate)];
+                    var called = recorder.Written(layouts.Description(call.Description), arguments);
+                    foreach (var read in called.Tables) Tables.TryAdd(read.Key, read.Value);
+                    Do(Act.WriteCall, x: called.Number, y: result, operands: List([.. arguments.SelectMany(a => a.Leaves)]));
+                    break;
+                case FixedPiece number: Do(Act.WriteFixed, x: result, y: number.Size, operands: Of(Evaluate(number.Value))); break;
+                case LebPiece leb: Do(leb.Signed ? Act.WriteSigned : Act.WriteUnsigned, x: result, operands: Of(Evaluate(leb.Value))); break;
+                case RangePiece range:
+                    var bytes = Evaluate(range.Bytes);
+                    Do(Act.WriteRange, from: Results is null ? default : Primitive.U8, x: result, y: Table(Reading.Model.Bytes.Name).Columns[0][0], operands: [Of(bytes.Leaves[0]), Of(bytes.Leaves[1])]);
+                    break;
+                case ChoosePiece choose: When(Evaluate(choose.Condition).Only, () => Write(result, choose.IfTrue), () => Write(result, choose.IfFalse)); break;
+                default: throw new NotSupportedException(piece.GetType().Name);
+            }
+    }
+
+    /// <summary>What this gives to whoever has it written.</summary>
+    public void Give(IReadOnlyList<Leaf> leaves)
+    {
+        for (var i = 0; i < leaves.Count; i++) Do(Act.Give, leaves[i].Kind, x: i, operands: Of(leaves[i]));
+    }
 
     // Row functions.
 
-    protected void WriteFunction(Function function, IReadOnlyList<Value> parameters)
+    /// <summary>What a function gives.</summary>
+    public void Return(IReadOnlyList<Leaf> leaves)
     {
-        isFunction = true;
-        for (var i = 0; i < parameters.Count; i++) variables[function.Parameters[i].Id] = Changeable(parameters[i]);
-        foreach (var local in Nodes.All(function).OfType<Assign>().Select(a => a.Variable))
-            if (!variables.ContainsKey(local.Id))
-                variables[local.Id] = Changeable(Nothing(local.Type));
-        Write(function.Body);
-
-        Value Changeable(Value value) =>
-            value with { Leaves = [.. value.Leaves.Select(leaf => new Leaf(Variable(leaf.Text, leaf.Kind), leaf.Kind))] };
+        if (leaves.Count == 1) Do(Act.Return, leaves[0].Kind, operands: Of(leaves[0]));
+        else Do(Act.ReturnAll, x: Number, operands: List(leaves));
     }
 
-    void Write(IEnumerable<Statement> body)
+    public void Write(Function function, IReadOnlyList<Value> parameters)
+    {
+        // What is set only once is a name for its value.
+        var set = Nodes.All(function).OfType<Assign>().GroupBy(a => a.Variable).ToDictionary(a => a.Key.Id, a => (a.Key.Type, Times: a.Count()));
+        for (var i = 0; i < parameters.Count; i++)
+            variables[function.Parameters[i].Id] = set.ContainsKey(function.Parameters[i].Id) ? parameters[i] with { Leaves = [.. parameters[i].Leaves.Select(Declare)] } : parameters[i];
+        foreach (var (variable, (type, times)) in set)
+            if (times > 1 && !variables.ContainsKey(variable))
+                variables[variable] = new(type, [.. layouts.Leaves(type).Select(kind => Declare(Constant(kind, "0")))]);
+        Write(function.Body, id => set[id].Times == 1 && function.Parameters.All(p => p.Id != id));
+    }
+
+    /// <summary>Writes statements, and says whether nothing after them is reached.</summary>
+    bool Write(IEnumerable<Statement> body, Func<int, bool> isName)
     {
         foreach (var statement in body)
-        {
             switch (statement)
             {
+                case Assign assign when isName(assign.Variable.Id): variables[assign.Variable.Id] = Evaluate(assign.Value) is var named ? named with { Leaves = [.. named.Leaves.Select(Keep)] } : named; break;
+
                 case Assign assign:
                     var value = Evaluate(assign.Value);
                     var target = variables[assign.Variable.Id];
                     if (value.Set is not null) variables[assign.Variable.Id] = target with { Set = value.Set };
 
-                    // Copied first, because a value may be made of what it replaces.
-                    var copies = value.Leaves.Select(leaf => value.Leaves.Count == 1 ? leaf.Text : Let(leaf.Text, leaf.Kind)).ToList();
-                    for (var i = 0; i < copies.Count; i++) Do(Act.Set, target.Leaves[i].Text, copies[i]);
+                    // All are looked at first, because a value may be made of what it replaces.
+                    List<Leaf> values = [.. value.Leaves.Select(Keep)];
+                    for (var i = 0; i < values.Count; i++) Assign(target.Leaves[i], values[i]);
                     break;
 
                 case Return result:
-                    ReturnLeaves(Evaluate(result.Value).Leaves);
-                    return;
+                    Return(Evaluate(result.Value).Leaves);
+                    return true;
 
-                case Plan.Break: Do(Act.Break); return;
-                case Continue: Do(Act.Continue); return;
+                case Plan.Break: Do(Act.Break); return true;
+                case Continue: Do(Act.Continue); return true;
 
                 case If choice:
-                    Do(Act.IfBegin, Evaluate(choice.Condition).Only.Text);
-                    depth++;
-                    Write(choice.Then);
-                    depth--;
-                    if (choice.Else.Count > 0)
-                    {
-                        Do(Act.ElseBegin);
-                        depth++;
-                        Write(choice.Else);
-                        depth--;
-                    }
-
-                    Do(Act.End);
-                    if (Ends(statement)) return;
+                    var (condition, ends, endsElse) = (Evaluate(choice.Condition).Only, false, false);
+                    When(condition, () => ends = Write(choice.Then, isName), choice.Else.Count == 0 && condition != Bool(false) ? null : () => endsElse = Write(choice.Else, isName));
+                    if (condition == Bool(true) ? ends : condition == Bool(false) ? endsElse : ends && endsElse) return true;
                     break;
 
                 case Loop loop:
                     var kind = layouts.Leaves(loop.Variable.Type)[0];
-                    var counter = NewName();
-                    var values = Variable(Literal(kind, "0").Text, kind);
-                    variables[loop.Variable.Id] = new(loop.Variable.Type, [new Leaf(values, kind)]);
-                    Do(Act.OverCount, counter, loop.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    depth++;
-                    var step = Binary(BinaryKind.Multiply, As(Primitive.I64, new Leaf(counter, Primitive.I32)), Literal(Primitive.I64, Text(loop.Step)), Primitive.I64);
-                    var at = Binary(BinaryKind.Add, Literal(Primitive.I64, Text(loop.Start)), Named(step), Primitive.I64);
-                    Do(Act.Set, values, As(kind, Named(at)).Text);
-                    Write(loop.Body);
-                    depth--;
-                    Do(Act.End);
+                    var inner = Inner(effects, isLoop: true);
+                    var effect = Do(Act.OverCount, Primitive.I32, x: loop.Count, opens: inner);
+                    var counter = new Leaf(bodies.Add(new Quantity(Body, QuantityKind.Result, null, 1, Primitive.I32, 0, null, null, Range<byte>.Empty, effect, null, null, null)), 0, Primitive.I32);
+                    block = inner;
+                    looked.Clear();
+                    variables[loop.Variable.Id] = new(loop.Variable.Type,
+                    [
+                        As(kind, Op(BinaryKind.Add, Constant(Primitive.I64, Text(loop.Start)), Op(BinaryKind.Multiply, As(Primitive.I64, counter), Constant(Primitive.I64, Text(loop.Step))))),
+                    ]);
+                    Within(() => Write(loop.Body, isName));
+                    End();
                     break;
             }
-        }
 
-        static string Text(long number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return false;
+
+        static string Text(long number) => number.ToString(CultureInfo.InvariantCulture);
     }
-
-    /// <summary>Whether nothing after a statement is reached.</summary>
-    protected static bool Ends(Statement statement) => statement switch
-    {
-        Return or Plan.Break or Continue => true,
-        If choice => choice.Then.Any(Ends) && choice.Else.Any(Ends),
-        _ => false,
-    };
 }

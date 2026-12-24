@@ -7,9 +7,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What the library has, in its order. The names are those in WGSL, without underscores.</summary>
 public enum LibraryPart
 {
-    NarrowAt, HashWord, IsSampled, NextOfSet, BitAt, WideAt, ByteAt, Widen, Add64, Sub64, Mul32, Mul64, Shl64, Shr64, Sar64, Rotl32, Rotl64, Ltu64, Lts64, Clz64, Ctz64, Quotient, Divu64, NegateIf, Divs64,
+    NarrowAt, HashWord, IsSampled, NextOfSet, BitAt, WideAt, ByteAt, Widen, Add64, Sub64, Mul32, Mul64, Shl64, Shr64, Sar64, Rotl32, Rotl64, Ltu64, Lts64, Clz64, Ctz64, Quotient, Div32, HalfQuotient, Divu64, NegateIf, Divs64,
     AddSatI32, SubSatI32, AddSatU32, SubSatU32, LimitI64, AddSatI64, SubSatI64, AddSatU64, SubSatU64, Leb, LebUnsigned, LebSigned, StickyShr64, IsNan64, IsInf64, IsZero64, Quiet64, Unpacked, Unpack64, Pack64,
-    AddF64, SubF64, MulF64, DivF64, EqF64, OrderF64, LtF64, LeF64, F64FromU64, F64FromI64, WholeF64, U64FromF64, I64FromF64, I32FromF64, U32FromF64, F64FromF32, Pack32, F32FromF64, F32FromU64, F32FromI64,
+    AddF64, SubF64, MulF64, DivF64, NextDigit, EqF64, OrderF64, LtF64, LeF64, F64FromU64, F64FromI64, WholeF64, U64FromF64, I64FromF64, I32FromF64, U32FromF64, F64FromF32, Pack32, F32FromF64, F32FromU64, F32FromI64,
 
     /// <summary>Nothing of it.</summary>
     None,
@@ -58,7 +58,7 @@ public static class WgslUses
         Act.Binary when KindOf(line) == Primitive.F32 => LibraryPart.F64FromF32,
         Act.Convert when IsWidened(KindOf(line)) && (IsWide(line.Kind) || line.Kind == Primitive.F32) => LibraryPart.Widen,
         Act.Store when line.B == 1 && IsWidened(SecondKind(line)) => LibraryPart.Widen,
-        Act.AddLow or Act.AddHigh when IsWidened(SecondKind(line)) => LibraryPart.Widen,
+        Act.AddTo when IsWidened(SecondKind(line)) => LibraryPart.Widen,
         _ => LibraryPart.None,
     };
 

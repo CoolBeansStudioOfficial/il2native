@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 public enum Act
 {
-    /// <summary>An empty line.</summary>
+    /// <summary>Nothing.</summary>
     Blank,
 
     // Statements.
@@ -17,7 +17,7 @@ public enum Act
     /// <summary>Leaves the loop unless the first holds.</summary>
     BreakUnless,
 
-    /// <summary>Goes on with the next row unless the first holds. The second is the statement that does.</summary>
+    /// <summary>Goes on with the next row unless the first holds. A is 1 if that is the next turn of a loop.</summary>
     SkipUnless,
 
     /// <summary>Puts the third at the place that is the second in the array that is the first.</summary>
@@ -28,19 +28,16 @@ public enum Act
 
     If, Else, Begin, End, IfBegin, ElseBegin,
 
-    /// <summary>A step of a search by halves: if the first holds, the second becomes the third, and otherwise the fourth the fifth.</summary>
-    Halve,
+    /// <summary>Begins what is done unless the first holds.</summary>
+    UnlessBegin,
 
     /// <summary>A loop that the first goes through from the second to before the third.</summary>
     OverRows,
 
-    /// <summary>A loop that the first goes through from the second on, each time to what the third says, as long as that is a row.</summary>
-    OverNext,
-
     /// <summary>A loop that is run as often as the second says.</summary>
     OverCount,
 
-    While, Break, Continue,
+    Break, Continue,
 
     // Values. Each gets a name.
 
@@ -120,83 +117,8 @@ public enum Act
 
     VectorRows, VectorCopy, VectorLoad, VectorStore, VectorRowCount, VectorChoose, VectorUnary, VectorBinary, VectorConvert, VectorWord,
 
-    // Whole kernels and functions.
-
-    /// <summary>A is its number.</summary>
-    Kernel, EndOfKernel,
-
-    /// <summary>A is its number, and B is 1 if it writes bytes and gives nothing.</summary>
-    Function,
-
-    /// <summary>The same for one that gives several values, whose kinds follow.</summary>
-    FunctionOfSeveral, FirstKind, NextKind, EndOfKinds, Parameter, EndOfParameters,
-
-    /// <summary>A is the column.</summary>
-    NameColumn, NameIndex, NewSums,
-
     /// <summary>A is how many numbers it has.</summary>
     NewArray,
-
-    FinishSums,
-
-    // What goes over rows.
-
-    FromFirst, OverVectors, OverRest, OverAll, NextLabel, NameBefore, NameNumber,
-
-    /// <summary>A is the count of the part's rows.</summary>
-    EndOfPart, OverPart, NextPart,
-
-    /// <summary>A is the column of the numbers, and B the part.</summary>
-    AddNumber,
-
-    /// <summary>A is the fact's column, and B the count of its rows.</summary>
-    NameRows,
-
-    TakeFact,
-
-    /// <summary>A is the fact.</summary>
-    OfFact,
-
-    OwnRow,
-
-    /// <summary>A is the column of starts.</summary>
-    OverMembers,
-
-    /// <summary>A is the column of members, or -1 if the row itself is meant.</summary>
-    NameMember, ReachMember,
-
-    // What kernels are given and give back. A is the number of the result, and B that of its column.
-
-    NameOnly, NoneMade, GiveMade, NameWritten, NameResult, NameMade, GiveResult, IfFirst,
-
-    /// <summary>A is the number of what is carried.</summary>
-    TakeCarried, GiveCarried,
-
-    // Trees. A is the column of the parents.
-
-    ClimbInOrder,
-
-    /// <summary>A is the number of the state, and B the column of what is known after each row. The operand is what a row without a parent has.</summary>
-    StateOfParent, StateAbove, StateOfChild,
-
-    /// <summary>B is the column that says who is done.</summary>
-    ClimbUp, AlongPath, EndOfClimb,
-
-    /// <summary>A is the column of starts, and B that of the members.</summary>
-    AscendFrom, OverChildren,
-
-    /// <summary>A is the number of the state.</summary>
-    BeginState, KeepState,
-
-    /// <summary>B is the column of how many children wait.</summary>
-    EndOfAscend,
-
-    NameCombined, RiseInOrder, GiveToParent,
-
-    /// <summary>A is the column of the states, and B what those without children begin with.</summary>
-    RiseUp,
-
-    EndOfRise,
 
     // Graphics cards. The frames of their kernels are texts with holes. Each text between two holes is a piece, and so is what fills one.
 
@@ -226,23 +148,28 @@ public enum Act
     /// <summary>Keeps a column of what a row makes in a register. A is its number, and B is 1 if it has 64 bits.</summary>
     KeepMade,
 
+    // What a part of a rule ends with, in the kernels for repeats that do everything together.
+
+    /// <summary>Which rows, next to each other, the next part is for: the first of them, and how many.</summary>
+    Go,
+
+    /// <summary>The same for rows of which each leads to the next one.</summary>
+    Follow,
+
+    /// <summary>A is the number of the rule that what is made counts for.</summary>
+    CountFor,
+
+    /// <summary>What is kept becomes a row of the fact that is A.</summary>
+    Insert,
+
+    /// <summary>Says so if what is kept as A is more than B.</summary>
+    TooDeep,
+
     /// <summary>The low bits of a number with 64 bits.</summary>
     Narrow,
 
     /// <summary>A variable that begins as its operand.</summary>
     Vary,
-
-    /// <summary>Waits until the variable that is the first operand is not below zero. The second is the row, and A the column.</summary>
-    AwaitRow,
-
-    /// <summary>Where a number with 64 bits is. A is the column.</summary>
-    WidePlace,
-
-    /// <summary>Adds the low word of the second operand at the place that is the first, and gives what was there.</summary>
-    AddLow,
-
-    /// <summary>Adds the high word, and what the low ones carry. The third operand is what the low word was.</summary>
-    AddHigh,
 
     // Folds. A is the number of a total, or -1 for the state. B is the number of a state, or -1 for the one that a loop is at.
 
@@ -263,6 +190,29 @@ public enum Act
 
     /// <summary>Stores the value that is the second operand.</summary>
     StoreTotal,
+
+    // What is found out before there are lines, and never written.
+
+    /// <summary>A constant. A is a small one, as <see cref="Lower"/> has it, unless the quantity says which.</summary>
+    Literal,
+
+    /// <summary>Something that has a name already.</summary>
+    Named,
+
+    /// <summary>The number of the row, and its place among those that wait.</summary>
+    Row, Member,
+
+    /// <summary>What an effect gives.</summary>
+    Result,
+
+    /// <summary>A part of what a call gives. A is its number, and B is 1 for the bytes of a number.</summary>
+    Item,
+
+    /// <summary>The beginning of what is done for something, in the block that is there.</summary>
+    Enter,
+
+    /// <summary>What a body gives to whoever wrote it. A is its number.</summary>
+    Give,
 }
 
 /// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>

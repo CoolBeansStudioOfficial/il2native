@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -86,7 +87,7 @@ sealed partial class Divider
     {
         var part = Emitted(step, (Emit)step.Output);
         growing[((Emit)step.Output).Fact].Parts.Add(part);
-        if (rule >= 0) Command("Tally", rules[rule].Rows, part.Rows);
+        if (rule >= 0) Command(CommandKind.Tally, rules[rule].Rows, part.Rows);
     }
 
     static bool Reads(object part, Dictionary<string, Growing> growing) => Nodes.All(part).Any(n => n switch
@@ -112,7 +113,7 @@ sealed partial class Divider
         _ => false,
     });
 
-    void Fill(int column, int rows, int value) => Command("Scatter", RowNumber, RowNumber, never, rows, column, value);
+    void Fill(int column, int rows, int value) => Command(CommandKind.Scatter, RowNumber, RowNumber, never, rows, column, value);
 
     List<Source> SourcesOf(FactTable fact, IReadOnlyList<int> flat)
     {

@@ -151,22 +151,47 @@ static class WgslLibrary
 
         struct Quotient { quotient: vec2<u32>, remainder: vec2<u32> }
 
-        fn divu64(a: vec2<u32>, b: vec2<u32>) -> Quotient {
-            if (a.y == 0u && b.y == 0u) { return Quotient(vec2<u32>(a.x / b.x, 0u), vec2<u32>(a.x % b.x, 0u)); }
-            var q = vec2<u32>(0u, 0u);
-            var r = vec2<u32>(0u, 0u);
-            var rest = a;
-            for (var i = 0u; i < 64u; i++) {
-                let carries = (r.y >> 31u) != 0u;
-                r = vec2<u32>((r.x << 1u) | (rest.y >> 31u), (r.y << 1u) | (r.x >> 31u));
-                rest = shl64(rest, 1u);
-                q = shl64(q, 1u);
-                if (carries || !ltu64(r, b)) {
-                    r = sub64(r, b);
-                    q.x = q.x | 1u;
-                }
+        // 64 bits by 32, whose first ones are less than what they are divided by: the quotient, and what is left. Each half of the quotient is guessed
+        // from the first half of the divisor, and is at most two too large (Warren, Hacker's Delight, 9-4). There is no loop, not even a short one:
+        // drivers write out every call and loops whose length they know. AMD's took 10 s for a kernel with 60 divisions bit by bit, and takes 2 with these.
+        fn div32(high: u32, low: u32, by: u32) -> vec2<u32> {
+            let s = countLeadingZeros(by);
+            let v = by << s;
+            let first = v >> 16u;
+            let second = v & 0xffffu;
+            let u = (high << s) | ((low >> 1u) >> (31u - s));
+            let rest = low << s;
+            let q = half_quotient(u, rest >> 16u, first, second);
+            let left = ((u << 16u) | (rest >> 16u)) - q * v;
+            let p = half_quotient(left, rest & 0xffffu, first, second);
+            return vec2<u32>((q << 16u) + p, (((left << 16u) | (rest & 0xffffu)) - p * v) >> s);
+        }
+
+        fn half_quotient(u: u32, next: u32, first: u32, second: u32) -> u32 {
+            var q = u / first;
+            var r = u - q * first;
+            if (q >= 0x10000u || q * second > ((r << 16u) | next)) {
+                q -= 1u;
+                r += first;
+                if (r < 0x10000u && (q >= 0x10000u || q * second > ((r << 16u) | next))) { q -= 1u; }
             }
-            return Quotient(q, r);
+            return q;
+        }
+
+        // The quotient by a divisor of more than 32 bits comes from its first 32, and is at most one too small then (9-5).
+        fn divu64(a: vec2<u32>, b: vec2<u32>) -> Quotient {
+            if (b.y == 0u) {
+                if (a.y == 0u) { return Quotient(vec2<u32>(a.x / b.x, 0u), vec2<u32>(a.x % b.x, 0u)); }
+                let low = div32(a.y % b.x, a.x, b.x);
+                return Quotient(vec2<u32>(low.x, a.y / b.x), vec2<u32>(low.y, 0u));
+            }
+            let s = countLeadingZeros(b.y);
+            let half = shr64(a, 1u);
+            var q = div32(half.y, half.x, shl64(b, s).y).x >> (31u - s);
+            if (q != 0u) { q -= 1u; }
+            let r = sub64(a, mul64(vec2<u32>(q, 0u), b));
+            if (ltu64(r, b)) { return Quotient(vec2<u32>(q, 0u), r); }
+            return Quotient(vec2<u32>(q + 1u, 0u), sub64(r, b));
         }
 
         fn negate_if(a: vec2<u32>, negative: bool) -> vec2<u32> {
@@ -359,22 +384,37 @@ static class WgslLibrary
             if (is_zero64(a)) { return vec2<u32>(0u, sign); }
             let p = unpack64(a);
             let q = unpack64(b);
-            var r = p.bits;
-            var m = vec2<u32>(0u, 0u);
-            var carries = false;
-            for (var i = 0u; i < 57u; i++) {
-                m = shl64(m, 1u);
-                if (carries || !ltu64(r, q.bits)) {
-                    r = sub64(r, q.bits);
-                    m.x |= 1u;
-                }
-                carries = (r.y >> 31u) != 0u;
-                r = shl64(r, 1u);
-            }
+            let high = next_digit(shr64(p.bits, 1u), p.bits.x << 31u, q.bits);
+            let low = next_digit(high.remainder, 0u, q.bits);
+            var m = vec2<u32>(low.quotient.x, high.quotient.x);
             let zeros = clz64(m);
             m = shl64(m, zeros);
-            if (carries || any(r != vec2<u32>(0u, 0u))) { m.x |= 1u; }
-            return pack64(sign, p.exponent - q.exponent + 1030i - bitcast<i32>(zeros), m);
+            if (any(low.remainder != vec2<u32>(0u, 0u))) { m.x |= 1u; }
+            return pack64(sign, p.exponent - q.exponent + 1023i - bitcast<i32>(zeros), m);
+        }
+
+        // One step of a long division by 64 bits, of which the first is set (Knuth, The Art of Computer Programming 2, 4.3.1, algorithm D): the next 32
+        // bits of the quotient. The guess is at most two too large.
+        fn next_digit(r: vec2<u32>, next: u32, by: vec2<u32>) -> Quotient {
+            var q = 0xffffffffu;
+            if (r.y < by.y) { q = div32(r.y, r.x, by.y).x; }
+            let first = mul32(q, by.y);
+            let second = mul32(q, by.x);
+            let middle = add64(first, vec2<u32>(second.y, 0u));
+            let taken = vec2<u32>(second.x, middle.x);
+            let rest = vec2<u32>(next, r.x);
+            var left = sub64(rest, taken);
+            var over = r.y - middle.y - select(0u, 1u, ltu64(rest, taken));
+            if (over != 0u) {
+                q -= 1u;
+                left = add64(left, by);
+                over += select(0u, 1u, ltu64(left, by));
+                if (over != 0u) {
+                    q -= 1u;
+                    left = add64(left, by);
+                }
+            }
+            return Quotient(vec2<u32>(q, 0u), left);
         }
 
         fn eq_f64(a: vec2<u32>, b: vec2<u32>) -> bool {

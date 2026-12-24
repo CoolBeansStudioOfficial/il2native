@@ -55,7 +55,7 @@ static class Limits
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles"),
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
-            Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
+            Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
             WriteBytes when on == Backend.Cpu => Proven("read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
             WriteBytes when on == Backend.Cuda => Proven(
@@ -98,10 +98,10 @@ static class Limits
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. Slota, Rajamanickam and Madduri, IPDPS 2014, for several. " + FewerRounds + LocalSearch),
             Collapse when on == Backend.Cuda => BestKnown(
-                "look at each row and each link once", "rows in no circle are peeled off, then all that one row leads to and that leads to it is found, each with one look at every link, or less if long chains leave few rows ready. What is left learns through its links in rounds",
+                "look at each row and each link once", "rows in no circle are peeled off, and where long chains leave few of them ready, all rows of the chains learn over doubling distances whether they are. Then all that one row leads to and that leads to it is found, or less if few rows are ready. What is left learns through its links in rounds, and after a few of them rows that lead to each other learn as one",
                 "Slota, Rajamanickam and Madduri, IPDPS 2014, for the first two. Alabandi, Sands, Biros and Burtscher, SC 2023, for the rest, where it was the fastest on graphics cards. " + FewerRounds),
             Collapse => BestKnown(
-                "look at each row and each link once", "every link in every round until nobody learns more",
+                "look at each row and each link once", "every link in every round until nobody learns more. If that takes many rounds, rows of long chains learn over doubling distances whether they are in a circle, threads go over links near each other several times in a round, and rows that lead to each other learn as one",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
             Sort when on == Backend.Cpu => BestKnown(
                 EachRow, "nothing more if rows are in order. Otherwise the words become numbers of 64 bits with no more of them than the values need, and a pass for each 11 of those bits puts them in order, or for each 10 if one core sorts more than the last cache holds. "
@@ -119,14 +119,15 @@ static class Limits
                 "Wang, Fussell and Lin, PPoPP 2021. Queues for threads, warps and the whole card together are faster, 1.9 to 2.7 times on average, by the card: Hu and others, arXiv 2602.10080. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
-                    "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",
+                    "go on with each row once, when its value is final",
+                    "every row whose value got better goes on in the next round, whether it is final or not. If long chains are left after some rounds, values go along whole chains at once, over doubling distances",
                     "Davidson and others, IPDPS 2014, wait with worse values and save work. Over 9 million links that could save 14 to 30 % here at most, and where rounds are many it costs more than it saves. " + FewerRounds)
                 : BestKnown(
                     "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several take the best parts of it together, and do some again",
                     "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
             Push { Links.Length: > 0 } => BestKnown(
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
-                "exactly that, one step after another. If only long chains are left, each row picks one it waits for and follows it over doubling distances. That begins once waiting has cost about as much, so both together take at most about twice as long as the better one",
+                "exactly that, one step after another. If only long chains are left, each row picks one it waits for and follows it over doubling distances, and rows that wait for each other do so as one. That begins once waiting has cost about as much, so both together take at most about twice as long as the better one",
                 "Karlin, Manasse, Rudolph and Sleator 1988 for when to begin, and Hirschberg 1976 for doubling. " + FewerRounds),
             Push => Proven("look at each row once for each fact it waits for", "exactly that, over all rounds together"),
             Loop { Rounds: not Rounds.Waits } => Proven(EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),

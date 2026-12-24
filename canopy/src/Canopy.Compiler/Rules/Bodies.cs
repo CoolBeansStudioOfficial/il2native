@@ -1,0 +1,176 @@
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
+
+// What kernels and row functions do, as tables. A body has blocks, in which effects happen one after another, and quantities, which are
+// computed for them. A quantity says only what it is. Where, when and by which operations it is computed is found by rules.
+
+/// <summary>A number. There is one for each, so that as many of something can be made as are needed.</summary>
+[Table] public readonly partial record struct Slot(int Number);
+
+/// <summary>What one kernel or one row function does, or a part of a kernel that is written by itself.</summary>
+/// <param name="Number">What calls name it by.</param>
+/// <param name="MayBeVectors">Whether it may do several rows at a time, if all that it does has a form for that.</param>
+/// <param name="Slots">All of them.</param>
+[Table] public readonly partial record struct Body(int Number, Target Target, bool IsFunction, bool MayBeVectors, Range<Slot> Slots);
+
+/// <summary>A part of a body that is run together: all of it, what is inside a loop, or one side of a choice.</summary>
+/// <param name="From">The number of the effect that begins what it is inside of. What is computed for the block and is there before it comes before that.</param>
+/// <param name="Loops">In how many loops it is.</param>
+/// <param name="Depth">In how many blocks it is.</param>
+[Table] public readonly partial record struct Block(Ref<Body> Body, Ref<Block>? Outer, int From, int Loops, int Depth);
+
+/// <summary>
+/// Something that happens, and has to in its order. If there is something that it gives, that is a quantity which has it as its
+/// <see cref="Quantity.Pin"/>.
+/// </summary>
+/// <param name="Number">Its place among all of its body. What is in a block that an effect opens comes after it, and before what follows the effect.</param>
+/// <param name="Head">The number of the effect whose line this one goes on with, or its own.</param>
+/// <param name="Do">What is written for it. What <paramref name="X"/>, <paramref name="Y"/> and <paramref name="Z"/> are depends on that.</param>
+/// <param name="Opens">The block that follows it.</param>
+/// <param name="A">The first of its operands. For those that take any number it is a list, and the only one.</param>
+[Table] public readonly partial record struct Effect(
+    Ref<Block> Block, int Number, int Head, Act Do, Primitive Kind, Primitive From, int X, int Y, int Z, Ref<Block>? Opens,
+    Ref<Quantity>? A, Ref<Quantity>? B, Ref<Quantity>? C, Ref<Quantity>? D);
+
+/// <summary>What a quantity is. Those that are expressions are called what they are in <see cref="Plan"/>.</summary>
+public enum QuantityKind
+{
+    // Expressions.
+
+    /// <summary>Number is 1 for true, 2 for false and 3 for a zero.</summary>
+    Const,
+
+    FieldOf, Make, Unary, Binary, SafeDivide, Convert, Choose, Call, None, Some, HasValue, ValueOf, RangeCount, RangeAt, RangeContains,
+    RangeIndex, RangePart, SetIsUnknown,
+
+    /// <summary>What a row has in some columns. Number is 1 if the row may not exist, and then it means nothing.</summary>
+    Load,
+
+    /// <summary>What a fact says of a row.</summary>
+    FactOf,
+
+    /// <summary>Whether a growing set has something. A is the words of what is asked for, B the set, Number the growing table, and Kept what finds it there.</summary>
+    Contains,
+
+    /// <summary>Something that has a name already.</summary>
+    Named,
+
+    /// <summary>The row being computed, and where a row is among all that wait for the same.</summary>
+    Row, Member,
+
+    /// <summary>What an effect gives.</summary>
+    Result,
+
+    /// <summary>Some of the leaves of something, from Number on.</summary>
+    Part,
+
+    /// <summary>The leaves of A and then those of B.</summary>
+    Both,
+
+    /// <summary>One of two that are both computed.</summary>
+    Select,
+
+    /// <summary>How many rows there are. Number is the count.</summary>
+    RowCount,
+
+    /// <summary>The words that order something. Number is 1 if the largest comes first.</summary>
+    Words,
+
+    /// <summary>What a word orders.</summary>
+    FromWord,
+
+    /// <summary>Whether a row has its bit in the column that is Number.</summary>
+    HasBit,
+
+    IsSampled,
+
+    /// <summary>The bucket of a list of words among so many. Number is the column of starts if there may be a better place, or -1.</summary>
+    Bucket,
+
+    /// <summary>The bytes of a number, as how many there are and three words. Number is 1 if it has a sign.</summary>
+    Leb,
+}
+
+/// <summary>What several leaves are together.</summary>
+public enum Grouped
+{
+    /// <summary>A number, a range, or anything else whose leaves mean something by themselves.</summary>
+    Plain,
+
+    Struct,
+
+    /// <summary>A reference that may be missing: whether it is there, and the reference.</summary>
+    Reference,
+
+    /// <summary>Another value that may be missing.</summary>
+    Optional,
+
+    OptionalStruct,
+}
+
+[Table] public readonly partial record struct LeafKind(Primitive Kind);
+
+/// <summary>The leaves of a type.</summary>
+[Table] public readonly partial record struct Shape(Grouped As, Range<LeafKind> Leaves);
+
+/// <summary>How a value is kept in columns.</summary>
+public enum Storing
+{
+    /// <summary>Each leaf has a column.</summary>
+    Leaves,
+
+    /// <summary>One column has the reference, or -1.</summary>
+    Reference,
+
+    /// <summary>The first column counts what makes a bool false.</summary>
+    Inverted,
+
+    /// <summary>One column has the word that orders the value.</summary>
+    Word,
+
+    /// <summary>One column has a total of 64 bits.</summary>
+    Total,
+}
+
+/// <param name="Stored">What kind of number it has.</param>
+/// <param name="IsText">Whether it is the bytes that text is in.</param>
+[Table] public readonly partial record struct KeptColumn(int Column, Primitive Stored, bool IsText);
+
+[Table] public readonly partial record struct Kept(Storing As, Range<KeptColumn> Columns);
+
+/// <summary>What says whether a row has a fact.</summary>
+public enum Telling
+{
+    /// <summary>A bit of its own.</summary>
+    Bit,
+
+    /// <summary>A column with the place of the fact, or -1. The value is there.</summary>
+    Place,
+
+    /// <summary>A column that is not zero. The value is at the row itself, as for the rest.</summary>
+    Column,
+
+    /// <summary>The value is not below zero.</summary>
+    Value,
+
+    /// <summary>Every row has one.</summary>
+    Always,
+}
+
+/// <summary>Where the facts of rows are.</summary>
+/// <param name="Column">The column that says which rows have one, if there is one.</param>
+/// <param name="Rows">The count of rows that could have one.</param>
+/// <param name="IsWhole">Whether the value of a row without a fact is what that means.</param>
+[Table] public readonly partial record struct FactPlace(Telling By, Combining Combine, int Column, Primitive Stored, int Rows, bool IsWhole, Ref<Kept>? Value);
+
+/// <summary>Something that is computed. Equal ones in the same body are one row, and those that one is made of come before it.</summary>
+/// <param name="Shape">What its leaves are. Something without one has a single leaf, or is a list.</param>
+/// <param name="Size">How many leaves it has.</param>
+/// <param name="Kind">The kind of its only leaf, or of every one of a list.</param>
+/// <param name="Text">A constant, or a name.</param>
+/// <param name="Pin">The effect that gives it.</param>
+[Table] public readonly partial record struct Quantity(
+    Ref<Body> Body, QuantityKind Form, Ref<Shape>? Shape, int Size, Primitive Kind, int Number, Ref<Kept>? Kept, Ref<FactPlace>? Place, Range<byte> Text, Ref<Effect>? Pin,
+    Ref<Quantity>? A, Ref<Quantity>? B, Ref<Quantity>? C);

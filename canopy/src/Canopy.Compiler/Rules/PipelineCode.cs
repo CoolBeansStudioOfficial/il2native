@@ -65,7 +65,7 @@ public enum StepPart { Begin, Rule, End, Settle, SettleTable, EndOfSettle, Finis
 [Stage(Reads =
 [
     typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine), typeof(Declared), typeof(Field), typeof(Name), typeof(LastDot), typeof(Break), typeof(NextBreak), typeof(SchedulePiece), typeof(ProgramParts),
-    typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(Commanding), typeof(AssumedTiling), typeof(BytesAt), typeof(byte),
+    typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(CommandForm), typeof(ListOf), typeof(GivenCommand), typeof(GivenArgument), typeof(AssumedTiling), typeof(BytesAt), typeof(byte),
 ])]
 public static class PipelineCode
 {
@@ -268,7 +268,7 @@ public static class PipelineCode
     Inputs =
     [
         typeof(RuleClass), typeof(ClassRule), typeof(RowType), typeof(ClassLine), typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine),
-        typeof(ProgramParts), typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(Commanding), typeof(AssumedTiling), typeof(PartOf),
+        typeof(ProgramParts), typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(CommandForm), typeof(ListOf), typeof(GivenCommand), typeof(GivenArgument), typeof(AssumedTiling), typeof(PartOf),
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte),
     ],
     Stages = [typeof(Naming), typeof(RuleCode), typeof(ScheduleCode), typeof(PipelineCode)],
