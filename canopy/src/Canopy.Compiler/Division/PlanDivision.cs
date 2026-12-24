@@ -64,6 +64,15 @@ sealed class PlanDivision
     public static bool IsTree(object node) => node is SolveDown or SolveUp or Follow or Plan.Collapse or Visit or SolveSequence;
 
     /// <summary>What each body of a partition does, one after another.</summary>
+    /// <summary>Puts moments in their order.</summary>
+    public static (int, int, int) WhenIs(Moment one) => (one.Place, one.Part, one.Order);
+
+    /// <summary>What a body computes, what variables mean in it, and what happens in it, in its order.</summary>
+    public sealed record Told(IReadOnlyDictionary<Mark, Reckoning> Reckoned, IReadOnlyList<Rules.Binding> Bound, IReadOnlyList<Happens> All);
+
+    /// <summary>What bodies do for which there are rules.</summary>
+    public IReadOnlyDictionary<(int Partition, Label Body), Told> Tells { get; } = new Dictionary<(int, Label), Told>();
+
     public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
 
     /// <summary>The facts that are finished after a step, with the numbers of their tables.</summary>
@@ -294,6 +303,12 @@ sealed class PlanDivision
         Handed = output.HandedTo.ToLookup(h => (h.In.Index, h.Body), h => h.Is);
         Counted = output.CountedPart.ToLookup(c => (c.In.Index, c.Body.Of), c => (c.Body, c.Rows));
         foreach (var (number, name) in Tables.Index()) numbers.Add(name, number);
+        var untold = output.IsUntold.Select(u => (u.In.Index, u.Body)).ToHashSet();
+        var reckoned = output.Reckoning.ToLookup(k => (k.In.Index, k.Body));
+        var bound = output.Binding.ToLookup(b => (b.In.Index, b.Body));
+        var happens = output.Happens.ToLookup(h => (h.In.Index, h.Body));
+        Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Distinct().Where(b => !untold.Contains(b)).ToDictionary(
+            b => b, b => new Told(reckoned[b].ToDictionary(k => k.Is), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number)))
             .Concat(output.TableDoing.Select(d => (d.In, d.Body, Does: new Does(d.Do, tables.Tables[d.Fact.Index], d.Fact.Index, d.Number)))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
         var (asked, spared) = (output.GuardedBy.ToDictionary(g => g.Condition.Index, g => g.Parts), output.IsSpared.Select(s => s.Item.Index).ToHashSet());

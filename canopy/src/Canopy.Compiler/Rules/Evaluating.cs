@@ -7,17 +7,17 @@ namespace Canopy.Compiler.Rules;
 // said by its setting. The same expression in two of them is one quantity all the same, if they say the same of what it uses.
 
 /// <summary>Where expressions are evaluated.</summary>
-/// <param name="Order">What was said before it was made has a lower one, as for <see cref="Recorded"/>.</param>
-[Table] public readonly partial record struct Setting(Ref<Body> Body, int Order);
-
-/// <summary>What a node stands for in a setting: a variable, or something that is known already.</summary>
-[Table] public readonly partial record struct Standing(Ref<Setting> In, Ref<Node> Node, Ref<Recorded> Is);
+/// <param name="Order">What was said before it was made has a lower one, as for <see cref="Recorded"/>. No other setting of the body has the same.</param>
+[Fact(Combine.Any)] public readonly partial record struct Setting(Ref<Body> Body, int Order);
 
 /// <summary>That a variable is a name for an expression.</summary>
-[Table] public readonly partial record struct Definition(Ref<Setting> In, Ref<Node> Variable, Ref<Node> Is);
+[Fact(Combine.Only)] public readonly partial record struct Defines(Ref<Setting> In, Ref<Node> Variable, Ref<Node> Is);
+
+/// <summary>That something else says what a node is: a variable, or an expression that is known already.</summary>
+[Fact(Combine.Union)] public readonly partial record struct IsGivenIn(Ref<Setting> In, Ref<Node> Node);
 
 /// <summary>That a variable is a row that certainly exists, because the kernel goes over the rows of its table.</summary>
-[Table] public readonly partial record struct OwnRow(Ref<Setting> In, Ref<Node> Variable);
+[Fact(Combine.Union)] public readonly partial record struct IsOwnIn(Ref<Setting> In, Ref<Node> Variable);
 
 /// <summary>Where a table is at some time.</summary>
 /// <param name="Fact">Where its fact of a row is, if it has one for each.</param>
@@ -33,14 +33,38 @@ namespace Canopy.Compiler.Rules;
 /// <param name="IsWord">Whether what is kept is the word that orders the value.</param>
 [Table] public readonly partial record struct PlacedColumn(Ref<Placement> In, Ref<Name> Name, Ref<Kept>? Kept, bool IsWord);
 
-/// <summary>That tables are there in a setting.</summary>
-[Table] public readonly partial record struct Sees(Ref<Setting> In, Ref<Placement> At);
+/// <summary>Where a table is in a setting.</summary>
+[Fact(Combine.Only)] public readonly partial record struct SeenAt(Ref<Setting> In, Ref<Declared> Table, Ref<Placement> At);
 
 /// <summary>The body that a call of a function goes to, or that says whether a set has a member.</summary>
-[Table] public readonly partial record struct Callee(Ref<Setting> In, Ref<Node> Call, int Number);
+[Fact(Combine.Only)] public readonly partial record struct CallsTo(Ref<Setting> In, Ref<Node> Call, int Number);
 
 /// <summary>The growing set in which something is looked for.</summary>
-[Table] public readonly partial record struct LooksIn(Ref<Setting> In, Ref<Node> Node, Ref<Placement> At);
+[Fact(Combine.Only)] public readonly partial record struct LooksAt(Ref<Setting> In, Ref<Node> Node, Ref<Placement> At);
+
+// The same as C# says it, for as long as it does.
+
+[Table] public readonly partial record struct SaidSetting(Ref<SaidBody> Body, int Order);
+
+[Table] public readonly partial record struct SaidStanding(Ref<SaidSetting> In, Ref<Node> Node, Ref<Recorded> Is);
+
+[Table] public readonly partial record struct SaidDefinition(Ref<SaidSetting> In, Ref<Node> Variable, Ref<Node> Is);
+
+[Table] public readonly partial record struct SaidRow(Ref<SaidSetting> In, Ref<Node> Variable);
+
+[Table] public readonly partial record struct SaidPlacement(Ref<SaidSetting> In, Ref<Placement> At);
+
+[Table] public readonly partial record struct SaidCallee(Ref<SaidSetting> In, Ref<Node> Call, int Number);
+
+[Table] public readonly partial record struct SaidGrowing(Ref<SaidSetting> In, Ref<Node> Node, Ref<Placement> At);
+
+[Fact(Combine.Only)] public readonly partial record struct IsBody(Ref<SaidBody> Said, Ref<Body> Is);
+
+[Fact(Combine.Only)] public readonly partial record struct IsBlock(Ref<SaidBlock> Said, Ref<Block> Is);
+
+[Fact(Combine.Only)] public readonly partial record struct IsEffect(Ref<SaidEffect> Said, Ref<Effect> Is);
+
+[Fact(Combine.Only)] public readonly partial record struct IsSetting(Ref<SaidSetting> Said, Ref<Setting> Is);
 
 /// <summary>What a value of a type is made of.</summary>
 /// <param name="Shape">Null if it has one leaf.</param>
@@ -59,25 +83,55 @@ namespace Canopy.Compiler.Rules;
 /// <summary>How many parts a node has that can have any number.</summary>
 [Fact(Combine.Max)] public readonly partial record struct PartCount(Ref<Node> Node, int Count);
 
-/// <summary>What a setting gives a meaning.</summary>
-[Fact(Combine.Union)] public readonly partial record struct IsGivenIn(Ref<Setting> In, Ref<Node> Node);
-
-[Fact(Combine.Union)] public readonly partial record struct IsOwnIn(Ref<Setting> In, Ref<Node> Variable);
-
-[Fact(Combine.Only)] public readonly partial record struct SeenAt(Ref<Setting> In, Ref<Declared> Table, Ref<Placement> At);
-
 /// <summary>That the value of a node is asked for in a setting, which does not say it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct NeededIn(Ref<Setting> In, Ref<Node> Node);
 
-/// <summary>What is said when a setting is there: who needs what.</summary>
+/// <summary>Finds which bodies, blocks, effects and settings there are, and who needs what.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
-        typeof(Setting), typeof(Standing), typeof(Definition), typeof(OwnRow), typeof(Placement), typeof(PlacedColumn), typeof(Sees), typeof(Callee), typeof(LooksIn), typeof(TypeShape), typeof(FieldPlace)],
-    Rules = [typeof(NeedingValues)])]
+        typeof(SaidSetting), typeof(SaidStanding), typeof(SaidDefinition), typeof(SaidRow), typeof(Placement), typeof(PlacedColumn), typeof(SaidPlacement), typeof(SaidCallee), typeof(SaidGrowing), typeof(TypeShape), typeof(FieldPlace)],
+    Rules = [typeof(Blocking), typeof(NeedingValues)])]
 public static class Questions
 {
+    [Rule]
+    static Facts<Body> Bodies(Table<SaidBody> all, Table<Digits> digits) =>
+        from one in all.Rows join numbers in digits.Rows on 0 equals numbers.Number select new Body(one.Number, one.Target, one.IsFunction, one.MayBeVectors, numbers);
+
+    [Rule] static Facts<IsBody> OfBodies(Table<SaidBody> all, Table<Body> bodies) => from one in all.Rows join body in bodies.Rows on one.Number equals body.Number select new IsBody(one, body);
+
+    [Rule]
+    static Facts<Effect> Effects(Table<SaidEffect> all) =>
+        from one in all.Rows
+        from block in one.Block.IsBlock
+        select new Effect(block, one.Number, one.Head, one.Do, one.Kind, one.From, one.X, one.Y, one.Z, one.Opens is { } opens ? opens.IsBlock : null);
+
+    [Rule]
+    static Facts<IsEffect> OfEffects(Table<SaidEffect> all, Table<Effect> effects) =>
+        from one in all.Rows
+        from block in one.Block.IsBlock
+        join effect in effects.Rows on new { Block = block, one.Number } equals new { effect.Block, effect.Number }
+        select new IsEffect(one, effect);
+
+    [Rule] static Facts<Setting> Settings(Table<SaidSetting> all) => from one in all.Rows from body in one.Body.IsBody select new Setting(body, one.Order);
+
+    [Rule]
+    static Facts<IsSetting> OfSettings(Table<SaidSetting> all, Table<Setting> settings) =>
+        from one in all.Rows from body in one.Body.IsBody join setting in settings.Rows on new { Body = body, one.Order } equals new { setting.Body, setting.Order } select new IsSetting(one, setting);
+
+    [Rule] static Facts<IsGivenIn> Given(Table<SaidStanding> all) => from one in all.Rows from setting in one.In.IsSetting select new IsGivenIn(setting, one.Node);
+
+    [Rule] static Facts<Defines> Definitions(Table<SaidDefinition> all) => from one in all.Rows from setting in one.In.IsSetting select new Defines(setting, one.Variable, one.Is);
+
+    [Rule] static Facts<IsOwnIn> Own(Table<SaidRow> all) => from one in all.Rows from setting in one.In.IsSetting select new IsOwnIn(setting, one.Variable);
+
+    [Rule] static Facts<SeenAt> Places(Table<SaidPlacement> all) => from one in all.Rows from setting in one.In.IsSetting select new SeenAt(setting, one.At.Table, one.At);
+
+    [Rule] static Facts<CallsTo> Calls(Table<SaidCallee> all) => from one in all.Rows from setting in one.In.IsSetting select new CallsTo(setting, one.Call, one.Number);
+
+    [Rule] static Facts<LooksAt> Looks(Table<SaidGrowing> all) => from one in all.Rows from setting in one.In.IsSetting select new LooksAt(setting, one.Node, one.At);
+
     [Rule] static Facts<LaidOut> Shapes(Table<TypeShape> all) => from one in all.Rows select new LaidOut(one.Type, one);
 
     [Rule]
@@ -89,27 +143,37 @@ public static class Questions
         select new FieldFrom(node, field.First);
 
     [Rule] static Facts<PartCount> Parts(Table<Inside> all) => from one in all.Rows where one.Of.Kind is NodeKind.Call or NodeKind.Make select new PartCount(one.Of, one.Place + 1);
+}
 
-    [Rule] static Facts<IsGivenIn> Given(Table<Standing> all) => from one in all.Rows select new IsGivenIn(one.In, one.Node);
+[Repeat(BoundedBy = "how deep blocks are")]
+static class Blocking
+{
+    [Rule] static Facts<Block> Outermost(Table<SaidBlock> all) => from one in all.Rows where one.Outer is null from body in one.Body.IsBody select new Block(body, one.Place, null, one.From, one.Loops, one.Depth);
 
-    [Rule] static Facts<IsOwnIn> Own(Table<OwnRow> all) => from one in all.Rows select new IsOwnIn(one.In, one.Variable);
+    [Rule]
+    static Facts<Block> Inner(Table<SaidBlock> all) =>
+        from one in all.Rows from outer in one.Outer from known in outer.IsBlock from body in one.Body.IsBody select new Block(body, one.Place, known, one.From, one.Loops, one.Depth);
 
-    [Rule] static Facts<SeenAt> Places(Table<Sees> all) => from one in all.Rows select new SeenAt(one.In, one.At.Table, one.At);
+    [Rule]
+    static Facts<IsBlock> Found(Table<SaidBlock> all, Table<Block> blocks) =>
+        from one in all.Rows from body in one.Body.IsBody join block in blocks.Rows on new { Body = body, one.Place } equals new { block.Body, block.Place } select new IsBlock(one, block);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]
 static class NeedingValues
 {
-    [Rule] static Facts<NeededIn> Asked(Table<Recorded> all) => from one in all.Rows from env in one.In from node in one.Node where !env.IsGivenIn.Contains(node) select new NeededIn(env, node);
+    [Rule]
+    static Facts<NeededIn> Asked(Table<Recorded> all) =>
+        from one in all.Rows from said in one.In from setting in said.IsSetting from node in one.Node where !setting.IsGivenIn.Contains(node) select new NeededIn(setting, node);
 
     [Rule]
     static Facts<NeededIn> Parts(Table<NeededIn> all, Table<Inside> parts) =>
         from one in all join part in parts.Rows on one.Node equals part.Of where !one.In.IsGivenIn.Contains(part.Part) select new NeededIn(one.In, part.Part);
 
     [Rule]
-    static Facts<NeededIn> Definitions(Table<NeededIn> all, Table<Definition> definitions) =>
+    static Facts<NeededIn> Definitions(Table<NeededIn> all, Table<Defines> definitions) =>
         from one in all
-        join definition in definitions.Rows on new { one.In, Variable = one.Node } equals new { definition.In, definition.Variable }
+        join definition in definitions on new { one.In, Variable = one.Node } equals new { definition.In, definition.Variable }
         where !one.In.IsGivenIn.Contains(definition.Is)
         select new NeededIn(one.In, definition.Is);
 }

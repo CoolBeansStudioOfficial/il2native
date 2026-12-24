@@ -28,7 +28,7 @@ sealed class Bodies
     readonly List<string> texts = [];
     readonly List<int> asked = [];
     readonly Dictionary<(int Setting, int Expression), Ref<Recorded>> askedBefore = [];
-    readonly List<Effect> effects = [];
+    readonly List<SaidEffect> effects = [];
 
     public Bodies() => Expressions = new(input);
 
@@ -47,7 +47,7 @@ sealed class Bodies
 
     /// <summary>The value of an expression with what is around it.</summary>
     /// <param name="expression">Its number.</param>
-    public Ref<Recorded> Ask(Ref<Body> body, Around around, int expression, Ref<Shape>? shape, int size, Primitive kind)
+    public Ref<Recorded> Ask(Ref<SaidBody> body, Around around, int expression, Ref<Shape>? shape, int size, Primitive kind)
     {
         var setting = Expressions.Add(around, body, quantities.Count);
         return askedBefore.TryGetValue((setting.Index, expression), out var known) ? known : askedBefore[(setting.Index, expression)] = Add(
@@ -70,23 +70,22 @@ sealed class Bodies
         return form == Grouped.Plain && leaves.Count == 1 ? null : Shape(form, leaves);
     }
 
-    public Ref<Effect> Add(Effect effect)
+    public Ref<SaidEffect> Add(SaidEffect effect)
     {
         effects.Add(effect);
-        return input.Effect.Add(effect);
+        return input.SaidEffect.Add(effect);
     }
 
-    public TableBuilder<Block> Blocks => input.Block;
+    public TableBuilder<SaidBlock> Blocks => input.SaidBlock;
 
     public Recorded this[Ref<Recorded> quantity] => quantities[quantity.Index];
 
-    public Effect this[Ref<Effect> effect] => effects[effect.Index];
 
     /// <summary>Adds a body, and returns it and its number.</summary>
-    public (Ref<Body> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, bool mayBeVectors)
+    public (Ref<SaidBody> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, bool mayBeVectors)
     {
         writers.Add(writer);
-        return (input.Body.Add(new(writers.Count - 1, target, isFunction, mayBeVectors, Range<Slot>.Empty)), writers.Count - 1);
+        return (input.SaidBody.Add(new(writers.Count - 1, target, isFunction, mayBeVectors)), writers.Count - 1);
     }
 
     /// <summary>The body with a number.</summary>
@@ -147,8 +146,7 @@ sealed class Bodies
                 input.Recorded[recorded[i]] = quantities[i] with { Said = texts[i].Length > 0 ? Expressions.NameOf(texts[i]) : null, Node = asked[i] >= 0 ? nodes[asked[i]] : null };
 
         // No quantity has more steps than eight for each leaf and some more, and no line more pieces than two for each operand.
-        var slots = input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))]);
-        foreach (var writer in writers) input.Body[writer.Body] = input.Body[writer.Body] with { Slots = slots };
+        input.Digits.Add(new(0, input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))])));
         var result = BodyLowering.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         columns = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
