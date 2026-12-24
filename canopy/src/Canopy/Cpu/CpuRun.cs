@@ -211,7 +211,7 @@ class CpuRun
     protected void Release(int column)
     {
         if (columns[column] is not { } array) return;
-        if (sorted?.Order == column) Forget();
+        if (sorted?.Order == column || sameWords == column) Forget();
         used -= SizeOf(array);
         columns[column] = null;
         if (!given.Contains(array)) arrays.Return(array);
@@ -1448,6 +1448,7 @@ class CpuRun
         if (bits.All(b => b == 0))
         {
             Number();
+            sameWords = sort.Order;
             return;
         }
 
@@ -1663,8 +1664,12 @@ class CpuRun
     /// <summary>What the last sort left, for as long as its order is needed.</summary>
     SortedKeys? sorted;
 
+    /// <summary>The order of the last sort whose words were the same in every row, so that all its rows are one group.</summary>
+    int sameWords = -1;
+
     void Forget()
     {
+        sameWords = -1;
         if (sorted is null) return;
         Return(sorted.Keys);
         sorted = null;
@@ -1790,6 +1795,14 @@ class CpuRun
     {
         var rows = counts[divide.Rows];
         var order = divide.Order < 0 ? null : columns.Narrow(divide.Order);
+        if (divide.Order >= 0 && divide.Order == sameWords && rows > 0)
+        {
+            counts[divide.Groups] = 1;
+            var one = NewNarrow(divide.Start, 2);
+            (one[0], one[1]) = (0, rows);
+            return;
+        }
+
         int[][] words = [.. divide.Words.Select(columns.Narrow)];
         var places = new long[workers.PartsOf(rows)];
         if (sorted is { } known && known.Order == divide.Order && known.ShiftFor(divide.Words) is var shift and >= 0)
