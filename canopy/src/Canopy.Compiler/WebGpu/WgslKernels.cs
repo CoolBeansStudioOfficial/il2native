@@ -94,7 +94,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.Words >= 0, Traits.Valued) | If(fact.IsSmallest, Traits.Least),
     };
 
-    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, bool inRounds)
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, int variant, bool inRounds)
     {
         // The facts that something waits for come first, so their numbers are those of parts. What a body does for a row is a function.
         List<Spreading> all = [.. given.Where(f => f.Uses.Count > 0), .. given.Where(f => f.Uses.Count == 0)];
@@ -102,7 +102,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         var writers = tasks.ConvertAll(u => recorder.Record(u.Body!));
         var reads = Add(() => new(Role.Push, changed)
         {
-            Variant = passing > 0 ? 1 : 0, Inner = [.. all.Select(f => FactOf(f) with { Inner = [.. f.Uses.Select(UseOf)] }), .. writers.Select(w => Fill.Body(w, Role.Task))],
+            Variant = ((SpreadForm)variant).HasFlag(SpreadForm.Passing) ? 1 : 0, Inner = [.. all.Select(f => FactOf(f) with { Inner = [.. f.Uses.Select(UseOf)] }), .. writers.Select(w => Fill.Body(w, Role.Task))],
         }, writers, given.Select(f => f.Rows));
         return reads with { Columns = reads.Columns.With(all.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)) };
 
