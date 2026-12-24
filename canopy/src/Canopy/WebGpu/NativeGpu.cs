@@ -71,17 +71,18 @@ sealed unsafe class NativeGpu : GpuApi
             },
         };
         Native.Completion opened;
-        fixed (byte* unchecked_ = "skip_validation\0"u8)
+        fixed (byte* unchecked_ = "skip_validation\0"u8, rounded = "timestamp_quantization\0"u8)
         {
             // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
-            var name = unchecked_;
-            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = 1, On = &name };
+            // Dawn rounds times to a tenth of a millisecond unless it is told not to. A run, and more so a rule of it, can take less.
+            byte* on = unchecked_, off = rounded;
+            var switches = new Native.Switches { Chain = new() { Type = Native.Switches.Type }, OnCount = library.IsChecked ? 0u : 1u, On = &on, OffCount = 1, Off = &off };
             var cache = library.Cache?.Descriptor ?? default;
             void* kept = library.Cache is null ? null : &cache;
             switches.Chain.Next = kept;
-            description.Next = library.IsChecked ? kept : &switches;
+            description.Next = &switches;
             opened = Ask(&description);
-            if (opened.Status != Native.Success && description.Next != null)
+            if (opened.Status != Native.Success)
             {
                 description.Next = null;
                 opened = Ask(&description);

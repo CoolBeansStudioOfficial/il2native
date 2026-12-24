@@ -51,7 +51,7 @@ public class CommandProgramTests
     }
 
     /// <summary>A program, and an input of it with so many rows in its largest tables.</summary>
-    static readonly (string Name, Type Pipeline, Func<int, object> Input)[] Programs =
+    internal static readonly (string Name, Type Pipeline, Func<int, object> Input)[] Programs =
     [
         ("Encoded", typeof(Encoded), size =>
         {
@@ -237,6 +237,68 @@ public class CommandProgramTests
         foreach (var card in library.Devices.Cast<Canopy.WebGpu.GpuDevice>()) (card.WindowBits, card.DigitsFrom) = (19, 0);
         Check(name, [65, 1025, 4097], Devices.On(library).Where(d => d.Backend == Backend.WebGpu));
     });
+
+    /// <summary>Sections 6 and 8: a run tells what it took, on every device that can, however small it is.</summary>
+    [Theory, MemberData(nameof(Names))]
+    public void Tells_how_long_it_computed(string name)
+    {
+        var (_, pipeline, input) = Programs.Single(p => p.Name == name);
+        TellsItsTime(pipeline, input(65));
+
+        // Large enough that a card needs more rounds than it first has: that run tells what it took as well.
+        if (name == "Reachable") TellsItsTime(pipeline, input(5000));
+    }
+
+    /// <summary>A card's times are as fine as it can tell them, not rounded to a tenth of a millisecond.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Cards_tell_times_finer_than_a_tenth_of_a_millisecond()
+    {
+        var (_, pipeline, input) = Programs.Single(p => p.Name == "Reachable");
+        foreach (var device in Devices.Gpus.Where(d => d.Backend == Backend.WebGpu))
+        {
+            var result = pipeline.GetMethod("Run")!.Invoke(null, [input(65), device, new RunOptions { TimeRules = true }])!;
+            var costs = (IReadOnlyList<RuleCost>)result.GetType().GetProperty("Costs")!.GetValue(result)!;
+            Assert.Contains(costs, c => c.Time.Ticks % (TimeSpan.TicksPerMillisecond / 10) != 0);
+        }
+    }
+
+    [Fact]
+    public void Joins_in_a_circle_tell_how_long_they_computed()
+    {
+        var input = new CirclesFound.Input();
+        for (var i = 0; i < 65; i++)
+        {
+            input.Leg.Add(new(i % 8, i % 5));
+            input.Bend.Add(new(i % 5, i % 7));
+            input.Home.Add(new(i % 7, i % 8));
+        }
+
+        TellsItsTime(typeof(CirclesFound), input);
+    }
+
+    static void TellsItsTime(Type pipeline, object input)
+    {
+        foreach (var device in Devices.For(65))
+        {
+            object result = null!;
+            object? status = null;
+            do
+            {
+                result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { TimeRules = true }])!;
+                status = result.GetType().GetProperty("Status")!.GetValue(result);
+            }
+            while (Told() && status is RunStatus.NeedsMoreRounds);
+            Assert.Equal(RunStatus.Done, status);
+
+            bool Told()
+            {
+                var computation = (TimeSpan)result.GetType().GetProperty("Computation")!.GetValue(result)!;
+                Assert.True(computation > TimeSpan.Zero, $"{pipeline.Name} on {device.Name}, {status}: no time was told");
+                return true;
+            }
+        }
+    }
 
     static void Check(string name, int[] sizes, IEnumerable<Device>? devices)
     {
