@@ -241,6 +241,13 @@ sealed unsafe class CudaSession : IDisposable
         return true;
     }
 
+    /// <summary>A run without room. If it needs more than the card has, it says so, and that another run would end the same way.</summary>
+    DeviceResult NoRoom(string what, ulong needed, IReadOnlyList<RuleCost> costs)
+    {
+        var advice = needed > mostRoom ? " This device cannot hold the run, and another run on it would not either." : "";
+        return new(RunStatus.NeedsMoreRoom, what + advice, (long)needed, costs) { IsBeyondDevice = needed > mostRoom };
+    }
+
     /// <summary>Memory of the host that kernels can write, and that the host reads at once.</summary>
     void ReserveOnHost(ulong bytes)
     {
@@ -455,7 +462,7 @@ sealed unsafe class CudaSession : IDisposable
         // A program whose last run lacked memory gets all that the host allows: nobody knows what lies beyond the first table that
         // had no place, and so one more run is enough.
         var room = lacked.Contains(program) ? allowed : Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
-        if (used > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {used} bytes.", (long)used, []);
+        if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
         var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
         var recording = prepared.Recording;
 
@@ -565,7 +572,7 @@ sealed unsafe class CudaSession : IDisposable
             var needed = final[CudaState.Detail];
             lacked.Add(program);
 
-            return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs) { Computation = computation };
+            return NoRoom($"The run needs at least {needed} bytes, and had {room}.", needed, costs) with { Computation = computation };
         }
 
         if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs) { Computation = computation };

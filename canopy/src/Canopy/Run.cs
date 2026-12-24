@@ -177,6 +177,12 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
+    /// Set with <see cref="RunStatus.NeedsMoreRoom"/> when this device can never hold the run, whatever the host allows. Running it
+    /// again there is of no use.
+    /// </summary>
+    public bool IsBeyondDevice { get; internal init; }
+
+    /// <summary>
     /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell, and on WebGPU
     /// without <see cref="RunOptions.TimeRules"/>.
     /// </summary>
