@@ -175,15 +175,18 @@ static class Lower
     static bool HasSameBits(Primitive to, Primitive of) =>
         of is not (Primitive.F32 or Primitive.F64) && to is not (Primitive.F32 or Primitive.F64) && (IsWide(to) ? IsWide(of) : to == Primitive.U32 && of is Primitive.U8 or Primitive.U16);
 
-    /// <summary>A conversion, in up to two steps. On graphics cards single precision goes through double.</summary>
+    // What a device does another way: whether it converts single precision through double. CUDA has both, and does what WebGPU does.
+    static bool ConvertsThroughDouble(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
+
+    /// <summary>A conversion, in up to two steps.</summary>
     static Op Converted(Ref<Quantity> q, Primitive of, int number) =>
         of == q.Kind ? Blank()
-        : q.Body.Target != Target.Cpu && of == Primitive.F32 && q.Kind != Primitive.F64 ? (number == 0 ? Convert(Primitive.F64, of, A(0)) : Convert(q.Kind, Primitive.F64, 0))
+        : ConvertsThroughDouble(q.Body.Target) && of == Primitive.F32 && q.Kind != Primitive.F64 ? (number == 0 ? Convert(Primitive.F64, of, A(0)) : Convert(q.Kind, Primitive.F64, 0))
         : number > 0 ? Blank()
         : q.Body.Target == Target.WebGpu && HasSameBits(q.Kind, of) ? new(Act.Copy, q.Kind, of, 0, 0, A(0), Nothing, Nothing)
         : Convert(q.Kind, of, A(0));
 
-    static int LeafConverted(Ref<Quantity> q, Primitive of) => of == q.Kind ? A(0) : q.Body.Target != Target.Cpu && of == Primitive.F32 && q.Kind != Primitive.F64 ? 1 : 0;
+    static int LeafConverted(Ref<Quantity> q, Primitive of) => of == q.Kind ? A(0) : ConvertsThroughDouble(q.Body.Target) && of == Primitive.F32 && q.Kind != Primitive.F64 ? 1 : 0;
 
     // Facts. The first step reads what says where the fact is or whether there is one. Then the value is read, and what is after that says
     // whether there is a fact and what that means.

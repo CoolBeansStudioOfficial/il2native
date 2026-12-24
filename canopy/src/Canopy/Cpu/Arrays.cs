@@ -71,6 +71,8 @@ sealed class Arrays
     /// <summary>An array with at least so many entries, and at most an eighth more.</summary>
     public T[] Rent<T>(int entries) where T : struct
     {
+        // Only arrays of these two kinds are used again. One of another kind must not be taken for one of them.
+        if (typeof(T) != typeof(int) && typeof(T) != typeof(long)) return GC.AllocateUninitializedArray<T>(entries);
         if (entries < Large) return Small<T>(entries);
         var size = SizeOf(entries, isUp: true);
         lock (free)

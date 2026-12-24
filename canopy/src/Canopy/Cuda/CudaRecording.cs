@@ -1586,11 +1586,11 @@ sealed class CudaRecording
                     // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
                     // their keys instead, which keeps rows of equal keys in their order, and puts those that are left out last.
                     yield return default;
-                    var (ordered, sorted) = (NewCount(), NewCount());
+                    var (ordered, resorted) = (NewCount(), NewCount());
                     Add(Step.If, ordered, places, several);
                     Run(CudaCommands.OrderKeys, [ordered, Slot(gather.Start), Slot(gather.Members)]);
-                    Add(Step.If, sorted, rows, many);
-                    foreach (var pause in Sort([gather.Key], sorted, Slot(gather.Members))) yield return pause;
+                    Add(Step.If, resorted, rows, many);
+                    foreach (var pause in Sort([gather.Key], resorted, Slot(gather.Members))) yield return pause;
                 }
 
                 finished.Add(counted);
