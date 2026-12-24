@@ -134,27 +134,41 @@ sealed class Solver
     /// <summary>Lets rules that go through a whole table do so along the ranges that cover it.</summary>
     void Tile()
     {
-        foreach (var tiling in assumed)
-            foreach (var general in steps.Select(s => s.General).OfType<General>().Where(g => g.Rows is Scan scan && scan.Table == tiling.Table))
-            {
-                var owner = new Numbers([general.Rows, .. general.Parts, general.Condition, general.Output]).New(new RefType(tiling.Owner));
-                var column = tables[tiling.Owner].Columns.First(c => c.Name == tiling.Column);
-                general.Rows = new Expand(new Scan(tiling.Owner, owner), new ColumnOf(column.Type, owner, tiling.Owner, tiling.Column), ((Scan)general.Rows).Row);
-            }
+        var general = steps.Select(s => s.General).OfType<General>().ToList();
+        foreach (var tiled in Cover(general, []).Said.TiledAlong)
+        {
+            var (rule, tiling) = (general[tiled.Step.Index], assumed[tiled.Tiling.Index]);
+            var owner = new Numbers([rule.Rows, .. rule.Parts, rule.Condition, rule.Output]).New(new RefType(tiling.Owner));
+            var column = tables[tiling.Owner].Columns.First(c => c.Name == tiling.Column);
+            rule.Rows = new Expand(new Scan(tiling.Owner, owner), new ColumnOf(column.Type, owner, tiling.Owner, tiling.Column), ((Scan)rule.Rows).Row);
+        }
     }
 
-    Tiling? TilingOf(Expand along) =>
-        along is { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row)
-            ? new(owner.Table, column.Name, rows)
-            : null;
-
-    /// <summary>The variable that goes through each row of a table once and in order, and the table, if there is one.</summary>
-    (Local Row, string Table)? Whole(Relation rows) => rows switch
+    /// <summary>
+    /// Fills the tables that say what rows steps go over and what facts are made from, and has <see cref="Covering"/> say what of them.
+    /// </summary>
+    (StepCovering.Output Said, IReadOnlyList<TableDeclaration> Tables) Cover(IReadOnlyList<General> general, IReadOnlyList<(int Parts, int Columns, bool Plain)> made)
     {
-        Scan scan => (scan.Row, scan.Table),
-        Expand expand when TilingOf(expand) is { } tiling && assumed.Contains(tiling) => (expand.Row, tiling.Table),
-        _ => null,
-    };
+        var input = new StepCovering.Input();
+        var names = NamesFor(input.Bytes, input.Name, input.Typed, input.Field, input.Declared);
+        foreach (var table in tables.Keys) names.LearnTable(table);
+        names.Fill();
+        foreach (var rule in general)
+        {
+            var scanned = rule.Rows is Scan scan ? names.TableOf(scan.Table) : null;
+            var along = rule.Rows is Expand { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row)
+                ? (names.TableOf(owner.Table), names.NameOf(column.Name), names.TableOf(rows))
+                : ((Ref<Declared>?)null, (Ref<Name>?)null, (Ref<Declared>?)null);
+            input.RowsOfStep.Add(new(scanned, along.Item1, along.Item2, along.Item3));
+        }
+
+        foreach (var tiling in assumed) input.GivenTiling.Add(new(names.TableOf(tiling.Owner), names.NameOf(tiling.Column), names.TableOf(tiling.Table)));
+        foreach (var (parts, columns, plain) in made) input.MadeBy.Add(new(parts, columns, plain));
+        var places = made.Select(m => Math.Max(m.Parts, m.Columns)).Append(0).Max();
+        for (var i = 0; i < places; i++) input.StepPlace.Add(new(i));
+        var result = OwnRules.Finish(options => StepCovering.Run(input, Device.SingleCore, options));
+        return (result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}"), names.Tables);
+    }
 
     // Elimination.
 
@@ -165,7 +179,12 @@ sealed class Solver
         var others = steps.Where(s => s.General is null).ToList();
         HashSet<string> madeOtherwise = [.. others.SelectMany(Produces)];
 
-        var result = Passes.Eliminate([.. general.Select(s => s.General!)], plan.Contents, Whole, madeOtherwise, UsesOf().Plainly, kept);
+        // The variable that goes through each row of a table once and in order, and the table, if there is one.
+        var rules = general.Select(s => s.General!).ToList();
+        var whole = new Dictionary<Relation, (Local Row, string Table)?>();
+        var (covered, declared) = Cover(rules, []);
+        foreach (var at in covered.WholeAt) whole[rules[at.Step.Index].Rows] = (rules[at.Step.Index].RowVariables[at.Variable], declared[at.Table.Index].Name);
+        var result = Passes.Eliminate(rules, plan.Contents, rows => whole.GetValueOrDefault(rows), madeOtherwise, UsesOf().Plainly, kept);
         replaced.UnionWith(result.Often);
         for (var i = 0; i < general.Count; i++) general[i].General = result.Rules[i];
         steps = [.. steps.Where(s => s.General is not null || others.Contains(s))];
@@ -189,8 +208,10 @@ sealed class Solver
         foreach (var fact in output.IsBypassed.Select(f => (FactTable)names.Tables[f.Fact.Index]))
         {
             var producers = steps.Where(s => Produces(s).Contains(fact.Name)).ToList();
+            var around = Cover([], [.. producers.Select(p => (p.General!.Parts.Count, fact.Columns.Count, p.General!.Condition.Equals(General.True)))]).Said.Around.ToLookup(a => a.Of.Index);
             foreach (var step in steps)
-                if (step.Plan is Repeat repeat) step.Plan = repeat with { Rules = repeat.Rules.SelectMany(rule => producers.Select(p => Through(fact, rule, p.General!)).Distinct()).ToSeq() };
+                if (step.Plan is Repeat repeat)
+                    step.Plan = repeat with { Rules = repeat.Rules.SelectMany(rule => producers.Select((p, i) => Through(fact, rule, p.General!, around[i])).Distinct()).ToSeq() };
             steps = [.. steps.Except(producers)];
         }
 
@@ -198,20 +219,29 @@ sealed class Solver
     }
 
     /// <summary>A rule that goes over what one rule makes a fact from, and not over the fact.</summary>
-    static Rule Through(FactTable fact, Rule rule, General general)
+    static Rule Through(FactTable fact, Rule rule, General general, IEnumerable<Around> around)
     {
         if (Nodes.All(rule).OfType<Scan>().FirstOrDefault(s => s.Table == fact.Name) is not { } scan) return rule;
         var numbers = new Numbers(rule);
         var from = general.Renamed(numbers);
-        var rows = from.Parts.Cast<Named>().Aggregate(from.Rows, (r, named) => new Let(r, named.Variable, named.Value));
-        if (!from.Condition.Equals(General.True)) rows = new Filter(rows, from.Condition);
+        var rows = from.Rows;
         var columns = new Dictionary<string, Expr>();
-        for (var i = 0; i < fact.Columns.Count; i++)
-        {
-            var column = numbers.New(fact.Columns[i].Type);
-            columns.Add(fact.Columns[i].Name, column);
-            rows = new Let(rows, column, ((Emit)from.Output).Columns[i]);
-        }
+        foreach (var next in around.OrderBy(a => a.Place))
+            switch (next.Kind)
+            {
+                case AroundKind.Let:
+                    var named = (Named)from.Parts[next.Number];
+                    rows = new Let(rows, named.Variable, named.Value);
+                    break;
+                case AroundKind.Filter:
+                    rows = new Filter(rows, from.Condition);
+                    break;
+                default:
+                    var made = numbers.New(fact.Columns[next.Number].Type);
+                    columns.Add(fact.Columns[next.Number].Name, made);
+                    rows = new Let(rows, made, ((Emit)from.Output).Columns[next.Number]);
+                    break;
+            }
 
         return Nodes.Rewrite(rule, node => node is ColumnOf column && column.Row.Equals(scan.Row) ? columns[column.Name] : node.Equals(scan) ? rows : node);
     }
@@ -265,10 +295,12 @@ sealed class Solver
         var numbers = new RelationNumbers();
         var over = steps.Select(s => s.General is { } general ? numbers[general.Rows] : -1).ToList();
         List<(string Rule, string Fact)> again = [.. replaced];
-        IReadOnlyList<int> Those(Func<Step, bool> isOne) => [.. steps.Index().Where(s => isOne(s.Item)).Select(s => s.Index)];
-        var (levels, toRead, with) = Fused.Levels(
-            [.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))],
-            [.. again.Select(a => (Those(s => s.General?.Rule == a.Rule), Those(s => Produces(s).Contains(a.Fact))))]);
+        var (ruleNames, factNames) = (again.Select(a => a.Rule).Distinct().ToList(), again.Select(a => a.Fact).Distinct().ToList());
+        var computations = new Fused.Computations(
+            [.. steps.Index().Where(s => s.Item.General is not null).Select(s => (s.Index, ruleNames.IndexOf(s.Item.General!.Rule))).Where(r => r.Item2 >= 0)],
+            [.. steps.Index().SelectMany(s => Produces(s.Item).Select(f => (s.Index, factNames.IndexOf(f)))).Where(f => f.Item2 >= 0)],
+            [.. again.Select(a => (ruleNames.IndexOf(a.Rule), factNames.IndexOf(a.Fact)))]);
+        var (levels, toRead, with) = Fused.Levels([.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations);
         atHand = [.. toRead.Select(i => again[i])];
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
