@@ -161,6 +161,7 @@ public static class Assembling
         GrowthProblem.WritesBytes => FaultKind.WritesBytes,
         GrowthProblem.IsTotal => FaultKind.IsTotal,
         GrowthProblem.ComparesPlaces => FaultKind.ComparesPlaces,
+        GrowthProblem.KeyWithoutEnd => FaultKind.KeyWithoutEnd,
         _ => FaultKind.ColumnMayChange,
     };
 
@@ -234,6 +235,19 @@ public static class Assembling
         join reading in readings on rule equals reading.Owner
         where !one.Stage.GivenTo.Contains(reading.Declared) && !one.Stage.MadeIn.Contains(reading.Declared)
         select new StageFault(one.Stage, one.Rule, FaultKind.NotGiven, reading.Declared.Name, one.Stage.Short);
+
+    // A stage that makes a fact which an earlier one of its pipeline makes too would read the rows of both, so it says that it reads them.
+    [Rule]
+    static Facts<StageFault> ReadFromEarlier(Table<PipelineStage> all, Table<PipelineStage> others, Table<MadeIn> made, Table<RuleInStage> inStages, Table<Reading> readings) =>
+        from one in all.Rows
+        join other in others on one.Pipeline equals other.Pipeline
+        where other.Place < one.Place
+        join fact in made on other.Stage equals fact.Stage
+        where !one.Stage.GivenTo.Contains(fact.Fact) && one.Stage.MadeIn.Contains(fact.Fact)
+        join held in inStages on one.Stage equals held.Stage
+        from rule in held.Rule.Rule
+        join reading in readings on new { Owner = rule, Declared = fact.Fact } equals new { reading.Owner, reading.Declared }
+        select new StageFault(one.Stage, held.Rule, FaultKind.NotGiven, fact.Fact.Name, one.Stage.Short);
 
     [Rule]
     static Facts<StageFault> MadeTwice(Table<RuleInStage> all, Table<FirstStepMaking> firsts) =>
