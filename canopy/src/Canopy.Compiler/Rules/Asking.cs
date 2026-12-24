@@ -43,20 +43,24 @@ public enum Wrapping { Itself, Inside, Has, HasInside }
 /// <summary>What something is that may only be a name, or asks whether there is something in one.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SaysInTheEnd(Ref<Node> Node, Ref<Node> Is, Wrapping Wrap);
 
-/// <summary>A part of a condition that is still to be looked at, and its place among the parts.</summary>
-[Fact(Combine.Any)] public readonly partial record struct OpenTest(Ref<Node> At, long Place, long Width, Ref<Node> Node);
+/// <summary>How many tests a condition is: one, or as many as the two that it joins together.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Tested(Ref<Node> Node, long Count);
+
+/// <summary>A part of a condition that is still to be looked at, and how many tests come before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct OpenTest(Ref<Node> At, long Place, Ref<Node> Node);
 
 [Fact(Combine.Any)] public readonly partial record struct Laid(Ref<Owner> Rule, Ref<Node> At, long Place, Lay What, Ref<Node> Node, Wrapping Wrap, Ref<Node>? Other);
 
 /// <summary>A column of a row of flags, which is the row that the fact is about.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsKnownRow(Ref<Owner> Rule, Ref<Node> Column, Ref<Node> Scan);
 
-[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Typed), typeof(SaidAs), typeof(IsOverRows)], Rules = [typeof(Naming1), typeof(Standing), typeof(Conjoining)])]
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Typed), typeof(SaidAs), typeof(IsOverRows)], Rules = [typeof(Naming1), typeof(Standing), typeof(Numbering1), typeof(Conjoining)])]
 public static class RowsAndTests
 {
     // Where the parts of relations are.
     const int Keys = 2, OtherKeys = 3;
-    const long WholeWidth = 4611686018427387904L;
+    /// <summary>More tests than any condition has.</summary>
+    internal const long Endless = 4611686018427387904L;
 
     internal static bool IsConjunction(Ref<Node> node, Wrapping wrap) =>
         wrap == Wrapping.Itself && node.Kind == NodeKind.Binary && node.Operator == (int)BinaryKind.And && node.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool;
@@ -68,7 +72,7 @@ public static class RowsAndTests
         join node in nodes.Rows on one.Rule equals node.Owner
         where node.Kind == NodeKind.Filter
         from condition in node.Second
-        select new OpenTest(node, 0L, WholeWidth, condition);
+        select new OpenTest(node, 0L, condition);
 
     [Rule]
     static Facts<Laid> Tests(Table<OpenTest> all, Table<SaysInTheEnd> said) =>
@@ -198,6 +202,24 @@ static class Standing
 }
 
 [Repeat(BoundedBy = "how deep conditions are")]
+static class Numbering1
+{
+    [Rule]
+    static Facts<Tested> One(Table<SaysInTheEnd> said) => from what in said where !RowsAndTests.IsConjunction(what.Is, what.Wrap) select new Tested(what.Node, 1L);
+
+    [Rule]
+    static Facts<Tested> Both(Table<SaysInTheEnd> said, Table<Tested> ones, Table<Tested> others) =>
+        from what in said
+        where RowsAndTests.IsConjunction(what.Is, what.Wrap)
+        from left in what.Is.First
+        from right in what.Is.Second
+        join one in ones on left equals one.Node
+        join other in others on right equals other.Node
+        where one.Count < RowsAndTests.Endless && other.Count < RowsAndTests.Endless
+        select new Tested(what.Node, one.Count + other.Count);
+}
+
+[Repeat(BoundedBy = "how deep conditions are")]
 static class Conjoining
 {
     [Rule]
@@ -206,13 +228,15 @@ static class Conjoining
         join what in said on one.Node equals what.Node
         where RowsAndTests.IsConjunction(what.Is, what.Wrap)
         from part in what.Is.First
-        select new OpenTest(one.At, one.Place, one.Width / 2L, part);
+        select new OpenTest(one.At, one.Place, part);
 
     [Rule]
-    static Facts<OpenTest> Right(Table<OpenTest> all, Table<SaysInTheEnd> said) =>
+    static Facts<OpenTest> Right(Table<OpenTest> all, Table<SaysInTheEnd> said, Table<Tested> counts) =>
         from one in all
         join what in said on one.Node equals what.Node
-        where RowsAndTests.IsConjunction(what.Is, what.Wrap)
+        where RowsAndTests.IsConjunction(what.Is, what.Wrap) && one.Place < RowsAndTests.Endless
+        from before in what.Is.First
         from part in what.Is.Second
-        select new OpenTest(one.At, one.Place + one.Width / 2L, one.Width / 2L, part);
+        join count in counts on before equals count.Node
+        select new OpenTest(one.At, one.Place + count.Count, part);
 }
