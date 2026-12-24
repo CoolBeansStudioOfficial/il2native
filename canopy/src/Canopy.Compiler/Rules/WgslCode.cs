@@ -1,3 +1,4 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -19,7 +20,7 @@ static class WgslCode
         Filling.Rows => RowsOf(place.Value),
         Filling.Slots => Number(place.Kernel.In.Slots),
         Filling.Kind => place.Of is { } of ? Type(of.Kind) : Write.Nothing,
-        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Write.Bytes(text.Text) : Write.Nothing,
+        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Constants.Of(text, Target.WebGpu, false) : Write.Nothing,
 
         // The general form has names for all of a kernel, and others have them where they are used.
         Filling.Declare => place.Spot.Outer is Role.Name or Role.Size
@@ -41,12 +42,19 @@ static class WgslCode
 
     static Write Code(Ref<Instruction> line, int depth, bool isShared) =>
         IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line) + Write.Text("\n")
-        : IsValue(line.Do) ? Texts.Indent(depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line, isShared) + Write.Text(";\n")
+        : IsValue(line.Do) ? (HasNamed(line) ? Texts.Indent(depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text("_ = ") + Given(line, 1) + Write.Text(";\n") : Write.Nothing) + Texts.Indent(depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line, isShared) + Write.Text(";\n")
         : IsPiece(line.Do) ? Piece(line, depth, isShared)
         : line.Do == Act.Store ? Store(line, depth, isShared)
         : Texts.Indent(depth) + Other(line, isShared) + Write.Text("\n");
 
-    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Write.Bytes(operand.Text) : Write.Nothing;
+    /// <summary>Whether the second operand gets a name first. The language refuses constants that overflow, even where they would never be used.</summary>
+    static bool HasNamed(Ref<Instruction> line) =>
+        line.Do == Act.Binary && line.Operands.At(1) is { } second && second.By == OperandForm.Number
+        && ((line.Operands.At(0) is { } first && first.By == OperandForm.Number) || (BinaryKind)line.A is BinaryKind.Divide or BinaryKind.Remainder);
+
+    static Write Of(Ref<Instruction> line, int number) => number == 1 && HasNamed(line) ? Write.Bytes(line.Result) + Write.Text("_") : Given(line, number);
+
+    static Write Given(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Constants.Of(operand, Target.WebGpu, false) : Write.Nothing;
 
     static Write Number(int number) => number < 0 ? Write.Text("-") + Texts.Decimal(-number) : Texts.Decimal(number);
 
@@ -134,8 +142,7 @@ static class WgslCode
     static Write Statement(Ref<Instruction> line) => line.Do switch
     {
         Act.Forever => Write.Text("loop {"),
-        Act.OverCount => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = 0i; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 1) + Write.Text("i; ") + Of(line, 0) + Write.Text("++) {"),
-        _ => CpuCode.Statement(line),
+        _ => CpuCode.Statement(line, Target.WebGpu),
     };
 
     // Values.

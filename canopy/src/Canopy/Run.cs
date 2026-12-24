@@ -50,8 +50,13 @@ public abstract class Device
 
     internal abstract DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options);
 
+    /// <summary>The same without blocking. Only a graphics card in a browser has to wait for another that way.</summary>
+    internal virtual ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options) => new(Run(program, input, options));
+
     /// <summary>Translates a program's kernels for the device, and says how long it took. Processors run what is built.</summary>
     internal virtual TimeSpan Prepare(ParallelProgram program) => default;
+
+    internal virtual ValueTask<TimeSpan> PrepareAsync(ParallelProgram program) => new(Prepare(program));
 
     /// <summary>What preparing is expected to take before the next run of a program. Zero if it is prepared.</summary>
     internal virtual TimeSpan ExpectedPreparation(ParallelProgram program) => default;

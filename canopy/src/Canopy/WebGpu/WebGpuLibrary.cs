@@ -4,7 +4,10 @@ namespace Canopy.WebGpu;
 
 /// <summary>
 /// An implementation of <c>webgpu.h</c>, such as Dawn, and the graphics cards it can use. The host says where the
-/// library is, because Canopy does not search the machine.
+/// library is, because Canopy does not search the machine. A host ships the library with itself, so that its users need
+/// nothing: <c>webgpu_dawn.dll</c> on Windows, <c>libwebgpu_dawn.so</c> on Linux, which <c>tools/dawn</c> makes from Dawn's
+/// releases. The driver of the graphics card is all that must be on the machine. In a browser there is no library, and
+/// <see cref="WebGpuBrowser"/> is used instead.
 /// </summary>
 public sealed class WebGpuLibrary : IDisposable
 {
@@ -36,7 +39,7 @@ public sealed class WebGpuLibrary : IDisposable
             var info = new Native.AdapterInfo();
             native.AdapterGetInfo(adapter, &info);
             if (info.AdapterType != Software && known.Add((info.VendorId, info.DeviceId)))
-                devices.Add(new(this, native, choice, info.Device.ToString(), info.VendorId));
+                devices.Add(new(info.Device.ToString(), info.VendorId, () => new(new NativeGpu(this, native, choice)), blocks: true));
             native.AdapterInfoFreeMembers(info);
             native.AdapterRelease(adapter);
         }

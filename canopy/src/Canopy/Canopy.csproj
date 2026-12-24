@@ -6,9 +6,14 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
   </PropertyGroup>
+  <!-- The browser's side of WebGPU, which a host need not serve. -->
+  <ItemGroup>
+    <EmbeddedResource Include="WebGpu/canopy-webgpu.js" LogicalName="canopy-webgpu.js" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Canopy.Compiler" />
     <InternalsVisibleTo Include="Canopy.Tests" />
     <InternalsVisibleTo Include="Canopy.Timing" />
+    <InternalsVisibleTo Include="Canopy.Browser" />
   </ItemGroup>
 </Project>
