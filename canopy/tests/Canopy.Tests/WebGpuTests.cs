@@ -96,11 +96,17 @@ public class WebGpuTests
             Assert.Equal(times, Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc));
 
             var damaged = first.Keys.Order().First();
-            File.WriteAllBytes(damaged, [.. first[damaged].Select((b, i) => i == first[damaged].Length - 1 ? (byte)~b : b)]);
+            byte[] wrong = [.. first[damaged].Select((b, i) => i == first[damaged].Length - 1 ? (byte)~b : b)];
+            File.WriteAllBytes(damaged, wrong);
             File.WriteAllBytes(first.Keys.Order().Last(), []);
             Run();
-            Assert.Equal(first[damaged].Length, new FileInfo(damaged).Length);
+            Assert.NotEqual(wrong, File.ReadAllBytes(damaged));
             Assert.NotEqual(0, new FileInfo(first.Keys.Order().Last()).Length);
+
+            // What was made again is right, so it stays. A driver may write the same kernel in another number of bytes.
+            times = first.Keys.ToDictionary(f => f, File.GetLastWriteTimeUtc);
+            Run();
+            Assert.Equal(times, Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc));
 
             void Run()
             {

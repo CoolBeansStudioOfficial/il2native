@@ -320,7 +320,7 @@ sealed class Shortest
             var written = new Dictionary<int, Expr>();
 
             var (conditions, equal) = (new List<Expr>(), new List<Expr>());
-            foreach (var test in tests[by].OrderBy(t => t.Depth).ThenBy(t => t.Step.Index))
+            foreach (var test in tests[by].OrderBy(t => t.Depth).ThenBy(t => t.Test.Index))
                 if (test.Kind == TestKind.OfRow) conditions.Add(new FactOf(Bool, Of(test.At.Index), fact));
                 else if (test.Kind == TestKind.Plain) Require(Of(test.At.Index));
                 else if (made.Term[made.At[test.At.Index].Term.Index].Kind != NodeKind.Local && Itself(test.At.Index) is var own && !own.Equals(Of(test.At.Index))) equal.Add(new Binary(Bool, BinaryKind.Equal, own, Of(test.At.Index)));
