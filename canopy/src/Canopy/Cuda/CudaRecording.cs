@@ -1227,8 +1227,16 @@ sealed class CudaRecording
         Flush();
         Total(outs, rows, outStart, NewCount());
         Total(ins, rows, inStart, NewCount());
-        foreach (var slot in new[] { outTo, inFrom }) Place(slot, all);
-        Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom]);
+        var outFrom = NewSlot();
+        foreach (var slot in new[] { outFrom, outTo, inFrom }) Place(slot, all);
+        Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom, outFrom]);
+        Flush();
+
+        // From here on links are in the order of the rows that they lead out of. A block then holds links that follow each other,
+        // and what it learns goes through them without waiting for others. The list of those that are left is all of them again.
+        (from, to) = (outFrom, outTo);
+        Run(CudaComponents.Alone, [all, left]);
+        Flush();
 
         // If long chains are left, all rows of them learn at once whether they are in a circle. That is done again as long as it takes out many.
         var (isLong, isLonger, unknown, others) = (NewCount(), NewCount(), NewCount(), NewCount());
@@ -1284,7 +1292,7 @@ sealed class CudaRecording
         Add(Step.If, unknown, rows, isLonger);
         Run(CudaCommands.Fill, [unknown, marks, 0, 4]);
         Flush();
-        finished.AddRange([outs, ins, outStart, inStart, outTo, inFrom]);
+        finished.AddRange([outs, ins, outStart, inStart, inFrom]);
         ReleaseFinished();
         Place(next, all);
         Run(CudaComponents.Settle, [rows, marks, best, group]);
@@ -1339,7 +1347,7 @@ sealed class CudaRecording
         Run(CudaComponents.First, [rows, group, lowest, mates]);
         Flush();
         Run(CudaComponents.Name, [rows, group, lowest]);
-        finished.AddRange([learned, mates, left, next, changed, lowest]);
+        finished.AddRange([learned, mates, left, next, changed, lowest, outFrom, outTo]);
         Flush();
         rule = -1;
     }
