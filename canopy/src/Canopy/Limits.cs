@@ -203,7 +203,7 @@ static class Limits
                 : BestKnown(
                     Waits,
                     "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several go on together without rounds, each with the best levels of what it finds, and take from whoever has better ones, so some is done again",
-                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time D'Antonio and others (Wasp), SC 2025, who were 1.8 times as fast as GAP on 128 threads with a width of levels chosen for each graph. Here it goes by itself. On 16 threads that was 2 to 3 times as fast as rounds on graphs of a million rows, road and web-like ones, and 2 to 9 times as fast as one core (zephyrus, 2026-12-24). " + FewerRounds),
+                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time D'Antonio and others (Wasp), SC 2025, who were 1.8 times as fast as GAP on 128 threads with a width of levels chosen for each graph. Here it goes by itself. On 16 threads that was 2 to 3 times as fast as rounds on graphs of a million rows, road and web-like ones, and 2 to 9 times as fast as one core (zephyrus, 2026-12-24). Along one way, a line or a line with short teeth, one row waits at a time, so no number of cores is faster than one: there it was 50 and 58 ms against 55 and 65 of one core. " + FewerRounds),
             Push { Links.Length: > 0 } => BestKnown(
                 Waits,
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
