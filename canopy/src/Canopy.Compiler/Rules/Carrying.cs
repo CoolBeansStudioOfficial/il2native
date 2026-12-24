@@ -204,7 +204,7 @@ public static class Carrying
     static Facts<Argument> BeforeOfTable(Table<GoingAlong> all) =>
         from one in all.Rows
         where one.Solved.IsTabled
-        select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Small), null);
+        select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Text), null);
 
     [Rule]
     static Facts<Argument> NoTable(Table<GoingAlong> all) =>

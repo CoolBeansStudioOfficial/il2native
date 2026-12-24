@@ -996,7 +996,8 @@ class CpuRun
 
         var bytes = (byte[])held;
         Charge(rows);
-        var before = GC.AllocateUninitializedArray<byte>(rows);
+        var before = arrays.Rent<byte>(rows);
+        Charge(before.Length - rows);
         columns[along.Before] = before;
         var parts = workers.PartsOf(rows);
         var (ends, written) = (new Vector128<byte>[parts], new int[parts]);
