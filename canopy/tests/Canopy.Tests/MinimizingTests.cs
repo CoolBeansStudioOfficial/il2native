@@ -167,4 +167,40 @@ public class MinimizingTests
         var machine = new Machine([[1, 2, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], [0, 0, 0, 0], Alone, 0);
         Check(machine, shape, true, 3, "put out");
     }
+
+    /// <summary>Two trees that rows of one step climb have variables of their own, and each loses its own states.</summary>
+    [Fact]
+    public void Trees_in_one_step_are_minimized_apart()
+    {
+        var assembly = Build.Load("""
+            public enum S : byte { A, B, C }
+            [Table] public readonly partial record struct N(Ref<N>? Up, int X);
+            [Fact(Combine.Only)] public readonly partial record struct One(Ref<N> N, S Is);
+            [Fact(Combine.Only)] public readonly partial record struct Two(Ref<N> N, bool Is);
+            static class Rules
+            {
+                [Rule] static Facts<One> First(Table<N> ns) => from s in ns.SolveDown(n => n.Up, S.A, (Ref<N> n, S was) => n.X > 3 ? (was == S.A ? S.B : S.A) : was) select new One(s.Row, s.After);
+                [Rule] static Facts<Two> Second(Table<N> ns) => from s in ns.SolveDown(n => n.Up, S.A, (Ref<N> n, S was) => n.X > 5 ? (was == S.A ? S.B : was == S.B ? S.C : S.A) : was) select new Two(s.Row, s.After != S.A);
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class Stepping;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Stepping)], Outputs = [typeof(One), typeof(Two)])] public static partial class P;
+            public static class Make
+            {
+                public static P.Input Rows(int size)
+                {
+                    var (random, input) = (new System.Random(size), new P.Input());
+                    var all = new System.Collections.Generic.List<Ref<N>>();
+                    for (var i = 0; i < size; i++) all.Add(input.N.Add(new(i == 0 ? null : all[random.Next(2) == 0 ? i - 1 : random.Next(i)], random.Next(10))));
+                    return input;
+                }
+            }
+            """);
+        var pipeline = assembly.GetType("P")!;
+        foreach (var size in (int[])[1, 40, 3000])
+        {
+            var input = assembly.GetType("Make")!.GetMethod("Rows")!.Invoke(null, [size])!;
+            var expected = Agreement.Run(pipeline, input, Device.Scalar);
+            foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {device.Name}");
+        }
+    }
 }

@@ -239,7 +239,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> Structs(Table<WorkAsked> all, Table<Inside> parts, Table<Amounts> known, Table<FieldStart> starts) =>
         from one in all
-        where one.Node.Kind == NodeKind.Make
+        where one.Node.Kind == NodeKind.Make && !one.Node.IsValueGiven
         from type in one.Node.Type
         join part in parts.Rows on one.Node equals part.Of
         join start in starts on new { Struct = type, Field = part.Place } equals new { start.Struct, start.Field }
@@ -251,7 +251,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> OfFields(Table<WorkAsked> all, Table<Amounts> known, Table<FieldStart> starts) =>
         from one in all
-        where one.Node.Kind == NodeKind.FieldOf
+        where one.Node.Kind == NodeKind.FieldOf && !one.Node.IsValueGiven
         from of in one.Node.First
         from type in of.Type
         from field in type.Fields.Rows
@@ -276,7 +276,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> Choices(Table<WorkAsked> all, Table<Amounts> known, Table<Amounts> sides) =>
         from one in all
-        where one.Node.Kind == NodeKind.Choose
+        where one.Node.Kind == NodeKind.Choose && !one.Node.IsValueGiven
         from condition in one.Node.First
         join value in known on new { one.In, one.Time, Node = condition } equals new { value.In, value.Time, value.Node }
         from side in value.Is != 0 ? one.Node.Second : one.Node.Third
@@ -312,14 +312,14 @@ static class WorkingThrough
     static Facts<Amounts> Unaries(Table<WorkAsked> all, Table<Amounts> known) =>
         from one in all
         from part in one.Node.First
-        where CanComputeOne(one.Node, part.Type)
+        where CanComputeOne(one.Node, part.Type) && !one.Node.IsValueGiven
         join value in known on new { one.In, one.Time, Node = part } equals new { value.In, value.Time, value.Node }
         select new Amounts(one.In, one.Time, one.Node, 0, ComputeOne(one.Node, value.Is));
 
     [Rule]
     static Facts<Amounts> Divisions(Table<WorkAsked> all, Table<Amounts> values, Table<Amounts> divisors, Table<Amounts> others) =>
         from one in all
-        where one.Node.Kind == NodeKind.SafeDivide && IsWhole(one.Node.Type)
+        where one.Node.Kind == NodeKind.SafeDivide && IsWhole(one.Node.Type) && !one.Node.IsValueGiven
         from first in one.Node.First
         from second in one.Node.Second
         from third in one.Node.Third
@@ -364,7 +364,7 @@ static class WorkingThrough
     [Rule]
     static Facts<Amounts> Binaries(Table<WorkAsked> all, Table<Amounts> known, Table<Amounts> others) =>
         from one in all
-        where one.Node.Kind == NodeKind.Binary && CanCompute((BinaryKind)one.Node.Operator)
+        where one.Node.Kind == NodeKind.Binary && CanCompute((BinaryKind)one.Node.Operator) && !one.Node.IsValueGiven
         from first in one.Node.First
         from second in one.Node.Second
         where (IsWhole(first.Type) && IsWhole(second.Type)) || (IsBool(first.Type) && IsBool(second.Type) && IsBitwise((BinaryKind)one.Node.Operator))
@@ -390,7 +390,7 @@ static class WorkingThrough
         from one in all
         from first in one.Node.First
         from type in first.Type
-        where type.LeafCount == one.Leaves
+        where type.LeafCount == one.Leaves && !one.Node.IsValueGiven
         select new Amounts(one.In, one.Time, one.Node, 0, (BinaryKind)one.Node.Operator == BinaryKind.Equal ? one.Are : 1 - one.Are);
 
     // Calls.

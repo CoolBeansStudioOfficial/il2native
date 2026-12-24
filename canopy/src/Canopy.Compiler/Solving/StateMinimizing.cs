@@ -27,8 +27,8 @@ sealed class StateMinimizing
         /// <summary>All that is computed with its states: what it begins with, its steps and everything else.</summary>
         public List<Computation> Computations { get; } = [];
 
-        /// <summary>The steps that have a variable of it.</summary>
-        public List<PlanStep> In { get; } = [];
+        /// <summary>The scopes that have a variable of it.</summary>
+        public List<object> In { get; } = [];
 
         /// <summary>The values that a state can have, as the numbers of their leaves.</summary>
         public IReadOnlyList<IReadOnlyList<long?>> Values = [];
@@ -49,8 +49,26 @@ sealed class StateMinimizing
     /// <summary>The columns of facts that only pass states on, once their readers have been read.</summary>
     readonly HashSet<(Machine, string, int)> passed = [];
 
-    /// <summary>For each step the machine that each variable of a state belongs to.</summary>
-    readonly Dictionary<PlanStep, Dictionary<int, Machine>> held = new(ReferenceEqualityComparer.Instance);
+    /// <summary>
+    /// For each scope the machine that each variable of a state belongs to. A step is one, and so is what rows climb in it, whose variables
+    /// have numbers of their own.
+    /// </summary>
+    readonly Dictionary<object, Dictionary<int, Machine>> held = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What is in a scope: not what rows climb in it.</summary>
+    static IEnumerable<object> Within(object scope)
+    {
+        var waiting = new Stack<object>([scope]);
+        while (waiting.TryPop(out var node))
+        {
+            yield return node;
+            if (node is Climbed) continue;
+            foreach (var part in Nodes.Children(node)) waiting.Push(part);
+        }
+    }
+
+    /// <summary>A step, and what rows climb in it.</summary>
+    static IEnumerable<object> Scopes(PlanStep step) => Within(step).OfType<Climbed>().Select(c => (object)c.From).Prepend(step);
 
     StateMinimizing(Pipeline plan) => (this.plan, layouts) = (plan, new Layouts(plan.Contents));
 
@@ -70,8 +88,8 @@ sealed class StateMinimizing
     void Find()
     {
         var trees = new Dictionary<Relation, Machine>();
-        foreach (var step in StepsOfPlan)
-            foreach (var node in Nodes.All(step))
+        foreach (var step in StepsOfPlan.SelectMany(Scopes))
+            foreach (var node in Within(step))
                 switch (node)
                 {
                     case CarriedState carried when IsFew(carried.Before.Type):
@@ -95,7 +113,7 @@ sealed class StateMinimizing
 
         // What rows have of a tree that was solved before them.
         foreach (var step in StepsOfPlan)
-            foreach (var climbed in Nodes.All(step).OfType<Climbed>())
+            foreach (var climbed in Within(step).OfType<Climbed>())
                 foreach (var tree in Nodes.All(climbed.From).OfType<Relation>())
                     if (trees.TryGetValue(tree, out var machine))
                         foreach (var value in climbed.Values.Where(v => v.Type.Equals(machine.Type)))
@@ -113,7 +131,7 @@ sealed class StateMinimizing
         }
 
         // A tree that is in several steps is the same one in all of them.
-        (Machine, bool) Tree(PlanStep step, Relation tree, Expr start, Transition transition, IReadOnlyList<Local> variables)
+        (Machine, bool) Tree(object step, Relation tree, Expr start, Transition transition, IReadOnlyList<Local> variables)
         {
             var isNew = !trees.TryGetValue(tree, out var machine);
             if (isNew) trees.Add(tree, machine = Add(transition.State.Type));
@@ -134,24 +152,24 @@ sealed class StateMinimizing
 
     IEnumerable<PlanType> Leaves(PlanType type) => layouts.Structure(type) is { } structure ? structure.Fields.SelectMany(f => Leaves(f.Type)) : [type];
 
-    void Hold(PlanStep step, Machine machine, int id)
+    void Hold(object step, Machine machine, int id)
     {
         if (!held.TryGetValue(step, out var variables)) held[step] = variables = [];
         variables[id] = machine;
         if (!machine.In.Contains(step, ReferenceEqualityComparer.Instance)) machine.In.Add(step);
     }
 
-    HashSet<int> Held(PlanStep step, Machine machine) => held[step].Where(v => v.Value == machine).Select(v => v.Key).ToHashSet();
+    HashSet<int> Held(object step, Machine machine) => held[step].Where(v => v.Value == machine).Select(v => v.Key).ToHashSet();
 
     /// <summary>
     /// Adds what a step computes with a state. A fact that only passes a state on is read by whoever reads the fact, and as that is the first
     /// value of those that are one, the reader needs no change.
     /// </summary>
-    void Read(Machine machine, PlanStep step, HashSet<int> variables)
+    void Read(Machine machine, object step, HashSet<int> variables)
     {
         // A name that stands for something with a state is put where it is used.
         var names = new Dictionary<int, Expr>();
-        foreach (var node in Nodes.All(step))
+        foreach (var node in Within(step))
             switch (node)
             {
                 case Named named when Uses(named.Value): names[named.Variable.Id] = Nodes.Replace(named.Value, names); break;
@@ -188,6 +206,8 @@ sealed class StateMinimizing
                     }
 
                     return;
+                // What is climbed is a scope of its own.
+                case Climbed: return;
                 case Named named when Uses(named.Value): return;
                 case Let let when Uses(let.Value):
                     Collect(let.Input);
@@ -209,6 +229,7 @@ sealed class StateMinimizing
         var name = fact.Columns[column].Name;
         var readers = StepsOfPlan.Where(s => Nodes.All(s).Any(n => n is Scan scan && scan.Table == fact.Name || n is ColumnOf of && of.Table == fact.Name || n is FactOf one && one.Fact == fact.Name)).ToList();
         if (readers.Any(s => Nodes.All(s).Any(n => n is FactOf one && one.Fact == fact.Name))) return false;
+        if (readers.SelectMany(s => Nodes.All(s).OfType<Climbed>()).Any(c => Nodes.All(c.From).Any(n => n is Scan scan && scan.Table == fact.Name || n is ColumnOf of && of.Table == fact.Name))) return false;
         foreach (var reader in readers)
         {
             if (!Nodes.All(reader).Any(n => n is ColumnOf of && of.Table == fact.Name && of.Name == name)) continue;
@@ -423,23 +444,23 @@ sealed class StateMinimizing
             Contents = plan.Contents with
             {
                 Types = plan.Contents.Types.Concat(declared).ToSeq(),
-                Stages = plan.Contents.Stages.Select(stage => stage with { Steps = stage.Steps.Select(Written).ToSeq() }).ToSeq(),
+                Stages = plan.Contents.Stages.Select(stage => stage with { Steps = stage.Steps.Select(s => Written(s)).ToSeq() }).ToSeq(),
             },
         };
     }
 
-    PlanStep Written(PlanStep step)
+    T Written<T>(T scope) where T : class
     {
-        if (!held.TryGetValue(step, out var all)) return step;
-        var variables = all.Where(v => v.Value.Class is not null).ToDictionary(v => v.Key, v => v.Value);
-        return variables.Count == 0 ? step : Nodes.Exchange(step, Instead, Defined);
+        var variables = held.TryGetValue(scope, out var all) ? all.Where(v => v.Value.Class is not null).ToDictionary(v => v.Key, v => v.Value) : [];
+        return variables.Count == 0 && !Within(scope).OfType<Climbed>().Any() ? scope : Nodes.Exchange(scope, Instead, Defined);
 
         Local Defined(Local local) => variables.TryGetValue(local.Id, out var machine) ? new Local(machine.Left, local.Id) : local;
 
-        T Again<T>(T node) where T : notnull => Nodes.Exchange(node, Instead, Defined);
+        TPart Again<TPart>(TPart node) where TPart : notnull => Nodes.Exchange(node, Instead, Defined);
 
         object? Instead(object node) => node switch
         {
+            Climbed climbed => new Climbed(Written(climbed.From), climbed.Values.Select(Defined).ToSeq()),
             Local local when variables.TryGetValue(local.Id, out var machine) => ValueOf(machine, Defined(local)),
             Binary { Kind: BinaryKind.Equal or BinaryKind.NotEqual, Left: Local local, Right: Const constant } binary when variables.TryGetValue(local.Id, out var machine) =>
                 Compared(binary, machine, Defined(local), constant),
