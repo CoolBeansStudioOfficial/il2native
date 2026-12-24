@@ -76,7 +76,7 @@ static class PipelineWriter
             Report(symbol, (divided.Solved ?? divided.Parts).Plan);
         }
 
-        var result = ProgramWriting.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => ProgramWriting.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         return
         [
@@ -95,7 +95,7 @@ static class PipelineWriter
             var rounds = steps.Count(s => s is Repeat);
             var sizes = schedules.Sizes.GroupBy(s => s.Target).Select(g => (Target: g.Key, Kernels: g.Sum(s => s.Kernels), Size: g.Sum(s => s.Size))).Where(s => s.Kernels > 0).ToList();
             report(Diagnostic.Create(
-                Problems.Kernels, at, pipeline.Name,
+                budget.IsShown ? Problems.ShownKernels : Problems.Kernels, at, pipeline.Name,
                 string.Join("; ", sizes.Select(s => $"{s.Target} {s.Kernels} kernels of {s.Size} characters")) + $"; {facts} facts and {rounds} repeats that run in rounds are left"));
             foreach (var (target, kernels, size) in sizes)
                 if (kernels > budget.Kernels || size > budget.Size)

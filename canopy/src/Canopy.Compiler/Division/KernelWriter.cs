@@ -843,25 +843,32 @@ sealed class KernelWriter
         else Do(Act.ReturnAll, x: Number, operands: List(leaves));
     }
 
+    /// <summary>A row function. What is done with its variables, and which statements nothing comes after, rules say: see <see cref="StatementLowering"/>.</summary>
     public void Write(Function function, IReadOnlyList<Value> parameters)
     {
-        // What is set only once is a name for its value.
-        var set = Nodes.All(function).OfType<Assign>().GroupBy(a => a.Variable).ToDictionary(a => a.Key.Id, a => (a.Key.Type, Times: a.Count()));
+        var said = Statements.Of(function);
         for (var i = 0; i < parameters.Count; i++)
-            variables[function.Parameters[i].Id] = set.ContainsKey(function.Parameters[i].Id) ? parameters[i] with { Leaves = [.. parameters[i].Leaves.Select(Declare)] } : parameters[i];
-        foreach (var (variable, (type, times)) in set)
-            if (times > 1 && !variables.ContainsKey(variable))
-                variables[variable] = new(type, [.. layouts.Leaves(type).Select(kind => Declare(Constant(kind, "0")))]);
-        Write(function.Body, id => set[id].Times == 1 && function.Parameters.All(p => p.Id != id));
+        {
+            var id = function.Parameters[i].Id;
+            variables[id] = said.How(id) == Treatment.Copied ? parameters[i] with { Leaves = [.. parameters[i].Leaves.Select(Declare)] } : parameters[i];
+        }
+
+        foreach (var variable in said.Assigned)
+            if (said.How(variable.Id) == Treatment.Zeroed)
+                variables[variable.Id] = new(variable.Type, [.. layouts.Leaves(variable.Type).Select(kind => Declare(Constant(kind, "0")))]);
+        Write(function.Body, said);
     }
 
-    /// <summary>Writes statements, and says whether nothing after them is reached.</summary>
-    bool Write(IEnumerable<Statement> body, Func<int, bool> isName)
+    /// <summary>Writes statements, up to one that nothing comes after.</summary>
+    void Write(IEnumerable<Statement> body, Statements said)
     {
         foreach (var statement in body)
+        {
             switch (statement)
             {
-                case Assign assign when isName(assign.Variable.Id): variables[assign.Variable.Id] = Evaluate(assign.Value) is var named ? named with { Leaves = [.. named.Leaves.Select(Keep)] } : named; break;
+                case Assign assign when said.How(assign.Variable.Id) == Treatment.Name:
+                    variables[assign.Variable.Id] = Evaluate(assign.Value) is var named ? named with { Leaves = [.. named.Leaves.Select(Keep)] } : named;
+                    break;
 
                 case Assign assign:
                     var value = Evaluate(assign.Value);
@@ -873,18 +880,10 @@ sealed class KernelWriter
                     for (var i = 0; i < values.Count; i++) Assign(target.Leaves[i], values[i]);
                     break;
 
-                case Return result:
-                    Return(Evaluate(result.Value).Leaves);
-                    return true;
-
-                case Plan.Break: Do(Act.Break); return true;
-                case Continue: Do(Act.Continue); return true;
-
-                case If choice:
-                    var (condition, ends, endsElse) = (Evaluate(choice.Condition).Only, false, false);
-                    When(condition, () => ends = Write(choice.Then, isName), choice.Else.Count == 0 && condition != Bool(false) ? null : () => endsElse = Write(choice.Else, isName));
-                    if (condition == Bool(true) ? ends : condition == Bool(false) ? endsElse : ends && endsElse) return true;
-                    break;
+                case Return result: Return(Evaluate(result.Value).Leaves); break;
+                case Plan.Break: Do(Act.Break); break;
+                case Continue: Do(Act.Continue); break;
+                case If choice: When(Evaluate(choice.Condition).Only, () => Write(choice.Then, said), choice.Else.Count == 0 ? null : () => Write(choice.Else, said)); break;
 
                 case Loop loop:
                     var kind = layouts.Leaves(loop.Variable.Type)[0];
@@ -897,12 +896,17 @@ sealed class KernelWriter
                     [
                         As(kind, Op(BinaryKind.Add, Constant(Primitive.I64, Text(loop.Start)), Op(BinaryKind.Multiply, As(Primitive.I64, counter), Constant(Primitive.I64, Text(loop.Step))))),
                     ]);
-                    Within(() => Write(loop.Body, isName));
+                    Within(() =>
+                    {
+                        Write(loop.Body, said);
+                        return true;
+                    });
                     End();
                     break;
             }
 
-        return false;
+            if (said.EndsBody(statement)) return;
+        }
 
         static string Text(long number) => number.ToString(CultureInfo.InvariantCulture);
     }

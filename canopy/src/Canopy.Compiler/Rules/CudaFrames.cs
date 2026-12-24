@@ -12,7 +12,7 @@ static class CudaFrames
     public static IEnumerable<int> VariantsOf(Role kernel) => kernel switch
     {
         Role.None => [],
-        Role.Compact => [1, 2, 4, 8],
+        Role.Compact => [2, 6, 12, 13],
         Role.Spread => Enumerable.Range(0, 2 * (int)SpreadForm.Passing),
         Role.Finishing => Enum.GetValues<StateForm>().Select(form => (int)form),
         _ => [0],

@@ -107,9 +107,18 @@ namespace Canopy.Compiler.Rules;
 /// order. There each row goes over the shorter of two lists and looks up in the other, which no order of whole tables can do as well (Ngo,
 /// Porat, Ré and Rudra 2012).
 /// </summary>
+/// <summary>How many circles a rule has.</summary>
+[Fact(Combine.Max)] public readonly partial record struct CircleCount(Ref<Walk> Walk, int Number);
+
+/// <summary>One way to take the first circles of a rule, one bit for each, the first one the highest. Set is the other way round.</summary>
+[Fact(Combine.Any)] public readonly partial record struct WayUpTo(Ref<Walk> Walk, int Circles, int Number);
+
+/// <summary>Which way a way takes each circle. There is one for each choice of all of them.</summary>
+[Fact(Combine.Any)] public readonly partial record struct WayTake(Ref<Walk> Walk, int Way, int Place, bool IsFirst);
+
 [Stage(
     Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
-    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting)])]
+    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting), typeof(CircleWays)])]
 public static class Joining
 {
     [Rule]
@@ -212,6 +221,8 @@ public static class Joining
 
     // Circles.
 
+    [Rule] static Facts<CircleCount> Circles(Table<Circle> all) => from one in all select new CircleCount(one.Near.Of, one.Place + 1);
+
     [Rule]
     static Facts<HasBetween> Followed(Table<WalkStep> steps, Table<WalkStep> others) =>
         from step in steps.Rows
@@ -278,7 +289,7 @@ public static class Joining
 static class Splitting
 {
     /// <summary>How many that may be. Each doubles the kernels of the rule.</summary>
-    const int Most = 2;
+    internal const int Most = 2;
 
     [Rule] static Facts<Circle> First(Table<CanTurn> all) => from one in all where one.Near.Number == one.Near.Of.FirstCircle select new Circle(one.Near, one.Far, 0);
 
@@ -289,6 +300,29 @@ static class Splitting
         from number in before.Far.NextCircle
         join one in pairs on new { before.Far.Of, Number = number } equals new { one.Near.Of, one.Near.Number }
         select new Circle(one.Near, one.Far, before.Place + 1);
+}
+
+/// <summary>Lists the rules that take each circle one way round or the other, one for each choice of all of them.</summary>
+[Repeat(BoundedBy = "how many circles a rule may have")]
+static class CircleWays
+{
+    [Rule] static Facts<WayUpTo> None(Table<CircleCount> all) => from one in all select new WayUpTo(one.Walk, 0, 0);
+
+    [Rule]
+    static Facts<WayUpTo> Early(Table<WayUpTo> all, Table<CircleCount> counts) =>
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
+
+    [Rule]
+    static Facts<WayUpTo> Late(Table<WayUpTo> all, Table<CircleCount> counts) =>
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
+
+    [Rule]
+    static Facts<WayTake> Takes(Table<WayUpTo> all, Table<CircleCount> counts, Table<Circle> circles) =>
+        from way in all
+        join count in counts on way.Walk equals count.Walk
+        where way.Circles == count.Number
+        join circle in circles on way.Walk equals circle.Near.Of
+        select new WayTake(way.Walk, way.Number, circle.Place, ((way.Number >> (way.Circles - 1 - circle.Place)) & 1) == 0);
 }
 
 [Repeat(BoundedBy = "how many values are computed from each other")]
@@ -386,5 +420,5 @@ static class Tabling
 [Pipeline(
     Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse)],
     Stages = [typeof(Joining)],
-    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(PlaceAmong), typeof(KeepsWhatMeets), typeof(Circle), typeof(IsEarlyKey)])]
+    Outputs = [typeof(HomeOf), typeof(OnlyAsks), typeof(ComesAfter), typeof(PlaceAmong), typeof(KeepsWhatMeets), typeof(Circle), typeof(IsEarlyKey), typeof(WayTake)])]
 public static partial class JoinPlacing;

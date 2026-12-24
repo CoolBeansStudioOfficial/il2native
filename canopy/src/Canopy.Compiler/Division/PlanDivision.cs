@@ -201,9 +201,7 @@ sealed class PlanDivision
         var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
         var helpers = new Dictionary<string, FactTable>();
-        var repeats = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step)))
-            .Select(r => r with { Repeat = Divider.Separated(r.Repeat, helpers) }).ToList();
-
+        var written = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step))).ToList();
         var input = new RuleDividing.Input();
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
         foreach (var (plan, _) in plans)
@@ -212,8 +210,9 @@ sealed class PlanDivision
             foreach (var type in plan.Contents.Types) typeOf.TryAdd(type.Name, type);
         }
 
-        foreach (var helper in helpers.Values) tableOf.Add(helper.Name, helper);
         tableOf.TryAdd(Reading.Model.Bytes.Name, Reading.Model.Bytes);
+        var repeats = written.Zip(Separating.Of([.. written.Select(r => r.Repeat)], helpers, tableOf, typeOf), (r, separated) => (r.Plan, r.Number, Repeat: separated)).ToList();
+        foreach (var helper in helpers.Values) tableOf.Add(helper.Name, helper);
         var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         tables.LearnTable(Reading.Model.Bytes.Name);
         foreach (var fact in plans.SelectMany(p => p.Plan.Contents.Tables.OfType<FactTable>())) tables.LearnTable(fact.Name);
@@ -248,7 +247,8 @@ sealed class PlanDivision
         var trees = new Dictionary<(int Plan, object Tree), Ref<Node>>();
         var contents = plans.Select(p => new Layouts(p.Plan.Contents)).ToList();
         var digits = new Dictionary<int, int>();
-        var written = new Dictionary<int, List<(Piece Piece, int Choice, int Branch)>>();
+        var rowsOfPieces = new List<(int Output, int Number)>();
+        var writtenPieces = new Dictionary<int, List<(Piece Piece, int Choice, int Branch)>>();
         foreach (var (plan, step, owner) in divided.Select((d, at) => (d.Plan, 2 * d.Number + 1, owners[at])))
         {
             var nodes = input.Owner[owner].Nodes;
@@ -267,21 +267,22 @@ sealed class PlanDivision
                     case Plan.WriteBytes write:
                         input.WritesBytes.Add(new(nodes[i]));
                         List<(Piece Piece, int Choice, int Branch)> listed = [];
-                        written.Add(nodes[i].Index, listed);
-                        Add(write.Pieces, -1, 0);
+                        writtenPieces.Add(nodes[i].Index, listed);
+                        List(write.Pieces, -1, 0);
 
                         // Every piece is told to the rules, with what it is a part of.
-                        void Add(Seq<Piece> pieces, int choice, int branch)
+                        void List(Seq<Piece> pieces, int choice, int branch)
                         {
                             var place = 0;
                             foreach (var piece in Divider.Expanded(contents[plan], pieces))
                             {
                                 var number = listed.Count;
                                 listed.Add((piece, choice, branch));
+                                rowsOfPieces.Add((nodes[i].Index, number));
                                 input.PieceRow.Add(new(nodes[i], number, choice, branch, place++, piece is ChoosePiece, piece is RangePiece or TextPiece ? tables.TableOf(Reading.Model.Bytes.Name) : null));
                                 if (piece is not ChoosePiece choose) continue;
-                                Add(choose.IfTrue, number, 0);
-                                Add(choose.IfFalse, number, 1);
+                                List(choose.IfTrue, number, 0);
+                                List(choose.IfFalse, number, 1);
                             }
                         }
 
@@ -339,7 +340,7 @@ sealed class PlanDivision
         }
 
         Number(input, flat, owners, [.. divided.Select(d => d.Plan)]);
-        var result = RuleDividing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => RuleDividing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);
@@ -348,9 +349,9 @@ sealed class PlanDivision
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));
         References = output.ReferenceList.ToDictionary(r => r.Reference.Index, r => ((Rule)flat.Owners[r.Rule.Index], r.Leaf.Index));
-        var width = output.PieceWidth.ToDictionary(w => (input.PieceRow[w.Of].Output.Index, input.PieceRow[w.Of].Number), w => w.Width);
-        var pieceAt = output.PieceAt.ToDictionary(a => (input.PieceRow[a.Of].Output.Index, input.PieceRow[a.Of].Number), a => a.At);
-        Pieces = written.ToDictionary(w => w.Key, w => Divider.PiecesOf(w.Value, number => pieceAt[(w.Key, number)], number => width[(w.Key, number)]));
+        var width = output.PieceWidth.ToDictionary(w => (rowsOfPieces[w.Of.Index].Output, rowsOfPieces[w.Of.Index].Number), w => w.Width);
+        var pieceAt = output.PieceAt.ToDictionary(a => (rowsOfPieces[a.Of.Index].Output, rowsOfPieces[a.Of.Index].Number), a => a.At);
+        Pieces = writtenPieces.ToDictionary(w => w.Key, w => Divider.PiecesOf(w.Value, number => pieceAt[(w.Key, number)], number => width[(w.Key, number)]));
         StatesIn = output.StatesIn.DistinctBy(s => Parts[s.Solution.Index]).ToDictionary(s => Parts[s.Solution.Index], s => s.Number);
         ruleNodes = [.. Parts.Index().Where(p => p.Item is Rule).Select(p => p.Index)];
         Handed = output.HandedTo.ToLookup(h => (h.In.Index, h.Body), h => h.Is);

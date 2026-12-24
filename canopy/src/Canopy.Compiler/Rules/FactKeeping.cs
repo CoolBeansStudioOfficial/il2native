@@ -216,7 +216,7 @@ public static class FactKeeping
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForCards), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-        typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(byte)],
-    Stages = [typeof(FactKeeping)],
-    Outputs = [typeof(FactUse), typeof(RowOnce)])]
+        typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(GrowsHere), typeof(byte)],
+    Stages = [typeof(FactKeeping), typeof(RuleCutting)],
+    Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross)])]
 public static partial class FactPlacing;

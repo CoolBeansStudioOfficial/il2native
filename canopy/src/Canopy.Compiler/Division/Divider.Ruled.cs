@@ -308,7 +308,7 @@ sealed partial class Divider
             var (columns, counts) = (KernelForm)kernel.Number switch
             {
                 _ when tasks is [{ Do: Task.Solve }] => Climb(),
-                _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, kernel.Number == (int)KernelForm.Link),
+                _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, (KernelForm)kernel.Number),
                 KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
                 KernelForm.Each when isGpu => card.Add(Store, writes, rows),

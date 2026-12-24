@@ -59,7 +59,7 @@ sealed partial class Divider
             {
                 case Happening.Require: w.Require(Of(one.A)); break;
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
-                case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), WordsOf(w, WantedBy(divided.Parts[one.Node!.Index], 0))); break;
+                case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], 0)) : [Of(one.A)]); break;
                 case Happening.Search:
                     var (step, side) = (one.Node!.Index, one.Number);
                     (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side).Range!(w);

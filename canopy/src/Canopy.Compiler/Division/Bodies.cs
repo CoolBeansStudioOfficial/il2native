@@ -147,7 +147,7 @@ sealed class Bodies
 
         // No quantity has more steps than eight for each leaf and some more, and no line more pieces than two for each operand.
         input.Digits.Add(new(0, input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))])));
-        var result = BodyLowering.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => BodyLowering.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         columns = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
         counts = output.BodyCounts.ToLookup(c => c.Body.Index, c => c.Rows);

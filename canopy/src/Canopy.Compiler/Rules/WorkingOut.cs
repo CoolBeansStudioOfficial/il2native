@@ -91,7 +91,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(
     Reads = [
-        typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(WorkedTree), typeof(StateValue), typeof(ConstantNumber), typeof(LoopNumbers)],
+        typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(WorkedTree), typeof(StateValue), typeof(ValuesGiven), typeof(ConstantNumber), typeof(LoopNumbers)],
     Rules = [typeof(CountingLeaves), typeof(FindingStatements), typeof(LookingAround), typeof(WorkingThrough)])]
 public static class WorkingOut
 {
@@ -102,7 +102,7 @@ public static class WorkingOut
     // What children are together is only worked out where a state has few values, so that all pairs can be.
     [Rule]
     static Facts<WorkedCase> Starts(Table<WorkedTree> trees) =>
-        from tree in trees.Rows where tree.States <= Tree.Few && (tree.ValuesGiven ?? 0L) == tree.States * tree.Leaves select new WorkedCase(tree, -1, -1);
+        from tree in trees.Rows where tree.States <= Tree.Few && tree.ValuesGiven == tree.States * tree.Leaves select new WorkedCase(tree, -1, -1);
 
     [Rule]
     static Facts<WorkedCase> Pairs(Table<StateValue> values, Table<StateValue> others) =>

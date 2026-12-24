@@ -35,7 +35,7 @@ static class TableWriter
                     .Select(t => new SourceColumn(flat.Bytes(t.ToDisplayString(Global)), flat.Bytes(RowOf(t)?.ToDisplayString(Global) ?? "")))]), steps));
         }
 
-        var result = TableWriting.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => TableWriting.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var (texts, at) = (new List<byte[]>(), 0);
         foreach (var size in output.CodeSize)

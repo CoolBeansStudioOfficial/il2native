@@ -46,6 +46,49 @@ public readonly record struct Length(int Parts, bool HasNames);
 /// <summary>That something is carried along the rows up to a step.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasCarried(Ref<Node> Step);
 
+/// <summary>What a step of a rule is in the general form, where the rows it takes are formed already.</summary>
+public enum StepForm
+{
+    /// <summary>The rows of a table, which everything begins with.</summary>
+    Rows,
+
+    /// <summary>The rows of a range of each row before, written over the variables of the rows alone.</summary>
+    Over,
+
+    /// <summary>A test joins the condition.</summary>
+    Test,
+
+    /// <summary>A value gets a name.</summary>
+    Name,
+
+    /// <summary>An optional gets a name, what is in it gets one, and the condition asks whether there is something in it.</summary>
+    Present,
+
+    /// <summary>The rows of a table, one after another, with a state carried along them.</summary>
+    Sequence,
+
+    /// <summary>The rows of a range of each row before, with a state that begins anew in each.</summary>
+    SequenceOver,
+
+    /// <summary>One more for each row that meets the condition is carried along, and its position is that.</summary>
+    Numbered,
+
+    /// <summary>An amount of each row that meets the condition is carried along.</summary>
+    Totaled,
+
+    /// <summary>The rows of a table, and what a tree or graph gives each.</summary>
+    Climbed,
+
+    /// <summary>The same, and the condition is that the walk reaches the row.</summary>
+    Visited,
+}
+
+/// <summary>A step of a rule in the general form: what it is, and how many steps are before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Formed(Ref<Owner> Rule, Ref<Node> Step, int Before, StepForm Form);
+
+/// <summary>How many steps are before one.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StepsBefore(Ref<Node> Step, int Number);
+
 /// <summary>The variable that goes over the rows of a relation.</summary>
 [Fact(Combine.Only)] public readonly partial record struct RowVariable(Ref<Node> Relation, Ref<Node> Variable);
 
@@ -197,6 +240,26 @@ public static class Generalizing
     static Facts<TiledBy> Tiled(Table<FirstAlong> all) =>
         from one in all where one.Table.IsGoneThrough from owner in one.Range.Declared from column in one.Range.Name select new TiledBy(one.Table, owner, column);
 
+    // The general form.
+
+    static StepForm FormOf(Ref<Node> step) => step.Kind switch
+    {
+        NodeKind.Scan => StepForm.Rows,
+        NodeKind.Filter => StepForm.Test,
+        NodeKind.Let => StepForm.Name,
+        NodeKind.Present => StepForm.Present,
+        NodeKind.Expand => StepForm.Over,
+        NodeKind.SolveSequence => IsOver(step) ? StepForm.SequenceOver : StepForm.Sequence,
+        NodeKind.Number => StepForm.Numbered,
+        NodeKind.RunningTotal => StepForm.Totaled,
+        NodeKind.Visit => StepForm.Visited,
+        _ => StepForm.Climbed,
+    };
+
+    [Rule]
+    static Facts<Formed> Forms(Table<IsStep> steps) =>
+        from one in steps where IsGeneral(one.Step.Owner) from before in one.Step.StepsBefore select new Formed(one.Step.Owner, one.Step, before, FormOf(one.Step));
+
     // Orders.
 
     [Rule]
@@ -281,6 +344,10 @@ static class Measuring
 [Repeat(BoundedBy = "how many steps a rule has")]
 static class Stepping
 {
+    [Rule] static Facts<StepsBefore> NoneBefore(Table<IsStep> all) => from one in all where !Generalizing.HasInput(one.Step) select new StepsBefore(one.Step, 0);
+
+    [Rule] static Facts<StepsBefore> MoreBefore(Table<IsStep> all) => from one in all where Generalizing.HasInput(one.Step) from input in one.Step.First from before in input.StepsBefore select new StepsBefore(one.Step, before + 1);
+
     [Rule] static Facts<IsStep> All(Table<Owner> owners) => from rule in owners.Rows where Generalizing.IsOwn(rule) from rows in rule.Root.First select new IsStep(rows);
 
     [Rule] static Facts<IsStep> Inputs(Table<IsStep> all) => from one in all where Generalizing.HasInput(one.Step) from input in one.Step.First select new IsStep(input);
@@ -358,5 +425,5 @@ static class Matching
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte)],
     Stages = [typeof(Numbering), typeof(Generalizing)],
-    Outputs = [typeof(IsNotGeneral), typeof(TiledBy), typeof(FindsValues)])]
+    Outputs = [typeof(IsNotGeneral), typeof(TiledBy), typeof(FindsValues), typeof(Formed)])]
 public static partial class GeneralFinding;

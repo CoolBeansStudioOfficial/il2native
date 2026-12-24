@@ -43,10 +43,8 @@ abstract class CardKernels
 
     /// <summary>Adds a kernel that lets what is new spread to the rows that wait for it.</summary>
     /// <param name="passing">How many lists of links there are that shortcuts can be found from. With any, the kernel goes along shortcuts too.</param>
-    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing);
-
-    /// <summary>Whether that kernel can go along shortcuts for these facts.</summary>
-    public abstract bool HasShortcuts(IReadOnlyList<Spreading> given);
+    /// <param name="inRounds">Whether it has to go in rounds, where a kernel has another form without them.</param>
+    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, bool inRounds);
 
     /// <summary>Adds a kernel that writes the links of some rows, for shortcuts.</summary>
     public abstract KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link);

@@ -436,7 +436,13 @@ public static class TableCode
     static bool IsWide(Ref<Part> part) =>
         IsNumber(part) && (TypeOf(part).Primitive is Primitive.I64 or Primitive.U64 or Primitive.F64 || (part.In.Table.Combine == Combining.Sum && IsValue(part)));
 
-    static bool IsSmall(Ref<Part> part) => IsNumber(part) && !IsFact(part.In) && TypeOf(part).FitsByte;
+    static bool IsSmall(Ref<Part> part) => IsNumber(part) && IsNarrow(!IsFact(part.In), TypeOf(part).FitsByte);
+
+    /// <summary>
+    /// Whether a value of a column is stored in a byte: where a byte holds every value that its declaration allows, and only the host writes
+    /// it, which threads of a graphics card cannot do for parts of a word. These are the columns of input tables.
+    /// </summary>
+    internal static bool IsNarrow(bool isInput, bool fitsByte) => isInput && fitsByte;
 
     static Write StoredAt(Ref<Part> part) => Texts.Decimal((part.StoredBefore ?? 0) - (part.In.FirstStored ?? 0));
 
