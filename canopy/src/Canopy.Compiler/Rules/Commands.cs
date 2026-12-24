@@ -61,7 +61,7 @@ public enum Parameter
     PushKernel = 32 * (int)CommandKind.Push, PushFacts, PushReads, PushCounts, PushMarks, PushChanged, PushNews, PushRounds, PushTimes, PushSpreads, PushLinks, PushImproving,
     UnpackBits = 32 * (int)CommandKind.Unpack, UnpackWords, UnpackKept, UnpackIndex,
     CountKernel = 32 * (int)CommandKind.Count, CountRows, CountReads, CountCounts, CountNumbers, CountResults,
-    MarkKernel = 32 * (int)CommandKind.Mark, MarkRows, MarkReads, MarkCounts, MarkMarks, MarkChanged,
+    MarkKernel = 32 * (int)CommandKind.Mark, MarkRows, MarkReads, MarkCounts, MarkMarks, MarkChanged, MarkSwept, MarkSweptRows, MarkUnspread, MarkLeft,
     LoopLimit = 32 * (int)CommandKind.Loop, LoopRounds, LoopBody,
     BreakCounts = 32 * (int)CommandKind.Break,
     CarryFrom = 32 * (int)CommandKind.Carry, CarryTo, CarryCountsFrom, CarryCountsTo,
