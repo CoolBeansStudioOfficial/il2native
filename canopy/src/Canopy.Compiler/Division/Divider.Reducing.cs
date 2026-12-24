@@ -18,11 +18,7 @@ sealed partial class Divider
         public IReadOnlyList<int> Columns => Stored ?? (Column < 0 ? [] : [Column]);
     }
 
-    bool IsReducible(Combining combine, PlanType? type) => uses.IsReducible(combine, type);
-
     static bool IsReducible(Layouts layouts, Combining combine, PlanType? type) => FactUses.IsReducible(layouts, combine, type);
-
-    bool IsReducible(FactTable fact) => isMerged && uses.IsReducible(fact);
 
     public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
 
@@ -42,8 +38,6 @@ sealed partial class Divider
 
     /// <summary>What a place has before anything is given to it.</summary>
     static Leaf Beginning(KernelWriter w, Combining combine) => combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(combine is Combining.Min or Combining.All ? -1 : 0);
-
-    static int[] ChangedBy(int isThere, IReadOnlyList<Reduced> places) => [.. places.SelectMany(p => p.Columns).Append(isThere).Where(c => c >= 0)];
 
     /// <summary>Adds what one row has to say about another one.</summary>
     /// <param name="isOnce">Whether it is the only one that has.</param>
@@ -87,38 +81,5 @@ sealed partial class Divider
         if (fact.Combine == Combining.Only)
             return (type is RefType ? -1 : Of(Parameter.PlaceIsThere, 0), [new(Combining.Only, type!, -1, [.. layouts.Storage(type!).Select((_, leaf) => Of(Parameter.PlaceValue, leaf + 1))], $"\"{OnlyOne(fact)}\"")]);
         return (Of(Parameter.PlaceIsThere, 0), [new(fact.Combine, type!, type is null ? -1 : Of(Parameter.PlaceValue, 1))]);
-    }
-
-    /// <summary>Lets each row of a relation give something to another row's places. Returns the count of rows that do, or -1.</summary>
-    int ToPlaces(Relation from, int isThere, IReadOnlyList<Reduced> places, Expr row, IReadOnlyList<Expr> values)
-    {
-        var changes = ChangedBy(isThere, places);
-        var needed = VariablesOf([row, .. values]);
-        var route = IsRoute(from) ? RouteOf(from, needed) : new(Rows(from, needed), [], []);
-        void Give(KernelWriter w) => Reduce(w, isThere, places, w.Evaluate(row).Only, [.. values.Select(w.Evaluate)]);
-        return isGpu ? MakeInStages(route, changes, null, Give) : Make(route, [], w =>
-        {
-            Give(w);
-            return [];
-        }, changes);
-    }
-
-    /// <summary>Groups of the rows that refer to the same row. The rows they refer to have an order, and so the groups do.</summary>
-    Frame DivideByPlace(Group group, HashSet<int> needed)
-    {
-        var keys = layouts.Tables[((RefType)group.KeyValues[0].Type).Table].Rows;
-        var totals = group.Totals.Where(t => needed.Contains(t.Result.Id)).ToList();
-        var (isThere, places) = Places(keys, [.. totals.Select(t => (t.Combine, (PlanType?)t.Value.Type))]);
-        ToPlaces(group.Input, isThere, places, group.KeyValues[0], [.. totals.Select(t => t.Value)]);
-        var (count, index) = Keep(isThere, keys);
-        var result = new Frame(count, new() { [group.Keys[0].Id] = new(group.Keys[0].Type, [index]) });
-        if (totals.Count == 0) return result;
-        var columns = totals.ConvertAll(t => (IReadOnlyList<int>)(t.Combine == Combining.Sum ? [Column('w')] : ColumnsFor(t.Result.Type)));
-        Apply(new(count, NoVariables), [.. columns.SelectMany(c => c)], w =>
-        {
-            for (var i = 0; i < totals.Count; i++) w.Store(columns[i], Read(w, places[i], w.Column(index)));
-        });
-        for (var i = 0; i < totals.Count; i++) result.Variables[totals[i].Result.Id] = new(totals[i].Result.Type, columns[i]);
-        return result;
     }
 }

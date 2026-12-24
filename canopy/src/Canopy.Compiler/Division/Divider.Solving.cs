@@ -36,23 +36,6 @@ sealed partial class Divider
         };
     }
 
-    /// <summary>The trees that were solved for steps which rules do not divide yet.</summary>
-    readonly Dictionary<int, Frame> solvedTrees = [];
-
-    /// <summary>The rows of a tree in such a step. It is solved where it is first asked for.</summary>
-    Frame TreeRows(Relation relation)
-    {
-        var (made, tree) = divided[plan, target, relation];
-        if (!solvedTrees.ContainsKey(tree))
-        {
-            if (relation is SolveSequence { Input: not (Scan or Unit) } sequence) foreign.TryAdd(divided.InputOf(tree), Rows(sequence.Input, VariablesOf([sequence.Input, sequence.Range, sequence.Start])));
-            Add(made);
-            solvedTrees.Add(tree, FrameOf(made.Partition, tree));
-        }
-
-        return solvedTrees[tree] with { Variables = new(solvedTrees[tree].Variables) };
-    }
-
     /// <summary>What the kernel of one command does.</summary>
     sealed class TreeKernel(Divider divider, Relation tree, int n, int number)
     {

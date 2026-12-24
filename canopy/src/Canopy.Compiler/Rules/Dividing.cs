@@ -30,6 +30,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A rule in a step that is divided by rules, alone or with others. What does not depend on how it ends is said for these.</summary>
 [Fact(Combine.Any)] public readonly partial record struct OwnerIn(Ref<Partition> In, int Step, Ref<Owner> Rule);
 
+/// <summary>That the facts of a repeat are tables that get longer in each round.</summary>
+[Fact(Combine.Any)] public readonly partial record struct RunsInRounds(Ref<Together> Repeat);
+
 // What is asked for.
 
 /// <summary>A variable that an expression, or anything else in a rule, uses.</summary>
@@ -220,6 +223,12 @@ public enum KernelForm
     /// <summary>The three kernels of a fold.</summary>
     Fold,
 
+    /// <summary>One of the kernels of a repeat whose facts spread, and one that says what a link does to a value. See <see cref="SpreadDividing"/>.</summary>
+    Spread, Link,
+
+    /// <summary>One of the kernels of a repeat whose facts go along links both ways. See <see cref="Uniting"/>.</summary>
+    Unite,
+
     /// <summary>Goes along chains, where what a row gets depends on others.</summary>
     Tree,
 }
@@ -257,6 +266,9 @@ public enum Task
 
     /// <summary>Does what the command with a number does for the solution that is the node, on a graphics card. See <see cref="FoldDividing"/>.</summary>
     Fold,
+
+    /// <summary>Does what the command with a number does for a repeat, for the read that is the node or for all of it.</summary>
+    Spread, Unite,
 
     /// <summary>Does what the command with a number does for the tree that is the node. See <see cref="Climbing"/>.</summary>
     Solve,

@@ -32,6 +32,10 @@ public enum NodeKind
 
     // The general form of several rules, and what is computed for each row there.
     Solved, Named, CarriedState, Result,
+
+    // What reading makes of an operation that is no value of a plan: a table, several values with names, the rows of a group, and how many bytes
+    // something describes.
+    Whole, Parts, Grouped, SizeOf,
 }
 
 public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }

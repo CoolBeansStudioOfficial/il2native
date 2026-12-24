@@ -57,7 +57,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(Reads = [
     typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SameSide), typeof(Slot),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(ComesFrom), typeof(ComesFromSecond)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(RunsInRounds), typeof(ComesFrom), typeof(ComesFromSecond)])]
 public static class Meeting
 {
     /// <summary>Which side a part of a step is, or -1.</summary>
@@ -152,7 +152,7 @@ public static class Meeting
     static Facts<Bucketing> Buckets(Table<OwnerIn> rules, Table<Seek> sides) =>
         from one in rules.Rows
         join side in sides.Rows on one.Rule equals side.User.Owner
-        where !side.IsSearched && !side.IsSharedSide && (!one.Rule.In.IsRepeat || side.User.IsInForeign)
+        where !side.IsSearched && !side.IsSharedSide && (!one.Rule.In.RunsInRounds || side.User.IsInForeign)
         from first in side.Relation.RouteFrom
         select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
 
