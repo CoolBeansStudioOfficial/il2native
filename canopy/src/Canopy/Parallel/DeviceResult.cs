@@ -185,6 +185,17 @@ public static class PipelineRun
         return !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) ? solved : program();
     }
 
+    /// <summary>Section 5.2 of CANOPY.md: the estimates of the devices that there are, the best first.</summary>
+    public static IReadOnlyList<(Device Device, Estimate Estimate)> Rank<O>(Input input, IEnumerable<Device> devices, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class
+    {
+        ArgumentNullException.ThrowIfNull(devices);
+        var earlier = past?.ToList();
+        return [.. devices
+            .Where(d => d.IsScalar || d.Has(program()) || (d.RunsSolutions && solution?.Invoke() is { } solved && d.Has(solved)))
+            .Select(d => (Device: d, Estimate: Estimate(input, d, options, program, solution, earlier)))
+            .OrderBy(e => e.Estimate.Time)];
+    }
+
     public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class
     {
         ArgumentNullException.ThrowIfNull(input);

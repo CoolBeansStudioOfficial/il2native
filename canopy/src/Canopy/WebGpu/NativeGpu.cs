@@ -41,10 +41,10 @@ sealed unsafe class NativeGpu : GpuApi
         const int Times = 9, Subgroups = 0x12, ManyThreads = 0x50004, FewestInSubgroup = 8;
         var info = new Native.AdapterInfo();
         native.AdapterGetInfo(adapter, &info);
-        hasSubgroups = info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
+        hasSubgroups = library.Features.Subgroups && info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
         native.AdapterInfoFreeMembers(info);
-        hasTimes = native.AdapterHasFeature(adapter, Times) != 0;
-        takesThreads = native.AdapterHasFeature(adapter, ManyThreads) != 0;
+        hasTimes = library.Features.Timestamps && native.AdapterHasFeature(adapter, Times) != 0;
+        takesThreads = library.Features.Threads && native.AdapterHasFeature(adapter, ManyThreads) != 0;
         var features = stackalloc int[3];
         var count = 0u;
         if (hasTimes) features[count++] = Times;

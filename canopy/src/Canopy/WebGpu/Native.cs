@@ -127,6 +127,9 @@ sealed unsafe class Native : IDisposable
     }
 
     public const int Success = 1;
+
+    /// <summary>What waiting says if the time is over before the answer is there.</summary>
+    public const int TimedOut = 2;
     const int WaitAnyOnly = 1;
     public const int AllowSpontaneous = 3;
 

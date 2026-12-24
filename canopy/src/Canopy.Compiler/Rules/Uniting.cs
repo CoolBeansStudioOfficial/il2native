@@ -9,7 +9,8 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>A repeat of the plan that is divided that way.</summary>
 /// <param name="Links">The table whose rows are the links.</param>
-[Table] public readonly partial record struct UnitedRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Ref<GrownFact> Fact, Ref<Declared> Links);
+/// <param name="There">The rule that hands the fact on along them. Another one hands it back.</param>
+[Fact(Combine.Any)] public readonly partial record struct UnitedRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Ref<GrownFact> Fact, Ref<Declared> Links, Ref<Owner> There);
 
 /// <summary>What the commands of such a repeat do, and the names of what they make. All are about its fact.</summary>
 static class Unite

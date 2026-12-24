@@ -243,7 +243,8 @@ sealed class Shortest
         foreach (var fact in kinds.Select(k => k.Makes).Concat(outputs).Concat(look.Mentions.SelectMany(m => m))) if (fact is not null) names.LearnTable(fact);
         var formulas = new Formulas(names, input.Formula, said.SelectMany(s => s.Items.Select(i => i.Is).Concat(s.Named.Keys).Concat(s.Named.Values).Concat<object?>([s.Made, s.Begins]).OfType<object>()));
 
-        var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count))]);
+        var whole = input.AllOfIt.Add(new(0));
+        var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count, whole))]);
         var sayings = input.Saying.AddRange([.. kinds.Select(k => new Saying(turns[k.Step], k.Makes is null ? null : names.TableOf(k.Makes), k.Kind))]);
         var sayingOf = kinds.Select((k, i) => (k.Step, i)).GroupBy(k => k.Step).ToDictionary(g => g.Key, g => g.First().i);
         var makers = new Dictionary<string, int>();
@@ -264,7 +265,7 @@ sealed class Shortest
         input.IsOutput.AddRange([.. outputs.Select(o => new IsOutput(names.TableOf(o)))]);
         var result = DetourFinding.Run(input, Device.SingleCore);
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        if (made.GoesByRows.Count == 0 && made.FirstSpare.Count == 0) return false;
+        if (made.GoesByRows.Count == 0 && made.SpareNow.Count == 0) return false;
 
         var writing = new Writing(made, formulas, numbers);
         var gone = new HashSet<int>();
@@ -276,13 +277,12 @@ sealed class Shortest
             gone.Add(reader.Step);
         }
 
-        if (gone.Count == 0)
-            foreach (var spare in made.FirstSpare)
-            {
-                var (at, clause) = (spare.Step.Index, said[spare.Clause.Index]);
-                var repeat = (Repeat)steps[at];
-                steps[at] = repeat with { Rules = repeat.Rules.Where((_, i) => i != clause.Rule).Concat(writing.RulesFor(spare.Clause.Index, repeat.Rules[clause.Rule].Name, clause.Makes)).ToSeq() };
-            }
+        foreach (var spare in made.SpareNow)
+        {
+            var (at, clause) = (spare.Step.Index, said[spare.Clause.Index]);
+            var repeat = (Repeat)steps[at];
+            steps[at] = repeat with { Rules = repeat.Rules.Where((_, i) => i != clause.Rule).Concat(writing.RulesFor(spare.Clause.Index, repeat.Rules[clause.Rule].Name, clause.Makes)).ToSeq() };
+        }
 
         steps = [.. steps.Where((_, i) => !gone.Contains(i))];
         return true;

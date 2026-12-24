@@ -59,6 +59,7 @@ sealed partial class Divider
             {
                 case Happening.Require: w.Require(Of(one.A)); break;
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
+                case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), WordsOf(w, WantedBy(divided.Parts[one.Node!.Index], 0))); break;
                 case Happening.Search:
                     var (step, side) = (one.Node!.Index, one.Number);
                     (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side).Range!(w);
@@ -150,6 +151,7 @@ sealed partial class Divider
             var variable = (Local)divided.Parts[one.Variable.Index];
             switch (one.As)
             {
+                case BoundAs.Read: w.Define(variable.Id, w.ReadAt(new(variable.Type, [.. layouts.Storage(variable.Type).Select((_, leaf) => NumberOf(partition, one.Column with { Part = one.Column.Part + leaf }))]), Of(one.Row))); break;
                 case BoundAs.Row: w.Attach(new Dictionary<int, Source> { [variable.Id] = new(variable.Type, []) }, Of(one.Row)); break;
                 case BoundAs.Kept:
                     if (FrameOf(partition, one.Node!.Index).Variables.TryGetValue(variable.Id, out var source)) w.Attach(new Dictionary<int, Source> { [variable.Id] = source }, Of(one.Row));
@@ -159,6 +161,7 @@ sealed partial class Divider
                     break;
                 case BoundAs.Marked: w.Define(variable.Id, IsWhole(one.Row) ? Whole(one.Row) with { Type = variable.Type } : new(variable.Type, [Of(one.Row)])); break;
                 case BoundAs.Value: w.DefineLater(variable.Id, (Expr)divided.Parts[one.Node!.Index]); break;
+                case BoundAs.Taken: w.DefineLater(variable.Id, new ValueOf(variable.Type, (Expr)divided.Parts[one.Node!.Index])); break;
                 case BoundAs.Inner:
                     var optional = w.Evaluate((Expr)divided.Parts[one.Node!.Index]);
                     w.Define(variable.Id, optional.Part(1, variable.Type, optional.Leaves.Count - 1));
@@ -185,6 +188,7 @@ sealed partial class Divider
                 Reckoned.Stored => NumberOf(partition, one.Column) is var column ? w.ColumnAt(column, Of(one.A), recorder.StoredAs(column)) : default,
                 Reckoned.Choice => w.If(Of(one.A), Of(one.B), Of(one.C)),
                 Reckoned.Number => w.Int(one.Number),
+                Reckoned.Nought => w.Constant(((PrimitiveType)((Expr)divided.Parts[one.Node!.Index]).Type).Kind, "0"),
                 Reckoned.WideNumber => w.Constant(Primitive.I64, one.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 Reckoned.Not => w.Not(Of(one.A)),
                 Reckoned.Wide => w.As(Primitive.I64, Of(one.A)),

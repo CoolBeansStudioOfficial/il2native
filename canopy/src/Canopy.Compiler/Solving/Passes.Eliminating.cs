@@ -86,7 +86,7 @@ sealed partial class Passes
         }
 
         foreach (var ((law, column), name) in names) input.Placeholder.Add(new(solving.Of(name), places[law], column));
-        var steps = input.ValueStep.AddRange([.. Enumerable.Range(0, 11).Select(i => new ValueStep(i))]);
+        var steps = input.ValueStep.AddRange([.. Enumerable.Range(0, Weighing.ValueSteps).Select(i => new ValueStep(i))]);
         foreach (var fact in makers.Select(m => facts[m.Key]))
             input.Removable.Add(new(
                 solving.tables.TableOf(fact.Name), fact.AtMostOnePerRow ? solving.Of(RowOf(((RefType)fact.Columns[0].Type).Table)) : null, needed.Contains(fact.Name),

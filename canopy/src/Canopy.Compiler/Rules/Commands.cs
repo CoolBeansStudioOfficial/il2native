@@ -95,6 +95,9 @@ public enum Parameter
     /// <summary>The same for those that come in lists: where the facts about the row begin, and how many there are, or -1 for a set that is unknown.</summary>
     TableFirst, TableCount,
 
+    /// <summary>For a fact of a repeat: the rows that are new, and the rows that new or changed facts are about.</summary>
+    TableNew, TableChanged,
+
     /// <summary>For facts that state a nesting: how deep each is nested.</summary>
     TableNesting,
 

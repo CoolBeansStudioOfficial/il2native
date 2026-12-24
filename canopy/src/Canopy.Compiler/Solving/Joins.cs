@@ -179,7 +179,7 @@ sealed class Joins
     {
         var by = links.ToDictionary(l => l.At.Index);
         asking = [.. made.OnlyAsks.Select(a => a.Join.Index)];
-        var ranks = made.Rank.ToDictionary(r => r.Step.Index, r => r.Number);
+        var ranks = made.PlaceAmong.ToDictionary(r => r.Step.Index, r => r.Number);
         places = made.ComesAfter.ToDictionary(c => c.Step.Index, c => (c.Number, ranks[c.Step.Index]));
         homes = made.HomeOf.Where(h => !by[h.Step.Index].GoesOver || asking.Contains(h.Step.Index)).ToLookup(h => h.Walk.Index, h => by[h.Step.Index]);
         meeting = made.KeepsWhatMeets.Where(k => k.Join is not null).ToLookup(k => k.Join!.Index, k => by[k.Later.Index]);
@@ -195,7 +195,7 @@ sealed class Joins
 
         // What takes a look into other rows comes after what is known at once.
         var between = homes[rows.At.Index].Concat(begin[rows.At.Index])
-            .OrderBy(l => places[l.At.Index].After).ThenBy(l => places[l.At.Index].Rank).ThenBy(l => l.Join is not null).ThenBy(l => l.At.Index).ToLookup(l => places[l.At.Index].After);
+            .OrderBy(l => places[l.At.Index].After).ThenBy(l => places[l.At.Index].Rank).ThenBy(l => l.At.Index).ToLookup(l => places[l.At.Index].After);
         var result = between[-1].Aggregate(rows.First(), Between);
         foreach (var (number, step) in rows.Steps.Index())
         {

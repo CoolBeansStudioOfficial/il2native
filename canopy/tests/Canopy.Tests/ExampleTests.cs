@@ -273,4 +273,58 @@ public class ExampleTests
         Assert.Equal(10, Write.Unsigned(ulong.MaxValue).Content.Length);
         Assert.Equal("ab"u8.ToArray(), (Write.Byte(97) + Write.Nothing + Write.Byte(98)).Content.ToArray());
     }
+
+    /// <summary>Methods with a few operations each, called in a tree from the second of them.</summary>
+    static Specification.Input Methods(int methods)
+    {
+        var input = new Specification.Input();
+        var all = input.Method.Reserve(methods);
+        for (var i = 0; i < methods; i++)
+            input.Method[all[i]] = new(new(0, i), input.Op.AddRange([.. Enumerable.Range(0, i % 5).Select(j => new Op((OpKind)((i + j) % 3)))]));
+        for (var i = 1; i < methods; i++) input.Call.Add(new(all[i / 3], all[i]));
+        input.Root.Add(new(all[1]));
+        input.Local.AddRange(new(TypeKind.Double), new(TypeKind.Int32), new(TypeKind.Pointer));
+        return input;
+    }
+
+    /// <summary>Section 2: the document's own examples, on every device and not only on scalar.</summary>
+    [Fact]
+    public void The_examples_agree_on_every_device()
+    {
+        var linked = new Linked.Input();
+        var methods = linked.Method.Reserve(5);
+        for (var i = 0; i < 5; i++) linked.Method[methods[i]] = new(new(0, i), i == 1 ? linked.Op.AddRange(new(), new(), new(), new()) : Range<Op>.Empty);
+        foreach (var (caller, target) in ((int, int)[])[(0, 1), (1, 2), (2, 1), (2, 3), (4, 4)]) linked.Call.Add(new(methods[caller], methods[target]));
+        var number = linked.Definition.Add(new(IsGeneric: false));
+        var list = linked.Definition.Add(new(IsGeneric: true));
+        linked.Makes.AddRange(new(number, list), new(list, list));
+        linked.Symbol.AddRange(new(linked.Bytes.AddRange([.. "main"u8]), true), new(Range<byte>.Empty, false));
+        foreach (var (type, input) in new (Type, object)[] { (typeof(Linked), linked), (typeof(Specification), Methods(70)) })
+        {
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(70))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+                Agreement.SameSolved(type, input, expected, device, device.Name);
+            }
+        }
+    }
+
+    /// <summary>Section 6: why a fact holds, asked of every device.</summary>
+    [Fact]
+    public void Every_device_says_why()
+    {
+        var input = Methods(20);
+        string Why(Device device)
+        {
+            RunResult<Specification.Output> result;
+            do result = Specification.Run(input, device, new() { Why = true });
+            while (result.Status == RunStatus.NeedsMoreRounds);
+            return string.Join("\n", result.Output!.Live.Select(l => result.Why(l)!.ToString()).Concat(result.Output.Protected.Select(p => result.Why(p)!.ToString())));
+        }
+
+        var expected = Why(Device.Scalar);
+        Assert.Contains("by Canopy.Examples.Reachability.CallsReach", expected);
+        foreach (var device in Devices.For(20)) Assert.True(expected == Why(device), device.Name);
+    }
 }
