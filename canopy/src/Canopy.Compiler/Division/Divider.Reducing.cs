@@ -9,48 +9,24 @@ namespace Canopy.Compiler.Division;
 /// </summary>
 sealed partial class Divider
 {
-    /// <summary>One value for each row of a table.</summary>
-    /// <param name="Column">Its word, or its sum in 64 bits. Without one, all there is to know is whether the row has any.</param>
-    /// <param name="Stored">If there must be only one value: its columns in place of that.</param>
-    sealed record Reduced(Combining Combine, PlanType Type, int Column, IReadOnlyList<int>? Stored = null, string Problem = "")
-    {
-        public IReadOnlyList<int> Columns => Stored ?? (Column < 0 ? [] : [Column]);
-    }
-
     public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
-
-    /// <summary>Adds what one row has to say about another one.</summary>
-    /// <param name="isOnce">Whether it is the only one that has.</param>
-    static void Reduce(KernelWriter w, int isThere, IReadOnlyList<Reduced> places, Leaf row, IReadOnlyList<Value> values, bool isOnce = false)
-    {
-        if (places is [{ Stored: { } stored } one])
-        {
-            w.Claim(isThere, stored, row, w.Parts(values[0]), isOnce, one.Problem);
-            return;
-        }
-
-        w.Mark(isThere, row);
-        for (var i = 0; i < places.Count; i++)
-        {
-            if (places[i].Column < 0) continue;
-            if (places[i].Combine == Combining.Sum) w.AddTo(places[i].Column, row, w.As(Primitive.I64, values[i].Only));
-            else w.Raise(places[i].Column, row, w.Words(values[i])[0], isSmallest: places[i].Combine is Combining.Min or Combining.All);
-        }
-    }
 
     /// <summary>What the plan does with its facts.</summary>
     readonly FactUses uses;
 
     bool GoesToPlaces(FactTable fact) => uses.GoesToPlaces(fact);
 
-    /// <summary>The places that a fact has for each row that it could be about.</summary>
-    (int IsThere, IReadOnlyList<Reduced> Values) ReducedOf(FactTable fact)
+    /// <summary>
+    /// The places that a fact has for each row that it could be about: whether the row has any, and the columns of the values. A fact of which there
+    /// must be only one value has that in the columns that it is stored in.
+    /// </summary>
+    (int IsThere, IReadOnlyList<int> Columns) PlacesOf(FactTable fact)
     {
         var (partition, table) = (divided.PartitionOf(plan, target), divided.NumberOf(fact.Name));
         int Of(Parameter parameter, int part) => NumberOf(partition, new(parameter, table, part));
         var type = fact.HasValue ? fact.Columns[fact.Keys].Type : null;
         if (fact.Combine == Combining.Only)
-            return (type is RefType ? -1 : Of(Parameter.PlaceIsThere, 0), [new(Combining.Only, type!, -1, [.. layouts.Storage(type!).Select((_, leaf) => Of(Parameter.PlaceValue, leaf + 1))], $"\"{OnlyOne(fact)}\"")]);
-        return (Of(Parameter.PlaceIsThere, 0), [new(fact.Combine, type!, type is null ? -1 : Of(Parameter.PlaceValue, 1))]);
+            return (type is RefType ? -1 : Of(Parameter.PlaceIsThere, 0), [.. layouts.Storage(type!).Select((_, leaf) => Of(Parameter.PlaceValue, leaf + 1))]);
+        return (Of(Parameter.PlaceIsThere, 0), type is null ? [] : [Of(Parameter.PlaceValue, 1)]);
     }
 }

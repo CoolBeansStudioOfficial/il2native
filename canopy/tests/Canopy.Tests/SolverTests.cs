@@ -147,7 +147,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     }
 
     /// <summary>Whether a condition is tested for each of some rows although it uses nothing of them. Then it could be tested once, before them.</summary>
-    /// <param name="grows">What grows in the repeat that it is in. What reads that stays behind rows that do not grow, so that those are found once.</param>
+    /// <param name="grows">What grows in the repeat that it is in. What reads that stays behind rows that can be found once, before all rounds.</param>
     static bool CouldBeEarlier(Filter filter, Seq<string>? grows)
     {
         bool Reads(object part) => grows is not null && Nodes.All(part).Any(n => ((n as FactOf)?.Fact ?? (n as Scan)?.Table) is { } read && grows.Contains(read));
@@ -162,15 +162,29 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
                 Present present => (present.Input, [present.Value.Id]),
                 Expand expand => (expand.Input, [expand.Row.Id]),
                 Members members => (members.Input, [members.Member.Id]),
-                Join join => (join.Left, Joins.GivenBy(join.Right)),
+                Join join => (join.Left, GivenBy(join.Right)),
                 _ => ((Relation?)null, new HashSet<int>()),
             };
             if (before is null || used.Overlaps(given)) return false;
             var over = rows switch { Expand expand => expand.Range, Members members => members.Set, Join join => join.Right, _ => (object?)null };
-            if (over is not null) return !isLate || Reads(over);
+            if (over is not null) return !isLate || Reads(rows);
             rows = before;
         }
     }
+
+    /// <summary>The variables that rows have. Rows that were only asked about give none.</summary>
+    static HashSet<int> GivenBy(Relation rows) => rows switch
+    {
+        Exists exists => GivenBy(exists.Input),
+        Fewer fewer => GivenBy(fewer.Input),
+        Filter filter => GivenBy(filter.Input),
+        Let let => [.. GivenBy(let.Input), let.Variable.Id],
+        Present present => [.. GivenBy(present.Input), present.Value.Id],
+        Expand expand => [.. GivenBy(expand.Input), expand.Row.Id],
+        Members members => [.. GivenBy(members.Input), members.Member.Id],
+        Join join => [.. GivenBy(join.Left), .. GivenBy(join.Right)],
+        _ => [.. Nodes.All(rows).OfType<Canopy.Compiler.Plan.Local>().Select(l => l.Id)],
+    };
 
     /// <summary>The example of CANOPY.md section 3.2 on every device, where blocks of rows begin in the middle of things.</summary>
     [Theory]

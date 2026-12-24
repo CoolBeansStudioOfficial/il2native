@@ -93,7 +93,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
 
     static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows, fact.Next.Count > 0 ? fact.Next[0] : -1, fact.Next.Count > 1 ? fact.Next[1] : -1)
     {
-        Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.Words >= 0, Traits.Valued) | If(fact.IsSmallest, Traits.Least),
+        Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.IsSmallest, Traits.Least),
     };
 
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, int variant, bool inRounds)
@@ -110,7 +110,6 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
 
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, all.FindIndex(f => f.Known == use.Target))
         {
-            Traits = Fill.If(use.Start < 0, Traits.Own) | Fill.If(use.Members < 0, Traits.Itself) | Fill.If(use.Target >= 0, Traits.Marks),
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
             Sizes = use.Target >= 0 ? [] : writers[use].Sizes,
         };

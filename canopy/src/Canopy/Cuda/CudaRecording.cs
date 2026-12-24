@@ -166,6 +166,12 @@ sealed class CudaRecording
 
     int NewCount() => TemporaryCounts + counts++;
 
+    /// <summary>For each column of rows in order whose groups are found next: where their sorted keys are, and the number that says whether they are there.</summary>
+    readonly Dictionary<int, (int Keys, int Flag)> sortedKeys = [];
+
+    static IEnumerable<Divide> DivisionsOf(IEnumerable<Command> commands, int order) =>
+        commands.SelectMany(c => c is Loop loop ? DivisionsOf(loop.Body, order) : c is Divide divide && divide.Order == order ? [divide] : []);
+
     readonly Stack<int> freeSlots = [];
 
     /// <summary>A place for something that only this command needs.</summary>
@@ -1356,7 +1362,7 @@ sealed class CudaRecording
 
     /// <summary>Sorts rows. Only if there are so many that several blocks do it they need more room.</summary>
     /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
-    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false, bool isDivided = false)
     {
         var (one, large, many) = (Rows(Schedule.One), NewCount(), NewCount());
         if (words.Count > CudaSorting.MostWords) Add(Step.Scale, large, one, 1);
@@ -1370,7 +1376,16 @@ sealed class CudaRecording
         RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. areSlots ? words : words.Select(Slot)], total: numbers, each: 2048, phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
-        finished.AddRange([spare, keys, nextKeys, digits]);
+        finished.AddRange([spare, nextKeys, digits]);
+        if (!isDivided)
+        {
+            finished.Add(keys);
+            yield break;
+        }
+
+        // The keys that the last pass wrote are in the second place if the rows are, and the division of them into groups reads them.
+        Add(Step.Exchange, keys, nextKeys, numbers);
+        sortedKeys[order] = (keys, numbers + CudaSorting.KeysAreThere(words.Count));
     }
 
     /// <summary>Finds the total of the 32-bit numbers before each row, and after the last row that of all. The result is given a place.</summary>
@@ -1424,13 +1439,23 @@ sealed class CudaRecording
 
             case Sort sort:
                 PlaceColumn(sort.Order, Rows(sort.Rows));
-                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
+                var divisions = DivisionsOf(schedule.Commands, sort.Order).ToList();
+                var isDivided = divisions is [var only] && only.Words.AsSpan().SequenceEqual(sort.Words);
+                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order), isDivided: isDivided)) yield return pause;
                 break;
 
             case Divide divide:
                 PlaceColumn(divide.Start, Rows(divide.Rows), more: 1);
-                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot)], total: Rows(divide.Groups), last: Slot(divide.Start), each: 2048);
+                var isSorted = sortedKeys.Remove(SlotOrNone(divide.Order), out var sorted);
+                if (!isSorted)
+                {
+                    sorted = (Slot(divide.Start), NewCount());
+                    Add(Step.Subtract, sorted.Flag, Rows(Schedule.One), Rows(Schedule.One));
+                }
+
+                RunChain(CudaCommands.Groups, [Rows(divide.Rows), SlotOrNone(divide.Order), Slot(divide.Start), Rows(divide.Groups), divide.Words.Length, .. divide.Words.Select(Slot), sorted.Keys, sorted.Flag], total: Rows(divide.Groups), last: Slot(divide.Start), each: 2048);
                 yield return default;
+                if (isSorted) finished.Add(sorted.Keys);
                 TrimColumn(divide.Start, Rows(divide.Groups), more: 1);
                 break;
 

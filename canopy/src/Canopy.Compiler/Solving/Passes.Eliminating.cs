@@ -30,7 +30,7 @@ sealed partial class Passes
         var firstPart = new int[laws.Count];
         for (var i = 1; i < laws.Count; i++) firstPart[i] = firstPart[i - 1] + laws[i - 1].Parts.Count + 1;
 
-        var relations = new Solver.RelationNumbers();
+        var relations = Likeness.Of([.. laws.Select(law => law.Rows)], contents);
         var wholes = laws.Select(law => wholeOf(law.Rows)).ToList();
         var found = Reach(laws, contents, facts, madeOtherwise, wholes, relations);
 
@@ -51,11 +51,11 @@ sealed partial class Passes
                 RowKind.Outer => new Local(v.Type, TermMaking.OuterVariables + places0[(first, i)]),
                 _ => numbers.New(v.Type),
             })];
-            routeOf.Add(relations[law.Rows], routes.Count);
+            routeOf.Add(relations[first], routes.Count);
             routes.Add((Nodes.Replace(law.Rows, variables.Zip(own).ToDictionary(v => v.First.Id, v => (Expr)v.Second)), own, whole is var (_, name) ? RowOf(name) : null));
         }
 
-        var over = laws.Select(law => routeOf[relations[law.Rows]]).ToList();
+        var over = laws.Select((_, i) => routeOf[relations[i]]).ToList();
         var plain = laws.Select((law, i) =>
         {
             var own = law.Renamed(numbers, routes[over[i]].Variables);
@@ -195,7 +195,7 @@ sealed partial class Passes
     /// <summary>Fills the tables that say which rules there are, and has them said what to do. See <see cref="Rewording"/>.</summary>
     static LawRewording.Output Reach(
         IReadOnlyList<General> laws, Library contents, Dictionary<string, FactTable> facts, HashSet<string> madeOtherwise, List<(Local Row, string Table)?> wholes,
-        Solver.RelationNumbers relations)
+        IReadOnlyList<int> relations)
     {
         var (tables, types) = (contents.Tables.ToDictionary(t => t.Name), contents.Types.ToDictionary(t => t.Name));
         var input = new LawRewording.Input();
@@ -210,7 +210,7 @@ sealed partial class Passes
             var whole = wholes[i] is var (row, _) ? law.RowVariables.ToList().IndexOf(row) : -1;
             var reached = input.Reached.Add(new(
                 emitted is not null && facts.ContainsKey(emitted) ? names.TableOf(emitted) : null, emitted is not null && madeOtherwise.Contains(emitted),
-                scanned is not null && facts.ContainsKey(scanned) ? names.TableOf(scanned) : null, relations[law.Rows], law.RowVariables.Count, whole,
+                scanned is not null && facts.ContainsKey(scanned) ? names.TableOf(scanned) : null, relations[i], law.RowVariables.Count, whole,
                 law.Condition.Equals(General.True)));
             foreach (var part in law.Parts)
                 input.ReachedPart.Add(new(reached, shapes++, part switch

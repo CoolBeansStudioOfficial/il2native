@@ -88,8 +88,9 @@ sealed partial class Divider
                     w.Raise(NumberOf(partition, one.Column), Of(one.A), w.Words(ValueOf(one))[0], isSmallest: one.Do == Happening.Lower);
                     break;
                 case Happening.Claim:
-                    var (isThere, places) = ReducedOf(Fact(divided.Tables[one.Column.Of]));
-                    Reduce(w, isThere, places, Of(one.A), one.Field is null && one.Node is null ? [] : [ValueOf(one)], isOnce: one.Number == 1);
+                    var only = Fact(divided.Tables[one.Column.Of]);
+                    var (isThere, stored) = PlacesOf(only);
+                    w.Claim(isThere, stored, Of(one.A), w.Parts(ValueOf(one)), isOnce: one.Number == 1, $"\"{OnlyOne(only)}\"");
                     break;
                 case Happening.GiveAll: given.AddRange(Whole(one.A).Leaves); break;
                 case Happening.Put: w.StoreAt([NumberOf(partition, one.Column)], [Of(one.A)], Of(one.B)); break;

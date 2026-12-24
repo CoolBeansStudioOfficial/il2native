@@ -138,6 +138,40 @@ public static class Unfolding
         join column in columns.Rows on one.Fact.Fact equals column.Table
         select new HandedTo(one.In, Routing.BodyAt(At(Ordered, one.Fact, 0)), Labels.PartOf(column.Column, column.Leaf), Final(one.Fact, column, true));
 
+    // Where depths may be skipped, how many rows are as deep as the kernels go now or deeper, which the loop ends at none of.
+
+    static Label LeftNow(Ref<GrownFact> fact) => new(Parameter.KeepKept, At(Flagged, fact, 3), 0);
+
+    [Rule]
+    static Facts<Running> StillLeft(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        from output in one.Fact.FirstOutput
+        let place = At(Flagged, one.Fact, 2)
+        select new Running(one.In, TimeOf(one.Step, true, place), 0, CommandKind.Apply, KernelForm.Each, Routing.BodyAt(place), KnownRows(one.Fact), null, null, output, Purpose.IsLeft, output, 0);
+
+    [Rule]
+    static Facts<HandedTo> StillLeftFrom(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new HandedTo(one.In, Routing.BodyAt(At(Flagged, one.Fact, 2)), slot.Number, slot.Number == 0 ? Known(one.Fact, DepthPart) : DepthNow(one.Step));
+
+    [Rule]
+    static Facts<Command> LeftCounted(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        select new Command(one.In, TimeOf(one.Step, true, At(Flagged, one.Fact, 3)), CommandKind.Keep, null);
+
+    [Rule]
+    static Facts<Argument> LeftCountedOf(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        from slot in one.In.Slots.Part(0, 4).Rows
+        select new Argument(
+            one.In, TimeOf(one.Step, true, At(Flagged, one.Fact, 3)), (Parameter)((int)Parameter.KeepFlags + slot.Number), 0, 0, 0,
+            slot.Number switch { 0 => Hand.Column(new Label(Parameter.ApplyWrites, At(Flagged, one.Fact, 2), 1)), 1 => Hand.Count(KnownRows(one.Fact)), 2 => Hand.NewCount(), _ => Hand.NewColumn(Stored.Narrow) }, null);
+
     // Commands without kernels, for each nested fact.
 
     /// <summary>One of them.</summary>
@@ -256,14 +290,13 @@ public static class Unfolding
             which.Number == 0 ? Hand.NewColumn(Stored.Narrow) : Hand.Column(new Label(Parameter.ApplyWrites, words, part)), null);
 
     // The loop over depths. A row is nested one deeper than some row that it refers to, so where there is none at a depth there are none below.
-    // That is not so where a row may refer to one that was made before the repeat: then the loop goes over all depths that the facts may have.
+    // That is not so where a row may refer to one that was made before the repeat: then the loop ends when no row is left at this depth or below.
 
     [Rule]
     static Facts<Command> Loop(Table<DividedRepeat> repeats) =>
         from repeat in repeats.Rows
         where repeat.Rules.DeepestIn is not null
         from slot in repeat.In.Slots.Part(0, 3).Rows
-        where slot.Number != 1 || repeat.Rules.DepthsSkipped is null
         select new Command(
             repeat.In, new Time(repeat.Step, LoopAt(), slot.Number switch { 0 => 0, 1 => Times.AfterNodes(Ends, 0, 0), _ => Times.AfterNodes(Deeper, 0, 0) }),
             slot.Number switch { 0 => CommandKind.Loop, 1 => CommandKind.Break, _ => CommandKind.Tally }, null);
@@ -281,8 +314,10 @@ public static class Unfolding
     [Rule]
     static Facts<Argument> Found(Table<Unfolded> facts) =>
         from one in facts.Rows
-        where one.IsNested && one.Fact.In.DepthsSkipped is null
-        select new Argument(one.In, new Time(one.Step, LoopAt(), Times.AfterNodes(Ends, 0, 0)), Parameter.BreakCounts, 0, 0, one.Fact.Number + 1, Hand.Count(Kept(one.Fact)), null);
+        where one.IsNested
+        select new Argument(
+            one.In, new Time(one.Step, LoopAt(), Times.AfterNodes(Ends, 0, 0)), Parameter.BreakCounts, 0, 0, one.Fact.Number + 1,
+            Hand.Count(one.Fact.In.DepthsSkipped is null ? Kept(one.Fact) : LeftNow(one.Fact)), null);
 
     // What is left.
 

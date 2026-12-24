@@ -25,6 +25,30 @@ sealed class Joins(Func<string, RowFunction> functions)
 
     Relation Same(Relation rows) => same.TryAdd(rows, rows) ? rows : same[rows];
 
+    // What rules say of the rules' parts. Equal parts are one, and so is what is said of them.
+    readonly Dictionary<object, SortedSet<int>> offered = [];
+    readonly Dictionary<object, bool> goesOver = [];
+    readonly HashSet<object> ordersInside = [];
+
+    void Look(IReadOnlyList<Rule> rules, Library contents)
+    {
+        var (tables, types) = (contents.Tables.ToDictionary(t => t.Name), contents.Types.ToDictionary(t => t.Name));
+        var given = new Offers.Input();
+        var names = new FlatTables(given.Bytes, given.Name, given.Typed, given.Field, given.Declared, name => tables[name], name => types.GetValueOrDefault(name));
+        var flat = new Flat(names, (given.Node, given.Inside, given.Together, given.Owner), [], [.. rules], null, out _);
+        var result = OwnRules.Finish(options => Offers.Run(given, Device.SingleCore, options));
+        var said = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        foreach (var one in said.OffersVariable)
+        {
+            var rows = flat.Parts[one.Rows.Index];
+            if (!offered.TryGetValue(rows, out var variables)) offered.Add(rows, variables = []);
+            variables.Add(((Local)flat.Parts[one.Variable.Index]).Id);
+        }
+
+        foreach (var step in said.IsRowStep) goesOver[flat.Parts[step.Relation.Index]] = step.GoesOver;
+        foreach (var one in said.OrdersInside) ordersInside.Add(flat.Parts[one.Relation.Index]);
+    }
+
     // What was found out, by the numbers of steps and rows.
     Dictionary<int, Link> by = [];
     ILookup<int, BuiltLine> builtLines = Array.Empty<BuiltLine>().ToLookup(_ => 0);
@@ -37,16 +61,16 @@ sealed class Joins(Func<string, RowFunction> functions)
     /// more, so nothing is asked of rows ahead of time there, and each stays one rule. Its tests and values come as early as they can.
     /// </param>
     /// <param name="functions">The row functions by name.</param>
-    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Func<string, RowFunction> functions)
+    public static IReadOnlyList<IReadOnlyList<Rule>> Plan(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions)
     {
         var joining = rules.Index().Where(r => Nodes.All(r.Item.Rule.Rows).Any(n => n is Join or Expand or Members)).ToList();
         var result = rules.Select(r => (IReadOnlyList<Rule>)[r.Rule]).ToArray();
         if (joining.Count == 0) return result;
-        var first = Placed([.. joining.Select(r => r.Item)], functions, mayTurn: true);
+        var first = Placed([.. joining.Select(r => r.Item)], contents, functions, mayTurn: true);
 
         // Where some rows had better take joins the other way round there are several rules, each for some of the rows.
         var turned = joining.Zip(first).Where(r => r.Second.Turned.Count > 0).ToList();
-        var second = turned.Count == 0 ? [] : Placed([.. turned.SelectMany(r => r.Second.Turned.Select(rule => (rule, r.First.Item.IsCounted, r.First.Item.Grows)))], functions, mayTurn: false);
+        var second = turned.Count == 0 ? [] : Placed([.. turned.SelectMany(r => r.Second.Turned.Select(rule => (rule, r.First.Item.IsCounted, r.First.Item.Grows)))], contents, functions, mayTurn: false);
         var next = 0;
         foreach (var ((index, _), (placed, ways)) in joining.Zip(first))
         {
@@ -57,9 +81,10 @@ sealed class Joins(Func<string, RowFunction> functions)
         return result;
     }
 
-    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Func<string, RowFunction> functions, bool mayTurn)
+    static List<(Rule Rule, IReadOnlyList<Rule> Turned)> Placed(IReadOnlyList<(Rule Rule, bool IsCounted, Seq<string>? Grows)> rules, Library contents, Func<string, RowFunction> functions, bool mayTurn)
     {
         var joins = new Joins(functions);
+        joins.Look([.. rules.Select(r => r.Rule)], contents);
         var all = rules.Select(r =>
         {
             var isMade = r.Rule.Output is Emit && r.Grows is null;
@@ -78,40 +103,17 @@ sealed class Joins(Func<string, RowFunction> functions)
 
     static HashSet<int> VariablesOf(params IEnumerable<object> parts) => [.. parts.SelectMany(Nodes.All).OfType<Local>().Select(l => l.Id)];
 
-    /// <summary>The variables that rows have. Rows that were only asked about give none.</summary>
-    public static HashSet<int> GivenBy(Relation rows) => rows switch
-    {
-        Exists exists => GivenBy(exists.Input),
-        Fewer fewer => GivenBy(fewer.Input),
-        Filter filter => GivenBy(filter.Input),
-        Let let => [.. GivenBy(let.Input), let.Variable.Id],
-        Present present => [.. GivenBy(present.Input), present.Value.Id],
-        Expand expand => [.. GivenBy(expand.Input), expand.Row.Id],
-        Members members => [.. GivenBy(members.Input), members.Member.Id],
-        Join join => [.. GivenBy(join.Left), .. GivenBy(join.Right)],
-        _ => VariablesOf(rows),
-    };
-
     Rows Add(Relation relation, Ref<WalkStep>? inside, Dictionary<int, Ref<WalkVariable>> variables, bool isReduced, bool mayAsk, bool mayTurn, Seq<string>? grows)
     {
         var steps = new Stack<Relation>();
-        while (relation is Filter or Let or Present or Expand or Members or Join or Fewer)
+        while (goesOver.ContainsKey(relation))
         {
             steps.Push(relation);
-            relation = relation switch
-            {
-                Filter filter => filter.Input,
-                Let let => let.Input,
-                Present present => present.Input,
-                Expand expand => expand.Input,
-                Members members => members.Input,
-                Fewer fewer => fewer.Input,
-                var other => ((Join)other).Left,
-            };
+            relation = (Relation)Nodes.Children(relation).First();
         }
 
-        var at = input.Walk.Add(new(inside, isReduced, mayAsk, mayTurn, grows is not null));
-        foreach (var variable in GivenBy(relation)) variables[variable] = input.WalkVariable.Add(new(at, null));
+        var at = input.Walk.Add(new(inside, isReduced, mayAsk, mayTurn, grows is not null, ReadsGrowing([relation], grows)));
+        foreach (var variable in offered.GetValueOrDefault(relation) ?? []) variables[variable] = input.WalkVariable.Add(new(at, null));
         var rows = new Rows(at, FirstOf(relation), []);
         while (steps.TryPop(out var step)) rows.Steps.Add(Add(step, at, rows.Steps.Count, variables, grows));
         return rows;
@@ -121,20 +123,20 @@ sealed class Joins(Func<string, RowFunction> functions)
     Func<Relation> FirstOf(Relation relation)
     {
         Rows Inner(Relation given) => Add(given, null, [], isReduced: true, mayAsk: false, mayTurn: false, grows: null);
-        switch (relation)
+        if (!ordersInside.Contains(relation)) return () => relation;
+        var inner = Inner((Relation)Nodes.Children(relation).First());
+        return () => relation switch
         {
-            case Group group:
-                var grouped = Inner(group.Input);
-                return () => group with { Input = Built(grouped) };
-            case Number number:
-                var numbered = Inner(number.Input);
-                return () => number with { Input = Built(numbered) };
-            case RunningTotal running:
-                var totaled = Inner(running.Input);
-                return () => running with { Input = Built(totaled) };
-            default: return () => relation;
-        }
+            Group group => group with { Input = Built(inner) },
+            Number number => number with { Input = Built(inner) },
+            RunningTotal running => running with { Input = Built(inner) },
+            _ => throw new NotSupportedException(relation.GetType().Name),
+        };
     }
+
+    /// <summary>Whether something reads what becomes more. How deep a row is nested never changes, so asking for that is no such thing.</summary>
+    bool ReadsGrowing(IEnumerable<object> parts, Seq<string>? grows) => grows is not null
+        && parts.SelectMany(part => Nodes.AllCalled(part, functions)).Any(node => ((node as FactOf)?.Fact ?? (node as Scan)?.Table) is { } read && grows.Contains(read));
 
     Link Add(Relation step, Ref<Walk> of, int number, Dictionary<int, Ref<WalkVariable>> variables, Seq<string>? grows)
     {
@@ -157,14 +159,13 @@ sealed class Joins(Func<string, RowFunction> functions)
             var join => ((Join)join).LeftKeys,
         };
         var used = VariablesOf(own).Where(variables.ContainsKey).ToList();
-        var readsGrowing = grows is not null && (step is Join { Right: var looked } ? own.Append(looked) : own).SelectMany(part => Nodes.AllCalled(part, functions))
-            .Any(node => ((node as FactOf)?.Fact ?? (node as NestingOf)?.Fact ?? (node as Scan)?.Table) is { } read && grows.Contains(read));
+        var readsGrowing = ReadsGrowing(step is Join { Right: var looked } ? own.Append(looked) : own, grows);
         for (var i = 0; i < used.Count; i++) input.StepUse.Add(new(place, i, variables[used[i]]));
         if (step is Join { LeftKeys: var keys })
             for (var k = 0; k < keys.Count; k++) input.KeyUse.AddRange([.. VariablesOf(keys[k]).Where(variables.ContainsKey).Select(v => new KeyUse(place, k, variables[v]))]);
-        var goesOver = step is Join or Expand or Members;
+        var over = this.goesOver[step];
         if (step is Join { LeftKeys: var all }) input.JoinKey.AddRange([.. Enumerable.Range(0, all.Count).Select(k => new JoinKey(place, k))]);
-        input.WalkStep[place] = new(of, number, goesOver, other?.At, used.Count, readsGrowing);
+        input.WalkStep[place] = new(of, number, over, other?.At, used.Count, readsGrowing);
         if (step switch { Let let => let.Variable, Present present => present.Value, Expand expand => expand.Row, Members members => members.Member, _ => null } is { } given)
             variables[given.Id] = input.WalkVariable.Add(new(of, place));
         Link link = new(place, rows => step switch
