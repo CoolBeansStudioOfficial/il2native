@@ -14,6 +14,9 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     readonly Dictionary<string, Function> functions = [];
     readonly Dictionary<string, Description> descriptions = [];
     readonly SortedSet<string> ownDescriptions = new(StringComparer.Ordinal);
+
+    /// <summary>The descriptions that this project declares.</summary>
+    public IEnumerable<Description> OwnDescriptions => ownDescriptions.Select(name => descriptions[name]);
     readonly Dictionary<SyntaxTree, SemanticModel> semantics = [];
     readonly Dictionary<IAssemblySymbol, IReadOnlyList<INamedTypeSymbol>> declared = new(SymbolEqualityComparer.Default);
     readonly Dictionary<IAssemblySymbol, Library?> libraries = new(SymbolEqualityComparer.Default);
@@ -286,59 +289,14 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
 
     public TypeDeclaration Declaration(NamedType type) => types[type.Name];
 
-    /// <summary>Everything a set of stages needs, and no more.</summary>
-    /// <param name="isLibrary">Whether other projects may use it, and so the descriptions too.</param>
-    public Library Contents(IReadOnlyList<Stage> stages, IEnumerable<string> alsoTables, bool isLibrary = false)
+    /// <summary>What a library or a pipeline has, by the names of its parts.</summary>
+    public Library Contents(IReadOnlyList<Stage> stages, IEnumerable<string> usedTypes, IEnumerable<string> usedTables, IEnumerable<string> usedFunctions)
     {
-        var neededTables = new SortedSet<string>(StringComparer.Ordinal);
-        var neededTypes = new SortedSet<string>(StringComparer.Ordinal);
-        var neededFunctions = new SortedSet<string>(StringComparer.Ordinal);
-        var neededDescriptions = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var table in alsoTables.Concat(stages.SelectMany(s => s.Reads.Concat(s.Produces)))) NeedTable(table);
-        foreach (var rule in stages.SelectMany(RulesOf)) Need(rule);
-        if (isLibrary)
-            foreach (var description in ownDescriptions)
-                NeedDescription(description);
+        IEnumerable<string> InOrder(IEnumerable<string> names) => names.Distinct().OrderBy(name => name, StringComparer.Ordinal);
+        List<string> called = [.. InOrder(usedFunctions)];
         return new(
-            neededTypes.Select(t => types[t]).ToSeq(), neededTables.Select(Table).ToSeq(),
-            neededFunctions.Select(Function).ToSeq(), neededDescriptions.Select(d => descriptions[d]).ToSeq(), stages.ToSeq());
-
-        void Need(object part)
-        {
-            foreach (var node in Nodes.All(part))
-            {
-                if (node is Expr expr) NeedType(expr.Type);
-                if (node is Scan scan) NeedTable(scan.Table);
-                if (node is Call call && neededFunctions.Add(call.Function)) Need(Function(call.Function));
-                if (node is CallPiece piece) NeedDescription(piece.Description);
-            }
-        }
-
-        void NeedDescription(string name)
-        {
-            if (neededDescriptions.Add(name)) Need(descriptions[name]);
-        }
-
-        void NeedTable(string name)
-        {
-            if (!neededTables.Add(name)) return;
-            foreach (var column in Table(name).Columns) NeedType(column.Type);
-        }
-
-        void NeedType(PlanType type)
-        {
-            switch (type)
-            {
-                case RefType row: NeedTable(row.Table); break;
-                case RangeType range: NeedTable(range.Table); break;
-                case OptionalType optional: NeedType(optional.Of); break;
-                case SetType set: NeedType(set.Of); break;
-                case NamedType named when neededTypes.Add(named.Name):
-                    if (types[named.Name] is StructDeclaration structure)
-                        foreach (var field in structure.Fields) NeedType(field.Type);
-                    break;
-            }
-        }
+            InOrder(usedTypes).Select(t => types[t]).ToSeq(), InOrder(usedTables).Select(Table).ToSeq(),
+            called.Where(f => !descriptions.ContainsKey(f)).Select(Function).ToSeq(), called.Where(descriptions.ContainsKey).Select(d => descriptions[d]).ToSeq(), stages.ToSeq());
     }
 
     public static IEnumerable<Rule> RulesOf(Stage stage) =>

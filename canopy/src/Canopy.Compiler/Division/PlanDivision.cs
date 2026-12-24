@@ -159,10 +159,14 @@ sealed class PlanDivision
     /// <summary>What a plan does with its facts.</summary>
     public FactUses UsesOf(Pipeline plan, bool onCards) => onCards ? factUses[plan].Cards : factUses[plan].Cpu;
 
+    /// <summary>What two states of children are together, for the trees for which that is known.</summary>
+    public IReadOnlyDictionary<SolveUp, StatesTogether> Together { get; }
+
     /// <param name="hasCards">Whether there are kernels for graphics cards.</param>
     public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards)
     {
         foreach (var (plan, found) in plans.Zip(FactUses.Of(plans, isMerged))) factUses[plan.Plan] = found;
+        Together = StatesTogether.Of(plans.SelectMany(p => Nodes.All(p.Plan.Contents).OfType<SolveUp>().Select(tree => (p.Plan.Contents, tree))));
 
         // The rules come first among all owners, and then the solutions.
         var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
@@ -231,7 +235,7 @@ sealed class PlanDivision
                         input.PiecesIn.Add(new(nodes[i], pieces.Count, pieces.Any(p => p.HasRange) ? tables.TableOf(Reading.Model.Bytes.Name) : null));
                         break;
                     case SolveSequence: inputs.Add(nodes[i].Index, input.Node[nodes[i]].First!.Index); break;
-                    case SolveUp up when Divider.Together(contents[plan], up) is { } known: input.ChildrenOf.Add(new(nodes[i], known.States, known.Start, input.Joined.AddRange([.. known.All.Select(s => new Joined(s))]))); break;
+                    case SolveUp up when Together.TryGetValue(up, out var known): input.ChildrenOf.Add(new(nodes[i], known.States, known.Start, input.Joined.AddRange([.. known.All.Select(s => new Joined(s))]))); break;
                 }
         }
 
