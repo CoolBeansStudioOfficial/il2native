@@ -42,7 +42,7 @@ sealed partial class Divider
 
         KernelReads AddRise()
         {
-            var known = Together(layouts, (SolveUp)tree)!.Value;
+            var known = divided.Together[(SolveUp)tree];
             return cpu.AddRise(
                 named[Tree.Links(n)], Of(Parameter.RiseWords, Tree.Once), writes, known.States, known.All, known.Start, (w, state) => Tell(w, partition, told, 1, new Value(new PrimitiveType(Primitive.I32), [state]))[0]);
         }
