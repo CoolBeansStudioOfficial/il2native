@@ -32,7 +32,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct HasKey(Ref<Node> Group);
 
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(Slot)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact), typeof(Slot)],
     Rules = [typeof(Following), typeof(HandingDown), typeof(Holding)])]
 public static class Shaping
 {
@@ -55,6 +55,10 @@ public static class Shaping
     [Rule] static Facts<LeavesOut> Leaving(Table<Node> nodes) => from node in nodes.Rows from step in node.RouteOf where Tests(step.Kind) select new LeavesOut(node);
 
     [Rule] static Facts<OwnerIn> Owners(Table<DividedRule> rules) => from one in rules.Rows select new OwnerIn(one.In, one.Step, one.Rule);
+
+    [Rule]
+    static Facts<OwnerIn> OfRepeats(Table<DividedRepeat> repeats, Table<Owner> owners) =>
+        from repeat in repeats.Rows join rule in owners.Rows on repeat.Rules equals rule.In where rule.Kind == OwnerKind.Rule select new OwnerIn(repeat.In, repeat.Step, rule);
 
     [Rule] static Facts<IsMerging> Merging(Table<OwnerIn> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
 

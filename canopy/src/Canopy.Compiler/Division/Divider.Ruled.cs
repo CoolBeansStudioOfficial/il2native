@@ -171,7 +171,7 @@ sealed partial class Divider
                 named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', _ => 'n' }));
         isAtOnce = step.Flows.Count > 0;
         if (isAtOnce) PlaceFlow(step);
-        foreach (var command in step.Commands.Where(c => c is { Do: CommandKind.Merge, At.Inside: 0 })) PlaceGrown(step.Arguments[command.At].ToLookup(a => a.As));
+        foreach (var command in step.Commands.Where(c => c is { Do: CommandKind.Merge, At.Inside: 0 } && step.Arguments[c.At].Any(a => a.Value.Is == Giving.Grown))) PlaceGrown(step.Arguments[command.At].ToLookup(a => a.As));
         var storing = new Dictionary<Label, KernelReads>();
         var (all, one, loops) = (commands, rule, new Dictionary<int, List<MadeCommand>>());
         foreach (var command in step.Commands)
@@ -197,7 +197,7 @@ sealed partial class Divider
                 switch (value.Is)
                 {
                     case Giving.LastList: arguments[place] = new List<int>(); continue;
-                    case Giving.List: ListsOf(arguments, place).Add(new List<int>()); continue;
+                    case Giving.List when argument.Field == 0: ListsOf(arguments, place).Add(new List<int>()); continue;
                     case Giving.Earlier when argument.As == Parameter.ConcatRows: ((List<int>)arguments[place]!).AddRange(produced[TableOf(argument).Name].Select(p => p.Rows)); continue;
                     case Giving.Earlier: ListsOf(arguments, place).AddRange(produced[TableOf(argument).Name].Select(p => p.Columns)); continue;
                 }
