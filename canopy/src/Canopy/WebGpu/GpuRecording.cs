@@ -69,7 +69,7 @@ sealed class GpuRecording
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
-        var levels = Levels.Of(schedule.Commands);
+        var levels = Levels.Of(Grouping.FoundIn(schedule.Commands));
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
         foreach (var level in levels)
@@ -123,6 +123,15 @@ sealed class GpuRecording
 
     /// <summary>How many rows of a fact one workgroup of <see cref="Push"/> looks at. The generator's <c>WgslKernels</c> has the same number.</summary>
     const int RowsInPush = 512;
+
+    /// <summary>
+    /// How many parts of rows that many wait for a list of a <see cref="Push"/> holds, and how many workgroups more than the facts need
+    /// take them.
+    /// </summary>
+    const int HubEntries = 1 << 15, HubGroups = 64;
+
+    /// <summary>The two lists of each push of the loop that is being recorded, which its kernels fill and empty in turn.</summary>
+    readonly Dictionary<Push, (int First, int Second, int Groups)> hubs = [];
 
     int FirstSlot => GpuState.FirstCount + schedule.Counts;
 
@@ -285,10 +294,12 @@ sealed class GpuRecording
     /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
     public const int UsualDigitsFrom = 20;
 
-    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order)
+    /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
     {
-        if (doublings >= digitsFrom) return SortByDigits(words, rows, order);
-        Merge(words, rows, order);
+        var slotsOfWords = areSlots ? words : [.. words.Select(Slot)];
+        if (doublings >= digitsFrom) return SortByDigits(slotsOfWords, rows, order);
+        Merge(slotsOfWords, rows, order);
         return [];
     }
 
@@ -296,7 +307,7 @@ sealed class GpuRecording
     {
         var spare = NewSlot();
         Place(spare, rows);
-        int[] list = [words.Count, .. words.Select(Slot)];
+        int[] list = [words.Count, .. words];
         Run(GpuCommands.SortRuns, rows, [rows, order, spare, .. list], group: GpuCommands.RowsInRun);
         for (var i = 0; i < merges; i++)
             Run(GpuCommands.SortMerge, rows, [rows, order, spare, i, .. list], group: GpuCommands.RowsInRun, above: GpuCommands.RowsInRun << i);
@@ -317,7 +328,7 @@ sealed class GpuRecording
         Place(spare, rows);
         Place(ranges, one, known);
         Place(difference, one);
-        int[] list = [words.Count, .. words.Select(Slot)];
+        int[] list = [words.Count, .. words];
         Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
@@ -369,7 +380,7 @@ sealed class GpuRecording
     bool HasAtOnce => ReferenceEquals(digits, GpuCommands.WideDigits);
 
     /// <summary>
-    /// Whether totals are found and used in one pass. On NVIDIA a short input takes a little longer that way than over a tree, by some 4 µs for
+    /// Whether totals are found and used in one pass. On NVIDIA a short input takes a little longer that way than over a tree, by some 4 Âµs for
     /// a command on 16,384 rows (RTX 4070 SUPER and 5070 Laptop). AMD and Intel are faster in one pass at every size.
     /// </summary>
     bool IsAtOnce => HasAtOnce && doublings >= atOnceFrom;
@@ -474,6 +485,63 @@ sealed class GpuRecording
     }
 
     /// <summary>
+    /// Gives the pushes of a loop their empty lists of rows that many wait for, before its first round. The push's kernel first says
+    /// whether there are such rows at all. If not, the lists have no room, and nothing is dispatched for them.
+    /// </summary>
+    void PlaceHubs(Loop loop)
+    {
+        var pushes = loop.Body.OfType<Push>().ToList();
+        if (pushes.Count == 0) return;
+        var one = Rows(Schedule.One);
+        var (single, two) = (Scaled(one, 1), Scaled(one, 2));
+        var flags = pushes.Select(push =>
+        {
+            var flag = NewSlot();
+            Place(flag, two);
+            Run(GpuCommands.Fill, two, [two, flag, 0]);
+            return flag;
+        }).ToList();
+        Flush();
+        foreach (var (push, flag) in pushes.Zip(flags)) Run(null, PushGroups(push), [int.MinValue | flag << 1], push.Kernel, group: 1);
+        Flush();
+        foreach (var (push, flag) in pushes.Zip(flags))
+        {
+            var (found, nothing, groups, words, full) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+            Add(Step.Scale, nothing, one, 0);
+            Add(Step.Read, found, flag, nothing);
+            Add(Step.Scale, full, one, 0, 2 + 3 * HubEntries);
+            Add(Step.If, groups, Scaled(one, HubGroups), found);
+            Add(Step.If, words, full, found, two);
+            var (first, second) = (NewSlot(), NewSlot());
+            foreach (var list in (int[])[first, second])
+            {
+                Place(list, words);
+                Run(GpuCommands.Fill, two, [two, list, 0]);
+            }
+
+            finished.Add(flag);
+            hubs[push] = (first, second, groups);
+        }
+
+        Flush();
+    }
+
+    /// <summary>How many workgroups a <see cref="Push"/> has for the rows of its facts.</summary>
+    int PushGroups(Push push)
+    {
+        var groups = NewCount();
+        Add(Step.Divide, groups, Rows(push.Facts[0]), RowsInPush);
+        foreach (var fact in push.Facts.Skip(1))
+        {
+            var more = NewCount();
+            Add(Step.Divide, more, Rows(fact), RowsInPush);
+            Add(Step.Add, groups, groups, more);
+        }
+
+        return groups;
+    }
+
+    /// <summary>
     /// Records the kernels of one round, and submits them once for each round there may be. Every round uses the same
     /// places in the state, so all of them are the same kernels. After a round without work they do nothing.
     /// </summary>
@@ -486,6 +554,7 @@ sealed class GpuRecording
         // A command that goes over its rows several times makes as many rounds of one.
         var times = loop.Body.Select(c => c is Push push ? push.Times : 1).DefaultIfEmpty(1).Max();
         count = (count + times - 1) / times;
+        PlaceHubs(loop);
         var first = steps.Count;
         var levels = Levels.Of(loop.Body);
         var ends = new Liveness(loop, [.. levels.SelectMany(l => l)]);
@@ -498,6 +567,8 @@ sealed class GpuRecording
 
         rule = -1;
         Repeat(first, count, loop.Limit == 0 ? times : 0);
+        finished.AddRange(hubs.Values.SelectMany(h => new[] { h.First, h.Second }));
+        hubs.Clear();
         foreach (var column in loop.Own) Add(Step.Release, Slot(column));
         if (leapGroups.Slot > 0) finished.Add(leapGroups.Slot);
         if (shortcuts.Firsts is not null) finished.AddRange([.. shortcutPlaces, shortcuts.Starts, shortcuts.All]);
@@ -1242,6 +1313,10 @@ sealed class GpuRecording
                 foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
                 break;
 
+            case Grouping grouping:
+                foreach (var pause in Record(grouping)) yield return pause;
+                break;
+
             case Divide divide:
             {
                 var rows = Rows(divide.Rows);
@@ -1357,14 +1432,7 @@ sealed class GpuRecording
 
             case Push push:
             {
-                var groups = NewCount();
-                Add(Step.Divide, groups, Rows(push.Facts[0]), RowsInPush);
-                foreach (var fact in push.Facts.Skip(1))
-                {
-                    var more = NewCount();
-                    Add(Step.Divide, more, Rows(fact), RowsInPush);
-                    Add(Step.Add, groups, groups, more);
-                }
+                var groups = PushGroups(push);
 
                 var hasShortcuts = push.Links.Any(l => l.Kernel >= 0);
                 if (hasShortcuts && shortcuts.Firsts is null)
@@ -1374,7 +1442,10 @@ sealed class GpuRecording
                 }
 
                 int[] numbers = hasShortcuts ? [shortcuts.Starts, shortcuts.All, shortcuts.Made, .. shortcuts.Firsts.Where((_, i) => push.Spreads[i].New >= 0)] : [];
-                for (var i = 0; i < push.Times; i++) Run(null, groups, [i & 1, .. numbers], push.Kernel, group: 1);
+                var (first, second, more) = hubs[push];
+                var all = NewCount();
+                Add(Step.Add, all, groups, more);
+                for (var i = 0; i < push.Times; i++) Run(null, all, [(i & 1) | first << 1 | second << 16, .. numbers], push.Kernel, group: 1);
                 yield return default;
                 Add(Step.Hear, Rows(push.News), Slot(push.Changed));
                 Add(Step.Scale, Rows(push.Rounds), Rows(push.Rounds), 1, push.Times);
@@ -1546,6 +1617,126 @@ sealed class GpuRecording
                 freeSlots.Push(spare);
             }
         };
+    }
+
+    /// <summary>How many places there are is chosen on the card, so the rows are grouped both ways: one of the two has none.</summary>
+    static int CountOf(int place) => place - GpuState.FirstCount;
+
+    IEnumerable<Pause> Record(Grouping grouping)
+    {
+        var (sort, divide) = (grouping.Sort, grouping.Divide);
+        var (rows, words, one) = (Rows(sort.Rows), sort.Words, Rows(Schedule.One));
+        var (hashed, sorted, places, found) = (NewCount(), NewCount(), NewCount(), NewCount());
+        var (sample, chosen) = (NewSlot(), NewSlot());
+        var sampled = Scaled(one, GpuHashing.WordsOfSample);
+        Place(sample, sampled);
+        Place(chosen, one);
+        Run(GpuCommands.Fill, sampled, [sampled, sample, 0]);
+        Run(GpuHashing.Sample, one, [one, rows, sample, chosen, words.Length, .. words.Select(Slot)], group: 1);
+        yield return default;
+        Add(Step.Hear, places, chosen, 0);
+        Add(Step.If, hashed, rows, places);
+        var (slots_, placeOf, firsts, counted) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var two = Scaled(one, 2);
+        Place(slots_, places);
+        Place(firsts, places);
+        Place(placeOf, hashed);
+        Place(counted, two);
+        Run(GpuCommands.Fill, places, [places, slots_, 0]);
+        Run(GpuCommands.Fill, places, [places, firsts, -1]);
+        Run(GpuCommands.Fill, two, [two, counted, 0]);
+        Run(GpuHashing.Find, hashed, [hashed, slots_, places, placeOf, firsts, counted, words.Length, .. words.Select(Slot)]);
+        yield return default;
+        finished.AddRange([sample, chosen]);
+
+        // Rows go by the table if there is one and it was not given up, and otherwise they are sorted.
+        var (over, used) = (NewCount(), NewCount());
+        Add(Step.Hear, over, counted, 1);
+        Add(Step.IfNot, found, hashed, over);
+        Add(Step.IfNot, sorted, rows, found);
+        Add(Step.If, used, places, found);
+
+        // What the table has for each group: where it is, which column it is for, its words, and what to take from them.
+        var given = new List<(int From, int Column, int Width, int Less)>();
+        foreach (var part in grouping.Body.Skip(2))
+        {
+            switch (part)
+            {
+                case Pick pick:
+                    given.Add((firsts, pick.Row, 1, 0));
+                    break;
+                case GroupTotal total:
+                {
+                    var (made, size) = (NewSlot(), Scaled(used, 2));
+                    Place(made, size);
+                    Run(GpuCommands.Fill, size, [size, made, 0]);
+                    Run(GpuHashing.Total, found, [found, placeOf, Slot(total.Value), made]);
+                    given.Add((made, total.Total, 2, 0));
+                    break;
+                }
+                case PickBest best:
+                {
+                    var made = NewSlot();
+                    Place(made, used);
+                    Run(GpuCommands.Fill, used, [used, made, 0]);
+                    Run(GpuHashing.Best, found, [found, placeOf, made, best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)]);
+                    given.Add((made, best.Row, 1, 1));
+                    break;
+                }
+            }
+        }
+
+        // Only the groups are put in order.
+        var (flags, listed, order, groups) = (NewSlot(), NewSlot(), NewSlot(), NewCount());
+        Place(flags, used);
+        Run(GpuHashing.Flags, used, [used, slots_, flags]);
+        var counts_ = PlacesOf(flags, used, out var blocks);
+        yield return default;
+        Add(Step.Read, groups, counts_, blocks);
+        Add(Step.If, groups, groups, found);
+        Place(listed, groups);
+        RunPlaced(GpuCommands.Keep, used, [used, flags, counts_, listed]);
+        int[] keys = [.. words.Select(_ => NewSlot())];
+        foreach (var key in keys) Place(key, groups);
+        Run(GpuHashing.Words, groups, [groups, listed, firsts, words.Length, .. words.Zip(keys, (w, k) => new[] { Slot(w), k }).SelectMany(p => p)]);
+        yield return default;
+        finished.AddRange([counts_, flags, placeOf, slots_, counted]);
+        Place(order, groups);
+        foreach (var pause in Sort(keys, groups, order, areSlots: true)) yield return pause;
+        yield return default;
+        finished.AddRange(keys);
+        var results = given.ConvertAll(g => (g.From, To: NewSlot(), g.Column, g.Width, g.Less));
+        foreach (var result in results)
+        {
+            var size = Scaled(groups, result.Width);
+            Place(result.To, size);
+            Run(GpuHashing.Give, groups, [groups, order, listed, result.From, result.To, result.Width, result.Less]);
+        }
+
+        yield return default;
+        finished.AddRange(results.Select(r => r.From).Concat([listed, order, firsts]).Distinct());
+
+        // The other way. Its commands are the same, but for the count of rows.
+        foreach (var command in grouping.Body)
+        {
+            var other = command switch
+            {
+                Sort c => c with { Rows = CountOf(sorted) },
+                Divide c => c with { Rows = CountOf(sorted) },
+                GroupTotal c => c with { Rows = CountOf(sorted) },
+                PickBest c => c with { Rows = CountOf(sorted) },
+                _ => command,
+            };
+            foreach (var pause in Record(other)) yield return pause;
+            yield return default;
+        }
+
+        Add(Step.If, Rows(divide.Groups), groups, found, Rows(divide.Groups));
+        foreach (var result in results)
+        {
+            Add(Step.Adopt, Slot(result.Column), result.To);
+            freeSlots.Push(result.To);
+        }
     }
 
     IEnumerable<Pause> Record(Merge merge)

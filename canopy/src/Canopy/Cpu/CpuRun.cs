@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Canopy.Parallel;
 using Canopy.Scalar;
 
@@ -101,9 +102,9 @@ class CpuRun
     readonly Dictionary<Sort, (Divide Divide, List<Command> Parts)?> groupable = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>Groups that were found without sorting, and how many of the commands that want them are left.</summary>
-    sealed class Grouped(int order, int[] ids, int[] firsts)
+    sealed class Grouped(int order, int rows, int[] ids, int[] firsts)
     {
-        public readonly int Order = order;
+        public readonly int Order = order, Rows = rows;
         public readonly int[] Ids = ids, Firsts = firsts;
         public int Start = -1, Left;
     }
@@ -304,11 +305,12 @@ class CpuRun
                 break;
             case Divide divide: Execute(divide); break;
             case Pick pick when grouped is { } found && pick.Order == found.Order && pick.Start == found.Start:
-                found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
+                if (pick.Last) Best(pick.Row, [], true, found);
+                else found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
                 Used(found);
                 break;
             case PickBest best when grouped is { } found && best.Order == found.Order && best.Start == found.Start:
-                Best(best, found);
+                Best(best.Row, [.. best.Words.Select(columns.Narrow)], best.Last, found);
                 Used(found);
                 break;
             case GroupTotal total when grouped is { } found && total.Order == found.Order && total.Start == found.Start:
@@ -354,7 +356,7 @@ class CpuRun
                 break;
             case Prefer prefer when counts[prefer.Improving] == 0:
                 Grown[] growing = [.. prefer.Facts.Select(f => (Grown)columns.Grown[f])];
-                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
+                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers, few: 1024)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
                 for (var i = 0; i < growing.Length; i++) growing[i].GoOnWith(next[i]);
                 break;
             case Prefer: break;
@@ -946,7 +948,8 @@ class CpuRun
             Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         };
-        if (along.Measure >= 0 && parts > 1)
+        if (along.Class >= 0) Tabulate(along, rows);
+        else if (along.Measure >= 0 && parts > 1)
             Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
             {
                 Run(kernel, from, to, made[2 * part + 1] = Some(state));
@@ -978,6 +981,62 @@ class CpuRun
                 place += part.Written[at].Count;
             }
         }
+    }
+
+    /// <summary>
+    /// Writes the state before each row into a column, for a state that a table finds. The table is filled by the kernel that finds what
+    /// rows do to what is carried, over a column that has every byte once. On several cores each part is gone over from every state at once,
+    /// and writes from where they have all met. What is left of it is written once the parts before it say where it begins.
+    /// </summary>
+    void Tabulate(Along along, int rows)
+    {
+        var kernel = program.Cpu[along.Measure];
+        var states = along.States.Length;
+        var size = along.States[0].Length;
+        var every = new byte[257];
+        for (var i = 0; i < 256; i++) every[i + 1] = (byte)i;
+        var held = columns[along.Class]!;
+        var table = new Vector128<byte>[256];
+        var values = Vector128<byte>.Zero;
+        var carried = new long[size + along.Totals];
+        columns[along.Class] = every;
+        for (var state = 0; state < states; state++)
+        {
+            values = values.WithElement(state, (byte)along.States[state][0]);
+            for (var one = 0; one < 256; one++)
+            {
+                along.States[state].CopyTo(carried, 0);
+                kernel(columns, one + 1, one + 2, new("") { Carried = carried });
+                table[one] = table[one].WithElement(state, (byte)Math.Max(Number(carried), 0));
+            }
+        }
+
+        // The kernel says what the first row is given.
+        kernel(columns, 0, 0, new("") { Carried = carried });
+        var start = Vector128.Create((byte)Number(carried));
+        columns[along.Class] = held;
+
+        var bytes = (byte[])held;
+        Charge(rows);
+        var before = arrays.Rent<byte>(rows);
+        Charge(before.Length - rows);
+        columns[along.Before] = before;
+        var parts = workers.PartsOf(rows);
+        var (ends, written) = (new Vector128<byte>[parts], new int[parts]);
+        workers.For(rows, (part, from, to) =>
+        {
+            // The identity: each place says what the state of its number becomes.
+            ends[part] = part == 0 ? start : Vector128<byte>.Indices;
+            written[part] = Machine.Run(bytes, table, values, states, before, from, to, ref ends[part]);
+        });
+        var starts = new byte[parts];
+        for (var part = 1; part < parts; part++) starts[part] = ends[part - 1].GetElement(part == 1 ? 0 : starts[part - 1]);
+        workers.For(rows, (part, from, _) =>
+        {
+            if (part > 0) Machine.Write(bytes, table, values, before, from, written[part], Vector128.Create(starts[part]));
+        });
+
+        int Number(long[] state) => Array.FindIndex(along.States, s => s.AsSpan().SequenceEqual(state.AsSpan(0, size)));
     }
 
     protected string Kinds(int[] of) => string.Create(of.Length, (of, schedule.Columns), static (kinds, from) =>
@@ -1101,6 +1160,20 @@ class CpuRun
         var left = lookup.Left < 0 ? null : columns.Narrow(lookup.Left);
         int[][] words = [.. lookup.Words.Select(columns.Narrow)];
         var (index, places, shift) = IndexOf(lookup);
+        if (program.KeyTables && words is [var key] && shift > 0 && rows > 0 && rows < 1 << 29)
+        {
+            var slots = NewNarrow(lookup.Members, Rows(4L * rows, 4));
+            workers.For(slots.Length, (_, from, to) => slots.AsSpan(from, to - from).Fill(-1));
+            if (KeyIndex.Table(slots, 2 * rows, key, left, rows, workers) is { } table)
+            {
+                columns.Indexes[lookup.Start] = table;
+                NewNarrow(lookup.Start, 1);
+                return;
+            }
+
+            Release(lookup.Members);
+        }
+
         var starts = NewNarrow(lookup.Start, places + 1);
         switch (words)
         {
@@ -1384,6 +1457,14 @@ class CpuRun
         }
 
         var rowBits = 32 - BitOperations.LeadingZeroCount((uint)(rows - 1));
+
+        // Words that are the same in every row leave the rows as they are.
+        if (bits.All(b => b == 0))
+        {
+            Number();
+            return;
+        }
+
         for (var (end, isFirst) = (words.Length, true); end > 0; isFirst = false)
         {
             var (first, size) = (end, 0);
@@ -1612,7 +1693,7 @@ class CpuRun
         Forget();
         if (grouped is { } left) Return(left.Ids);
         grouped = null;
-        if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort);
+        if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort, lasts: true);
         var rows = counts[sort.Rows];
         if (found is not var (_, parts) || rows < Hashing.LeastRows) return false;
         var workers = this.workers.In(rows / this.workers.Grain >= Sorting.GrainsForCores);
@@ -1623,7 +1704,7 @@ class CpuRun
             return false;
         }
 
-        grouped = new(sort.Order, ids, firsts) { Left = parts.Count };
+        grouped = new(sort.Order, sort.Rows, ids, firsts) { Left = parts.Count };
         return true;
     }
 
@@ -1671,10 +1752,10 @@ class CpuRun
     /// <summary>The fewest rows for which what each group has is found by several cores.</summary>
     const int LeastShared = 1 << 16;
 
-    void Best(PickBest best, Grouped found)
+    /// <summary>The best row of each group that a table found, by some words: with none of them, the first or the last row.</summary>
+    void Best(int row, int[][] words, bool last, Grouped found)
     {
-        var (rows, groups) = (counts[best.Rows], found.Firsts.Length);
-        int[][] words = [.. best.Words.Select(columns.Narrow)];
+        var (rows, groups) = (counts[found.Rows], found.Firsts.Length);
         var ids = found.Ids;
         var parts = workers.Count == 1 || rows < LeastShared || (long)groups * workers.Count > rows / 4 ? 1 : workers.Count;
         var own = new int[parts][];
@@ -1687,7 +1768,7 @@ class CpuRun
                 if (chosen[ids[row]] is var before && (before < 0 || IsBetter(row, before)))
                     chosen[ids[row]] = row;
         });
-        var result = NewNarrow(best.Row, groups);
+        var result = NewNarrow(row, groups);
         own[0].CopyTo(result, 0);
         for (var p = 1; p < parts; p++)
             for (var g = 0; g < groups; g++)
@@ -1698,8 +1779,8 @@ class CpuRun
         {
             foreach (var word in words)
                 if (word[row] != word[than])
-                    return best.Last ? (uint)word[row] > (uint)word[than] : (uint)word[row] < (uint)word[than];
-            return best.Last ? row > than : row < than;
+                    return last ? (uint)word[row] > (uint)word[than] : (uint)word[row] < (uint)word[than];
+            return last ? row > than : row < than;
         }
     }
 

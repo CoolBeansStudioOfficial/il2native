@@ -130,6 +130,60 @@ public class ProgramTests
     }
 
     /// <summary>
+    /// A state whose next value needs one small column of the row alone is found by a table on the CPU (see Rules/Machines.cs), by a register
+    /// that moves every state on at once. Rows over several parts, whose states meet early, late or never, give what one row after another does.
+    /// </summary>
+    [Fact]
+    public void Machines_that_a_table_drives_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            public enum Class { Other, Comma, Quote, Line, Return }
+            public enum At : byte { RowStart, FieldStart, Unquoted, Quoted, QuoteSeen, Returned }
+            [Table] public readonly partial record struct Letter(Class Kind);
+            [Fact(Combine.Any)] public readonly partial record struct RowEnd(Ref<Letter> At, bool Quoted);
+            [Fact(Combine.Any)] public readonly partial record struct Odd(Ref<Letter> At);
+            static class Rules
+            {
+                static At Next(Class c, At s) => s switch
+                {
+                    At.Quoted => c == Class.Quote ? At.QuoteSeen : At.Quoted,
+                    At.QuoteSeen => c switch { Class.Quote => At.Quoted, Class.Comma => At.FieldStart, Class.Line => At.RowStart, Class.Return => At.Returned, _ => At.Unquoted },
+                    _ => c switch { Class.Comma => At.FieldStart, Class.Line => At.RowStart, Class.Return => At.Returned, Class.Quote => s == At.Unquoted ? At.Unquoted : At.Quoted, _ => At.Unquoted },
+                };
+
+                [Rule] static Facts<RowEnd> Ends(Table<Letter> all) => from s in all.SolveSequence(At.RowStart, (Letter l, At was) => Next(l.Kind, was)) where s.Row.Kind == Class.Line && s.Before != At.Quoted select new RowEnd(s.Row, s.After == At.RowStart);
+                [Rule] static Facts<Odd> Quotes(Table<Letter> all) => from s in all.SolveSequence(false, (Letter l, bool odd) => l.Kind == Class.Quote ? !odd : odd) where s.Before && s.Row.Kind == Class.Comma select new Odd(s.Row);
+            }
+            [Stage(Reads = [typeof(Letter)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Letter)], Stages = [typeof(S)], Outputs = [typeof(RowEnd), typeof(Odd)])] public static partial class Text;
+            public static class Host
+            {
+                public static object Fill(int rows, int quotes)
+                {
+                    var (input, random) = (new Text.Input(), new System.Random(rows + quotes));
+                    for (var i = 0; i < rows; i++) input.Letter.Add(new(random.Next(100) < quotes ? Class.Quote : (Class)(new[] { 0, 1, 3, 4 })[random.Next(4)]));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Text")!;
+        var inputs = new (int Rows, int Quotes)[] { (0, 10), (1, 0), (7, 30), (1000, 10), (30_000, 0), (30_000, 1), (30_000, 30), (200_000, 1), (100_001, 90) }
+            .Select(s => program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [s.Rows, s.Quotes])!).Select(i => (Input: i, Expected: Agreement.Run(type, i, Device.Scalar))).ToList();
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library))
+                foreach (var (input, expected) in inputs)
+                    Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+        });
+
+        // The reference has no table: it finds the states in its own way.
+        foreach (var device in Devices.References)
+            foreach (var (input, expected) in inputs)
+                Agreement.SameSolved(type, input, expected, device, device.Name);
+    }
+
+    /// <summary>
     /// On CUDA what is made of a sequence has whatever is free, until it is known how much it is. Here about half of the rows make something, and each
     /// run has a little less memory, until one says that it needs more. So before that some results find no room at first.
     /// </summary>
