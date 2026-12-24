@@ -436,7 +436,9 @@ static class CpuCode
     static Primitive StoredAs(Ref<Filled> place) => place.Kernel.In.Columns.At(place.Value) is { } column ? column.Kind : Primitive.I32;
 
     static Write Declare(Ref<Filled> place) =>
-        Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Column(place.Value) + Write.Text(" = ") + Accessor(StoredAs(place)) + Write.Text("(") + Number(place.Value) + Write.Text(");\n")
+        Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Column(place.Value) + Write.Text(" = ")
         + (place.Kernel.In.Columns.At(place.Value) is { } column && column.IsIndex
-            ? Texts.Indent(place.Spot.Depth) + Write.Text("var x") + Number(place.Value) + Write.Text(" = c.Index(") + Number(place.Value) + Write.Text(");\n") : Write.Nothing);
+            ? Write.Text("c.Starts(") + Number(place.Value) + Write.Text(");\n")
+                + Texts.Indent(place.Spot.Depth) + Write.Text("var x") + Number(place.Value) + Write.Text(" = c.Index(") + Number(place.Value) + Write.Text(");\n")
+            : Accessor(StoredAs(place)) + Write.Text("(") + Number(place.Value) + Write.Text(");\n"));
 }
