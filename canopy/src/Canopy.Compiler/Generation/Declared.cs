@@ -44,7 +44,7 @@ sealed class Declared : IEquatable<Declared>
         Take(library);
         foreach (var c in classes) Take(c.Name, c.Metadata, c.Rules.Select(r => new object?[] { r.Name, r.Returns, r.Rows, r.Plan }).ToList());
         foreach (var p in pipelines) Take(p.Namespace, p.Name, p.Plan);
-        hash = Convert.ToHexString(sum.GetHashAndReset());
+        hash = System.Convert.ToHexString(sum.GetHashAndReset());
     }
 
     public IReadOnlyList<DeclaredClass> Classes { get; }
