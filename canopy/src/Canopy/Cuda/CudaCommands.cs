@@ -198,7 +198,7 @@ static class CudaCommands
                 var c = arg(next + 3u);
                 var d = arg(next + 4u);
                 var e = arg(next + 5u);
-                if (step != 2u && step != 7u && step != 8u && step != 10u && step != 13u && step != 14u && step != 15u && step != 16u) {
+                if (step != 2u && step != 7u && step != 8u && step != 10u && step != 13u && step != 14u && step != 15u && step != 16u && step != 21u && step != 22u) {
                     if (tid == 0u) { if (step == 12u || !is_idle()) { count_step(step, a, b, c, d, e); } }
                     continue;
                 }
@@ -206,7 +206,7 @@ static class CudaCommands
                 var is_over = is_idle();
                 var first = state[b];
                 var third = state[c];
-                var had = state[(step == 14u || step == 15u ? b : a) + 1u];
+                var had = state[(step == 14u || step == 15u || step == 21u ? b : a) + 1u];
                 sync();
                 if (is_over) { continue; }
                 if (step == 2u) { release_column(a); }
@@ -222,12 +222,13 @@ static class CudaCommands
                 }
                 else if (step == 10u) { hand(a, b); }
                 else if (step == 13u) { if (third != 0ul) { exchange(a, b); } }
-                else if (step == 14u) {
+                else if (step == 14u || step == 21u) {
                     // Gives a column that is too short for so many rows a larger place, and says how many rows that has and how
-                    // many it had. What was there is still in the old one. A new column has room for some rows.
+                    // many it had. What was there is still in the old one. A new column has room for some rows, and a larger one for
+                    // twice as many, unless it is said to be exact.
                     var old = had / d;
                     var is_short = old == 0ul || third > old;
-                    var rows = max(max(third, old * 2ul), 64ul);
+                    var rows = max(max(third, step == 14u ? old * 2ul : 0ul), 64ul);
                     if (is_short) { place_column(a, rows * d); }
                     if (tid == 0u) {
                         state[e] = is_short ? rows : 0ul;
@@ -235,11 +236,11 @@ static class CudaCommands
                     }
                 }
                 else if (step == 15u) { if (had != 0ul) { hand(a, b); } }
-                else if (step == 16u) {
+                else if (step == 16u || step == 22u) {
                     // The same for one whose content is made again, which starts a count over.
                     var old = had / c;
                     var is_short = old == 0ul || first > old;
-                    var rows = max(max(first, old * 2ul), 64ul);
+                    var rows = max(max(first, step == 16u ? old * 2ul : 0ul), 64ul);
                     if (is_short) {
                         release_column(a);
                         place_column(a, rows * c);
@@ -749,6 +750,6 @@ static class CudaCommands
     public static IReadOnlyList<string> All { get; } =
     [
         Prepare, Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
-        CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaComponents.All, .. CudaLeaping.All,
+        CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All,
     ];
 }

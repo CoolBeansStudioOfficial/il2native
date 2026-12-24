@@ -157,8 +157,7 @@ sealed unsafe partial class GpuSession : IDisposable
                 First = (void*)GCHandle.ToIntPtr(signalsHandle),
             },
         };
-        var completions = new Native.Completion[1];
-        var opened = GCHandle.Alloc(completions);
+        Native.Completion opened;
         fixed (byte* unchecked_ = "skip_validation\0"u8)
         {
             // A library that is not Dawn may refuse a switch that it does not know, and then gets none.
@@ -168,18 +167,17 @@ sealed unsafe partial class GpuSession : IDisposable
             void* kept = library.Cache is null ? null : &cache;
             switches.Chain.Next = kept;
             description.Next = library.IsChecked ? kept : &switches;
-            library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
-            if (completions[0].Status != Native.Success && description.Next != null)
+            opened = Ask(&description);
+            if (opened.Status != Native.Success && description.Next != null)
             {
                 description.Next = null;
-                library.Wait(native.AdapterRequestDevice(adapter, &description, Native.Gives(opened, 0)));
+                opened = Ask(&description);
             }
         }
 
-        opened.Free();
         native.AdapterRelease(adapter);
-        if (completions[0].Status != Native.Success) throw new DeviceLostException($"The device could not be opened. {completions[0].Message}");
-        device = completions[0].Handle;
+        if (opened.Status != Native.Success) throw new DeviceLostException($"The device could not be opened. {opened.Message}");
+        device = opened.Handle;
         queue = native.DeviceGetQueue(device);
 
         windowBits = Math.Min(BitOperations.Log2(limits.MaxStorageBufferBindingSize / 4), mostBits);
@@ -194,6 +192,9 @@ sealed unsafe partial class GpuSession : IDisposable
         }
 
         ViewsOf(1);
+
+        Native.Completion Ask(Native.DeviceDescriptor* description) =>
+            library.Complete(1, handle => library.Wait(native.AdapterRequestDevice(adapter, description, Native.Gives(handle, 0))))[0];
     }
 
     /// <summary>The commands and the layouts for a heap in so many windows.</summary>
@@ -280,22 +281,6 @@ sealed unsafe partial class GpuSession : IDisposable
         else target.Error ??= message.ToString();
     }
 
-    static Native.Completion[] Complete(int count, Action<GCHandle> start)
-    {
-        var completions = new Native.Completion[count];
-        var handle = GCHandle.Alloc(completions);
-        try
-        {
-            start(handle);
-        }
-        finally
-        {
-            handle.Free();
-        }
-
-        return completions;
-    }
-
     nint Layout((int Type, bool IsDynamic)[] bindings)
     {
         var entries = stackalloc Native.BindGroupLayoutEntry[bindings.Length];
@@ -332,7 +317,7 @@ sealed unsafe partial class GpuSession : IDisposable
             foreach (var pipeline in made.Where(m => m != 0)) native.PipelineRelease(pipeline);
         }
 
-        var completions = Complete(texts.Count, handle =>
+        var completions = library.Complete(texts.Count, handle =>
         {
             var futures = new ulong[texts.Count];
             for (var i = 0; i < texts.Count; i++)
@@ -533,7 +518,7 @@ sealed unsafe partial class GpuSession : IDisposable
     /// <summary>Waits for a buffer and looks at it.</summary>
     T Read<T>(nint buffer, ulong size, Func<nint, T> look)
     {
-        var completions = Complete(1, handle => library.Wait(native.BufferMapAsync(buffer, 1, 0, (nuint)size, Native.Finishes(handle))));
+        var completions = library.Complete(1, handle => library.Wait(native.BufferMapAsync(buffer, 1, 0, (nuint)size, Native.Finishes(handle))));
         ThrowIfLost();
         if (signals.Error is { } error) throw new InvalidOperationException($"WebGPU rejected the run. {error}");
         if (completions[0].Status != Native.Success) throw new DeviceLostException($"The device gave no answer. {completions[0].Message}");
@@ -589,6 +574,8 @@ sealed unsafe partial class GpuSession : IDisposable
         native.QueueRelease(queue);
         native.DeviceDestroy(device);
         native.DeviceRelease(device);
-        signalsHandle.Free();
+
+        // What the library still does for the device keeps it, and it says that it is lost when that ends.
+        library.FreeLater(signalsHandle);
     }
 }
