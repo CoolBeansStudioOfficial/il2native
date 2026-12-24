@@ -137,7 +137,7 @@ static class Limits
             Prefer => BestKnown(
                 "c parts, one after another, each the best of what waits",
                 "go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores",
-                "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+                "Dijkstra 1959, and for many at a time Meyer and Sanders 2003, also for how many at a time: here at least 1,024, because each time runs all the commands of the repeat. Measured on a Ryzen 7800X3D, 2026-12-24, in ms, distances from 16 sources at once on a grid of 100,000 rows: Canopy 375 on one core and 424 on 16 threads, the GAP benchmark suite run once for each source 57 and, on 8 threads, 19. GAP is faster: it keeps an array for each source, where Canopy keeps one table of source and row. " + FewerRounds),
             Flow { Closure.Length: > 0 } when on == Backend.Cuda => BestKnown(
                 "as many rows of bits one after another as the longest chain of strong groups has. Without room for bits, c, without rounds",
                 "each fact once, and each link once for each fact it passes on",
@@ -148,7 +148,7 @@ static class Limits
                 "look at each link once for each fact it passes on",
                 "rows of bits before the rounds, if several links lead from each place and there are many places: places that lead to each other are one node, each row is computed once, after those it needs, and a link costs one operation for 64 facts at a time, or more with vectors. No core waits for another. "
                 + "If the numbers do not call for it, nothing is done and the rounds find the facts",
-                "Fan and others, arXiv 1812.03975, for rows of bits, which there were far faster than joins on dense graphs"),
+                "Fan and others, arXiv 1812.03975, for rows of bits, which there were far faster than joins on dense graphs. Measured on a Ryzen 7800X3D, 2026-12-24, in ms, closure of graphs on 16 threads, Canopy / Souffle 2.5 / FlowLog 0.9.1: 3.9 M pairs 10 / 481 / 1515, 24.6 M 51 / 7385 / 6981, 87.7 M 99 / 13165 / 12190, a chain of 8 M pairs 270 / 5584 / 29485"),
             Flow => BestKnown(
                 "c, without rounds",
                 "go on with each fact once", "each fact is taken once, by whoever has nothing to do, and looked up in a constant number of steps on average. Blocks of threads share out whatever their facts lead to, and all blocks what a single one does if that is much. Nobody waits for others, so the time is that of the longest chain of facts or of all the work",
@@ -160,7 +160,7 @@ static class Limits
             Merge when on == Backend.Cpu => BestKnown(
                 "a constant number on average over keys that a hash spreads as evenly as chance does (Pagh, Pagh and Ruzic). Rows of one key are combined one after another",
                 EachRow, "a look in a hash table for each row, which takes a constant number of steps on average if the hash spreads keys as evenly as chance does. Each slot has the key or its hash beside the row, so words are read only where they are the same, and memory is asked for the slots of 64 rows at once",
-                "Pagh, Pagh and Ruzic, arXiv cs/0612055, for how evenly is enough. Gross, ten Wolde and Boncz, CIDR 2025, for hashes in slots, and Chen, Ailamaki, Gibbons and Mowry, TODS 2007, for asking at once. Both were measured to be faster here too"),
+                "Pagh, Pagh and Ruzic, arXiv cs/0612055, for how evenly is enough. Gross, ten Wolde and Boncz, CIDR 2025, for hashes in slots, and Chen, Ailamaki, Gibbons and Mowry, TODS 2007, for asking at once. Both were measured to be faster here too. Measured on a Ryzen 7800X3D, 2026-12-24, in ms, rules that find facts in rounds, Canopy / Souffle 2.5 / FlowLog 0.9.1: which variables point to what, 3.8 M facts, on one thread 10460 / 10812 / 21904, on 16 threads 2575 / 2105 / 4910, where Souffle is faster; the same generation in a graph, 3.9 M facts, on 16 threads 408 / 969 / 1235"),
             Chain when on == Backend.Cpu => Proven(Constant, EachRow, "each row is put before the others with its hash"),
             Chain => BestKnown(
                 "a constant number: each row is put before the others with its hash. Who looks goes over all of them, one after another", EachRow,
@@ -176,7 +176,7 @@ static class Limits
                 "O(lg n) for each link with high probability over the order of the rows, however long the chains are (Jayanti and Tarjan)",
                 "look at each row and each link once",
                 "every row knows one before it that is in its group. Each link brings two of these together, and whoever looks for the first of a group halves the way there, so a look takes a few steps however long the chains are",
-                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards. Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, CUDA / WebGPU / cuGraph: a web graph of 16 M links 16 / 22 / 66, a more uneven one 14 / 20 / 69, roads 5 / 6 / 77, a road map 3 / 4 / 64. Canopy is faster on all of them. Processors were not timed against anything outside Canopy"),
+                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards. Measured on an RTX 4070 SUPER, 2026-12-24, in ms, host arrays to host arrays, CUDA / WebGPU / cuGraph: a web graph of 16 M links 16 / 22 / 66, a more uneven one 14 / 20 / 69, roads 5 / 6 / 77, a road map 3 / 4 / 64. Canopy is faster on all of them. On a Ryzen 7800X3D, 16 threads, from the table of links, against the GAP benchmark suite and ConnectIt on lists of links that are there already: roads 9 / 3 / 5, random links 8 / 4 / 4, a web graph 30 / 1.3 / 2.7. They are faster where the lists are there; building them took GAP 25 to 119 more"),
             Collapse when on == Backend.Cpu => BestKnown(
                 "n + links on one core. On several, r rounds, where r is at most the longest chain of links that is left",
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, looking from whichever end of the links is less work, then split what is left in rounds as long as that is faster",
@@ -217,7 +217,8 @@ static class Limits
                 : BestKnown(
                     Waits,
                     "go on with each row once, when its value is final", "wherever no value leads to a better one, one core takes exactly the best that waits, which is that. Once enough waits, several go on together without rounds, each with the best levels of what it finds, and take from whoever has better ones, so some is done again",
-                    "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time D'Antonio and others (Wasp), SC 2025, who were 1.8 times as fast as GAP on 128 threads with a width of levels chosen for each graph. Here it goes by itself. On 16 threads that was 2 to 3 times as fast as rounds on graphs of a million rows, road and web-like ones, and 2 to 9 times as fast as one core (zephyrus, 2026-12-24). Along one way, a line or a line with short teeth, one row waits at a time, so no number of cores is faster than one: there it was 50 and 58 ms against 55 and 65 of one core. " + FewerRounds),
+                    "On one core Meyer and Sanders 2003, whose buckets the GAP benchmark suite has, were faster on a Ryzen 7800X3D, 2026-12-24: without the time for making lists of links, graphs of a million rows took Canopy 84 to 156 ms and GAP 27 to 77, with lists of both directions there already, which took it 58 to 645 ms to make. "
+                    + "Dijkstra 1959, with the heap of Ahuja, Mehlhorn, Orlin and Tarjan 1990, and for many at a time D'Antonio and others (Wasp), SC 2025, who were 1.8 times as fast as GAP on 128 threads with a width of levels chosen for each graph. Here it goes by itself. On 16 threads that was 2 to 3 times as fast as rounds on graphs of a million rows, road and web-like ones, and 2 to 9 times as fast as one core (zephyrus, 2026-12-24). Along one way, a line or a line with short teeth, one row waits at a time, so no number of cores is faster than one: there it was 50 and 58 ms against 55 and 65 of one core. " + FewerRounds),
             Push { Links.Length: > 0 } => BestKnown(
                 Waits,
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
