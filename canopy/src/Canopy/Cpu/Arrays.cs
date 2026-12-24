@@ -27,6 +27,9 @@ sealed class Arrays
     /// <summary>How many bytes of an array the runtime zeroes when it makes one, so that a small one is zeroed again here.</summary>
     const int Zeroed = 2048;
 
+    /// <summary>How many arrays have been made. It says how much longer than asked the next one is.</summary>
+    int count;
+
     /// <summary>How many rows each kernel made for each one it went over, in the run before. Room for so many saves copying them.</summary>
     readonly Dictionary<Made, double> made = [];
 
@@ -78,7 +81,11 @@ sealed class Arrays
                     return (T[])array;
             }
 
-        return GC.AllocateUninitializedArray<T>((int)Math.Min(EntriesOf(size), Array.MaxLength));
+        // Large arrays are one after another, so where each begins within its page follows from the lengths of those before it.
+        // Columns that begin at the same place of their pages take each other's places in the first cache when a loop goes along
+        // many of them, so each is up to 63 lines longer than asked.
+        var more = (long)(Interlocked.Increment(ref count) * 7 % 63 + 1) * 64 / Unsafe.SizeOf<T>();
+        return GC.AllocateUninitializedArray<T>((int)Math.Min(EntriesOf(size) + more, Array.MaxLength));
     }
 
     T[] Small<T>(int entries) where T : struct
