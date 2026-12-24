@@ -1,4 +1,4 @@
-using Canopy.Parallel;
+﻿using Canopy.Parallel;
 
 namespace Canopy;
 
@@ -118,6 +118,9 @@ static class Limits
                 EachRow, "a count for each place, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves. Otherwise a hash gives the place, and the words of the key are kept with the row, "
                 + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together",
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
+            // Where the rows of a key must be in order, those of a short list are put in order by one thread, and a long list is sorted for. Of 10 M
+            // rows joined with 10 M, on an RTX 4070 SUPER: four pairs for each row take 27.6 ms and 20.8 ms with skewed keys, where sorting the pairs again
+            // took 48.7 ms and 45 ms. cuDF takes 26.5 ms and 14.9 ms.
             Gather when on == Backend.Cuda => BestKnown(
                 "the rows of the key that has most, which add to one count one after another, at most one for each 32 threads, then one tile of 4,096 keys after another", EachRow,
                 "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once. No method does less work", OnePass),

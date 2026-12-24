@@ -89,7 +89,7 @@ public enum FinishingWay
 /// <summary>How many columns a table has before one.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct ColumnsBeforeIn(Ref<FactColumn> Of, long Number);
 
-[Stage(Reads = [typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot)])]
+[Stage(Reads = [typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(IsInOrder)])]
 public static class Completing
 {
     // The numbers of the commands for one table, in their order. The columns that a row number or a place is found by come last, when all tables
@@ -173,7 +173,7 @@ public static class Completing
         from fact in facts.Rows
         where fact.HasTable
         select new Finishing(
-            fact.In, fact.HasPlaces ? fact.First : fact.Last, fact.Last, fact.Fact, fact.PartsOfFact == 1 && fact.HasFinalPart ? FinishingWay.AsItIs : fact.Way, (int)fact.PartsOfFact, fact.IsRead);
+            fact.In, fact.HasPlaces ? fact.First : fact.Last, fact.Last, fact.Fact, fact.PartsOfFact == 1 && (fact.HasFinalPart || fact.IsInOrder) ? FinishingWay.AsItIs : fact.Way, (int)fact.PartsOfFact, fact.IsRead);
 
     [Rule]
     static Facts<FactColumn> Columns(Table<Finishing> all, Table<TableColumn> columns) =>

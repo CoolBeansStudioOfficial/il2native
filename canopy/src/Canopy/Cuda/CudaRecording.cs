@@ -1526,8 +1526,22 @@ sealed class CudaRecording
                 var members = NewCount();
                 Total(counted, places, Slot(gather.Start), members);
                 yield return default;
-                PlaceColumn(gather.Members, members);
-                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
+                var inOrder = gather.InOrder == true;
+                var (several, many) = inOrder ? (NewCount(), NewCount()) : (0, 0);
+                PlaceColumn(gather.Members, inOrder ? rows : members);
+                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members), several, many]);
+                if (inOrder)
+                {
+                    // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
+                    // their keys instead, which keeps rows of equal keys in their order, and puts those that are left out last.
+                    yield return default;
+                    var (ordered, sorted) = (NewCount(), NewCount());
+                    Add(Step.If, ordered, places, several);
+                    Run(CudaCommands.OrderKeys, [ordered, Slot(gather.Start), Slot(gather.Members)]);
+                    Add(Step.If, sorted, rows, many);
+                    foreach (var pause in Sort([gather.Key], sorted, Slot(gather.Members))) yield return pause;
+                }
+
                 finished.Add(counted);
                 break;
             }
