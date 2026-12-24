@@ -2,6 +2,7 @@ using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
+using Source = Canopy.Compiler.Division.Source;
 
 namespace CanopyTests;
 
