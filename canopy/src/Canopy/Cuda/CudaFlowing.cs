@@ -17,9 +17,10 @@ static class CudaFlowing
 
     /// <summary>
     /// Then there are lines for each source of work. The rows of facts come first: how many wait, how many were taken, how many there are, and what is wrong
-    /// with them. Then rows that are there from the beginning: how many were taken is all of that.
+    /// with them. A fact whose values improve has a list of the rows that are new or better than they were. Then what waits and is taken are places in
+    /// that, and there is a line for how many it has. Then rows that are there from the beginning: how many were taken is all of that.
     /// </summary>
-    public const int Sources = 8, Each = 4, Waiting = 0, Taken = 1, Made = 2, Wrong = 3;
+    public const int Sources = 8, Each = 5, Waiting = 0, Taken = 1, Made = 2, Wrong = 3, Listed = 4;
 
     /// <summary>How many jobs can be shared at a time, and how many words each has.</summary>
     public const int MostJobs = 512, JobWords = 32;
@@ -56,7 +57,7 @@ static class CudaFlowing
 
     /// <summary>
     /// Free bytes, the column of counters, whether to go on, how many tasks were put down, facts, and for each how many rows its table has room for, how many it has,
-    /// for how many it needs room next, and how many bytes a row has in columns that are copied and in what is made again.
+    /// for how many it needs room next, how many bytes a row has in columns that are copied and in what is made again, and whether some of its rows are listed.
     /// </summary>
     /// <remarks>
     /// Tables become much larger while they are small, because nothing is as slow as ending. Large ones double, or take what is left if that is less.
@@ -71,7 +72,7 @@ static class CudaFlowing
         counts[{{PickedUp * Line}}u] = 0u;
         for (uint i = 0u; i < arg(4u); i++) {
             var made = &counts[{{LineOf(0, Made) * Line}}u + {{Each * Line}}u * i];
-            var fact = 5u + 5u * i;
+            var fact = 5u + 6u * i;
             var room = state[arg(fact)];
             var next = room;
             if ((ulong)*made > room - room / 4ul) {
@@ -89,6 +90,15 @@ static class CudaFlowing
             *made = min(*made, (uint)room);
             state[arg(fact + 1u)] = (ulong)*made;
             state[arg(fact + 2u)] = next;
+
+            // The list begins anew, and what was taken from it is as if it had never been there.
+            if (arg(fact + 5u) != 0u) {
+                var each = &counts[{{LineOf(0, 0) * Line}}u + {{Each * Line}}u * i];
+                *(ulong*)&counts[{{Done * Line}}u] -= (ulong)each[{{Taken * Line}}u];
+                each[{{Taken * Line}}u] = 0u;
+                each[{{Waiting * Line}}u] = 0u;
+                each[{{Listed * Line}}u] = 0u;
+            }
         }
         """);
 
@@ -127,5 +137,21 @@ static class CudaFlowing
         }
         """, Keys);
 
-    public static IReadOnlyList<string> All { get; } = [Begin, Team, Mend, Split, MoveKeys];
+    /// <summary>Places of a list, the list, what says which rows are listed, the counters of the fact. Rows that nobody has taken from the list stay as ones to be listed.</summary>
+    public static readonly string Unlist = CudaLibrary.ForEach($$"""
+        var counts = words(3u) + arg(4u);
+        if (row < counts[{{Taken * Line}}u] || row >= counts[{{Listed * Line}}u]) { return; }
+        var one = words(1u)[row];
+        if (one != none) { words(2u)[one] = 1u; }
+        """);
+
+    /// <summary>Rows, the list, what says which rows are to be listed, the counters of the fact. Lists them.</summary>
+    public static readonly string List = CudaLibrary.ForEach($$"""
+        if (words(2u)[row] == 0u) { return; }
+        var counts = words(3u) + arg(4u);
+        words(1u)[atomicAdd(&counts[{{Listed * Line}}u], 1u)] = row;
+        atomicAdd(&counts[{{Waiting * Line}}u], 1u);
+        """);
+
+    public static IReadOnlyList<string> All { get; } = [Begin, Team, Mend, Split, MoveKeys, Unlist, List];
 }
