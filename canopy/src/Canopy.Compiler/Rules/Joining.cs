@@ -2,15 +2,20 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>What a rule does with some rows, one step after another.</summary>
 /// <param name="In">The join that has these as its other rows, if one does.</param>
-/// <param name="IsReduced">Whether rows are dropped before they meet others, if they will meet none further on.</param>
-/// <param name="MayAsk">Whether it makes no difference how often a row comes out. Then rows can be asked for without going over them.</param>
-/// <param name="MayTurn">Whether some rows may take joins in another order than others.</param>
+/// <param name="Place">What the rows are to the rule.</param>
+/// <param name="IsEmitted">Whether the rule makes a fact.</param>
+/// <param name="IsCounted">Whether it matters how often it makes it.</param>
+/// <param name="IsFirstRound">Whether rows have not been given other orders for some of their rows yet.</param>
 /// <param name="IsRepeated">
 /// Whether this is done again and again, for rows that are new. They look for others in lists of whole tables, which are made once and for all
 /// that look there. So a step that needs only the other rows of a join stays outside of them: inside, it would take a list of its own.
 /// </param>
 /// <param name="BeginsGrowing">Whether the rows that all begins with become more by that.</param>
-[Table] public readonly partial record struct Walk(Ref<WalkStep>? In, bool IsReduced, bool MayAsk, bool MayTurn, bool IsRepeated, bool BeginsGrowing);
+[Table] public readonly partial record struct Walk(
+    Ref<WalkStep>? In, WalkPlace Place, bool IsEmitted, bool IsCounted, bool IsFirstRound, bool IsRepeated, bool BeginsGrowing);
+
+/// <summary>The rows of a rule, those that have an order of their own inside others, or the other rows of a join.</summary>
+public enum WalkPlace { Rule, Inner, Other }
 
 /// <summary>One step: a test, a value with a name, or something that goes over other rows.</summary>
 /// <param name="Number">Its place among the steps as they are written.</param>
@@ -237,6 +242,17 @@ public static class Joining
     /// <summary>The rows that a step is with in the end.</summary>
     internal static Ref<Walk> Home(Ref<WalkStep> step) => Goes(step) ? step.Of : step.HomeOf ?? step.Of;
 
+    // What may be done with rows: what a rule makes a fact from may be dropped early, and asked for if it makes no difference how often it comes, and
+    // taken in other orders. A rule of a repeat goes over rows that become more, so none of that is done. What has an order of its own is dropped early.
+
+    internal static bool IsMade(Ref<Walk> walk) => walk.Place == WalkPlace.Rule && walk.IsEmitted && !walk.IsRepeated;
+
+    internal static bool IsReduced(Ref<Walk> walk) => walk.Place == WalkPlace.Inner || IsMade(walk);
+
+    internal static bool MayAsk(Ref<Walk> walk) => IsMade(walk) && !walk.IsCounted;
+
+    internal static bool MayTurn(Ref<Walk> walk) => IsMade(walk) && walk.IsFirstRound;
+
     // What grows.
 
     [Rule] static Facts<FirstGrowing> FromTheStart(Table<Walk> walks) => from walk in walks.Rows where walk.BeginsGrowing select new FirstGrowing(walk, -1);
@@ -260,7 +276,7 @@ public static class Joining
     static Facts<IsUsedLater> AtTheEnd(Table<EndUse> uses, Table<IsUnder> under) =>
         from use in uses from walk in use.Variable.VariableHome join one in under on walk equals one.Walk select new IsUsedLater(one.Join);
 
-    [Rule] static Facts<OnlyAsks> Asks(Table<WalkStep> steps) => from step in steps.Rows where step.Other is not null && step.Of.MayAsk && !step.IsUsedLater select new OnlyAsks(step);
+    [Rule] static Facts<OnlyAsks> Asks(Table<WalkStep> steps) => from step in steps.Rows where step.Other is not null && MayAsk(step.Of) && !step.IsUsedLater select new OnlyAsks(step);
 
     // Rows that will meet none.
 
@@ -273,7 +289,7 @@ public static class Joining
     [Rule]
     static Facts<KeepsWhatMeets> AtOnce(Table<WalkStep> steps) =>
         from step in steps.Rows
-        where step.Other is not null && Goes(step) && step.Of.IsReduced
+        where step.Other is not null && Goes(step) && IsReduced(step.Of)
         from table in step.TableOf
         where table == 0 && step.Of.FirstJoin != step.Number
         select new KeepsWhatMeets(null, step);
@@ -281,7 +297,7 @@ public static class Joining
     [Rule]
     static Facts<KeepsWhatMeets> OfOther(Table<WalkStep> steps, Table<WalkStep> others) =>
         from step in steps.Rows
-        where step.Other is not null && Goes(step) && step.Of.IsReduced && !step.NeedsLater
+        where step.Other is not null && Goes(step) && IsReduced(step.Of) && !step.NeedsLater
         from table in step.TableOf
         where table > 0
         join other in others.Rows on new { step.Of, Number = table - 1 } equals new { other.Of, other.Number }
@@ -303,7 +319,7 @@ public static class Joining
     [Rule]
     static Facts<NextGoing> Next(Table<WalkStep> steps, Table<WalkStep> others) =>
         from step in steps.Rows
-        where step.GoesOver && step.Of.MayTurn
+        where step.GoesOver && MayTurn(step.Of)
         join other in others.Rows on step.Of equals other.Of
         where other.GoesOver && other.Number > step.Number
         select new NextGoing(step, other.Number);
