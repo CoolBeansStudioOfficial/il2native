@@ -479,6 +479,12 @@ sealed class GpuRecording
     /// <summary>Whether that finds shortcuts, which is done once.</summary>
     bool isLeapOnce;
 
+    /// <summary>In which of the recorded rounds leaps begin.</summary>
+    int leapsFrom;
+
+    /// <summary>After how many of the recorded rounds chains are taken out of a graph before its strong groups are found. Most graphs are done by then.</summary>
+    const int RoundsBeforePeeling = 15;
+
     /// <summary>
     /// After how many of the recorded rounds shortcuts are looked for. These take about as long as that, so both together never take more than
     /// about twice as long as the better one.
@@ -510,15 +516,15 @@ sealed class GpuRecording
 
         // Leaps are worth a try after 1, 2, 4 and so on of these, and shortcuts once. In between even steps without work would take their time.
         List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
-        if (isLeapOnce) steps.RemoveRange(leap.Start, leap.End - leap.Start);
-        for (var i = 1; i < count; i++) steps.AddRange((isLeapOnce ? i == RoundsBeforeShortcuts : (i & (i + 1)) == 0) ? round : plain);
+        if (leapsFrom > 0) steps.RemoveRange(leap.Start, leap.End - leap.Start);
+        for (var i = 1; i < count; i++) steps.AddRange((i == leapsFrom || (i > leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain);
 
         // The first round after the last one leaves nothing for its kernels to do, and the ones after that need not say so again. That
         // is so for what every round has, if a round ends in one place.
         var preparations = plain.Where(s => s.Work < 0).ToList();
         if (preparations.Sum(BreaksIn) == 1)
             foreach (var step in preparations) script[step.Script] |= 1;
-        (leap, isLeapOnce) = (default, false);
+        (leap, isLeapOnce, leapsFrom) = (default, false, 0);
         Add(Step.EndLoop, times > 0 ? 1 : 0);
         isInLoop = false;
         placedInLoop.Clear();
@@ -569,6 +575,7 @@ sealed class GpuRecording
         Flush();
         isInLoop = true;
         var first = steps.Count;
+        Peel();
         Add(Step.If, vertices, rows, ends);
         Run(GpuComponents.Begin, vertices, [vertices, above, below, group]);
         Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), changed, 0]);
@@ -580,7 +587,7 @@ sealed class GpuRecording
         Add(Step.IfNot, ends, Rows(Schedule.One), news);
         Add(Step.IfNot, active, count, news);
         Add(Step.IfNot, vertices, rows, news);
-        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags, mates]);
+        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags, mates, group]);
         Run(GpuComponents.Assign, vertices, [vertices, above, below, group, mates]);
         Flush();
         var kept = NewCount();
@@ -598,6 +605,33 @@ sealed class GpuRecording
         finished.AddRange([above, below, mates, flags, left, next, changed]);
         Flush();
         rule = -1;
+
+        // Takes out rows that are in no group with others, because nothing leads to them or they lead nowhere. Whoever has one link in or out follows it, over doubling distances. So
+        // whole chains go at once, and a tree of them in a few times.
+        void Peel()
+        {
+            while (preparation.Count > 0) Flush();
+            var start = steps.Count;
+            var (counts, picks, twice, due, power, active) = (NewSlot(), NewSlot(), Scaled(rows, 2), NewCount(), NewCount(), NewCount());
+            Add(Step.Leap, due, power, twice, twice);
+            Add(Step.If, active, count, due);
+            Place(counts, due);
+            Place(picks, due);
+            Run(GpuCommands.Fill, due, [due, counts, 0]);
+            Flush();
+            Run(GpuComponents.PickEnds, active, [active, left, from, to, mates, group, rows, counts, picks]);
+            Flush();
+            Run(GpuComponents.Pick, due, [due, rows, group, counts, picks, twice]);
+            Flush();
+            Run(GpuLeaping.Follow, power, [power, picks, twice, due]);
+            Flush();
+            var those = NewCount();
+            Add(Step.If, those, rows, due);
+            Run(GpuComponents.PeelPicked, those, [those, rows, group, picks, mates]);
+            finished.AddRange([counts, picks]);
+            while (preparation.Count > 0) Flush();
+            (leap, leapsFrom) = ((start, steps.Count), RoundsBeforePeeling);
+        }
 
         // Keeps the links that have a flag. The kernels always read from the same list, so the two lists change places.
         void Compact(int all, int list, int result = -1)
@@ -1046,7 +1080,7 @@ sealed class GpuRecording
         while (preparation.Count > 0) Flush();
         shortcutPlaces = [first, second];
         finished.AddRange([links, counting, previous, had, into, best, list, ways, next, flags, isEnd, found, counted]);
-        (leap, isLeapOnce) = ((start, steps.Count), true);
+        (leap, isLeapOnce, leapsFrom) = ((start, steps.Count), true, RoundsBeforeShortcuts);
     }
 
     /// <summary>What turns the words of a fact round if the largest is the best.</summary>

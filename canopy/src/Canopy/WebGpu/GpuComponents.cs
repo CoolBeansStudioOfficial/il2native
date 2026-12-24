@@ -191,23 +191,58 @@ static class GpuComponents
         }
         """;
 
-    /// <summary>Links, links left, from, to, above, below, flags, mates. A link stays only between rows that learned the same, but not who they are, and that are not known to be in one group.</summary>
+    /// <summary>Links, links left, from, to, above, below, flags, mates, group. A link stays only between rows that learned the same, but not who they are, and that are not known to be in one group.</summary>
     public static readonly string Stays = FirstOf + ForEach("""
         let link = load(at(1u) + row);
         let a = first_of(at(7u), load(at(2u) + link));
         let b = first_of(at(7u), load(at(3u) + link));
         let above = load(at(4u) + a);
         let below = load(at(5u) + a);
-        let stays = a != b && above == load(at(4u) + b) && below == load(at(5u) + b) && above != below;
+        let stays = a != b && load(at(8u) + a) == 0u && load(at(8u) + b) == 0u && above == load(at(4u) + b) && below == load(at(5u) + b) && above != below;
         atomicStore(&heap[at(6u) + row], select(0u, 1u, stays));
         """);
 
-    /// <summary>Rows, above, below, group, mates.</summary>
+    /// <summary>Rows, above, below, group, mates. A row that stands for others may have been taken out before, and then has a group that they get too.</summary>
     public static readonly string Assign = FirstOf + ForEach("""
         if (load(at(3u) + row) != 0u) { return; }
         let mate = first_of(at(4u), row);
+        let given = load(at(3u) + mate);
         let above = load(at(1u) + mate);
-        if (above == load(at(2u) + mate)) { atomicStore(&heap[at(3u) + row], above); }
+        if (given != 0u) { atomicStore(&heap[at(3u) + row], given); }
+        else if (above == load(at(2u) + mate)) { atomicStore(&heap[at(3u) + row], above); }
+        """);
+
+    /// <summary>
+    /// Links, links left, from, to, mates, group, rows, counts, picks. Counts for each row how many links lead to it, and after all rows how many lead away from each, and lets it have the other
+    /// end of one of them. Rows that are known to be in one group are one row.
+    /// </summary>
+    public static readonly string PickEnds = FirstOf + ForEach("""
+        let link = load(at(1u) + row);
+        let a = first_of(at(4u), load(at(2u) + link));
+        let b = first_of(at(4u), load(at(3u) + link));
+        if (a == b || load(at(5u) + a) != 0u || load(at(5u) + b) != 0u) { return; }
+        let rows = at(6u);
+        atomicAdd(&heap[at(7u) + b], 1u);
+        atomicAdd(&heap[at(7u) + rows + a], 1u);
+        atomicStore(&heap[at(8u) + b], a);
+        atomicStore(&heap[at(8u) + rows + a], rows + b);
+        """);
+
+    /// <summary>Twice the rows, rows, group, the same counts, one of the rows, salt. A row that has a group or no such links is known.</summary>
+    public static readonly string Pick = ForEach("""
+        let rows = at(1u);
+        let count = load(at(3u) + row);
+        let place = at(4u) + row;
+        let pick = (load(place) + 1u) * 0x9E3779B1u + at(5u) * 0x85EBCA6Bu;
+        if (count == 0u || load(at(2u) + select(row - rows, row, row < rows)) != 0u) { atomicStore(&heap[place], 0u); }
+        else if (count == 1u && pick != 0u) { atomicStore(&heap[place], pick); }
+        else { atomicStore(&heap[place], 0xffffffffu); }
+        """);
+
+    /// <summary>The same rows, rows, group, picks, mates. Whoever nothing leads to, or who leads nowhere, is a group of its own.</summary>
+    public static readonly string PeelPicked = ForEach("""
+        if (load(at(2u) + row) != 0u || load(at(4u) + row) != row) { return; }
+        if (load(at(3u) + row) == 0u || load(at(3u) + at(1u) + row) == 0u) { atomicStore(&heap[at(2u) + row], height(row)); }
         """);
 
     /// <summary>Links, flags, places, list, next list. Keeps the links of a list that have a flag.</summary>
@@ -228,5 +263,5 @@ static class GpuComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("atomicStore(&heap[at(1u) + row], load(at(2u) + row_of(load(at(1u) + row))));");
 
-    public static IReadOnlyList<string> All { get; } = [Unite, Shorten, United, Exists, Begin, Spread, Stays, Assign, Compact, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Unite, Shorten, United, Exists, Begin, Spread, PickEnds, Pick, PeelPicked, Stays, Assign, Compact, First, Name];
 }
