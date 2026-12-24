@@ -415,7 +415,7 @@ public static class Untelling
         Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide or Task.GiveKeys or Task.GiveReference => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.PutIn => true,
-        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.FactOf)),
+        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.FactOf && one.Do is not (Task.Enter or Task.At)))),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveWordsOfKeys or Task.Unite or Task.Spread => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,

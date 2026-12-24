@@ -223,7 +223,7 @@ sealed class Joins
             if (line.What == TurnKind.Plain) return PlainOn(result, step);
             var its = keys[(line.Way, line.At, line.Sub)].ToList();
             if (line.What == TurnKind.Join) return step.Join! with { Left = result, Right = Plain(step.Other!), LeftKeys = Keys(its, false), RightKeys = Keys(its, true) };
-            var near = by[line.Other!.Value.Index];
+            var near = by[line.Other!.Index];
             var (one, two) = (its.Where(k => k.Group == 0).ToList(), its.Where(k => k.Group == 1).ToList());
             return new Fewer(result, Plain(near.Other!), Keys(one, false), Keys(one, true), Plain(step.Other!), Keys(two, false), Keys(two, true), line.IsFirst);
         }

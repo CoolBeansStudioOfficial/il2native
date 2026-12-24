@@ -346,6 +346,8 @@ sealed partial class Divider
                 _ => throw new NotSupportedException(((KernelForm)kernel.Number).ToString()),
             };
             reads = reads.Columns is null ? new(columns, counts) : new(reads.Columns.With(columns), reads.Counts.With(counts));
+            // A kernel that counts is made together with the one that stores, which gets the number after it, however many others
+            // count before any of them stores.
             if ((KernelForm)kernel.Number == KernelForm.Storing) return storingAt[kernel.Label];
             var first = kernels;
             if ((KernelForm)kernel.Number == KernelForm.Counting) storingAt.Add(kernel.Label, first + 1);
