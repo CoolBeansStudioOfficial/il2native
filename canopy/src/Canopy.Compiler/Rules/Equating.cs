@@ -43,8 +43,11 @@ public enum Does
     /// <summary>Whether the fact that spreads, or the rule's own fact, is so of A. Whether A and B differ.</summary>
     Spread, Own, Differ,
 
-    /// <summary>The rows of a table begin the general form, as a part says which.</summary>
+    /// <summary>The general form begins with the rows of a table that the variable A goes through.</summary>
     Rows,
+
+    /// <summary>A is a variable that a tree or a graph gives each row.</summary>
+    Yields,
 
     /// <summary>Each row goes over the rows of the range A with the variable B.</summary>
     Expand,
@@ -103,6 +106,29 @@ public static class Equating
     /// <summary>What a line says where it takes no part of the node, and where it takes the node itself.</summary>
     internal const int None = -2, Itself = -1;
 
+    /// <summary>In place of a part: the variable that goes through the rows of a step, and the first and second that it gives each row.</summary>
+    internal const int TheRow = -3, FirstValue = -4, SecondValue = -5;
+
+    /// <summary>Which part of a step is the variable for its rows.</summary>
+    internal static int RowOf(NodeKind kind) => kind switch
+    {
+        NodeKind.Scan => 0,
+        NodeKind.Follow => 2,
+        NodeKind.Collapse or NodeKind.Visit => 3,
+        NodeKind.SolveSequence or NodeKind.SolveDown => 4,
+        _ => 7,
+    };
+
+    /// <summary>Which part is the first or second variable that a step gives each row, or -1.</summary>
+    internal static int ValueOfStep(NodeKind kind, bool isSecond) => kind switch
+    {
+        NodeKind.SolveDown => isSecond ? 6 : 5,
+        NodeKind.SolveUp => isSecond ? 9 : 8,
+        NodeKind.Follow => isSecond ? 4 : 3,
+        NodeKind.Collapse => isSecond ? -1 : 4,
+        _ => -1,
+    };
+
     static Sentence Of(Does op, int a, int b, int c, int d) => new(op, None, -1, a, b, c, d);
 
     /// <summary>A line that is a part of the node, or a part of a part of it.</summary>
@@ -113,6 +139,8 @@ public static class Equating
     static Sentence At(Does op, int role, int a, int b, int c, int d) => new(op, role, -1, a, b, c, d);
 
     static Sentence Just(Does op) => Of(op, 0, 0, 0, 0);
+
+    static Sentence Rows() => At(Does.Rows, TheRow, 0, 0, 0, 0);
 
     static Sentence One(Does op, int a) => Of(op, a, 0, 0, 0);
 
@@ -133,7 +161,7 @@ public static class Equating
         Passage.Numbered => 8,
         Passage.Totaled => 3,
         Passage.TotaledMore => 5,
-        Passage.Climbed => 2,
+        Passage.Climbed => 4,
         Passage.Visited => 4,
         Passage.Tree => 22,
         _ => 34,
@@ -141,7 +169,7 @@ public static class Equating
 
     internal static Sentence SentenceOf(Passage passage, int number) => passage switch
     {
-        Passage.Rows => At(Does.Rows, Itself, 0, 0, 0, 0),
+        Passage.Rows => Rows(),
         Passage.Over => OfOver(number),
         Passage.Test => OfTest(number),
         Passage.TestMore => OfTestMore(number),
@@ -153,8 +181,8 @@ public static class Equating
         Passage.Numbered => OfNumbered(number),
         Passage.Totaled => number switch { 0 => Part(3), 1 => Part(2), _ => Two(Does.Total, 0, 1) },
         Passage.TotaledMore => number switch { 0 => Part(3), 1 => Part(2), 2 => One(Does.Number, 0), 3 => Of(Does.Choose, -1, 1, 2, 0), _ => Two(Does.Total, 0, 3) },
-        Passage.Climbed => number switch { 0 => At(Does.Rows, Itself, 0, 0, 0, 0), _ => At(Does.Climb, Itself, 0, 0, 0, 0) },
-        Passage.Visited => number switch { 0 => At(Does.Rows, Itself, 0, 0, 0, 0), 1 => Just(Does.FreshFlag), 2 => At(Does.Walk, Itself, 1, 0, 0, 0), _ => One(Does.Condition, 1) },
+        Passage.Climbed => number switch { 0 => Rows(), 1 => At(Does.Yields, FirstValue, 0, 0, 0, 0), 2 => At(Does.Yields, SecondValue, 0, 0, 0, 0), _ => At(Does.Climb, Itself, 0, 0, 0, 0) },
+        Passage.Visited => number switch { 0 => Rows(), 1 => Just(Does.FreshFlag), 2 => At(Does.Walk, Itself, 1, 0, 0, 0), _ => One(Does.Condition, 1) },
         Passage.Tree => OfTree(number),
         _ => OfGroups(number),
     };
@@ -181,7 +209,7 @@ public static class Equating
     // The state that the step gives has the row's variable and the state before in place of its own.
     static Sentence OfSequence(int number) => number switch
     {
-        0 => At(Does.Rows, Itself, 0, 0, 0, 0),
+        0 => Rows(),
         1 => Part(5),
         2 => Part(6),
         3 => Part(2),
@@ -308,6 +336,22 @@ public static class Equating
         where SentenceOf(of.Which, one.Number).Role == Itself
         select new Dictated(of.Rule, one.At, one.Number, SentenceOf(of.Which, one.Number).Does, one.At,
             SentenceOf(of.Which, one.Number).A, SentenceOf(of.Which, one.Number).B, SentenceOf(of.Which, one.Number).C, SentenceOf(of.Which, one.Number).D);
+
+    [Rule]
+    static Facts<Dictated> Variables(Table<Dictating> all, Table<Begun> begun, Table<Inside> parts) =>
+        from one in all
+        join of in begun on one.At equals of.At
+        where SentenceOf(of.Which, one.Number).Role == TheRow
+        join part in parts.Rows on new { Of = one.At, Role = RowOf(one.At.Kind) } equals new { part.Of, part.Role }
+        select new Dictated(of.Rule, one.At, one.Number, SentenceOf(of.Which, one.Number).Does, part.Part, 0, 0, 0, 0);
+
+    [Rule]
+    static Facts<Dictated> Values(Table<Dictating> all, Table<Begun> begun, Table<Inside> parts) =>
+        from one in all
+        join of in begun on one.At equals of.At
+        where SentenceOf(of.Which, one.Number).Role <= FirstValue
+        join part in parts.Rows on new { Of = one.At, Role = ValueOfStep(one.At.Kind, SentenceOf(of.Which, one.Number).Role == SecondValue) } equals new { part.Of, part.Role }
+        select new Dictated(of.Rule, one.At, one.Number, SentenceOf(of.Which, one.Number).Does, part.Part, 0, 0, 0, 0);
 
     [Rule]
     static Facts<Dictated> Parts(Table<Dictating> all, Table<Begun> begun, Table<Inside> parts) =>
