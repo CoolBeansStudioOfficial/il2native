@@ -392,6 +392,9 @@ sealed unsafe class CudaSession : IDisposable
         }
 
         Connect(prepared, program);
+
+        // What a kernel reads that nobody wrote is often right by chance. So checked runs begin with something else each time.
+        if (checks is not null) Check(Driver.Clear(heap.Address, checks.NextRest(), (nuint)heap.Size));
         var (initial, places) = (new ulong[recording.PlacesStart], new ulong[placed.Count * CudaPreparing.NumbersOfPlace]);
         initial[recording.NodesAt] = prepared.Nodes;
         (initial[CudaState.Used], initial[CudaState.Most], initial[CudaState.Room]) = (used, used, room);

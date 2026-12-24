@@ -502,13 +502,13 @@ static class Lower
     /// <summary>Whether a step is something that needs no line of its own, wherever it is used.</summary>
     public static bool IsInline(Act act) => act is Act.Literal or Act.Named or Act.Row or Act.Member;
 
-    public static Ref<Quantity>? PartAt(Ref<Effect> effect, int place) => place switch { 0 => effect.A, 1 => effect.B, 2 => effect.C, _ => effect.D };
+    public static Ref<Quantity>? PartAt(Ref<Effect> effect, int place) => (place switch { 0 => effect.A, 1 => effect.B, 2 => effect.C, _ => effect.D }) is { } said ? said.Stands : null;
 }
 
 /// <summary>Finds the operations that quantities are computed by.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity)],
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid)],
     Rules = [typeof(HandingOn)])]
 public static class Operating
 {
@@ -568,7 +568,7 @@ public static class Operating
     static Facts<Given> ListsToEffects(Table<Effect> effects, Table<LeafIs> leaves) =>
         from effect in effects.Rows
         where Lower.TakesList(effect.Do)
-        from list in effect.A
+        from list in Lower.PartAt(effect, 0)
         join leaf in leaves on list equals leaf.Of
         select new Given(effect, Lower.Listed + leaf.Number, leaf.Step);
 }
