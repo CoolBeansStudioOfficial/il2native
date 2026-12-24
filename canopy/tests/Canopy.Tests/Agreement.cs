@@ -37,14 +37,30 @@ static class Agreement
     }
 
     /// <summary>
-    /// Runs the plan, and its solution where that takes nothing for granted, to require what they say is known. Claims about the order of rows
-    /// are only looked at where rows are gone over in order.
+    /// Runs the plan, and its solution where the rows are as it takes for granted, to require what they say is known. Claims about the order of
+    /// rows are only looked at where rows are gone over in order.
     /// </summary>
     public static void CheckKnown(Pipeline plan, Dictionary<string, List<Cells>> inputs, int seed)
     {
         foreach (var one in new[] { plan, Canopy.Compiler.Solving.Solver.Solve(plan) })
-            if (one.Assumes.Count == 0 && one.Contents.Knows.Count > 0)
+            if (one.Contents.Knows.Count > 0 && one.Assumes.All(tiling => Tiles(one, tiling, inputs)))
                 new PlanRunner(one, inputs, seed, inOrder: true).Run();
+    }
+
+    /// <summary>Whether the ranges of a column cover a table exactly, one after another.</summary>
+    static bool Tiles(Pipeline plan, Tiling tiling, Dictionary<string, List<Cells>> inputs)
+    {
+        if (!inputs.TryGetValue(tiling.Owner, out var owners) || !inputs.TryGetValue(tiling.Table, out var rows)) return false;
+        var columns = plan.Contents.Tables.First(t => t.Name == tiling.Owner).Columns;
+        var column = Enumerable.Range(0, columns.Count).First(c => columns[c].Name == tiling.Column);
+        var end = 0L;
+        foreach (var range in owners.Select(owner => (Span)owner.Items[column]!))
+        {
+            if (range.Start != end) return false;
+            end += range.Count;
+        }
+
+        return end == rows.Count;
     }
 
     /// <summary>What a finished run that kept every table was given.</summary>

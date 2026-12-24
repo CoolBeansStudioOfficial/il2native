@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.Loader;
 using Canopy;
 using Canopy.Compiler;
+using Canopy.Compiler.Plan;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -55,8 +56,24 @@ public class ItselfTests
     /// </summary>
     static readonly Lazy<(CSharpCompilation Project, ImmutableSortedDictionary<string, string> Files, System.Reflection.Assembly Compiler)> Next = new(() =>
     {
-        const string Chosen = "namespace Canopy.Compiler { public static class Chosen { public static global::Canopy.Device Device = global::Canopy.Device.SingleCore; } }";
-        var project = Project(text => text.Replace("Device.SingleCore", "global::Canopy.Compiler.Chosen.Device", StringComparison.Ordinal), Chosen);
+        const string Chosen = """
+            namespace Canopy.Compiler
+            {
+                public static class Chosen
+                {
+                    public static global::Canopy.Device Device = global::Canopy.Device.SingleCore;
+
+                    // Who wants to see the runs of the rules, which then keep every table.
+                    public static System.Action<object> Seen;
+                }
+            }
+            """;
+        var project = Project(
+            text => text.Replace("Device.SingleCore", "global::Canopy.Compiler.Chosen.Device", StringComparison.Ordinal)
+                .Replace("var options = new RunOptions();", "var options = new RunOptions { Capture = global::Canopy.Compiler.Chosen.Seen != null };", StringComparison.Ordinal)
+                .Replace("options = new() { Memory = room };", "options = new() { Memory = room, Capture = options.Capture };", StringComparison.Ordinal)
+                .Replace("var result = run(options);", "var result = run(options); global::Canopy.Compiler.Chosen.Seen?.Invoke(result);", StringComparison.Ordinal),
+            Chosen);
         var (compilation, files) = Made(new CanopyGenerator(), project, Options);
         return (project, files, Loaded(compilation));
     });
@@ -70,6 +87,44 @@ public class ItselfTests
         var (_, second) = Made(CompilerIn(next), project, Options);
         Assert.Equal(first.Keys, second.Keys);
         foreach (var (name, text) in first) Assert.True(text == second[name], $"{name} differs.");
+    }
+
+    /// <summary>What the plans of the compiler's own rules say is known holds in what scalar execution makes of them, as they build a program.</summary>
+    [Fact]
+    public void What_is_known_of_the_rules_of_the_compiler_holds()
+    {
+        var assembly = Next.Value.Compiler;
+        var chosen = assembly.GetType("Canopy.Compiler.Chosen")!;
+        var program = CSharpCompilation.Create(
+            "Program", [CSharpSyntaxTree.ParseText(Small, Options), CSharpSyntaxTree.ParseText("global using System; global using Canopy;", Options)], Next.Value.Project.References,
+            new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        var runs = new List<object>();
+        try
+        {
+            chosen.GetField("Device")!.SetValue(null, Device.Scalar);
+            chosen.GetField("Seen")!.SetValue(null, (Action<object>)(run =>
+            {
+                if ((RunStatus)run.GetType().GetProperty("Status")!.GetValue(run)! == RunStatus.Done) runs.Add(run);
+            }));
+            Made(CompilerIn(assembly), program, Options);
+        }
+        finally
+        {
+            chosen.GetField("Seen")!.SetValue(null, null);
+            chosen.GetField("Device")!.SetValue(null, Device.SingleCore);
+        }
+
+        Assert.NotEmpty(runs);
+        var claimed = 0;
+        // One run of each pipeline: the definition of a plan is slow.
+        foreach (var run in runs.DistinctBy(run => run.GetType()))
+        {
+            var pipeline = run.GetType().GetGenericArguments()[0].DeclaringType!;
+            Agreement.Check(pipeline, run, 1);
+            claimed += PlanText.Read<Canopy.Compiler.Plan.Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!).Contents.Knows.Count;
+        }
+
+        Assert.NotEqual(0, claimed);
     }
 
     /// <summary>The compiler's own rules, which are programs that somebody needs, translate a program on each card as they do on one core.</summary>

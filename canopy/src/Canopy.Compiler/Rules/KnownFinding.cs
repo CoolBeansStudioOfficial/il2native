@@ -207,6 +207,7 @@ public static class Claiming
         join column in columns on one.Table equals column.Table
         select new KnownOf(one.Table, KnownKind.Sorted, column.Column, 1);
 
+    // Rows that only differ in a value are combined, so only a column of the key stays whole.
     [Rule]
     static Facts<KnownOf> Whole(Table<OneGiver> all, Table<OnceColumn> columns) =>
         from one in all
@@ -214,6 +215,7 @@ public static class Claiming
         from relation in one.Maker.First
         where !relation.LeavesRowsOut
         join column in columns on one.Table equals column.Table
+        where column.Column < Ordering.KeyOf(one.Table)
         select new KnownOf(one.Table, KnownKind.Complete, column.Column, 1);
 
     // Of a join that gives the rows of its two tables as the first two columns.
