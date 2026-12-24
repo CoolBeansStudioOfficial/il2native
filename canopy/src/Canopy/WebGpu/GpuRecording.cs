@@ -960,7 +960,7 @@ sealed class GpuRecording
     void FindShortcuts(Push push)
     {
         // Trees with branches of branches need more graphs. What is left then is gone along as it is.
-        const int Graphs = 4, Link = 5, Way = 5, EachPost = 12 + 3 * (1 + Link), Samples = 256;
+        const int Graphs = 4, Link = 5, Way = 5, EachPost = 12 + 3 * (1 + Link), Lookers = 64;
         while (preparation.Count > 0) Flush();
         var start = steps.Count;
         var one = Rows(Schedule.One);
@@ -970,7 +970,7 @@ sealed class GpuRecording
         var three = Scaled(one, 3);
         Run(GpuCommands.Fill, three, [three, counted, 0]);
         Flush();
-        Add(Step.Scale, samples, one, Samples);
+        Add(Step.Scale, samples, one, Lookers);
         Add(Step.If, samples, samples, Rows(push.News));
         Run(GpuShortcuts.Look, samples, [samples, counted, push.Links.Length, .. push.Links.SelectMany(l => new[] { Rows(push.Spreads[l.From].Rows), l.Start < 0 ? 0 : Slot(l.Start) })]);
         Flush();

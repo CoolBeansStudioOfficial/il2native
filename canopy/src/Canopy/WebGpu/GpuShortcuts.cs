@@ -87,7 +87,7 @@ static class GpuShortcuts
     public const string FindShortcuts = "    shortcut_starts = select(0u, state[script[1]] + 1u, state[script[3]] != 0u);\n    shortcuts = state[script[2]];\n";
 
     /// <summary>
-    /// How many rows to look at, a word that counts, then the lists of links: the rows of the fact that they are for, and where the links of
+    /// How many threads look at four rows each, which are one group, a word that counts, then the lists of links: the rows of the fact that they are for, and where the links of
     /// each begin or 0 if each has one. Says whether of rows that something waits for, at least half have no more than two such links.
     /// </summary>
     public static readonly string Look = ForEach("""
@@ -95,14 +95,16 @@ static class GpuShortcuts
         for (var i = 3u; i < 3u + 2u * script[2]; i += 2u) {
             let rows = at(i);
             if (rows == 0u) { continue; }
-            var degree = 0u;
-            for (var j = 3u; j < 3u + 2u * script[2]; j += 2u) {
-                if (script[j] != script[i]) { continue; }
-                if (script[j + 1u] == 0u) { degree++; continue; }
-                let place = at(j + 1u) + (row * 0x9E3779B1u) % rows;
-                degree += load(place + 1u) - load(place);
+            for (var number = row; number < 256u; number += 64u) {
+                var degree = 0u;
+                for (var j = 3u; j < 3u + 2u * script[2]; j += 2u) {
+                    if (script[j] != script[i]) { continue; }
+                    if (script[j + 1u] == 0u) { degree++; continue; }
+                    let place = at(j + 1u) + (number * 0x9E3779B1u) % rows;
+                    degree += load(place + 1u) - load(place);
+                }
+                if (degree > 2u) { few--; } else if (degree != 0u) { few++; }
             }
-            if (degree > 2u) { few--; } else if (degree != 0u) { few++; }
         }
         atomicAdd(&sum, few);
         """, "var<workgroup> sum: atomic<i32>;", after: """
