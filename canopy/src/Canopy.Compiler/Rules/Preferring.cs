@@ -53,7 +53,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(
     Reads = [
-        typeof(Partition), typeof(DividedRepeat), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot),
+        typeof(Partition), typeof(DividedRepeat), typeof(SpreadRepeat), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot),
         typeof(GrownOf), typeof(StillGrows), typeof(GivenBy)],
     Rules = [typeof(Computing), typeof(Bounding)])]
 public static class Preferring
@@ -143,6 +143,13 @@ public static class Preferring
     [Rule]
     static Facts<Weighed> Weighing(Table<DividedRepeat> repeats) =>
         from repeat in repeats.Rows where IsPreferred(repeat) from first in repeat.Grows.At(0) select new Weighed(repeat.In, repeat.Step, repeat.Rules, first.Number);
+
+    [Rule]
+    static Facts<Weighed> Spreading(Table<SpreadRepeat> repeats) =>
+        from repeat in repeats.Rows
+        where repeat.In.Target == Target.Cpu && !repeat.Rules.HasNoPreference && repeat.Rules.PrefersLargest != repeat.Rules.PrefersSmallest
+        from first in repeat.Grows.At(0)
+        select new Weighed(repeat.In, repeat.Step, repeat.Rules, first.Number);
 
     [Rule]
     static Facts<AmountAsked> Asked(Table<Weighed> repeats, Table<NeverNegative> amounts) =>

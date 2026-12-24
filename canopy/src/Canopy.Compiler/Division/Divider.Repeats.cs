@@ -46,26 +46,24 @@ sealed partial class Divider
 
     void Run(Repeat repeat)
     {
-        if (divided?[plan, target, (now - 1) / 2] is { } made)
-        {
-            Take(made);
-            return;
-        }
-
-        // Facts that only say that something is so spread as bits, and those with one word as that, if it is known beforehand what waits for each. Everything
-        // else grows.
-        var growing = GrowingOf(plan, repeat);
-        if (isMerged && LinkedBothWays(repeat, growing, IsSolved, layouts) is { } links) Unite(repeat, growing, links);
-        else Push(repeat, growing, SpreadsBy(repeat, growing, layouts)!);
+        var made = divided![plan, target, (now - 1) / 2]!;
+        var way = WayOf(plan, repeat, IsSolved, layouts);
+        if (way.Links is not null) TakeUnited(made);
+        else if (way.Spreads) TakeSpreading(made);
+        else Take(made);
     }
 
     static Dictionary<string, Growing> GrowingOf(Pipeline plan, Repeat repeat) => repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
 
-    /// <summary>Whether the facts of a repeat are tables that get longer in each round, because no simpler way is found.</summary>
-    public static bool Grows(Pipeline plan, Repeat repeat, bool isSolved, Layouts layouts)
+    /// <summary>
+    /// How a repeat is divided. If its rules hand one fact on along the same links both ways, rows that are linked are put in groups. Facts that only
+    /// say that something is so spread as bits, and those with one word as that, if it is known beforehand what waits for each. All others are
+    /// tables that get longer in each round.
+    /// </summary>
+    public static (string? Links, bool Spreads) WayOf(Pipeline plan, Repeat repeat, bool isSolved, Layouts layouts)
     {
         var growing = GrowingOf(plan, repeat);
-        return LinkedBothWays(repeat, growing, isSolved, layouts) is null && SpreadsBy(repeat, growing, layouts) is null;
+        return (LinkedBothWays(repeat, growing, isSolved, layouts)?.Links, SpreadsBy(repeat, growing, layouts) is not null);
     }
 
     /// <summary>What each rule waits for if the facts can spread, or null.</summary>

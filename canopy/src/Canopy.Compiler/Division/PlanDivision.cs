@@ -133,6 +133,13 @@ sealed class PlanDivision
     /// <summary>For each of these expressions: the rule that it is in, and the relation that decides it.</summary>
     public IReadOnlyDictionary<int, (Rule Rule, int Leaf)> References { get; } = new Dictionary<int, (Rule, int)>();
 
+    /// <summary>For rules of repeats whose facts spread, by the numbers of their owners: what reads the facts that they wait for, the relation that they begin with, and the columns that are laid out for them.</summary>
+    public ILookup<int, int> WaitsOf { get; } = Array.Empty<int>().ToLookup(_ => 0);
+
+    public IReadOnlyDictionary<int, int> SpreadsFrom { get; } = new Dictionary<int, int>();
+
+    public ILookup<int, int> LaidOut { get; } = Array.Empty<int>().ToLookup(_ => 0);
+
     /// <summary>The steps of a plan, by their numbers.</summary>
     public static IEnumerable<(int Number, PlanStep Step)> StepsOf(Pipeline plan) => plan.Contents.Stages.SelectMany(s => s.Steps).Index();
 
@@ -146,7 +153,7 @@ sealed class PlanDivision
             plans.SelectMany(p => p.Plan.Contents.Types).DistinctBy(t => t.Name).ToSeq(), plans.SelectMany(p => p.Plan.Contents.Tables).DistinctBy(t => t.Name).ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
         var helpers = new Dictionary<string, FactTable>();
         var repeats = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is Repeat).Select(s => (Plan: i, s.Number, Repeat: (Repeat)s.Step)))
-            .Where(r => Divider.Grows(plans[r.Plan].Plan, r.Repeat, plans[r.Plan].IsSolved, library)).Select(r => r with { Repeat = Divider.Separated(r.Repeat, helpers) })
+            .Select(r => (Way: Divider.WayOf(plans[r.Plan].Plan, r.Repeat, plans[r.Plan].IsSolved, library), r.Plan, r.Number, r.Repeat)).Select(r => r.Way.Links is null && !r.Way.Spreads ? r with { Repeat = Divider.Separated(r.Repeat, helpers) } : r)
             .ToList();
 
         // Trees do not depend on what goes over their rows. So rules divide them even where the rest of a step is not divided by rules yet.
@@ -176,6 +183,16 @@ sealed class PlanDivision
         {
             var before = grown.Sum(g => g.Count);
             grown.Add(input.GrownFact.AddRange([.. repeat.Grows.Select((name, i) => new GrownFact(flat.Groups[number + 1], tables.TableOf(name), helpers.ContainsKey(name), before + i))]));
+        }
+
+        foreach (var (at, (_, plan, number, repeat)) in repeats.Index())
+        {
+            var first = repeats.Take(at).Sum(r => r.Repeat.Rules.Count);
+            for (var i = 0; i < repeat.Rules.Count; i++)
+                if (repeats[at].Way.Spreads) input.RuleIn.Add(new(places[ruled + others.Count + first + i], i));
+            var earlier = StepsOf(plans[plan].Plan).Where(s => s.Number < number).SelectMany(s => Reading.Model.RulesOf(s.Step)).Select(r => r.Output).OfType<Emit>().Select(e => e.Fact).ToHashSet();
+            for (var i = 0; i < repeat.Grows.Count; i++)
+                if (earlier.Contains(repeat.Grows[i])) input.MadeEarlier.Add(new(grown[at][i]));
         }
 
         var dividedRepeats = new Dictionary<(int Partition, int Step), int>();
@@ -227,7 +244,10 @@ sealed class PlanDivision
 
                 foreach (var (at, number) in repeats.Index().Where(r => r.Item.Plan == i).Select(r => (r.Index, r.Item.Number)))
                 {
-                    input.DividedRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at]));
+                    var way = repeats[at].Way;
+                    if (way.Links is { } links) input.UnitedRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at][0], tables.TableOf(links)));
+                    else if (way.Spreads) input.SpreadRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at]));
+                    else input.DividedRepeat.Add(new(place, 2 * number + 1, flat.Groups[at + 1], grown[at]));
                     dividedRepeats.Add((place.Index, 2 * number + 1), at);
                 }
 
@@ -258,10 +278,13 @@ sealed class PlanDivision
             if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
         }
 
-        Share(input, flat, owners, [.. divided.Select(d => d.Plan)]);
+        Share((input.Owner, input.SameSide), flat, owners, [.. divided.Select(d => d.Plan)]);
         var result = RuleDividing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
+        WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);
+        SpreadsFrom = output.SpreadsFrom.ToDictionary(s => s.Rule.Index, s => s.From.Index);
+        LaidOut = output.LaidColumn.OrderBy(c => c.Place).ToLookup(c => c.Rule.Index, c => c.Column.Index);
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));
         References = output.ReferenceList.ToDictionary(r => r.Reference.Index, r => ((Rule)flat.Owners[r.Rule.Index], r.Leaf.Index));
@@ -314,7 +337,7 @@ sealed class PlanDivision
     /// relations. What such rows are must not depend on who needs them, so only those of a table count. And they must be put into buckets for
     /// both: rows that meet conditions are found in the order of their table by all but those who only ask whether there are any.
     /// </summary>
-    void Share(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
+    void Share((TableBuilder<Owner> Owner, TableBuilder<SameSide> SameSide) input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
         var known = new Dictionary<(int Plan, Relation Relation), List<(Seq<Expr> Keys, bool NeedsBuckets, Ref<Node> User, int Number)>>(new SameRelation());
         for (var i = 0; i < planOf.Count; i++)
