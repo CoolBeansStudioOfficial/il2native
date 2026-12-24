@@ -11,7 +11,7 @@ namespace CanopyTests;
 public class ScatterTests
 {
     const string Source = """
-        [Table] public readonly partial record struct R(int Key, long Wide, bool Flag, int Tag);
+        [Table] public readonly partial record struct R(int Key, long Wide, bool Flag, int Tag, Ref<R>? Next);
 
         [Fact(Combine.Only)] public readonly partial record struct All(Ref<R> Row, long Wide);
         [Fact(Combine.Only)] public readonly partial record struct Flags(Ref<R> Row, bool Is);
@@ -21,6 +21,9 @@ public class ScatterTests
         [Fact(Combine.Sum)] public readonly partial record struct Added(Ref<R> Row, long Position);
         [Fact(Combine.Only)] public readonly partial record struct Halves(Ref<R> Row, int Position);
         [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<R> Row);
+        [Fact(Combine.Only)] public readonly partial record struct Linked(Ref<R> Row, int Position);
+        [Fact(Combine.Only)] public readonly partial record struct Known(Ref<R> Row, int Position);
+        [Fact(Combine.Only)] public readonly partial record struct Running(Ref<R> Row, long Before);
         [Fact(Combine.Only)] public readonly partial record struct InOrder(Ref<R> Row, int Position);
         [Fact(Combine.Only)] public readonly partial record struct Again(Ref<R> Row, int Position);
         [Fact(Combine.Only)] public readonly partial record struct Looked(Ref<R> Row, long Sum);
@@ -37,6 +40,11 @@ public class ScatterTests
             [Rule] static Facts<Added> Summed(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key, r select r).Number() select new Added(p.Row, p.Position);
             [Rule] static Facts<Halves> First(Table<R> rs) => from p in (from r in rs.Rows where r.Flag orderby r.Key, r select r).Number() select new Halves(p.Row, p.Position);
             [Rule] static Facts<Halves> Second(Table<R> rs) => from p in (from r in rs.Rows where !r.Flag orderby r.Key, r select r).Number() select new Halves(p.Row, p.Position);
+            // Every other way to make fewer rows than the table has: references and facts that are not there, and tests of what was numbered.
+            [Rule] static Facts<Linked> Links(Table<R> rs) => from p in (from r in rs.Rows from n in r.Next orderby r.Key descending, r select r).Number() select new Linked(p.Row, p.Position);
+            [Rule] static Facts<Known> Found(Table<R> rs) => from p in (from r in rs.Rows from some in r.Some orderby r.Key, r select r).Number() select new Known(p.Row, p.Position);
+            [Rule] static Facts<Running> Even(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key, r select r).RunningTotal(r => 1) where p.Before % 2 == 0 select new Running(p.Row, p.Before);
+
             // Rows that come in their order are the table already, also when they were in another one before.
             [Rule] static Facts<InOrder> Ordered(Table<R> rs) => from p in (from r in rs.Rows where r.Flag orderby r select r).Number() select new InOrder(p.Row, p.Position);
             [Rule] static Facts<Again> Back(Table<R> rs) =>
@@ -54,7 +62,7 @@ public class ScatterTests
             [Rule] static Facts<Seen> Look(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key, r select r).Number() where p.Position % 3 == 0 select new Seen(p.Row);
         }
 
-        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Flags), typeof(Falling), typeof(Some), typeof(Least), typeof(Added), typeof(Halves), typeof(Seen), typeof(InOrder), typeof(Again), typeof(Looked)])]
+        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Flags), typeof(Falling), typeof(Some), typeof(Least), typeof(Added), typeof(Halves), typeof(Seen), typeof(Linked), typeof(Known), typeof(Running), typeof(InOrder), typeof(Again), typeof(Looked)])]
         public static partial class P;
 
         public static class Fill
@@ -62,7 +70,8 @@ public class ScatterTests
             public static P.Input Of(int rows)
             {
                 var input = new P.Input();
-                for (var i = 0; i < rows; i++) input.R.Add(new(i * 7919 % 13 - 6, (i * 31 % 11 - 5) * 5000000000L, i % 5 != 0, i));
+                Ref<R>? last = null;
+                for (var i = 0; i < rows; i++) last = input.R.Add(new(i * 7919 % 13 - 6, (i * 31 % 11 - 5) * 5000000000L, i % 5 != 0, i, i % 3 == 0 ? last : null));
                 return input;
             }
         }
