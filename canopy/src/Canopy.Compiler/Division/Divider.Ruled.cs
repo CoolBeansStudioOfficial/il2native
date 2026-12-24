@@ -247,7 +247,11 @@ sealed partial class Divider
             }
 
             if (command.Do == CommandKind.Loop) commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
-            else Command(command.Do, arguments);
+            else
+            {
+                if (command.Do == CommandKind.Flow) arguments[^1] = closing.ToList();
+                Command(command.Do, arguments);
+            }
 
             // The CPU chooses these buckets when it runs.
             if (command.Do == CommandKind.Lookup) cpu.Indexes.Add((int)arguments[(int)Parameter.LookupStart % 32]!);
@@ -484,6 +488,7 @@ sealed partial class Divider
         {
             var first = commands.Count;
             Place(fact, number);
+            TakeClosed(fact);
             Own(commands, first, "fact " + fact.Name, null, One);
         }
 
