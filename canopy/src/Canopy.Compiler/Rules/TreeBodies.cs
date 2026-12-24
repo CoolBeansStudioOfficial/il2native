@@ -1341,7 +1341,7 @@ public static class TreeTelling
         join part in parts.Rows on body.Tree equals part.Tree
         where TreeLines.IsRow(body.Tree.Kind, part.Role)
         from slot in body.In.Slots.Part(0, body.Number == Tree.Once ? TreeLines.Parts : 1).Rows
-        select new Binding(body.In, BodyOf(body), new Moment(slot.Number, 0, 0), part.Is, BoundAs.Row, null, MarkOf(body, body.Tree.Kind == NodeKind.SolveSequence ? Member : TreeLines.RowOf(body), 0));
+        select new Binding(body.In, BodyOf(body), new Moment(slot.Number, 0, 0), part.Is, BoundAs.Row, null, MarkOf(body, body.Tree.Kind == NodeKind.SolveSequence ? Member : TreeLines.RowOf(body), 0), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Reckoning> RowsAlong(Table<TreeBody> bodies) =>
@@ -1363,7 +1363,7 @@ public static class TreeTelling
         from input in body.Tree.First
         where input.Kind == NodeKind.Scan
         from row in input.First
-        select new Binding(body.In, BodyOf(body), new Moment(0, 0, 0), row, BoundAs.Row, null, InputOf(body));
+        select new Binding(body.In, BodyOf(body), new Moment(0, 0, 0), row, BoundAs.Row, null, InputOf(body), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Binding> Inputs(Table<TreeBody> bodies, Table<Keeps> kept) =>
@@ -1372,7 +1372,7 @@ public static class TreeTelling
         from input in body.Tree.First
         where input.Kind != NodeKind.Scan
         join variable in kept.Rows on input equals variable.Relation
-        select new Binding(body.In, BodyOf(body), new Moment(0, 0, 0), variable.Variable, BoundAs.Kept, input, InputOf(body));
+        select new Binding(body.In, BodyOf(body), new Moment(0, 0, 0), variable.Variable, BoundAs.Kept, input, InputOf(body), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Happens> HandsOn(Table<TreeBody> bodies, Table<PassesOn> variables) =>

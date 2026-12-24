@@ -161,6 +161,7 @@ sealed partial class Divider
                     break;
                 case BoundAs.Marked: w.Define(variable.Id, IsWhole(one.Row) ? Whole(one.Row) with { Type = variable.Type } : new(variable.Type, [Of(one.Row)])); break;
                 case BoundAs.Value: w.DefineLater(variable.Id, (Expr)divided.Parts[one.Node!.Index]); break;
+                case BoundAs.Taken: w.DefineLater(variable.Id, new ValueOf(variable.Type, (Expr)divided.Parts[one.Node!.Index])); break;
                 case BoundAs.Inner:
                     var optional = w.Evaluate((Expr)divided.Parts[one.Node!.Index]);
                     w.Define(variable.Id, optional.Part(1, variable.Type, optional.Leaves.Count - 1));
@@ -187,6 +188,7 @@ sealed partial class Divider
                 Reckoned.Stored => NumberOf(partition, one.Column) is var column ? w.ColumnAt(column, Of(one.A), recorder.StoredAs(column)) : default,
                 Reckoned.Choice => w.If(Of(one.A), Of(one.B), Of(one.C)),
                 Reckoned.Number => w.Int(one.Number),
+                Reckoned.Nought => w.Constant(((PrimitiveType)((Expr)divided.Parts[one.Node!.Index]).Type).Kind, "0"),
                 Reckoned.WideNumber => w.Constant(Primitive.I64, one.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 Reckoned.Not => w.Not(Of(one.A)),
                 Reckoned.Wide => w.As(Primitive.I64, Of(one.A)),
