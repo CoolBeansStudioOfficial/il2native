@@ -137,7 +137,7 @@ sealed partial class GpuSession
         }
         else
         {
-            given = lacked.Contains(program) ? Math.Min(room, Math.Max(UsualRoom / 4, 4 * words)) : room;
+            given = lacked.Contains(program) ? Math.Min(room, Math.Max(UsualRoom / 2, 4 * words)) : room;
         }
 
         given = Math.Max(Math.Min(given, largest), 1);

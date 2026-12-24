@@ -67,7 +67,7 @@ sealed unsafe class CudaSession : IDisposable
     void* published;
     ulong publishedSize;
 
-    /// <summary>How much of it a run has whatever is known of its answer, if it has that much room.</summary>
+    /// <summary>How much of it a run has that lacked memory the last time and of whose answer nothing is known.</summary>
     const ulong MostReadAtOnce = 1 << 28;
 
     /// <summary>The programs whose last run had too little memory.</summary>
@@ -471,10 +471,12 @@ sealed unsafe class CudaSession : IDisposable
             epoch = 1;
         }
 
-        // The outputs are all in the heap at the end, and take no more room in the host's memory than they do there. The host's
-        // memory cannot be moved, so a large run keeps much of it from everyone: beyond so much, as much as answers have taken.
+        // The outputs are all in the heap at the end, and take no more room in the host's memory than they do there, so as much as
+        // the tables have is always enough. That memory cannot be moved, and so keeps much from everyone: once a run has shown how
+        // large answers are, it is less, and after a run that lacked memory, which gets all there is, no more than so much.
         var expected = answered.GetValueOrDefault((program, options.Capture));
-        ReserveOnHost(Math.Min(room, Math.Max(MostReadAtOnce, 2 * expected)));
+        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : lacked.Contains(program) ? MostReadAtOnce : room;
+        ReserveOnHost(Math.Min(room, kept));
         Connect(prepared, program);
 
         // What a kernel reads that nobody wrote is often right by chance. So checked runs begin with something else each time.
