@@ -32,14 +32,14 @@ sealed class KernelWriter
     /// <summary>What changes while the kernel runs, and what each was when it was last looked at.</summary>
     readonly HashSet<Ref<Recorded>> changing = [];
     readonly Dictionary<Ref<Recorded>, Ref<Recorded>> looked = [];
-    readonly Stack<Ref<Block>> loops = new();
+    readonly Stack<Ref<SaidBlock>> loops = new();
 
     /// <summary>The conditions of what the kernel does now.</summary>
     readonly Stack<Ref<Recorded>> holding = new();
 
     /// <summary>The blocks that end with what they are in.</summary>
-    readonly HashSet<Ref<Block>> rests = [];
-    Ref<Block> block;
+    readonly HashSet<Ref<SaidBlock>> rests = [];
+    Ref<SaidBlock> block;
     int effects;
 
     /// <param name="results">What a function gives. A kernel has none.</param>
@@ -47,11 +47,11 @@ sealed class KernelWriter
     {
         (this.recorder, bodies, layouts, this.changes, this.spreads, Results) = (recorder, recorder.Bodies, recorder.Layouts, [.. changes ?? []], spreads, results);
         (Body, Number) = bodies.Add(this, recorder.Target, results is not null, mayBeVectors);
-        block = bodies.Blocks.Add(new(Body, null, 0, 0, 0));
+        block = bodies.Blocks.Add(new(Body, bodies.Blocks.Count, null, 0, 0, 0));
         Current = Only(QuantityKind.Row, Primitive.I32);
     }
 
-    public Ref<Body> Body { get; }
+    public Ref<SaidBody> Body { get; }
 
     /// <summary>What the names of this part of a kernel begin with, if other parts share its scope.</summary>
     public string Prefix { get; set; } = "t";
@@ -83,7 +83,7 @@ sealed class KernelWriter
     {
         var key = new Known(form, shape?.Index ?? -1, size, kind, number, kept?.Index ?? -1, place?.Index ?? -1, text, a?.Index ?? -1, b?.Index ?? -1, c?.Index ?? -1);
         if (quantities.TryGetValue(key, out var known)) return known;
-        return quantities[key] = bodies.Add(new Recorded(Body, 0, form, shape, size, kind, number, kept, place, null, null, a, b, c), text);
+        return quantities[key] = bodies.Add(new Recorded(Body, 0, form, shape, size, kind, number, kept, place, null, null, a, b, c, null, null), text);
     }
 
     Leaf Only(QuantityKind form, Primitive kind, int number = 0, Ref<Recorded>? a = null, Ref<Recorded>? b = null, Ref<Recorded>? c = null) => new(Add(form, kind, number, a: a, b: b, c: c), 0, kind);
@@ -92,17 +92,7 @@ sealed class KernelWriter
 
     Value Whole(PlanType type, Ref<Recorded> of, string? set = null) => new(type, All(of, layouts.Leaves(type)), set);
 
-    Ref<Shape>? ShapeOf(PlanType type)
-    {
-        var form = type switch
-        {
-            OptionalType { Of: RefType } => Grouped.Reference,
-            OptionalType optional => layouts.Structure(optional.Of) is null ? Grouped.Optional : Grouped.OptionalStruct,
-            _ => layouts.Structure(type) is null ? Grouped.Plain : Grouped.Struct,
-        };
-        var leaves = layouts.Leaves(type);
-        return form == Grouped.Plain && leaves.Count == 1 ? null : bodies.Shape(form, leaves);
-    }
+    Ref<Shape>? ShapeOf(PlanType type) => bodies.ShapeOf(type, layouts);
 
     /// <summary>A leaf as something of its own. One that changes is what it is now.</summary>
     Ref<Recorded> Of(Leaf leaf)
@@ -149,22 +139,22 @@ sealed class KernelWriter
 
     // Effects.
 
-    Ref<Effect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<Block>? opens = null, int head = -1, params Ref<Recorded>?[] operands)
+    Ref<SaidEffect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<SaidBlock>? opens = null, int head = -1, params Ref<Recorded>?[] operands)
     {
         var number = effects++;
-        return bodies.Add(new Effect(
+        return bodies.Add(new SaidEffect(
             block, number, head < 0 ? number : head, act, kind, from, x, y, z, opens, operands.ElementAtOrDefault(0), operands.ElementAtOrDefault(1), operands.ElementAtOrDefault(2), operands.ElementAtOrDefault(3)));
     }
 
     Leaf Giving(Act act, Primitive kind, Primitive from = default, int x = 0, int y = 0, Ref<Recorded>? a = null, Ref<Recorded>? b = null, Ref<Recorded>? c = null)
     {
         var effect = Do(act, kind, from, x, y, operands: [a, b, c]);
-        return new(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, kind, 0, null, null, null, effect, null, null, null)), 0, kind);
+        return new(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, kind, 0, null, null, null, effect, null, null, null, null, null)), 0, kind);
     }
 
     /// <summary>Adds a block after an effect that begins it.</summary>
     /// <param name="from">The number of the effect before which everything comes that is computed for the block and is there before it.</param>
-    Ref<Block> Inner(int from, bool isLoop) => bodies.Blocks[block] is var outer ? bodies.Blocks.Add(new(Body, block, from, outer.Loops + (isLoop ? 1 : 0), outer.Depth + 1)) : throw new InvalidOperationException();
+    Ref<SaidBlock> Inner(int from, bool isLoop) => bodies.Blocks[block] is var outer ? bodies.Blocks.Add(new(Body, bodies.Blocks.Count, block, from, outer.Loops + (isLoop ? 1 : 0), outer.Depth + 1)) : throw new InvalidOperationException();
 
     void Begin(int from, bool isLoop, Act act = Act.Begin)
     {
@@ -290,7 +280,7 @@ sealed class KernelWriter
     /// <summary>The words that order a value. Equal values, and only those, have equal words.</summary>
     public IReadOnlyList<Leaf> Words(Value value, bool descending = false)
     {
-        IReadOnlyList<Primitive> words = value.Type is OptionalType { Of: RefType } ? [Primitive.I32] : [.. value.Leaves.SelectMany(l => Enumerable.Repeat(Primitive.U32, Layouts.IsWide(l.Kind) ? 2 : 1))];
+        var words = layouts.Words(value.Type);
         var of = Of(value);
         return All(Add(QuantityKind.Words, words[0], descending ? 1 : 0, words.Count == 1 ? null : bodies.Shape(Grouped.Plain, words), words.Count, a: of), words);
     }
@@ -345,47 +335,126 @@ sealed class KernelWriter
         return layouts.Tables[name];
     }
 
-    static readonly System.Collections.Frozen.FrozenDictionary<string, QuantityKind> Forms = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(Enum.GetValues<QuantityKind>(), f => f.ToString());
-
+    /// <summary>The value of an expression. Rules find it, from what is around the expression here.</summary>
     public Value Evaluate(Expr expr)
     {
         if (supposed.Count > 0 && supposed.TryGetValue(expr, out var known)) return known;
-        switch (expr)
+        if (expr is Local local) return Evaluate(local);
+        var (leaves, set) = (layouts.Leaves(expr.Type), SetOf(expr));
+        if (expr is Const number) return new(expr.Type, [Constant(leaves[0], number.Value)]);
+        var around = new Around();
+        Describe(expr, around);
+        return Whole(expr.Type, bodies.Ask(Body, around, bodies.Expressions.NumberOf(expr, layouts, bodies), ShapeOf(expr.Type), leaves.Count, leaves[0]), set);
+    }
+
+    /// <summary>Says what the variables of an expression are now, where its tables are and which functions its calls go to.</summary>
+    void Describe(Expr expr, Around around)
+    {
+        var node = bodies.Expressions.NumberOf(expr, layouts, bodies);
+        if (!around.Seen.Add(node)) return;
+        if (supposed.Count > 0 && supposed.TryGetValue(expr, out var known))
         {
-            case Const number: return new(expr.Type, [Constant(layouts.Leaves(number.Type)[0], number.Value)]);
-            case Local local: return Evaluate(local);
-            case ColumnOf column: return ReadColumn(column);
-            case FactOf fact: return ReadFact(fact);
-            case NestingOf nesting: return new(expr.Type, [Load(Table(nesting.Fact).Nesting, Evaluate(nesting.Row).Only, Primitive.I32, mayBeMissing: !IsOwnRow(nesting.Row))]);
-            case SetContains contains: return new(expr.Type, [Contains(Evaluate(contains.Set), Evaluate(contains.Member))]);
-            case Call call:
-                List<Value> arguments = [.. call.Arguments.Select(Evaluate)];
-                return Called(recorder.Function(layouts.Function(call.Function), arguments), expr.Type, arguments);
-            case Make make: return new(expr.Type, [.. make.Fields.SelectMany(f => Evaluate(f).Leaves)]);
+            around.Standing.Add((node, Of(known)));
+            return;
         }
 
-        // Everything else is the same with other parts.
-        List<Value> parts = [.. Nodes.Children(expr).Select(c => Evaluate((Expr)c))];
-        var leaves = layouts.Leaves(expr.Type);
-        return Whole(
-            expr.Type,
-            Add(
-                Forms[expr.GetType().Name], leaves[0],
-                expr switch { Unary unary => (int)unary.Kind, Binary binary => (int)binary.Kind, SafeDivide divide => divide.Remainder ? 1 : 0, FieldOf field => FirstLeaf(field), _ => 0 },
-                ShapeOf(expr.Type), leaves.Count, a: PartOf(0), b: PartOf(1), c: PartOf(2)),
-            expr is Choose ? parts[1].Set == parts[2].Set ? parts[1].Set : throw new NotSupportedException("A choice between sets of two facts.") : null);
+        switch (expr)
+        {
+            case Local local:
+                if (IsOwnRow(local)) around.Own.Add(node);
+                if (!variables.ContainsKey(local.Id) && later.TryGetValue(local.Id, out var definition))
+                {
+                    Describe(definition, around);
+                    around.Defined.Add((node, bodies.Expressions.NumberOf(definition, layouts, bodies)));
+                }
+                else
+                {
+                    around.Standing.Add((node, Of(Evaluate(local))));
+                }
 
-        Ref<Recorded>? PartOf(int place) => place < parts.Count ? Of(parts[place]) : null;
+                return;
+
+            // What the kernel changes is read now.
+            case ColumnOf column when changes.Count > 0 && Table(column.Table) is var table && table.Columns[table.Position(column.Name)].Any(changes.Contains):
+                around.Standing.Add((node, Of(LoadNow(new(column.Type, table.Columns[table.Position(column.Name)]), Evaluate(column.Row).Only, mayBeMissing: !IsOwnRow(column.Row)))));
+                return;
+
+            case ColumnOf column: around.Places.Add(PlaceOf(column.Table)); break;
+            case FactOf fact: around.Places.Add(PlaceOf(fact.Fact)); break;
+            case NestingOf nesting: around.Places.Add(PlaceOf(nesting.Fact)); break;
+
+            case Call call:
+                var function = recorder.Function(layouts.Function(call.Function), [.. call.Arguments.Select(a => new Value(a.Type, [], SetOf(a)))]);
+                Learn(function);
+                around.Calls.Add((node, function.Number));
+                break;
+
+            case SetContains contains:
+                var name = SetOf(contains.Set)!;
+                var layout = Table(name);
+                if (layout.Grown < 0)
+                {
+                    var search = recorder.Search((FactTable)layout.Table, layout.Columns[((FactTable)layout.Table).Keys], name);
+                    Learn(search);
+                    around.Calls.Add((node, search.Number));
+                    break;
+                }
+
+                recorder.Sets[layout.Grown] = layout;
+                around.Looks.Add((node, PlaceOf(name)));
+                break;
+        }
+
+        foreach (var part in Nodes.Children(expr)) Describe((Expr)part, around);
+
+        void Learn(KernelWriter function)
+        {
+            foreach (var read in function.Tables) Tables.TryAdd(read.Key, read.Value);
+        }
     }
 
-    int FirstLeaf(FieldOf field) => layouts.Structure(field.Value.Type)!.Fields.TakeWhile(f => f.Name != field.Name).Sum(f => layouts.Leaves(f.Type).Count);
-
-    Value Called(KernelWriter function, PlanType type, IReadOnlyList<Value> arguments)
+    /// <summary>The fact that has the members of a set.</summary>
+    string? SetOf(Expr expr) => expr.Type is not SetType ? null : supposed.TryGetValue(expr, out var known) ? known.Set : expr switch
     {
-        foreach (var read in function.Tables) Tables.TryAdd(read.Key, read.Value);
-        var leaves = layouts.Leaves(type);
-        return Whole(type, Add(QuantityKind.Call, leaves[0], function.Number, leaves.Count == 1 ? null : ShapeOf(type), leaves.Count, a: List([.. arguments.SelectMany(a => a.Leaves)])));
+        FactOf fact => fact.Fact,
+        Local local when !variables.ContainsKey(local.Id) && later.TryGetValue(local.Id, out var definition) => SetOf(definition),
+        Local local => Evaluate(local).Set,
+        Choose choose => SetOf(choose.IfTrue) is var set && set == SetOf(choose.IfFalse) ? set : throw new NotSupportedException("A choice between sets of two facts."),
+        _ => null,
+    };
+
+    /// <summary>Where a table is now, by its number.</summary>
+    int PlaceOf(string name)
+    {
+        var layout = Table(name);
+        return recorder.NumberOf(Tables[name], () =>
+        {
+            var fact = layout.Table as FactTable;
+            var isSet = fact is { Combine: Combining.Union };
+            return new(
+                layout.Table, fact is null || isSet ? null : FactOf(layout, fact), isSet && layout.First >= 0 ? KeptIn([layout.First, layout.Count]) : null, layout.Nesting < 0 ? null : KeptIn([layout.Nesting]),
+                layout.Grown, layout.Owners < 0 ? null : KeptIn([layout.Owners]), layout.Owners < 0 ? null : fact!.Columns[0].Type, layout.Slots < 0 ? null : KeptIn([.. layout.Held.Where(h => h >= 0), layout.Slots]),
+                [.. layout.Table.Columns.Select((column, i) => (column.Name,
+                    fact is not null && layout.Words >= 0 && i == fact.Keys ? KeptIn([layout.Words]) : i < layout.Columns.Count && layout.Columns[i].Count > 0 ? KeptIn(layout.Columns[i], StoredBy(column.Type)) : null,
+                    fact is not null && layout.Words >= 0 && i == fact.Keys))]);
+        });
     }
+
+    /// <summary>Where the facts of rows are, if there is a place for each row.</summary>
+    Ref<FactPlace>? FactOf(TableLayout layout, FactTable fact)
+    {
+        if (layout.Words >= 0 || layout.Bits >= 0)
+            return bodies.Place(new(Telling.Bit, fact.Combine, layout.Bits, Primitive.I32, 0, false, layout.Words >= 0 ? KeptIn([layout.Words], Storing.Word) : null));
+        if (layout.Direct is { } direct)
+            return bodies.Place(new(
+                direct.IsThere switch { Direct.Always => Telling.Always, -1 => Telling.Value, _ => Telling.Column }, fact.Combine, direct.IsThere, Primitive.I32,
+                direct.IsThere == Direct.Always ? Table(((RefType)fact.Columns[0].Type).Table).Rows : 0, direct.IsWord,
+                !fact.HasValue ? null : KeptIn(direct.Columns, fact.Combine == Combining.Sum ? Storing.Total : direct.IsWord ? Storing.Word : StoredBy(fact.Columns[fact.Keys].Type))));
+        return layout.Index < 0 ? null
+            : bodies.Place(new(Telling.Place, fact.Combine, layout.Index, Primitive.I32, 0, false, fact.HasValue ? KeptIn(layout.Columns[fact.Keys], StoredBy(fact.Columns[fact.Keys].Type)) : null));
+    }
+
+    static Storing StoredBy(PlanType type) => type is OptionalType { Of: RefType } ? Storing.Reference : Storing.Leaves;
 
     Value Evaluate(Local local) =>
         variables.TryGetValue(local.Id, out var known) ? known
@@ -395,47 +464,6 @@ sealed class KernelWriter
 
     /// <summary>Whether a row certainly exists, because the kernel goes over the rows of its table.</summary>
     bool IsOwnRow(Expr row) => row is Local local && (attached.TryGetValue(local.Id, out var other) ? other.Source.Columns.Count == 0 : sources.TryGetValue(local.Id, out var source) && source.Columns.Count == 0);
-
-    Value ReadColumn(ColumnOf column)
-    {
-        var table = Table(column.Table);
-        var position = table.Position(column.Name);
-        var row = Evaluate(column.Row).Only;
-        return table.Words >= 0 && position == ((FactTable)table.Table).Keys
-            ? FromWord(column.Type, Load(table.Words, row, Primitive.U32, mayBeMissing: true))
-            : Load(new Source(column.Type, table.Columns[position]), row, mayBeMissing: !IsOwnRow(column.Row));
-    }
-
-    Value ReadFact(FactOf read)
-    {
-        var layout = Table(read.Fact);
-        var fact = (FactTable)layout.Table;
-        var (row, mayBeMissing) = (Evaluate(read.Row).Only, !IsOwnRow(read.Row));
-        if (fact.Combine == Combining.Union) return Load(new Source(read.Type, [layout.First, layout.Count], fact.Name), row, mayBeMissing);
-        var place = layout.Words >= 0 || layout.Bits >= 0 ? new FactPlace(Telling.Bit, fact.Combine, layout.Bits, Primitive.I32, 0, false, layout.Words >= 0 ? KeptIn([layout.Words], Storing.Word) : null)
-            : layout.Direct is { } direct ? new FactPlace(
-                direct.IsThere switch { Direct.Always => Telling.Always, -1 => Telling.Value, _ => Telling.Column }, fact.Combine, direct.IsThere, Primitive.I32,
-                direct.IsThere == Direct.Always ? Table(((RefType)fact.Columns[0].Type).Table).Rows : 0, direct.IsWord,
-                !fact.HasValue ? null : KeptIn(direct.Columns, fact.Combine == Combining.Sum ? Storing.Total : direct.IsWord ? Storing.Word : StoredBy(fact.Columns[fact.Keys].Type)))
-            : new(Telling.Place, fact.Combine, layout.Index, Primitive.I32, 0, false, fact.HasValue ? KeptIn(layout.Columns[fact.Keys], StoredBy(fact.Columns[fact.Keys].Type)) : null);
-        var leaves = layouts.Leaves(read.Type);
-        return Whole(read.Type, Add(QuantityKind.FactOf, leaves[0], mayBeMissing ? 1 : 0, ShapeOf(read.Type), leaves.Count, place: bodies.Place(place), a: Of(row)));
-    }
-
-    static Storing StoredBy(PlanType type) => type is OptionalType { Of: RefType } ? Storing.Reference : Storing.Leaves;
-
-    Leaf Contains(Value set, Value member)
-    {
-        var layout = Table(set.Set!);
-        var fact = (FactTable)layout.Table;
-        if (layout.Grown < 0) return Called(recorder.Search(fact, layout.Columns[fact.Keys], set.Set!), new PrimitiveType(Primitive.Bool), [set, member]).Only;
-
-        // Members are not in order yet. The first one says whose they are.
-        recorder.Sets[layout.Grown] = layout;
-        var owner = new Value(fact.Columns[0].Type, [ColumnAtOrNothing(layout.Owners, set.Leaves[0])]);
-        var finding = layout.Slots < 0 ? null : KeptIn([.. layout.Held, layout.Slots]);
-        return new(Add(QuantityKind.Contains, Primitive.Bool, layout.Grown, kept: finding, a: List([.. Words(owner), .. Words(member)]), b: Of(set)), 0, Primitive.Bool);
-    }
 
     /// <summary>The variables of the row being computed.</summary>
     public void Bind(IReadOnlyDictionary<int, Source> row) => sources = row;
@@ -862,7 +890,7 @@ sealed class KernelWriter
                     var kind = layouts.Leaves(loop.Variable.Type)[0];
                     var inner = Inner(effects, isLoop: true);
                     var effect = Do(Act.OverCount, Primitive.I32, x: loop.Count, opens: inner);
-                    var counter = new Leaf(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, Primitive.I32, 0, null, null, null, effect, null, null, null)), 0, Primitive.I32);
+                    var counter = new Leaf(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, Primitive.I32, 0, null, null, null, effect, null, null, null, null, null)), 0, Primitive.I32);
                     block = inner;
                     looked.Clear();
                     variables[loop.Variable.Id] = new(loop.Variable.Type,

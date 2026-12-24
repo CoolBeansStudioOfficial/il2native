@@ -64,7 +64,7 @@ sealed partial class Divider
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
-        uses = new(plan, layouts, isGpu);
+        uses = divided.UsesOf(plan, isGpu);
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
@@ -127,9 +127,10 @@ sealed partial class Divider
             FinishAll(partition);
         }
 
+        recorder.Counts = counts;
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
+            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish() : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();
@@ -200,26 +201,7 @@ sealed partial class Divider
     }
 
     /// <summary>Adds a kernel that changes columns in place, and gives the parts of its command.</summary>
-    object[] AddUpdate(Frame rows, IReadOnlyList<int> changes, Action<KernelWriter> body, bool isShared = false)
-    {
-        void Bound(KernelWriter w)
-        {
-            w.Bind(rows.Variables);
-            body(w);
-        }
-
-        var (reads, looked) = isGpu ? card.AddStage(Bound, [], rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true);
-        return [kernels++, rows.Rows, reads, looked, changes];
-    }
-
     static readonly Dictionary<int, Source> NoVariables = [];
-
-    int Sort(IReadOnlyList<int> words, int rows)
-    {
-        var order = Column();
-        Command(CommandKind.Sort, words, rows, order);
-        return order;
-    }
 
     (int Groups, int Start) Groups(IEnumerable<int> words, int order, int rows)
     {
@@ -228,21 +210,7 @@ sealed partial class Divider
         return (groups, start);
     }
 
-    int Pick(int order, int start, int groups, bool last)
-    {
-        var row = Column();
-        Command(CommandKind.Pick, order, start, groups, last, row);
-        return row;
-    }
-
     /// <summary>The row of each group whose words come first, or last. That needs no other order than the one that groups have.</summary>
-    int PickBest(IReadOnlyList<int> words, int order, int rows, int start, int groups, bool last)
-    {
-        var row = Column();
-        Command(CommandKind.PickBest, words, order, rows, start, groups, last, row);
-        return row;
-    }
-
     int Total(int value, int order, int rows, int start, int groups)
     {
         var total = Column('w');
@@ -258,13 +226,6 @@ sealed partial class Divider
         return to;
     }
 
-    (int Rows, int Index) Keep(int flags, int rows)
-    {
-        var (kept, index) = (Count(), Column());
-        Command(CommandKind.Keep, flags, rows, kept, index);
-        return (kept, index);
-    }
-
     (int Rows, int Owner, int Row) Expand(int start, int count, int rows)
     {
         var (expanded, owner, row) = (Count(), Column(), Column());
@@ -273,25 +234,8 @@ sealed partial class Divider
     }
 
     /// <summary>The rows an index names, with only the variables that are needed.</summary>
-    Frame Gather(Frame frame, int index, int rows, HashSet<int> needed)
-    {
-        var kept = frame.Variables.Where(v => needed.Contains(v.Key)).ToList();
-        var from = kept.SelectMany(v => v.Value.Columns).Distinct().ToList();
-        var to = Take(index, rows, from);
-        return new(rows, kept.ToDictionary(
-            v => v.Key,
-            v => v.Value with { Columns = v.Value.Columns.Count == 0 ? [index] : [.. v.Value.Columns.Select(c => to[from.IndexOf(c)])] }));
-    }
-
     static HashSet<int> VariablesOf(IEnumerable<object?> parts) =>
         [.. parts.Where(p => p is not null).SelectMany(p => Nodes.All(p!)).OfType<Local>().Select(l => l.Id)];
-
-    static HashSet<int> With(HashSet<int> needed, params object?[] parts)
-    {
-        var all = VariablesOf(parts);
-        all.UnionWith(needed);
-        return all;
-    }
 
     // Rules.
 
@@ -364,42 +308,6 @@ sealed partial class Divider
     }
 
     /// <summary>The facts a rule produces, before they are combined.</summary>
-    (int Rows, IReadOnlyList<int> Columns) Emitted(Rule step, Emit emit)
-    {
-        var fact = Fact(emit.Fact);
-        // In a round, a rule goes over what is new alone, even if it only passes that on.
-        if (isMerged && (drive is not null || IsRoute(step.Rows)))
-        {
-            FindEnough(step, fact);
-            var writes = ColumnsFor(fact).SelectMany(c => c).ToList();
-            var route = RouteOf(step.Rows, VariablesOf(emit.Columns));
-            if (flow is null && repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
-            {
-                // A fact that is there already need not be made again. A reference that is missing is dropped before.
-                var index = layouts.Tables[fact.Name].Index;
-                route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Less, w.ColumnAt(index, w.Evaluate(emit.Columns[0]).Only), w.Int(0))), _ => { }));
-            }
-
-            var made = Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c))), isSet: IsSolved && fact.Combine != Combining.Sum && route.Steps.Any(s => s.Goes is not null));
-            enough.Clear();
-            return (made, writes);
-        }
-
-        var rows = Rows(step.Rows, VariablesOf(emit.Columns));
-        var columns = ColumnsFor(fact);
-        Apply(rows, [.. columns.SelectMany(c => c)], w =>
-        {
-            for (var i = 0; i < columns.Count; i++) w.Store(columns[i], w.Evaluate(emit.Columns[i]));
-        });
-        return (rows.Rows, [.. columns.SelectMany(c => c)]);
-    }
-
-    Frame InOrder(Frame rows, Seq<SortKey> order, HashSet<int> needed) =>
-        Gather(rows, Order(rows, order), rows.Rows, needed);
-
-    int Order(Frame rows, Seq<SortKey> order) =>
-        Sort(Words(rows, w => order.SelectMany(k => w.Words(w.Evaluate(k.Value), k.Descending)), order.Sum(k => WordCount(k.Value.Type))), rows.Rows);
-
     IReadOnlyList<int> Words(Frame rows, Func<KernelWriter, IEnumerable<Leaf>> words, int count)
     {
         var columns = Enumerable.Range(0, count).Select(_ => Column()).ToList();
@@ -415,218 +323,6 @@ sealed partial class Divider
     int WordCount(PlanType type) =>
         type is OptionalType { Of: RefType } ? 1 : layouts.Leaves(type).Sum(k => Layouts.IsWide(k) ? 2 : 1);
 
-    IReadOnlyList<int> KeyWords(Frame rows, IReadOnlyList<Expr> keys) =>
-        Words(rows, w => keys.SelectMany(k => w.Words(w.Evaluate(k))), keys.Sum(k => WordCount(k.Type)));
-
-    /// <summary>Divides a relation, and gives at least the variables that are needed after it.</summary>
-    Frame Rows(Relation relation, HashSet<int> needed)
-    {
-        if (ready.TryGetValue(relation, out var known)) return known;
-        if (isMerged && IsRoute(relation)) return Merged(relation, needed);
-        switch (relation)
-        {
-            case Unit: return new(One, []);
-            case Scan scan: return new(layouts.Tables[scan.Table].Rows, new() { [scan.Row.Id] = new(scan.Row.Type, []) });
-
-            case Filter filter:
-            {
-                var rows = Rows(filter.Input, With(needed, filter.Condition));
-                var flags = Column();
-                Apply(rows, [flags], w => w.Store(flags, w.Evaluate(filter.Condition).Only));
-                var (kept, index) = Keep(flags, rows.Rows);
-                return Gather(rows, index, kept, needed);
-            }
-
-            case Let let:
-            {
-                var rows = Rows(let.Input, With(needed, let.Value));
-                return needed.Contains(let.Variable.Id) ? new(rows.Rows, new(rows.Variables) { [let.Variable.Id] = Compute(rows, let.Value) }) : rows;
-            }
-
-            case Present present:
-            {
-                var rows = Rows(present.Input, With(needed, present.Optional));
-                var flags = Column();
-                var isNeeded = needed.Contains(present.Value.Id);
-                var values = isNeeded ? ColumnsFor(present.Value.Type) : [];
-                Apply(rows, [flags, .. values], w =>
-                {
-                    var optional = w.Evaluate(present.Optional);
-                    w.Store(flags, optional.Leaves[0]);
-                    if (isNeeded) w.Store(values, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
-                });
-                var (kept, index) = Keep(flags, rows.Rows);
-                if (isNeeded) rows = new(rows.Rows, new(rows.Variables) { [present.Value.Id] = new(present.Value.Type, values) });
-                return Gather(rows, index, kept, needed);
-            }
-
-            case Expand expand:
-            {
-                var rows = Rows(expand.Input, With(needed, expand.Range));
-                var (start, count) = (Column(), Column());
-                Apply(rows, [start, count], w => w.Store([start, count], w.Evaluate(expand.Range)));
-                var (expanded, owner, row) = Expand(start, count, rows.Rows);
-                var result = Gather(rows, owner, expanded, needed);
-                result.Variables[expand.Row.Id] = new(expand.Row.Type, [row]);
-                return result;
-            }
-
-            case Members members: return Divide(members, needed);
-
-            case Join join:
-            {
-                var left = Rows(join.Left, With(needed, [.. join.LeftKeys]));
-                var right = Rows(join.Right, With(needed, [.. join.RightKeys]));
-                var (leftWords, rightWords) = (KeyWords(left, join.LeftKeys), KeyWords(right, join.RightKeys));
-
-                // Rows of the right side are put into buckets. Then each row of the left goes over one bucket.
-                var (bucket, first, inOrder) = (Column(), Column(), Column());
-                Apply(new(right.Rows, NoVariables), [bucket], w => w.Store(bucket, w.Bucket([.. rightWords.Select(c => w.Column(c))], w.RowCount(right.Rows))));
-                Command(CommandKind.Gather, bucket, RowNumber, right.Rows, right.Rows, first, inOrder);
-                var (start, count, equal) = (Column(), Column(), Column());
-                Apply(new(left.Rows, NoVariables), [start, count], w =>
-                    w.StoreAt([start, count], BucketOf(w, first, w.Bucket([.. leftWords.Select(c => w.Column(c))], w.RowCount(right.Rows))) is var (s, c) ? [s, c] : [], w.Here));
-                var (met, owner, place) = Expand(start, count, left.Rows);
-                var other = Take(place, met, [inOrder])[0];
-                Apply(new(met, NoVariables), [equal], w => w.Store(equal, leftWords.Zip(rightWords, (a, b) =>
-                    w.Op(BinaryKind.Equal, w.ColumnAt(a, w.Column(owner)), w.ColumnAt(b, w.Column(other)))).Aggregate(w.Bool(true), (x, y) => w.Op(BinaryKind.And, x, y))));
-                var (matched, index) = Keep(equal, met);
-                var indexes = Take(index, matched, [owner, other]);
-                var (leftIndex, rightIndex) = (indexes[0], indexes[1]);
-                var result = Gather(left, leftIndex, matched, needed);
-                foreach (var variable in Gather(right, rightIndex, matched, needed).Variables) result.Variables[variable.Key] = variable.Value;
-                return result;
-            }
-
-            case Group group: return Divide(group, needed);
-            case SolveDown or SolveUp or Follow or Collapse or Visit or SolveSequence: return TreeRows(relation);
-            case Number number:
-            {
-                var rows = InOrder(Rows(number.Input, With(needed, [.. number.Order])), number.Order, needed);
-                rows.Variables[number.Position.Id] = new(number.Position.Type, []);
-                return rows;
-            }
-
-            case RunningTotal running:
-            {
-                var rows = Rows(running.Input, With(needed, [.. running.Order, running.Amount]));
-                var sorted = InOrder(rows, running.Order, With(needed, running.Amount));
-                var (amount, before) = (Column('w'), Column('w'));
-                Apply(sorted, [amount], w => w.Store(amount, w.Evaluate(running.Amount).Only));
-                Command(CommandKind.RunningTotal, amount, sorted.Rows, before);
-                sorted.Variables[running.Before.Id] = new(running.Before.Type, [before]);
-                return sorted;
-            }
-        }
-
-        throw new NotSupportedException(relation.GetType().Name);
-    }
-
     /// <summary>Gives a value columns of its own, unless it already has some.</summary>
-    Source Compute(Frame rows, Expr value)
-    {
-        if (value is Local local) return rows.Variables[local.Id];
-        if (value is ColumnOf { Row: Local row } column && rows.Variables[row.Id].Columns.Count == 0)
-        {
-            var table = layouts.Tables[column.Table];
-            var stored = table.Columns[table.Position(column.Name)];
-            if (stored.All(c => storage[c] is not ('b' or 's'))) return new(value.Type, stored);
-        }
-
-        return Store();
-
-        Source Store()
-        {
-            var columns = ColumnsFor(value.Type);
-            string? set = null;
-            Apply(rows, columns, w =>
-            {
-                var result = w.Evaluate(value);
-                set = result.Set;
-                w.Store(columns, result);
-            });
-            return new(value.Type, columns, set);
-        }
-    }
-
-    Frame Divide(Members members, HashSet<int> needed)
-    {
-        var rows = Rows(members.Input, With(needed, members.Set));
-        var (start, count, unknown) = (Column(), Column(), Column());
-        string? name = null;
-        Apply(rows, [start, count, unknown], w =>
-        {
-            var set = w.Evaluate(members.Set);
-            name = set.Set!;
-            var isUnknown = w.Op(BinaryKind.Less, set.Leaves[1], w.Int(0));
-            var everything = members.Member.Type is RefType row ? w.RowCount(layouts.Tables[row.Table].Rows) : w.Int(0);
-            w.Store(start, w.If(isUnknown, w.Int(0), set.Leaves[0]));
-            w.Store(count, w.If(isUnknown, everything, set.Leaves[1]));
-            w.Store(unknown, isUnknown);
-        });
-        var (expanded, owner, row) = Expand(start, count, rows.Rows);
-        var result = Gather(rows, owner, expanded, needed);
-        if (!needed.Contains(members.Member.Id)) return result;
-
-        var layout = layouts.Tables[name!];
-        var fact = (FactTable)layout.Table;
-        var stored = layout.Columns[fact.Keys];
-        if (fact.Limit == 0)
-        {
-            result.Variables[members.Member.Id] = new(members.Member.Type, Take(row, expanded, stored));
-            return result;
-        }
-
-        var wasUnknown = Take(owner, expanded, [unknown])[0];
-        var member = Column();
-        Apply(result, [member], w =>
-        {
-            var place = w.Column(row);
-            w.Store(member, w.If(w.Column(wasUnknown, Primitive.Bool), place, w.ColumnAtOrNothing(stored[0], place)));
-        });
-        result.Variables[members.Member.Id] = new(members.Member.Type, [member]);
-        return result;
-    }
-
-    Frame Divide(Group group, HashSet<int> needed)
-    {
-        if (isMerged && group.KeyValues is [{ Type: RefType }] && group.Totals.All(t => IsReducible(t.Combine, t.Value.Type))) return DivideByPlace(group, needed);
-        var rows = Rows(group.Input, VariablesOf([.. group.KeyValues, .. group.Totals.Select(t => t.Value)]));
-        var words = KeyWords(rows, group.KeyValues);
-        var order = Sort(words, rows.Rows);
-        var (groups, start) = Groups(words, order, rows.Rows);
-        var result = new Frame(groups, []);
-        var first = Pick(order, start, groups, last: false);
-        for (var i = 0; i < group.Keys.Count; i++)
-        {
-            if (!needed.Contains(group.Keys[i].Id)) continue;
-            var source = Compute(rows, group.KeyValues[i]);
-            result.Variables[group.Keys[i].Id] = source with { Columns = source.Columns.Count == 0 ? [first] : Take(first, groups, source.Columns) };
-        }
-
-        foreach (var total in group.Totals.Where(t => needed.Contains(t.Result.Id)))
-        {
-            if (total.Combine is Combining.Min or Combining.Max)
-            {
-                var chosen = PickBest(KeyWords(rows, [total.Value]), order, rows.Rows, start, groups, last: total.Combine == Combining.Max);
-                var source = Compute(rows, total.Value);
-                result.Variables[total.Result.Id] = source with { Columns = source.Columns.Count == 0 ? [chosen] : Take(chosen, groups, source.Columns) };
-                continue;
-            }
-
-            // Any counts what is true and All what is not.
-            var amount = Column('w');
-            Apply(rows, [amount], w =>
-            {
-                var value = w.Evaluate(total.Value).Only;
-                w.Store(amount, w.As(Primitive.I64, total.Combine == Combining.All ? w.Not(value) : value));
-            });
-            result.Variables[total.Result.Id] = new(
-                total.Result.Type, [Total(amount, order, rows.Rows, start, groups)], IsInverted: total.Combine == Combining.All);
-        }
-
-        return result;
-    }
-
     int KeyRows(FactTable fact) => layouts.Tables[((RefType)fact.Columns[0].Type).Table].Rows;
 }

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.WebGpu;
 
@@ -11,10 +12,10 @@ static class WgslLibrary
     static readonly Regex Name = new(@"\bfn (\w+)|\bstruct (\w+)");
     static readonly Regex Word = new(@"\b[a-z]\w+\b", RegexOptions.IgnoreCase);
 
-    /// <summary>Each part with the numbers of those that it calls.</summary>
-    public static IReadOnlyList<(string Name, string Text, IReadOnlyList<int> Needs)> Parts { get; } = Read();
+    /// <summary>Each part, the same for kernels in which threads work with what others change, and the numbers of those that it calls.</summary>
+    public static IReadOnlyList<(LibraryPart Part, string Text, string Shared, IReadOnlyList<int> Needs)> Parts { get; } = Read();
 
-    static IReadOnlyList<(string, string, IReadOnlyList<int>)> Read()
+    static IReadOnlyList<(LibraryPart, string, string, IReadOnlyList<int>)> Read()
     {
         var parts = Source.Replace("\r", "").Split(["\n\n"], StringSplitOptions.RemoveEmptyEntries).Select(part =>
         {
@@ -26,7 +27,7 @@ static class WgslLibrary
             .. parts.Select(part =>
             {
                 var words = Word.Matches(part.Text).Select(m => m.Value).ToHashSet();
-                return (part.Name, part.Text, (IReadOnlyList<int>)[.. Enumerable.Range(0, parts.Count).Where(i => parts[i].Name != part.Name && words.Contains(parts[i].Name))]);
+                return (Enum.Parse<LibraryPart>(part.Name.Replace("_", ""), ignoreCase: true), part.Text, WgslFrames.Atomic(part.Text), (IReadOnlyList<int>)[.. Enumerable.Range(0, parts.Count).Where(i => parts[i].Name != part.Name && words.Contains(parts[i].Name))]);
             }),
         ];
     }

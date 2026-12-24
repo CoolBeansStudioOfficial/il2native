@@ -38,7 +38,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct IsNaming(Ref<Node> Relation);
 
 /// <summary>Something by which rows are put in an order, or into groups, or of which a total is the best: a key of the node.</summary>
-[Fact(Combine.Any)] public readonly partial record struct OrderKey(Ref<Node> By, int Place, Ref<Node> Value);
+[Fact(Combine.Any)] public readonly partial record struct OrderKey(Ref<Node> By, int Place, Ref<Node> Value, bool IsDescending);
 
 [Fact(Combine.Sum)] public readonly partial record struct WordsOfOrder(Ref<Node> By, long Number);
 
@@ -65,7 +65,7 @@ public readonly record struct Columns(Located As, Label First);
 
 [Stage(Reads = [
     typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(Digits),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign)])]
 public static class Arranging
 {
     // The numbers of the commands for one node.
@@ -97,6 +97,10 @@ public static class Arranging
         from part in parts.Rows
         where !part.Of.Owner.IsMerging && Shaping.IsRelation(part.Of.Kind) && Shaping.IsStep(part.Part.Kind) && !part.Part.IsPlain
         select new IsStored(part.Part);
+
+    // What a repeat needs and does not depend on it is computed once.
+    [Rule]
+    static Facts<IsStored> BeforeRepeats(Table<IsKnownBefore> all) => from one in all where Shaping.IsStep(one.Relation.Kind) && !one.Relation.IsInForeign select new IsStored(one.Relation);
 
     // The rows that a step looks for must be there one by one.
     [Rule] static Facts<IsStored> ForSteps(Table<Seek> sides) => from side in sides where side.Relation.LastOver is not null select new IsStored(side.Relation);
@@ -204,11 +208,11 @@ public static class Arranging
 
     [Rule]
     static Facts<OrderKey> OfOrders(Table<Inside> parts) =>
-        from part in parts.Rows where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null from value in part.Part.First select new OrderKey(part.Of, part.Place, value);
+        from part in parts.Rows where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null from value in part.Part.First select new OrderKey(part.Of, part.Place, value, part.Part.Operator == 1);
 
-    [Rule] static Facts<OrderKey> OfGroups(Table<Inside> parts) => from part in parts.Rows where part.Role == 2 && part.Of.IsSorted select new OrderKey(part.Of, part.Place, part.Part);
+    [Rule] static Facts<OrderKey> OfGroups(Table<Inside> parts) => from part in parts.Rows where part.Role == 2 && part.Of.IsSorted select new OrderKey(part.Of, part.Place, part.Part, false);
 
-    [Rule] static Facts<OrderKey> OfTotals(Table<NeededTotal> totals) => from one in totals where one.Group.IsSorted && IsBest(one.Total) from value in one.Total.Second select new OrderKey(one.Total, 0, value);
+    [Rule] static Facts<OrderKey> OfTotals(Table<NeededTotal> totals) => from one in totals where one.Group.IsSorted && IsBest(one.Total) from value in one.Total.Second select new OrderKey(one.Total, 0, value, false);
 
     [Rule]
     static Facts<WordsOfOrder> Words(Table<OrderKey> keys, Table<TypeColumn> columns) =>

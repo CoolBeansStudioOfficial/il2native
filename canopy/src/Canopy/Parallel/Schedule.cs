@@ -394,10 +394,12 @@ public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, in
 /// <param name="Sizes">How many each of those has, or -1.</param>
 /// <param name="Problem">What to say if there are two values for one fact, or null if it has none.</param>
 /// <param name="TooDeep">What to say if rows are nested too deep, or null if they are not nested.</param>
+/// <param name="Pending">If values improve and rules read them: a column that says which rows are listed, or -1.</param>
+/// <param name="List">The rows that are new or better than they were when rules last read them, or -1.</param>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, bool IsKeyed, int[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
+public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, bool IsKeyed, int[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep, int Pending, int List)
 {
-    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes, .. Firsts, Sizes];
+    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes, .. Firsts, Sizes, Pending, List];
 }
 
 /// <summary>

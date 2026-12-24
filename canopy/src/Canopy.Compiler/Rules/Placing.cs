@@ -131,7 +131,8 @@ public enum Side
 /// <summary>Finds where steps are done.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given)],
     Rules = [typeof(Weighting), typeof(HavingZones), typeof(BlocksIn), typeof(MaybeBeingIn), typeof(NotBeingIn), typeof(Deepening), typeof(Rising), typeof(Turning), typeof(BeingDue), typeof(Seeing)])]
 public static class Placing
@@ -156,7 +157,7 @@ public static class Placing
     static Facts<Zone> OfQuantities(Table<Quantity> all) =>
         from q in all.Rows
         where HasOwnZones(q)
-        from slot in q.Body.Slots.Part(0, q.Form == QuantityKind.Choose ? 3 : 1).Rows
+        from slot in q.Body.All.Slots.Part(0, q.Form == QuantityKind.Choose ? 3 : 1).Rows
         select new Zone(q.Body, null, q, SideFor(q, slot.Number));
 
     [Rule] static Facts<ZoneOf> Named(Table<Zone> zones) => from zone in zones.Rows from block in zone.Block select new ZoneOf(block, zone);
@@ -169,13 +170,7 @@ public static class Placing
 
     // Who needs a quantity with zones, or with a part that has some.
 
-    [Rule]
-    static Facts<Use> ByEffects(Table<Effect> effects) =>
-        from effect in effects.Rows
-        from slot in effect.Block.Body.Slots.Part(0, 4).Rows
-        from part in Lower.PartAt(effect, slot.Number)
-        where part.HasZones
-        select new Use(part, effect, null, Side.Block);
+    [Rule] static Facts<Use> ByEffects(Table<Holds> all) => from one in all where one.Is.HasZones select new Use(one.Is, one.Of, null, Side.Block);
 
     static Ref<Quantity>? PartOf(Ref<Quantity> q, int place) => place switch { 0 => q.A, 1 => q.B, _ => q.C };
 
@@ -183,7 +178,7 @@ public static class Placing
     static Facts<Use> ByQuantities(Table<Quantity> all) =>
         from q in all.Rows
         where q.HasZones
-        from slot in q.Body.Slots.Part(0, 3).Rows
+        from slot in q.Body.All.Slots.Part(0, 3).Rows
         from part in PartOf(q, slot.Number)
         where part.HasZones
         select new Use(part, null, q, HasOwnZones(q) ? SideFor(q, slot.Number) : Side.Block);

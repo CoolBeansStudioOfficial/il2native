@@ -15,7 +15,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     public HashSet<int> Indexes => recorder.Indexes;
 
     /// <summary>The methods, named K0, K1 and so on.</summary>
-    public string Finish() => kernels.Text;
+    public string Finish() => string.Concat(kernels.Texts);
 
     /// <summary>Whether a body has arrays or sums, which are made before the first row.</summary>
     static Traits Prepares(KernelWriter body) => If(body.Lines.Code.Any(l => l.Do is Act.NewArray or Act.AddTo), Traits.Prepares);

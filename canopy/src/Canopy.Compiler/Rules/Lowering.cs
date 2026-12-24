@@ -507,20 +507,20 @@ static class Lower
     /// <summary>Whether a step is something that needs no line of its own, wherever it is used.</summary>
     public static bool IsInline(Act act) => act is Act.Literal or Act.Named or Act.Row or Act.Member;
 
-    public static Ref<Quantity>? PartAt(Ref<Effect> effect, int place) => (place switch { 0 => effect.A, 1 => effect.B, 2 => effect.C, _ => effect.D }) is { } said ? said.Stands : null;
 }
 
 /// <summary>Finds the operations that quantities are computed by.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid)],
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting)],
     Rules = [typeof(HandingOn)])]
 public static class Operating
 {
     [Rule]
     static Facts<Deed> Steps(Table<Quantity> all) =>
         from q in all.Rows
-        from slot in q.Body.Slots.Part(0, Lower.StepsOf(q)).Rows
+        from slot in q.Body.All.Slots.Part(0, Lower.StepsOf(q)).Rows
         let step = Lower.StepOf(q, slot.Number)
         where step.Do != Act.Blank
         select new Deed(q, slot.Number, step);
@@ -528,7 +528,7 @@ public static class Operating
     [Rule]
     static Facts<Passed> OfParts(Table<Quantity> all) =>
         from q in all.Rows
-        from slot in q.Body.Slots.Part(0, q.Size).Rows
+        from slot in q.Body.All.Slots.Part(0, q.Size).Rows
         let at = Lower.SourceOf(q, slot.Number)
         where !Lower.IsOwn(at)
         from part in Lower.PartOf(q, at)
@@ -537,7 +537,7 @@ public static class Operating
     [Rule]
     static Facts<Takes> Own(Table<Deed> steps, Table<Deed> others) =>
         from step in steps.Rows
-        from slot in step.Of.Body.Slots.Part(0, 3).Rows
+        from slot in step.Of.Body.All.Slots.Part(0, 3).Rows
         let at = Lower.OperandAt(step.Is, slot.Number)
         where Lower.IsOwn(at)
         join other in others.Rows on new { step.Of, Number = at } equals new { other.Of, other.Number }
@@ -546,7 +546,7 @@ public static class Operating
     [Rule]
     static Facts<Takes> OfOthers(Table<Deed> steps, Table<LeafIs> leaves) =>
         from step in steps.Rows
-        from slot in step.Of.Body.Slots.Part(0, 3).Rows
+        from slot in step.Of.Body.All.Slots.Part(0, 3).Rows
         let at = Lower.OperandAt(step.Is, slot.Number)
         from part in Lower.PartOf(step.Of, at)
         join leaf in leaves on new { Of = part, Number = Lower.LeafOf(at) } equals new { leaf.Of, leaf.Number }
@@ -561,21 +561,18 @@ public static class Operating
         select new Takes(step, Lower.Listed + leaf.Number, leaf.Step);
 
     [Rule]
-    static Facts<Given> ToEffects(Table<Effect> effects, Table<LeafIs> leaves) =>
-        from effect in effects.Rows
-        where !Lower.TakesList(effect.Do)
-        from slot in effect.Block.Body.Slots.Part(0, 4).Rows
-        from part in Lower.PartAt(effect, slot.Number)
-        join leaf in leaves on new { Of = part, Number = 0 } equals new { leaf.Of, leaf.Number }
-        select new Given(effect, slot.Number, leaf.Step);
+    static Facts<Given> ToEffects(Table<Holds> all, Table<LeafIs> leaves) =>
+        from one in all
+        where !Lower.TakesList(one.Of.Do)
+        join leaf in leaves on new { Of = one.Is, Number = 0 } equals new { leaf.Of, leaf.Number }
+        select new Given(one.Of, one.Place, leaf.Step);
 
     [Rule]
-    static Facts<Given> ListsToEffects(Table<Effect> effects, Table<LeafIs> leaves) =>
-        from effect in effects.Rows
-        where Lower.TakesList(effect.Do)
-        from list in Lower.PartAt(effect, 0)
-        join leaf in leaves on list equals leaf.Of
-        select new Given(effect, Lower.Listed + leaf.Number, leaf.Step);
+    static Facts<Given> ListsToEffects(Table<Holds> all, Table<LeafIs> leaves) =>
+        from one in all
+        where one.Place == 0 && Lower.TakesList(one.Of.Do)
+        join leaf in leaves on one.Is equals leaf.Of
+        select new Given(one.Of, Lower.Listed + leaf.Number, leaf.Step);
 }
 
 [Repeat(BoundedBy = "how deep values are inside of others")]
@@ -584,7 +581,7 @@ static class HandingOn
     [Rule]
     static Facts<LeafIs> Own(Table<Quantity> all, Table<Deed> steps) =>
         from q in all.Rows
-        from slot in q.Body.Slots.Part(0, q.Size).Rows
+        from slot in q.Body.All.Slots.Part(0, q.Size).Rows
         let at = Lower.SourceOf(q, slot.Number)
         where Lower.IsOwn(at)
         join step in steps.Rows on new { Of = q, Number = at } equals new { step.Of, step.Number }

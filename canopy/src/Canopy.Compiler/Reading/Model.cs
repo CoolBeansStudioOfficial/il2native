@@ -11,8 +11,8 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     readonly Dictionary<string, INamedTypeSymbol> symbols = [];
     readonly Dictionary<string, TableDeclaration> tables = [];
     readonly Dictionary<string, TypeDeclaration> types = [];
-    readonly Dictionary<string, Function?> functions = [];
-    readonly Dictionary<string, Description?> descriptions = [];
+    readonly Dictionary<string, Function> functions = [];
+    readonly Dictionary<string, Description> descriptions = [];
     readonly SortedSet<string> ownDescriptions = new(StringComparer.Ordinal);
     readonly Dictionary<SyntaxTree, SemanticModel> semantics = [];
     readonly Dictionary<IAssemblySymbol, IReadOnlyList<INamedTypeSymbol>> declared = new(SymbolEqualityComparer.Default);
@@ -207,101 +207,45 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     /// <summary>Whether a type was looked at, and whether it can be used.</summary>
     internal bool? IsFit(ITypeSymbol type) => judged.TryGetValue(type, out var known) ? known.Type is not null : null;
 
-    /// <summary>The table and column that divide a table into sequences, or null if it is one sequence.</summary>
-    public (INamedTypeSymbol Table, Column Column)? Sequences(ITypeSymbol rows, Location? place)
-    {
-        var found = new List<(INamedTypeSymbol, Column)>();
-        var assemblies = new[] { compilation.Assembly, rows.ContainingAssembly }.Distinct(SymbolEqualityComparer.Default);
-        foreach (var type in assemblies.SelectMany(a => TablesOf((IAssemblySymbol)a!)))
-        {
-            var range = new RangeType(TableName(rows));
-            found.AddRange(Table(type).Columns.Where(c => c.Type.Equals(range)).Select(c => (type, c)));
-        }
-
-        return found.Count switch
-        {
-            0 => null,
-            1 => found[0],
-            _ => throw new Rejected(
-                Canopy.Compiler.Problems.Operation, place,
-                $"Several columns are ranges of {rows.Name}: "
-                + string.Join(", ", found.Select(f => $"{f.Item1.Name}.{f.Item2.Name}"))
-                + ". Expand the one you mean with a second from, and solve over that range."),
-        };
-    }
-
-    /// <summary>The name of a row function, which is read if it has not been.</summary>
-    public string Function(IMethodSymbol method, Location? place)
+    /// <summary>Whether a library carries a row function in its plan. Then it is known from now on.</summary>
+    /// <param name="isDescription">Whether it describes bytes.</param>
+    public bool HasGiven(IMethodSymbol method, bool isDescription)
     {
         var name = Names.Of(method);
-        if (functions.TryGetValue(name, out var known))
+        if (isDescription ? descriptions.ContainsKey(name) : functions.ContainsKey(name)) return true;
+        var library = Library(method.ContainingAssembly);
+        if (isDescription)
         {
-            if (known is null)
-                throw new Rejected(
-                    Canopy.Compiler.Problems.Unbounded, place, $"{method.Name} calls itself. Row functions cannot recurse.");
-            return name;
+            if (library?.Descriptions.FirstOrDefault(d => d.Name == name) is not { } description) return false;
+            Import(description, method.ContainingAssembly);
+            Add(description);
+            return true;
         }
 
-        functions[name] = null;
-        try
-        {
-            functions[name] = method.DeclaringSyntaxReferences.Length > 0
-                ? new RuleReader(this, method).ReadFunction(name)
-                : Library(method.ContainingAssembly)?.Functions.FirstOrDefault(f => f.Name == name)
-                  ?? throw new Rejected(
-                      Canopy.Compiler.Problems.SideEffect, place,
-                      $"Rules have no side effects, and Canopy cannot see what {method.ToDisplayString()} does. "
-                      + "Call only row functions, Arithmetic, Math.Min, Math.Max and BitOperations.");
-        }
-        catch
-        {
-            functions.Remove(name);
-            throw;
-        }
-
-        Import(functions[name]!, method.ContainingAssembly);
-        return name;
-    }
-
-    /// <summary>A row function that describes bytes, which is read if it has not been.</summary>
-    public Description Description(IMethodSymbol method, Location? place)
-    {
-        var name = Names.Of(method);
-        if (descriptions.TryGetValue(name, out var known))
-            return known ?? throw new Rejected(Canopy.Compiler.Problems.Unbounded, place, $"{method.Name} calls itself. Row functions cannot recurse.");
-        descriptions[name] = null;
-        try
-        {
-            if (method.DeclaringSyntaxReferences.Length > 0)
-            {
-                var read = new RuleReader(this, method).ReadDescription(name);
-                ownDescriptions.Add(name);
-                return Add(read);
-            }
-
-            var given = Library(method.ContainingAssembly)?.Descriptions.FirstOrDefault(d => d.Name == name)
-                ?? throw new Rejected(
-                    Canopy.Compiler.Problems.SideEffect, place, $"Canopy cannot see what {method.ToDisplayString()} describes. A library carries the descriptions that its own rules use.");
-            Import(given, method.ContainingAssembly);
-            return Add(given);
-        }
-        catch
-        {
-            descriptions.Remove(name);
-            throw;
-        }
+        if (library?.Functions.FirstOrDefault(f => f.Name == name) is not { } function) return false;
+        functions[name] = function;
+        Import(function, method.ContainingAssembly);
+        return true;
     }
 
     /// <summary>A function that was already read.</summary>
-    public Function Function(string name) => functions[name]!;
+    public Function Function(string name) => functions[name];
 
-    public RowFunction RowFunction(string name) => functions.TryGetValue(name, out var function) ? function! : descriptions[name]!;
+    public RowFunction RowFunction(string name) => functions.TryGetValue(name, out var function) ? function : descriptions[name];
+
+    /// <summary>A description that was already read.</summary>
+    public Description Description(string name) => descriptions[name];
+
+    /// <summary>Makes a row function known.</summary>
+    public void Add(Function function) => functions[function.Name] = function;
 
     /// <summary>Makes a description known, with the function that says how many bytes it is.</summary>
-    Description Add(Description description)
+    /// <param name="isOwn">Whether this project declares it, so that others may use it.</param>
+    public Description Add(Description description, bool isOwn = false)
     {
         descriptions[description.Name] = description;
-        functions[description.SizeName] = new(description.SizeName, description.Parameters, new PrimitiveType(Primitive.I32), Seq.Of<Statement>(new Return(RuleReader.SizeOf(description.Pieces))));
+        if (isOwn) ownDescriptions.Add(description.Name);
+        Add(new Function(description.SizeName, description.Parameters, new PrimitiveType(Primitive.I32), Seq.Of<Statement>(new Return(Plan.Description.SizeOf(description.Pieces)))));
         return description;
     }
 
@@ -357,7 +301,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
                 NeedDescription(description);
         return new(
             neededTypes.Select(t => types[t]).ToSeq(), neededTables.Select(Table).ToSeq(),
-            neededFunctions.Select(Function).ToSeq(), neededDescriptions.Select(d => descriptions[d]!).ToSeq(), stages.ToSeq());
+            neededFunctions.Select(Function).ToSeq(), neededDescriptions.Select(d => descriptions[d]).ToSeq(), stages.ToSeq());
 
         void Need(object part)
         {
@@ -372,7 +316,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
 
         void NeedDescription(string name)
         {
-            if (neededDescriptions.Add(name)) Need(descriptions[name]!);
+            if (neededDescriptions.Add(name)) Need(descriptions[name]);
         }
 
         void NeedTable(string name)
@@ -447,19 +391,4 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
                 && SymbolEqualityComparer.Default.Equals(p.Type, property.Type)));
         return constructor is null ? [] : [.. constructor.Parameters.Select(p => properties[p.Name])];
     }
-
-    public bool HasFloat(PlanType type) => type switch
-    {
-        PrimitiveType { Kind: Primitive.F32 or Primitive.F64 } => true,
-        NamedType named when Declaration(named) is StructDeclaration s => s.Fields.Any(f => HasFloat(f.Type)),
-        _ => false,
-    };
-
-    public static bool IsInteger(PlanType type) =>
-        type is PrimitiveType { Kind: not (Primitive.Bool or Primitive.F32 or Primitive.F64) };
-
-    /// <summary>Whether values of a type have one order everywhere.</summary>
-    public bool IsOrdered(PlanType type) =>
-        IsInteger(type) || type is RefType or OptionalType { Of: RefType } or PrimitiveType { Kind: Primitive.Bool }
-        || (type is NamedType named && Declaration(named) is EnumDeclaration);
 }

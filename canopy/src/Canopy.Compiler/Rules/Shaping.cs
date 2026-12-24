@@ -35,7 +35,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct HasKey(Ref<Node> Group);
 
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(Slot)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(GrownFact), typeof(Slot)],
     Rules = [typeof(Following), typeof(HandingDown), typeof(Holding)])]
 public static class Shaping
 {
@@ -59,7 +59,23 @@ public static class Shaping
 
     [Rule] static Facts<OwnerIn> Owners(Table<DividedRule> rules) => from one in rules.Rows select new OwnerIn(one.In, one.Step, one.Rule);
 
+    [Rule] static Facts<RunsInRounds> Rounds(Table<DividedRepeat> repeats) => from one in repeats.Rows select new RunsInRounds(one.Rules);
+
+    [Rule]
+    static Facts<OwnerIn> OfRepeats(Table<DividedRepeat> repeats, Table<Owner> owners) =>
+        from repeat in repeats.Rows join rule in owners.Rows on repeat.Rules equals rule.In where rule.Kind == OwnerKind.Rule select new OwnerIn(repeat.In, repeat.Step, rule);
+
+    [Rule]
+    static Facts<OwnerIn> OfSpreading(Table<SpreadRepeat> repeats, Table<Owner> owners) =>
+        from repeat in repeats.Rows join rule in owners.Rows on repeat.Rules equals rule.In where rule.Kind == OwnerKind.Rule select new OwnerIn(repeat.In, repeat.Step, rule);
+
+    [Rule]
+    static Facts<OwnerIn> OfUnited(Table<UnitedRepeat> repeats, Table<Owner> owners) =>
+        from repeat in repeats.Rows join rule in owners.Rows on repeat.Rules equals rule.In where rule.Kind == OwnerKind.Rule select new OwnerIn(repeat.In, repeat.Step, rule);
+
     [Rule] static Facts<IsMerging> Merging(Table<OwnerIn> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
+
+    [Rule] static Facts<IsMerging> InRepeats(Table<Owner> rules) => from rule in rules.Rows where rule.In.IsRepeat select new IsMerging(rule);
 
     // Which groups are sorted.
 
@@ -125,15 +141,15 @@ static class Following
 
     [Rule]
     static Facts<RouteOf> StepsBefore(Table<Node> nodes) =>
-        from node in nodes.Rows where Shaping.IsStep(node.Kind) && node.Owner.IsMerging from input in node.First from step in input.RouteOf select new RouteOf(node, step);
+        from node in nodes.Rows where Shaping.IsStep(node.Kind) && node.Owner.IsMerging from input in node.First where !input.IsKnownBefore from step in input.RouteOf select new RouteOf(node, step);
 
     [Rule] static Facts<RouteFrom> FromItself(Table<Node> nodes) => from node in nodes.Rows where Shaping.IsRelation(node.Kind) && !Shaping.IsStep(node.Kind) select new RouteFrom(node, node);
 
     [Rule]
     static Facts<RouteFrom> FromInput(Table<Node> nodes) =>
-        from node in nodes.Rows where Shaping.IsStep(node.Kind) && node.Owner.IsMerging from input in node.First from first in input.RouteFrom select new RouteFrom(node, first);
+        from node in nodes.Rows where Shaping.IsStep(node.Kind) && node.Owner.IsMerging from input in node.First where !input.IsKnownBefore from first in input.RouteFrom select new RouteFrom(node, first);
 
-    [Rule] static Facts<RouteFrom> FromStored(Table<Node> nodes) => from node in nodes.Rows where Shaping.IsStep(node.Kind) && !node.Owner.IsMerging from input in node.First select new RouteFrom(node, input);
+    [Rule] static Facts<RouteFrom> FromStored(Table<Node> nodes) => from node in nodes.Rows where Shaping.IsStep(node.Kind) from input in node.First where !node.Owner.IsMerging || input.IsKnownBefore select new RouteFrom(node, input);
 
     // Variables.
 

@@ -1,23 +1,80 @@
 using Canopy.Compiler.Plan;
-using FinishingWay = Canopy.Compiler.Rules.FinishingWay;
-using Time = Canopy.Compiler.Rules.Time;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Division;
 
-/// <summary>What a plan does with its facts, as far as that decides where they are kept.</summary>
-sealed class FactUses(Pipeline plan, Layouts layouts, bool isGpu)
+/// <summary>What a plan does with its facts, as far as that decides where they are kept. Rules find it: see <see cref="FactKeeping"/>.</summary>
+sealed class FactUses
 {
-    readonly HashSet<string> needsTable = NeedingTable(plan);
-    readonly HashSet<string> read = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
-    readonly Dictionary<string, int> rules = plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Reading.Model.RulesOf).Select(r => r.Output).OfType<Emit>().GroupBy(e => e.Fact).ToDictionary(g => g.Key, g => g.Count());
-    readonly HashSet<string> grows = [.. plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Repeat>().SelectMany(r => r.Grows)];
-    readonly IReadOnlyList<Solved> solved = [.. plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>()];
+    readonly Dictionary<string, FactUse> uses;
+    readonly Dictionary<object, Local> rows;
+    readonly Layouts layouts;
+
+    FactUses(bool isSolved, Dictionary<string, FactUse> uses, Dictionary<object, Local> rows, Layouts layouts) => (IsSolved, this.uses, this.rows, this.layouts) = (isSolved, uses, rows, layouts);
+
+    /// <summary>For each plan what it does on the CPU, and on graphics cards.</summary>
+    public static IReadOnlyList<(FactUses Cpu, FactUses Cards)> Of(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged)
+    {
+        if (plans.Count == 0) return [];
+        var input = new FactPlacing.Input();
+        var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
+        foreach (var (plan, _) in plans)
+        {
+            foreach (var table in plan.Contents.Tables) tableOf.TryAdd(table.Name, table);
+            foreach (var type in plan.Contents.Types) typeOf.TryAdd(type.Name, type);
+        }
+
+        tableOf.TryAdd(Reading.Model.Bytes.Name, Reading.Model.Bytes);
+        var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
+        foreach (var name in plans.SelectMany(p => p.Plan.Contents.Tables.Select(t => t.Name).Concat(p.Plan.Outputs))) tables.LearnTable(name);
+        foreach (var tiling in plans.SelectMany(p => p.Plan.Assumes))
+        {
+            tables.LearnTable(tiling.Owner);
+            tables.LearnTable(tiling.Table);
+        }
+
+        // The rules come first among all owners, with those of each repeat together, and then the solutions and the row functions.
+        var steps = plans.SelectMany((p, i) => PlanDivision.StepsOf(p.Plan).Select(s => (Plan: i, Step: 2 * s.Number + 1, Do: s.Step))).ToList();
+        var (repeats, plain, solved) = (steps.Where(s => s.Do is Repeat).ToList(), steps.Where(s => s.Do is RunRule).ToList(), steps.Where(s => s.Do is Solved).ToList());
+        var functions = plans.SelectMany((p, i) => p.Plan.Contents.Functions.Concat<RowFunction>(p.Plan.Contents.Descriptions).Select(f => (Plan: i, Function: f))).ToList();
+        var flat = new Flat(
+            tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. plain.Select(s => ((RunRule)s.Do).Rule)], false), .. repeats.Select(s => ((IReadOnlyList<Rule>)((Repeat)s.Do).Rules, true))],
+            [.. solved.Select(s => s.Do), .. functions.Select(f => f.Function)], null, out var owners);
+        var both = input.ForCards.AddRange([new(false), new(true)]);
+        var kept = input.KeptPlan.AddRange([.. plans.Select(p => new KeptPlan(p.IsSolved, isMerged, both))]);
+        var parts = plain.Concat(repeats.SelectMany(s => ((Repeat)s.Do).Rules.Select(_ => s))).Concat(solved).ToList();
+        input.PlanStepPart.AddRange([.. parts.Select((s, i) => new PlanStepPart(kept[s.Plan], s.Step, owners[i]))]);
+        input.PlanCalls.AddRange([.. functions.Select((f, i) => new PlanCalls(kept[f.Plan], owners[parts.Count + i]))]);
+        foreach (var (number, (plan, _)) in plans.Index())
+        {
+            input.PlanFact.AddRange([.. plan.Contents.Tables.Select(t => new PlanFact(kept[number], tables.TableOf(t.Name), plan.Outputs.Contains(t.Name)))]);
+            input.PlanCover.AddRange([.. plan.Assumes.Select(t => new PlanCover(kept[number], tables.TableOf(t.Owner), tables.NameOf(t.Column), tables.TableOf(t.Table)))]);
+        }
+
+        var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
+        input.OneWordType.AddRange([.. tables.Types.Where(t => HasOneWord(words, t.Key)).Select(t => new OneWordType(t.Value))]);
+        var result = FactPlacing.Run(input, Device.SingleCore);
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var uses = output.FactUse.ToLookup(u => (u.In.Index, u.OnCards));
+        var rows = output.RowOnce.ToLookup(r => r.In.Index);
+        return [.. plans.Select((plan, i) =>
+        {
+            var own = new Layouts(plan.Plan.Contents);
+            var row = rows[i].ToDictionary(r => flat.Parts[r.Solved.Index], r => (Local)flat.Parts[r.Row.Index], ReferenceEqualityComparer.Instance);
+            FactUses On(bool cards) => new(plan.IsSolved, uses[(i, cards)].ToDictionary(u => tables.Tables[u.Fact.Index].Name), row, own);
+            return (On(false), On(true));
+        })];
+    }
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
-    public bool IsSolved { get; } = plan.Contents.Stages is [{ Name: Solving.Solver.StageName }];
+    public bool IsSolved { get; }
+
+    public FactUse Of(string fact) => uses[fact];
 
     /// <summary>Whether values of a type can be combined in place, because one word orders them.</summary>
-    public bool IsReducible(Combining combine, PlanType? type) => combine switch
+    public bool IsReducible(Combining combine, PlanType? type) => IsReducible(layouts, combine, type);
+
+    public static bool IsReducible(Layouts layouts, Combining combine, PlanType? type) => combine switch
     {
         Combining.Sum => true,
         Combining.Any when type is null => true,
@@ -30,91 +87,14 @@ sealed class FactUses(Pipeline plan, Layouts layouts, bool isGpu)
 
     public bool IsReducible(FactTable fact) => fact.AtMostOnePerRow && fact.Nesting == 0 && IsReducible(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null);
 
-    /// <summary>
-    /// Whether a fact needs no table, because rules only ask for that of a row they have. Then it stays at that row's place, and
-    /// is read with one look.
-    /// </summary>
-    public bool IsDirect(FactTable fact) =>
-        IsSolved && fact.AtMostOnePerRow && fact.Nesting == 0 && !needsTable.Contains(fact.Name)
-        && (IsReducible(fact) || (fact.Combine == Combining.Only && (!isGpu || IsDecidedByRow(fact)))) && !grows.Contains(fact.Name);
+    public bool IsDirect(FactTable fact) => uses.TryGetValue(fact.Name, out var use) && use.IsDirect;
 
-    /// <summary>
-    /// Whether rules give what they make of a fact straight to its places. In a program that is not solved they do not, so
-    /// that how much each rule made can be counted.
-    /// </summary>
-    public bool GoesToPlaces(FactTable fact) => IsDirect(fact) || (IsSolved && IsReducible(fact) && !grows.Contains(fact.Name));
+    public bool GoesToPlaces(FactTable fact) => uses.TryGetValue(fact.Name, out var use) && use.HasPlaces;
 
-    public bool IsOnlyRule(string fact) => rules.GetValueOrDefault(fact) == 1;
+    public bool IsOnlyRule(string fact) => uses.TryGetValue(fact, out var use) && use.IsOfOneRule;
 
-    /// <summary>How the table of a fact is made, if what rules make of it is not in order already.</summary>
-    public FinishingWay WayOf(FactTable fact, bool isMerged) =>
-        isMerged && IsDirect(fact) ? FinishingWay.InPlace
-        : isMerged && IsReducible(fact) ? FinishingWay.ByPlace
-        : isMerged && fact.AtMostOnePerRow && fact.Combine != Combining.Sum && fact.Nesting == 0 ? FinishingWay.ByRow
-        : fact.Combine != Combining.Union ? FinishingWay.Sorted
-        : fact.Limit == 0 ? FinishingWay.SortedSet : FinishingWay.LimitedSet;
-
-    /// <summary>Whether a solution stores a fact where it is asked for, so that nothing has to finish it.</summary>
-    public bool StaysInPlace(FactTable fact) => isGpu && IsDirect(fact) && IsDecidedByRow(fact);
-
-    /// <summary>
-    /// The first step that makes a fact, and the one after which it is finished, and that of the last repeat that makes it, or -1. All are as in <see cref="Time.Step"/>.
-    /// With whether that repeat leaves its rows different and in order.
-    /// </summary>
-    public (int First, int Last, int GrownAt, bool IsInOrder) StepsOf(FactTable fact)
-    {
-        var steps = PlanDivision.StepsOf(plan).Where(s => Reading.Model.RulesOf(s.Step).Any(r => r.Output is Emit emit && emit.Fact == fact.Name)).ToList();
-        if (steps.Count == 0) return (0, 0, -1, false);
-        var grown = steps.LastOrDefault(s => s.Step is Repeat);
-        var isNested = grown.Step is Repeat repeat && plan.Contents.Tables.OfType<FactTable>().Any(t => t.Nesting > 0 && repeat.Grows.Contains(t.Name));
-        return (2 * steps[0].Number + 1, 2 * steps[^1].Number + 2, grown.Step is null ? -1 : 2 * grown.Number + 1, isNested ? fact.Nesting > 0 : fact.AtMostOnePerRow);
-    }
-
-    /// <summary>Whether a rule asks for the fact of a row.</summary>
-    public bool IsRead(FactTable fact) => read.Contains(fact.Name);
-
-    /// <summary>
-    /// Whether one rule goes over a table once and says for each of its rows what the fact is. Then each row has its place, and
-    /// no other row has anything to do with it.
-    /// </summary>
-    bool IsDecidedByRow(FactTable fact) => IsOnlyRule(fact.Name) && solved.Any(s => s.Results.Any(r => IsDecidedByRow(s, r, fact)));
-
-    public bool IsDecidedByRow(Solved solved, Result result, FactTable fact) =>
-        result.Output is Emit emit && emit.Fact == fact.Name && RowOf(solved) is { } row && emit.Columns[0].Equals(row) && IsOnlyRule(fact.Name);
+    public bool IsDecidedByRow(FactTable fact) => uses.TryGetValue(fact.Name, out var use) && use.IsByRow;
 
     /// <summary>The variable that goes through each row of a table once and in order, if there is one.</summary>
-    public Local? RowOf(Solved solved) => solved.Rows switch
-    {
-        Scan scan => scan.Row,
-        Expand { Input: Scan owner, Range: ColumnOf { Type: RangeType { Table: var table } } column } expand
-            when plan.Assumes.Contains(new(owner.Table, column.Name, table)) => expand.Row,
-        _ => null,
-    };
-
-    /// <summary>The tables whose rows something goes over, refers to or puts out.</summary>
-    static HashSet<string> NeedingTable(Pipeline plan)
-    {
-        var types = plan.Contents.Types.OfType<StructDeclaration>().SelectMany(s => s.Fields.Select(f => f.Type)).Concat(plan.Contents.Tables.SelectMany(t => t.Columns.Select(c => c.Type))).ToList();
-        var needed = new HashSet<string>(plan.Outputs);
-        foreach (var node in Nodes.All(plan.Contents))
-        {
-            if (node is Expr expr) types.Add(expr.Type);
-            if (node switch { Scan scan => scan.Table, ColumnOf column => column.Table, SolveDown down => down.Table, SolveUp up => up.Table, Follow follow => follow.Table, Visit visit => visit.Table, Collapse collapse => collapse.Table, _ => null } is { } table) needed.Add(table);
-            if (node is Collapse links) needed.Add(links.Links);
-        }
-
-        foreach (var type in types) Learn(type);
-        return needed;
-
-        void Learn(PlanType type)
-        {
-            switch (type)
-            {
-                case RefType row: needed.Add(row.Table); break;
-                case RangeType range: needed.Add(range.Table); break;
-                case SetType set: Learn(set.Of); break;
-                case OptionalType optional: Learn(optional.Of); break;
-            }
-        }
-    }
+    public Local? RowOf(Solved solved) => rows.GetValueOrDefault(solved);
 }

@@ -1,4 +1,3 @@
-using System.Text;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 
@@ -23,46 +22,70 @@ sealed class Bodies
     /// <summary>What each body reads and which row counts it looks at, with what the functions that it calls do, by its number.</summary>
     ILookup<int, int> columns = Array.Empty<int>().ToLookup(n => n), counts = Array.Empty<int>().ToLookup(n => n);
 
-    /// <summary>Everything that is computed, and the names and constants among that.</summary>
+    /// <summary>Everything that is computed, what is called or is a number among that, and for expressions their numbers.</summary>
     readonly List<Recorded> quantities = [];
-    readonly List<string> said = [];
-    readonly Dictionary<string, Ref<Said>> saidBy = [];
-    readonly List<Effect> effects = [];
+    readonly List<Ref<Recorded>> recorded = [];
+    readonly List<string> texts = [];
+    readonly List<int> asked = [];
+    readonly Dictionary<(int Setting, int Expression), Ref<Recorded>> askedBefore = [];
+    readonly List<SaidEffect> effects = [];
 
-    public Ref<Recorded> Add(Recorded quantity, string text = "")
+    public Bodies() => Expressions = new(input);
+
+    /// <summary>The expressions that kernels ask for.</summary>
+    public Expressions Expressions { get; }
+
+    public Ref<Recorded> Add(Recorded quantity, string text = "", int expression = -1)
     {
-        quantities.Add(quantity with { Order = quantities.Count, Said = text.Length == 0 ? null : Say(text) });
+        quantities.Add(quantity with { Order = quantities.Count });
+        texts.Add(text);
+        asked.Add(expression);
         most = Math.Max(most, quantity.Size);
-        return input.Recorded.Add(quantities[^1]);
+        recorded.Add(input.Recorded.Add(quantities[^1]));
+        return recorded[^1];
     }
 
-    Ref<Said> Say(string text)
+    /// <summary>The value of an expression with what is around it.</summary>
+    /// <param name="expression">Its number.</param>
+    public Ref<Recorded> Ask(Ref<SaidBody> body, Around around, int expression, Ref<Shape>? shape, int size, Primitive kind)
     {
-        if (saidBy.TryGetValue(text, out var known)) return known;
-        said.Add(text);
-        return saidBy[text] = input.Said.Add(new(input.Bytes.AddRange(Encoding.UTF8.GetBytes(text))));
+        var setting = Expressions.Add(around, body, quantities.Count);
+        return askedBefore.TryGetValue((setting.Index, expression), out var known) ? known : askedBefore[(setting.Index, expression)] = Add(
+            new(body, 0, QuantityKind.Named, shape, size, kind, 0, null, null, null, null, null, null, null, setting, null), expression: expression);
     }
 
     /// <summary>What a name or a constant is.</summary>
-    public string TextOf(Ref<Said>? one) => one is null ? "" : said[one.Index];
+    public string TextOf(Ref<Name>? one) => one is null ? "" : Expressions.Names[one.Index];
 
-    public Ref<Effect> Add(Effect effect)
+    /// <summary>What the leaves of a type are together, or null if it has only one.</summary>
+    public Ref<Shape>? ShapeOf(PlanType type, Layouts layouts)
     {
-        effects.Add(effect);
-        return input.Effect.Add(effect);
+        var form = type switch
+        {
+            OptionalType { Of: RefType } => Grouped.Reference,
+            OptionalType optional => layouts.Structure(optional.Of) is null ? Grouped.Optional : Grouped.OptionalStruct,
+            _ => layouts.Structure(type) is null ? Grouped.Plain : Grouped.Struct,
+        };
+        var leaves = layouts.Leaves(type);
+        return form == Grouped.Plain && leaves.Count == 1 ? null : Shape(form, leaves);
     }
 
-    public TableBuilder<Block> Blocks => input.Block;
+    public Ref<SaidEffect> Add(SaidEffect effect)
+    {
+        effects.Add(effect);
+        return input.SaidEffect.Add(effect);
+    }
+
+    public TableBuilder<SaidBlock> Blocks => input.SaidBlock;
 
     public Recorded this[Ref<Recorded> quantity] => quantities[quantity.Index];
 
-    public Effect this[Ref<Effect> effect] => effects[effect.Index];
 
     /// <summary>Adds a body, and returns it and its number.</summary>
-    public (Ref<Body> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, bool mayBeVectors)
+    public (Ref<SaidBody> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, bool mayBeVectors)
     {
         writers.Add(writer);
-        return (input.Body.Add(new(writers.Count - 1, target, isFunction, mayBeVectors, Range<Slot>.Empty)), writers.Count - 1);
+        return (input.SaidBody.Add(new(writers.Count - 1, target, isFunction, mayBeVectors)), writers.Count - 1);
     }
 
     /// <summary>The body with a number.</summary>
@@ -116,10 +139,14 @@ sealed class Bodies
 
     void FindLines()
     {
+        // Names have their places in the order of all of them, and so everything that has one gets it now.
+        var nodes = Expressions.Fill(texts.Where(text => text.Length > 0));
+        for (var i = 0; i < quantities.Count; i++)
+            if (texts[i].Length > 0 || asked[i] >= 0)
+                input.Recorded[recorded[i]] = quantities[i] with { Said = texts[i].Length > 0 ? Expressions.NameOf(texts[i]) : null, Node = asked[i] >= 0 ? nodes[asked[i]] : null };
 
         // No quantity has more steps than eight for each leaf and some more, and no line more pieces than two for each operand.
-        var slots = input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))]);
-        foreach (var writer in writers) input.Body[writer.Body] = input.Body[writer.Body] with { Slots = slots };
+        input.Digits.Add(new(0, input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))])));
         var result = BodyLowering.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         columns = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
