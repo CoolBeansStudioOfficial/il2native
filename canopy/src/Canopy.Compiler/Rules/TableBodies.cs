@@ -45,7 +45,7 @@ public static class TableTelling
     // What a body about a table computes. For a column that rows are nested in: how deep the row there is, one more than that, the same or
     // nothing if there is no row, and the most of all until then.
 
-    const int Table = -2, Least = 1, Row = 2, Begin = 3, Size = 4, Next = 5, End = 6, IsMore = 7, Limit = 8, Left = 9, LeftWide = 10, First = 11, From = 12, FromWide = 13, Unknown = 14, Missing = 15, Many = 16, Told = 17, Zero = 18,
+    const int Table = Marks.OfTable, Least = 1, Row = 2, Begin = 3, Size = 4, Next = 5, End = 6, IsMore = 7, Limit = 8, Left = 9, LeftWide = 10, First = 11, From = 12, FromWide = 13, Unknown = 14, Missing = 15, Many = 16, Told = 17, Zero = 18,
         One = 19, OfNested = 32, MostNested = 8;
 
     static Mark Of(int role) => new(Table, role);
@@ -278,7 +278,7 @@ public static class TableTelling
         where run.Gives == Task.GiveInOrder
         select new Happens(run.Of.In, BodyOf(run), new Moment(0, 0, 0), Happening.Require, 0, Nowhere(), Of(IsMore), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
-    static Mark ColumnMark(int part) => new(Table - 1, part);
+    static Mark ColumnMark(int part) => new(Marks.OfTableColumn, part);
 
     [Rule]
     static Facts<Reckoning> Parts(Table<TableRunning> runs, Table<FactColumn> columns) =>

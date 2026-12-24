@@ -30,6 +30,14 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Owner">The table whose rows it goes over, or whose ranges.</param>
 [Fact(Combine.Any)] public readonly partial record struct Folding(Ref<Partition> In, int Step, Ref<Node> Solved, Ref<Declared> Owner);
 
+/// <summary>Where a result is once the kernels have run.</summary>
+/// <param name="IsAppended">Whether its facts come after those that others made, in columns of their own.</param>
+/// <param name="Rows">How many there are, if so.</param>
+/// <param name="IsTaken">Whether only those that are there were taken from the rows.</param>
+/// <param name="Flags">Which rows have one, if <paramref name="IsFlagged"/>.</param>
+/// <param name="Skipped">How many columns of the fact are not stored, since the row says them.</param>
+[Fact(Combine.Any)] public readonly partial record struct FoldedInto(Ref<Folding> Of, int Number, bool IsAppended, Label Rows, bool IsTaken, bool IsFlagged, Label Flags, int Skipped);
+
 /// <summary>That something is carried, if only how many rows have a result.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasMaps(Ref<Folding> Folding);
 
@@ -243,6 +251,17 @@ public static class FoldDividing
         let isCounted = goes == Landing.Next && !isEvery && !IsTotal(part.Part.First)
         select new FoldedResult(
             one, part.Place, part.Part, goes, isEvery, isCounted, goes != Landing.Place && !isEvery && !isCounted && !(goes == Landing.OwnPlace && IsReference(table)), isOnce && goes == Landing.Next && table.Combine != Combining.Union, 1, null);
+
+    static Label RowsInto(Ref<FoldedResult> one) =>
+        one.HasFlags ? Fold.Kept(one.Of.Solved.Number, one.Number) : one.IsCounted ? Fold.Counted(one.Of.Solved.Number, one.Number) : RowsOf(one.Of);
+
+    [Rule]
+    static Facts<FoldedInto> Into(Table<FoldedResult> results) =>
+        from one in results.Rows
+        where one.Goes != Landing.Bytes
+        select new FoldedInto(
+            one.Of, one.Number, one.Goes == Landing.Next, RowsInto(one), one.HasFlags, !one.IsEvery && one.HasFlags, Fold.Flags(one.Of.Solved.Number, one.Of.HasMaps, one.Number),
+            one.Goes == Landing.OwnPlace ? 1 : 0);
 
     [Rule] static Facts<CountedIn> CountsIn(Table<FoldedResult> results) => from one in results where one.IsCounted select new CountedIn(one.Of, 1);
 

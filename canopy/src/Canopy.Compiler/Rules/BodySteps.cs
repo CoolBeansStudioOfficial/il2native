@@ -37,11 +37,14 @@ public static class Marks
     /// <summary>For each word of the keys: what a row has there, what is looked for, and whether they are the same.</summary>
     public const int Has = 32, Wanted = 33, IsSame = 34, OfWord = 3;
 
-    /// <summary>What a mark is of that is only a number, which is its role.</summary>
-    public const int Literal = -3;
+    /// <summary>
+    /// What a mark is of that is not of a node: the kernel's row, the table that a body finishes, one of that table's columns, or nothing,
+    /// as it is only a number, which is its role. All of them are here, so that no two are the same.
+    /// </summary>
+    public const int OfKernel = -1, OfTable = -2, OfTableColumn = -3, Literal = -4;
 
     /// <summary>The row that the kernel is at.</summary>
-    public static Mark Kernel() => new(-1, 0);
+    public static Mark Kernel() => new(OfKernel, 0);
 }
 
 public enum Reckoned
