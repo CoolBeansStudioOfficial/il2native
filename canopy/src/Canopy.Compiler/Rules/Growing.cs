@@ -41,7 +41,7 @@ public enum Passing { Same, Reversed, Unclear }
 /// Checks that the facts of a repeat only grow. As the facts it reads grow, each value stays as it is, only rises, only falls, or does
 /// either. Which of these can happen follows what each value is computed from.
 /// </summary>
-[Stage(Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(byte)], Rules = [typeof(Moving), typeof(Looking), typeof(Entering), typeof(Endless), typeof(Conjoined), typeof(Touching), typeof(Drifting), typeof(Returning)])]
+[Stage(Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(byte)], Rules = [typeof(Moving), typeof(Looking), typeof(Entering), typeof(Endless), typeof(Finitude), typeof(Stabilizing), typeof(Conjoined), typeof(Touching), typeof(Drifting), typeof(Returning)])]
 public static class Growing
 {
     [Rule]

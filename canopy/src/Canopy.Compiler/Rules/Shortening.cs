@@ -686,13 +686,21 @@ static class CountingWays
 [Repeat(BoundedBy = "how facts are made from each other")]
 static class Wanting
 {
+    /// <summary>More columns than a fact has.</summary>
+    const int MostSought = 1 << 20;
+
     [Rule] static Facts<IsSought> AnyRows(Table<IsCased> all) => from one in all select new IsSought(one.Of, one.Of, true, 0);
 
     [Rule] static Facts<IsSought> RowsToTry(Table<IsTried> all) => from one in all select new IsSought(one.By, one.Of, false, 0);
 
     [Rule]
     static Facts<IsSought> ForMakers(Table<IsSought> all, Table<OpensTo> opened, Table<Clause> clauses) =>
-        from one in all join step in opened on one.Clause equals step.Item.Of join maker in clauses.Rows on step.Fact equals maker.Makes select new IsSought(maker, one.For, one.IsAny, Seating.FirstFor(step.Item, one.IsAny, one.From));
+        from one in all
+        join step in opened on one.Clause equals step.Item.Of
+        join maker in clauses.Rows on step.Fact equals maker.Makes
+        let first = Seating.FirstFor(step.Item, one.IsAny, one.From)
+        where first >= 0 && first <= MostSought
+        select new IsSought(maker, one.For, one.IsAny, first);
 }
 
 [Repeat(BoundedBy = "how many rows there are, and how deep expressions are")]
@@ -900,13 +908,16 @@ static class Seating
 [Repeat(BoundedBy = "how many rows there are")]
 static class Resting
 {
+    /// <summary>More steps than rest on each other.</summary>
+    const int MostDeep = 1 << 20;
+
     [Rule] static Facts<HasStep> Itself(Table<Placed> placed) => from one in placed.Rows where Seating.IsComplete(one) select new HasStep(one, one);
 
     [Rule] static Facts<HasStep> Earlier(Table<HasStep> all) => from one in all from before in one.Step.Before select new HasStep(one.Rows, before);
 
     [Rule] static Facts<RestsOn> OnItself(Table<Placed> placed) => from one in placed.Rows where Seating.IsComplete(one) select new RestsOn(one, one, 0);
 
-    [Rule] static Facts<RestsOn> OnMakers(Table<RestsOn> all, Table<HasStep> steps) => from one in all join step in steps on one.Other equals step.Rows from maker in step.Step.By select new RestsOn(one.Rows, maker, one.Depth + 1);
+    [Rule] static Facts<RestsOn> OnMakers(Table<RestsOn> all, Table<HasStep> steps) => from one in all join step in steps on one.Other equals step.Rows from maker in step.Step.By where one.Depth < MostDeep select new RestsOn(one.Rows, maker, one.Depth + 1);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]

@@ -17,6 +17,21 @@ public enum Drift { Same, Up, Down, Either }
 /// <summary>A column that a source holds. A row itself holds every column of its table.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Origin(Ref<Node> Source, Ref<Declared> Table, Ref<Name> Column);
 
+/// <summary>That an expression has only so many values, whatever what it is computed from has: a constant, a remainder, a mask, or a choice of such.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsBoundedValue(Ref<Node> Node);
+
+/// <summary>A row function whose result has only so many values.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsBoundedFunction(Ref<Owner> Function);
+
+/// <summary>How many places a row function returns from.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct ReturnCount(Ref<Owner> Function, int Count);
+
+/// <summary>A column whose values are computed in its repeat, so that they may be new each round.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsComputedColumn(Ref<Declared> Table, Ref<Name> Column);
+
+/// <summary>A value that may be new in any round, so that no condition that compares with it limits anything.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsMoving(Ref<Node> Node);
+
 /// <summary>A condition that every row of a rule must meet.</summary>
 [Fact(Combine.Any)] public readonly partial record struct MustHold(Ref<Node> Node);
 
@@ -97,7 +112,7 @@ public static class Endless
     [Rule]
     static Facts<Derives> InCalls(Table<Node> nodes, Table<Inside> parts) =>
         from node in nodes.Rows
-        where node.Kind == NodeKind.Call && !Endless.IsFinite(node)
+        where node.Kind == NodeKind.Call && !Endless.IsFinite(node) && !node.IsBoundedValue
         join part in parts.Rows on node equals part.Of
         where part.Part.Kind == NodeKind.Local && IsRow(part.Part)
         select new Derives(node, part.Part, Drift.Either);
@@ -121,8 +136,22 @@ public static class Endless
     static Facts<MustHold> Filters(Table<Node> nodes) =>
         from node in nodes.Rows where node.Kind == NodeKind.Filter && node.IsFollowed from condition in node.Second select new MustHold(condition);
 
-    /// <summary>Whether a value is the same in every round.</summary>
-    static bool IsFixed(Ref<Node> node) => !node.IsTouched;
+    /// <summary>Whether a value is one of only so many in every round: not computed in the repeat, though it may be passed on by it.</summary>
+    static bool IsFixed(Ref<Node> node) => !node.IsMoving;
+
+    [Rule]
+    static Facts<ReturnCount> Returns(Table<Owner> owners) =>
+        from function in owners.Rows where function.Kind == OwnerKind.Function from node in function.Nodes.Rows where node.Kind == NodeKind.Return select new ReturnCount(function, 1);
+
+    [Rule]
+    static Facts<IsMoving> ComputedHere(Table<Derives> all) => from one in all where one.How != Drift.Same select new IsMoving(one.Node);
+
+    [Rule]
+    static Facts<IsMoving> ComputedElsewhere(Table<Derives> all, Table<Origin> origins, Table<IsComputedColumn> computed) =>
+        from one in all
+        join origin in origins on one.Source equals origin.Source
+        join column in computed on new { origin.Table, origin.Column } equals new { column.Table, column.Column }
+        select new IsMoving(one.Node);
 
     /// <summary>Whether a comparison says that one of its operands, the first or the second, is not above the other.</summary>
     static bool Holds(BinaryKind kind, bool isFirst) => kind switch
@@ -208,7 +237,7 @@ public static class Endless
         from node in nodes.Rows
         where node.Kind == NodeKind.Present && node.IsFollowed
         from at in node.Second
-        where at.Kind == NodeKind.RangeAt && at.First is { } range && IsFixed(range)
+        where at.Kind == NodeKind.RangeAt
         from index in at.Second
         join carries in carried on index equals carries.Node
         select new HasCeiling(carries.Source);
@@ -218,7 +247,7 @@ public static class Endless
         from node in nodes.Rows
         where node.Kind == NodeKind.Present && node.IsFollowed
         from at in node.Second
-        where at.Kind == NodeKind.RangeAt && at.First is { } range && IsFixed(range)
+        where at.Kind == NodeKind.RangeAt
         from index in at.Second
         join carries in carried on index equals carries.Node
         select new HasFloor(carries.Source);
@@ -253,6 +282,7 @@ public static class Endless
         where IsKey(fact, part.Place)
         from target in NameAt(fact, part.Place)
         join carries in carried on part.Part equals carries.Node
+        where carries.How == Drift.Same || IsUnlimited(carries.Source, carries.How)
         join origin in origins on carries.Source equals origin.Source
         select new Feeds(origin.Table, origin.Column, fact, target, part.Place < fact.Keys);
 
@@ -280,6 +310,86 @@ public static class Endless
         where IsUnlimited(carries.Source, carries.How)
         join origin in origins on carries.Source equals origin.Source
         select new Invents(owner, origin.Table, origin.Column, fact, target);
+}
+
+/// <summary>
+/// Which columns of a repeat are computed in it, and not only passed on. What is passed on keeps the values that it had.
+/// </summary>
+[Repeat(BoundedBy = "how many columns the tables of a repeat have")]
+static class Stabilizing
+{
+    [Rule]
+    static Facts<IsComputedColumn> Begin(Table<Owner> owners, Table<Inside> parts, Table<Derives> carried) =>
+        from owner in owners.Rows
+        where Growing.IsChecked(owner)
+        from output in owner.Root.Second
+        where output.Kind == NodeKind.Emit
+        from fact in output.Declared
+        join part in parts.Rows on output equals part.Of
+        from field in fact.Columns.At(part.Place)
+        join one in carried on part.Part equals one.Node
+        where one.How != Drift.Same
+        select new IsComputedColumn(fact, field.Name);
+
+    [Rule]
+    static Facts<IsComputedColumn> Passed(Table<Owner> owners, Table<Inside> parts, Table<Derives> carried, Table<Origin> origins, Table<IsComputedColumn> computed) =>
+        from column in computed
+        join origin in origins on new { column.Table, column.Column } equals new { origin.Table, origin.Column }
+        join one in carried on origin.Source equals one.Source
+        join part in parts.Rows on one.Node equals part.Part
+        where part.Of.Kind == NodeKind.Emit
+        from fact in part.Of.Declared
+        from field in fact.Columns.At(part.Place)
+        where Growing.IsChecked(part.Of.Owner)
+        select new IsComputedColumn(fact, field.Name);
+}
+
+/// <summary>What has only so many values: constants, remainders, masks, choices of such, and functions that return such.</summary>
+[Repeat(BoundedBy = "how deep expressions are nested and row functions call each other")]
+static class Finitude
+{
+    [Rule]
+    static Facts<IsBoundedValue> Constants(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind == NodeKind.Const || Endless.IsFinite(node) select new IsBoundedValue(node);
+
+    static bool IsNatural(Ref<Node>? node) => node is { } known && known.Kind == NodeKind.Const && known.Name is { } name && name.Text.At(0) is { } first && first.Value != (byte)'-';
+
+    static bool IsBounding(Ref<Node> node) =>
+        node.Kind == NodeKind.Binary && (BinaryKind)node.Operator switch
+        {
+            BinaryKind.Remainder => node.Second is { } divisor && divisor.Kind == NodeKind.Const,
+            BinaryKind.And => IsNatural(node.First) || IsNatural(node.Second),
+            _ => false,
+        };
+
+    [Rule] static Facts<IsBoundedValue> Remainders(Table<Node> nodes) => from node in nodes.Rows where IsBounding(node) select new IsBoundedValue(node);
+
+    [Rule]
+    static Facts<IsBoundedValue> Converted(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind is NodeKind.Convert or NodeKind.Return && node.First is { } value && value.IsBoundedValue select new IsBoundedValue(node);
+
+    [Rule]
+    static Facts<IsBoundedValue> Choices(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.Choose && node.Second is { } yes && yes.IsBoundedValue && node.Third is { } no && no.IsBoundedValue
+        select new IsBoundedValue(node);
+
+    // A function that returns from one place has only so many results if what it returns there has only so many values.
+    [Rule]
+    static Facts<IsBoundedFunction> Functions(Table<ReturnCount> counts, Table<Owner> owners) =>
+        from one in counts
+        where one.Count == 1
+        from node in one.Function.Nodes.Rows
+        where node.Kind == NodeKind.Return && node.IsBoundedValue
+        select new IsBoundedFunction(one.Function);
+
+    [Rule]
+    static Facts<IsBoundedValue> Calls(Table<Node> nodes, Table<Owner> owners, Table<IsBoundedFunction> functions) =>
+        from bounded in functions
+        join function in owners.Rows on bounded.Function equals function
+        join node in nodes.Rows on new { function.Name, function.In } equals new { node.Name, node.Owner.In }
+        where node.Kind == NodeKind.Call
+        select new IsBoundedValue(node);
 }
 
 /// <summary>Both sides of an "and" that must hold must hold.</summary>
@@ -344,7 +454,7 @@ static class Drifting
     static Facts<Derives> Unknown(Table<Inside> parts, Table<Derives> carried) =>
         from one in carried
         join part in parts.Rows on one.Node equals part.Part
-        where part.Of.Kind is NodeKind.Unary or NodeKind.Call && !Endless.IsFinite(part.Of)
+        where part.Of.Kind is NodeKind.Unary or NodeKind.Call && !Endless.IsFinite(part.Of) && !part.Of.IsBoundedValue
         select new Derives(part.Of, one.Source, Drift.Either);
 
     /// <summary>Whether a value that no round changes is written as a number that is not below zero.</summary>

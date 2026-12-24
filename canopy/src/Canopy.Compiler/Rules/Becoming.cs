@@ -57,6 +57,9 @@ public static class Quantities
 [Repeat(BoundedBy = "how deep expressions are")]
 static class Becoming
 {
+    /// <summary>More words than any value has.</summary>
+    const int MostSize = 1 << 30;
+
     // What C# recorded.
 
     static Ref<Effect>? PinOf(Ref<Recorded> one) => one.Pin is { } pin ? pin.IsEffect : null;
@@ -292,7 +295,9 @@ static class Becoming
         where list.Count > 0
         join part in parts.Rows on new { Of = list.Node, Place = list.Count } equals new { part.Of, part.Place }
         join b in values on new { list.In, Node = part.Part, Piece = 0 } equals new { b.In, b.Node, b.Piece }
-        select new Forming(null, list.In, list.Node, list.Count + 1, list.In.Body, QuantityKind.Both, null, list.Is.Size + b.Is.Size, Primitive.Bool, 0, null, null, null, null, list.Is, b.Is, null);
+        let size = list.Is.Size + b.Is.Size
+        where size >= 0 && size <= MostSize
+        select new Forming(null, list.In, list.Node, list.Count + 1, list.In.Body, QuantityKind.Both, null, size, Primitive.Bool, 0, null, null, null, null, list.Is, b.Is, null);
 
     [Rule]
     static Facts<Chained> Grown(Table<Valued> values) => from value in values where value.Piece > 1 && TakesList(value.Node.Kind) select new Chained(value.In, value.Node, value.Piece, value.Is);
@@ -322,7 +327,9 @@ static class Becoming
         from set in need.Node.First from member in need.Node.Second
         join a in values on new { need.In, Node = set, Piece = 0 } equals new { a.In, a.Node, a.Piece }
         join b in others on new { need.In, Node = member, Piece = 0 } equals new { b.In, b.Node, b.Piece }
-        select new Forming(null, need.In, need.Node, 2, need.In.Body, QuantityKind.Both, null, a.Is.Size + b.Is.Size, Primitive.Bool, 0, null, null, null, null, a.Is, b.Is, null);
+        let size = a.Is.Size + b.Is.Size
+        where size >= 0 && size <= MostSize
+        select new Forming(null, need.In, need.Node, 2, need.In.Body, QuantityKind.Both, null, size, Primitive.Bool, 0, null, null, null, null, a.Is, b.Is, null);
 
     [Rule]
     static Facts<Forming> Searches(Table<Valued> values, Table<CallsTo> functions) =>
@@ -365,7 +372,9 @@ static class Becoming
         from need in all
         join a in values on new { need.In, Node = need.Node, Piece = 5 } equals new { a.In, a.Node, a.Piece }
         join b in others on new { need.In, Node = need.Node, Piece = 6 } equals new { b.In, b.Node, b.Piece }
-        select new Forming(null, need.In, need.Node, 7, need.In.Body, QuantityKind.Both, null, a.Is.Size + b.Is.Size, Primitive.Bool, 0, null, null, null, null, a.Is, b.Is, null);
+        let size = a.Is.Size + b.Is.Size
+        where size >= 0 && size <= MostSize
+        select new Forming(null, need.In, need.Node, 7, need.In.Body, QuantityKind.Both, null, size, Primitive.Bool, 0, null, null, null, null, a.Is, b.Is, null);
 
     [Rule]
     static Facts<Forming> InGrowing(Table<LooksAt> all, Table<Valued> values, Table<Valued> others) =>

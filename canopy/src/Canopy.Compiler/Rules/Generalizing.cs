@@ -314,6 +314,9 @@ static class Stepping
 [Repeat(BoundedBy = "how many keys an order has")]
 static class Matching
 {
+    /// <summary>More keys than an order has.</summary>
+    const int MostMatched = 1 << 20;
+
     [Rule] static Facts<OrderMatches> Nothing(Table<Ordered> all) => from one in all select new OrderMatches(one.By, 0, 0);
 
     [Rule]
@@ -351,7 +354,9 @@ static class Matching
         from one in all
         join row in rows on new { one.By, Number = one.Variable } equals new { row.By, row.Number }
         where FactOf(row.Variable) is { } fact && one.Columns == Ordering.KeyOf(fact)
-        select new OrderMatches(one.By, one.Variable + 1, one.First + one.Columns);
+        let keys = one.First + one.Columns
+        where one.Variable < MostMatched && keys >= 0 && keys <= MostMatched
+        select new OrderMatches(one.By, one.Variable + 1, keys);
 }
 
 /// <summary>Finds the rules that have the general form, how they go through tables, and the repeats that find values.</summary>

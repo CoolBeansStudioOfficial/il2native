@@ -93,6 +93,9 @@ public static class Fusing
 {
     // Sets of places.
 
+    /// <summary>How many places a set of them can have, four numbers of 64 bits.</summary>
+    internal const int MostInPlaceSet = 256;
+
     internal static PlaceSet None() => new(0, 0, 0, 0);
 
     static PlaceSet One(int at) =>
@@ -112,7 +115,7 @@ public static class Fusing
         set.A != 0 ? BitOperations.TrailingZeroCount(set.A) : set.B != 0 ? 64 + BitOperations.TrailingZeroCount(set.B)
         : set.C != 0 ? 128 + BitOperations.TrailingZeroCount(set.C) : set.D != 0 ? 192 + BitOperations.TrailingZeroCount(set.D) : 256;
 
-    static int SizeOf(PlaceSet set) => BitOperations.PopCount((ulong)set.A) + BitOperations.PopCount((ulong)set.B) + BitOperations.PopCount((ulong)set.C) + BitOperations.PopCount((ulong)set.D);
+    internal static int SizeOf(PlaceSet set) => BitOperations.PopCount((ulong)set.A) + BitOperations.PopCount((ulong)set.B) + BitOperations.PopCount((ulong)set.C) + BitOperations.PopCount((ulong)set.D);
 
     /// <summary>What is known of a place of a window, if it has a step.</summary>
     static Ref<Equation>? Placed(Ref<Equations> all, int window, int at) => all.All.At((window << 8) + at) is { } place && place.StepAt is not null ? place : null;
@@ -366,18 +369,23 @@ static class Searching
 
     [Rule]
     static Facts<Choice> Choosing(Table<Reachable> states) =>
-        from state in states select new Choice(state.In, state.Window, state.Done, Fusing.Next(state.In, state.Window, state.Done));
+        from state in states
+        let next = Fusing.Next(state.In, state.Window, state.Done)
+        where Fusing.SizeOf(next) >= 0 && Fusing.SizeOf(next) <= Fusing.MostInPlaceSet
+        select new Choice(state.In, state.Window, state.Done, next);
 
     [Rule]
     static Facts<Reachable> Pass(Table<Choice> choices) =>
         from choice in choices
         from place in choice.In.All.Rows
         where Fusing.Begins(place, choice.In, choice.Window, choice.Next)
-        select new Reachable(choice.In, choice.Window, Fusing.Or(choice.Done, Fusing.And(choice.Next, Fusing.KinOf(place))));
+        let done = Fusing.Or(choice.Done, Fusing.And(choice.Next, Fusing.KinOf(place)))
+        where Fusing.SizeOf(done) >= 0 && Fusing.SizeOf(done) <= Fusing.MostInPlaceSet
+        select new Reachable(choice.In, choice.Window, done);
 
     [Rule]
     static Facts<Reachable> NextWindow(Table<Reachable> states) =>
-        from state in states where Fusing.IsDone(state.In, state.Window, state.Done, true) select new Reachable(state.In, state.Window + 1, Fusing.None());
+        from state in states where Fusing.IsDone(state.In, state.Window, state.Done, true) && state.Window < state.In.All.Count select new Reachable(state.In, state.Window + 1, Fusing.None());
 }
 
 [Repeat(BoundedBy = "how many passes there are")]

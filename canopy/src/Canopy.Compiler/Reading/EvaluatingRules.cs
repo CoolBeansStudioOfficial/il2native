@@ -914,8 +914,9 @@ static class Evaluating
     [Rule]
     static Facts<KeyPart> InKeys(Table<KeyPart> keys, Table<MemberOf> members) =>
         from key in keys
-        where key.Made.Kind == NodeKind.Parts && key.Path < 1L << 50
+        where key.Made.Kind == NodeKind.Parts && key.Path > 0 && key.Path < 1L << 50
         join member in members on key.Made equals member.Parts
+        where member.Place >= 0 && member.Place < MostParts
         select new KeyPart(key.Step, key.IsOther, key.Path * MostParts + member.Place, member.Made);
 
     [Rule]
