@@ -99,6 +99,7 @@ public static class PipelineRun
         {
             var plain = ScalarRun.Execute(input, options, scalar, output);
             plain.Measurement = new(device.Name, Estimates.SizeOf(input.ToColumns(1)), Stopwatch.GetElapsedTime(start), plain.MemoryNeeded);
+            plain.FindCosts = costs => Completed(costs, program().CpuSchedule);
             return plain;
         }
 
@@ -129,6 +130,15 @@ public static class PipelineRun
             Computation = result.Computation,
             FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),
         };
+    }
+
+    // Scalar runs the rules as written. How wide their rows are and how many states they have is said by their division.
+    static List<RuleCost> Completed(IReadOnlyList<RuleCost> costs, Schedule schedule)
+    {
+        var places = schedule.Rules.ToDictionary(r => r.Name);
+        return [.. costs.Select(c => places.TryGetValue(c.Rule, out var place)
+            ? c with { States = place.States, Memory = place.Bytes >= 0 ? c.Memory : c.Rows * place.Width }
+            : c)];
     }
 
     static ParallelProgram Chosen(Device device, RunOptions options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, InputColumns input) =>
