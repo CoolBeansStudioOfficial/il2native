@@ -15,7 +15,7 @@ public enum CommandKind
 {
     Unsupported, Apply, Keep, Expand, Sort, Divide, Pick, PickBest, GroupTotal, RunningTotal, Take, Concat, Scatter, Collapse, Gather, Fold, Produce, Along, Climb,
     Ascend, Rise, Walk, Emplace, Chain, Compact, Settle, Merge, Cover, Prefer, Update, Either, Quotient, Push, Unpack, Count, Mark, Loop, Break, Carry, Tally, MustEqual,
-    WriteBytes, Flow, Advance,
+    WriteBytes, Flow, Advance, Lookup,
 }
 
 /// <summary>
@@ -38,7 +38,7 @@ public enum Parameter
     ConcatRows = 32 * (int)CommandKind.Concat, ConcatFrom, ConcatTotal, ConcatTo,
     ScatterAt = 32 * (int)CommandKind.Scatter, ScatterValue, ScatterRows, ScatterPlaces, ScatterResult, ScatterRest,
     CollapseFrom = 32 * (int)CommandKind.Collapse, CollapseTo, CollapseLinks, CollapseRows, CollapseGroup, CollapseIsEitherWay,
-    GatherKey = 32 * (int)CommandKind.Gather, GatherValue, GatherRows, GatherPlaces, GatherStart, GatherMembers, GatherWords,
+    GatherKey = 32 * (int)CommandKind.Gather, GatherValue, GatherRows, GatherPlaces, GatherStart, GatherMembers,
     FoldKernel = 32 * (int)CommandKind.Fold, FoldRows, FoldReads, FoldCounts, FoldGroupRows, FoldMapWords, FoldStartWords, FoldResults,
     ProduceKernel = 32 * (int)CommandKind.Produce, ProduceRows, ProduceReads, ProduceCounts, ProduceMade, ProduceWrites, ProduceChanges, ProduceIsSet,
     AlongKernel = 32 * (int)CommandKind.Along, AlongMeasure, AlongRows, AlongReads, AlongCounts, AlongStates, AlongTotals, AlongResults, AlongChanges,
@@ -71,6 +71,7 @@ public enum Parameter
     WriteBytesSize, WriteBytesOutput,
     FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade,
     AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade,
+    LookupLeft = 32 * (int)CommandKind.Lookup, LookupWords, LookupRows, LookupStart, LookupMembers,
 
     // What there is that no command makes, or that is known by something else than the command that does. After these a label has the number of
     // a table, or 0.

@@ -102,7 +102,11 @@ public static class Meeting
 
     [Rule]
     static Facts<IsSharedSide> Shared(Table<Seek> sides, Table<SameSide> same) =>
-        from side in sides.Rows join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number } select new IsSharedSide(side);
+        from side in sides.Rows
+        join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number }
+        join first in sides.Rows on new { User = one.First, Number = one.FirstNumber } equals new { first.User, first.Number }
+        where !first.IsSearched
+        select new IsSharedSide(side);
 
     // What is left out.
 
@@ -140,18 +144,21 @@ public static class Meeting
     static Facts<Running> Storing(Table<Bucketing> all) =>
         from one in all
         select new Running(
-            one.In, new Time(one.Step, one.Place, 0), 0, CommandKind.Apply, !IsStored(one.Side) && one.Side.Relation.LeavesOut ? KernelForm.Some : KernelForm.Each, Routing.BodyAt(one.Place), Labels.RowsOf(one.From), null,
+            one.In, new Time(one.Step, one.Place, 0), 0, CommandKind.Apply, LeavesSome(one) ? KernelForm.Some : KernelForm.Each, Routing.BodyAt(one.Place), Labels.RowsOf(one.From), null,
             IsStored(one.Side) ? null : Shaping.RouteOrNone(one.Side.Relation), one.From, Purpose.Keys, one.Side.User, one.Side.Number);
 
-    /// <summary>The bucket comes after the words.</summary>
+    /// <summary>Whether some of the rows are left out of the buckets.</summary>
+    static bool LeavesSome(Bucketing one) => !IsStored(one.Side) && one.Side.Relation.LeavesOut;
+
+    /// <summary>The bucket comes after the words. The CPU chooses buckets when it runs, and only asks which rows are left out.</summary>
     [Rule]
     static Facts<Argument> KeysWritten(Table<Bucketing> all) =>
         from one in all
-        from slot in one.In.Slots.Part(1, one.Words + 1).Rows
+        from slot in one.In.Slots.Part(1, one.Words + (one.In.Target != Target.Cpu || LeavesSome(one) ? 1 : 0)).Rows
         select new Argument(one.In, new Time(one.Step, one.Place, 0), Parameter.ApplyWrites, 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
 
     [Rule]
-    static Facts<Command> Gathering(Table<Bucketing> all) => from one in all select new Command(one.In, new Time(one.Step, one.Place + 1, 0), CommandKind.Gather, one.Rule);
+    static Facts<Command> Gathering(Table<Bucketing> all) => from one in all select new Command(one.In, new Time(one.Step, one.Place + 1, 0), one.In.Target == Target.Cpu ? CommandKind.Lookup : CommandKind.Gather, one.Rule);
 
     static Handed ArgumentOf(int place, int words, Label rows, int number) => number switch
     {
@@ -164,16 +171,30 @@ public static class Meeting
     [Rule]
     static Facts<Argument> Gathered(Table<Bucketing> all) =>
         from one in all
+        where one.In.Target != Target.Cpu
         from slot in one.In.Slots.Part(0, 6).Rows
         select new Argument(
             one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherKey + slot.Number, 0, 0, 0, ArgumentOf(one.Place, one.Words, Labels.RowsOf(one.From), slot.Number), null);
 
-    // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
+    static Handed LookedUp(Bucketing one, int number) => number switch
+    {
+        0 => LeavesSome(one) ? Hand.Column(new Label(Parameter.ApplyWrites, one.Place, one.Words + 1)) : Hand.Column(Labels.RowNumber()),
+        2 => Hand.Count(Labels.RowsOf(one.From)),
+        _ => Hand.NewColumn(Stored.Narrow),
+    };
+
     [Rule]
-    static Facts<Argument> NumbersGathered(Table<Bucketing> all) =>
+    static Facts<Argument> LookedUpBy(Table<Bucketing> all) =>
         from one in all
-        where one.In.Target == Target.Cpu && one.Words <= 2
-        from slot in one.In.Slots.Part(0, one.Words + 1).Rows
-        select new Argument(
-            one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherWords, 0, 0, slot.Number, slot.Number == 0 ? Hand.LastList() : Hand.Column(new Label(Parameter.ApplyWrites, one.Place, slot.Number)), null);
+        where one.In.Target == Target.Cpu
+        from slot in one.In.Slots.Part(0, 5).Rows
+        where slot.Number != 1
+        select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.LookupLeft + slot.Number, 0, 0, 0, LookedUp(one, slot.Number), null);
+
+    [Rule]
+    static Facts<Argument> WordsLookedUp(Table<Bucketing> all) =>
+        from one in all
+        where one.In.Target == Target.Cpu
+        from slot in one.In.Slots.Part(1, one.Words).Rows
+        select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.LookupWords, 0, 0, slot.Number, Hand.Column(new Label(Parameter.ApplyWrites, one.Place, slot.Number)), null);
 }

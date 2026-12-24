@@ -88,14 +88,19 @@ sealed partial class Divider
         var facts = plan.Contents.Tables.OfType<FactTable>().ToList();
         foreach (var fact in facts) produced.Add(fact.Name, []);
 
-        var partition = divided.PartitionOf(plan, target);
-        FinishAll(partition);
+        // What a back end does not have, rules did not divide for it.
+        var partition = 0;
         if (Missing(facts) is { } missing)
         {
             commands = [];
             Command(CommandKind.Unsupported, missing);
             foreach (var fact in facts.Where(f => !layouts.Tables.ContainsKey(f.Name))) layouts.Tables.Add(fact.Name, new(fact, never, ColumnsFor(fact)));
             steps = [];
+        }
+        else
+        {
+            partition = divided.PartitionOf(plan, target);
+            FinishAll(partition);
         }
 
         foreach (var (number, step) in steps.Index())
@@ -122,9 +127,10 @@ sealed partial class Divider
             FinishAll(partition);
         }
 
+        recorder.Counts = counts;
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
+            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish() : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();

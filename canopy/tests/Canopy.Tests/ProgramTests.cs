@@ -86,11 +86,104 @@ public class ProgramTests
         Assert.Equal(["Count { Node = Node#0, Leaves = 2 }", "Count { Node = Node#2, Leaves = 2 }"], counts);
     }
 
+    /// <summary>
+    /// What is made of a sequence has room for a part of its rows at first. One rule here makes something of nearly every row, one of very
+    /// few, one writes several pieces for some, and in between their numbers change from run to run of the same program.
+    /// </summary>
+    [Fact]
+    public void Sequences_with_any_number_of_results_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            public enum Mood { Calm, Loud, Wild }
+            [Table] public readonly partial record struct Sound(int Level, int At);
+            [Fact(Combine.Any)] public readonly partial record struct Heard(Ref<Sound> Sound, int Level);
+            [Fact(Combine.Any)] public readonly partial record struct Peak(Ref<Sound> Sound, int At, long Twice);
+            static class Rules
+            {
+                static Mood Next(Sound s, Mood was) => s.Level > 90 ? Mood.Wild : s.Level > 50 ? Mood.Loud : s.Level < 3 ? Mood.Calm : was;
+                [Rule] static Facts<Heard> Hears(Table<Sound> all) => from s in all.SolveSequence(Mood.Calm, (Sound s, Mood was) => Next(s, was)) where s.Before != Mood.Calm select new Heard(s.Row, s.Row.Level);
+                [Rule] static Facts<Peak> Peaks(Table<Sound> all) => from s in all.SolveSequence(Mood.Calm, (Sound s, Mood was) => Next(s, was)) where s.Before == Mood.Wild && s.After == Mood.Calm select new Peak(s.Row, s.Row.At, s.Row.At * 2L);
+                [Rule] static Bytes Notes(Table<Sound> all) => (from s in all.SolveSequence(Mood.Calm, (Sound s, Mood was) => Next(s, was)) where s.After == Mood.Loud orderby s.Row select s.Row).WriteBytes(r => Write.Byte((byte)r.Level) + Write.Unsigned((ulong)r.At) + Write.Text("!"));
+            }
+            [Stage(Reads = [typeof(Sound)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Sound)], Stages = [typeof(S)], Outputs = [typeof(Heard), typeof(Peak)])] public static partial class Sounds;
+            public static class Host
+            {
+                public static object Fill(int rows, int least)
+                {
+                    var (input, random) = (new Sounds.Input(), new System.Random(rows));
+                    for (var i = 0; i < rows; i++) input.Sound.Add(new(random.Next(least, 100), i));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Sounds")!;
+        var inputs = new (int Rows, int Least)[] { (30_000, 0), (30_000, 3), (30_000, 45), (5000, 0), (4000, 40), (100_000, 2), (1, 0), (100_000, 95) }
+            .Select(s => program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [s.Rows, s.Least])!).Select(i => (Input: i, Expected: Agreement.Run(type, i, Device.Scalar))).ToList();
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library))
+                foreach (var (input, expected) in inputs)
+                    Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+        });
+    }
+
     [Fact]
     public void The_same_source_gives_the_same_generated_code()
     {
         string Generated() => string.Join("\n", Build.Compile(Library).Compilation.SyntaxTrees.Select(t => t.ToString()));
         Assert.Equal(Generated(), Generated());
+    }
+
+    /// <summary>Rules that keep some rows because of what the rows themselves have, in columns of every size.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(17)]
+    [InlineData(300)]
+    [InlineData(50_000)]
+    public void Rows_are_kept_whatever_their_columns_are(int size)
+    {
+        var assembly = Build.Load("""
+            public enum Kind : byte { A, B, C, D }
+            [Table] public readonly partial record struct T(int A, short B, byte C, Kind D, bool E, uint F, long G, Ref<T>? H);
+            [Fact(Combine.Any)] public readonly partial record struct Below(Ref<T> T, short B, bool E, Kind D);
+            [Fact(Combine.Any)] public readonly partial record struct Most(int A, byte C);
+            [Fact(Combine.Any)] public readonly partial record struct Some(int A, uint F);
+            [Fact(Combine.Any)] public readonly partial record struct Wide(long G, int A);
+            [Fact(Combine.Max)] public readonly partial record struct Linked(Ref<T> T, int B);
+            static class Rules
+            {
+                [Rule] static Facts<Below> KeepsHalf(Table<T> ts) => from t in ts.Rows where t.A < 0 select new Below(t, (short)(t.B + 7), !t.E, t.D);
+                [Rule] static Facts<Most> KeepsMost(Table<T> ts) => from t in ts.Rows where t.C != 5 where t.D != Kind.C || t.E select new Most(t.A * 3, (byte)(t.C - 9));
+                [Rule] static Facts<Some> KeepsFew(Table<T> ts) => from t in ts.Rows where t.F > 4_200_000_000u && t.B <= 0 && Math.Max(t.A, 5) == 5 select new Some(t.A, t.F);
+                [Rule] static Facts<Wide> KeepsWide(Table<T> ts) => from t in ts.Rows where t.B > 3 select new Wide(t.G, t.A);
+                [Rule] static Facts<Linked> KeepsLinked(Table<T> ts) => from t in ts.Rows from h in t.H where h.E && t.C > 100 select new Linked(h, t.B);
+            }
+            [Stage(Reads = [typeof(T)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(T)], Stages = [typeof(S)], Outputs = [typeof(Below), typeof(Most), typeof(Some), typeof(Wide), typeof(Linked)])] public static partial class Keeps;
+            public static class Host
+            {
+                public static object Fill(int size)
+                {
+                    var random = new Random(size);
+                    var input = new Keeps.Input();
+                    Ref<T>? last = null;
+                    for (var i = 0; i < size; i++)
+                    {
+                        var row = input.T.Add(new(random.Next(int.MinValue, int.MaxValue), (short)random.Next(), (byte)random.Next(), (Kind)random.Next(4), random.Next(2) == 0, (uint)random.NextInt64(), random.NextInt64(), random.Next(3) == 0 ? null : last));
+                        if (random.Next(4) == 0) last = row;
+                    }
+
+                    return input;
+                }
+            }
+            """);
+        var pipeline = assembly.GetType("Keeps")!;
+        var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size])!;
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {device.Name}");
     }
 
     [Fact]

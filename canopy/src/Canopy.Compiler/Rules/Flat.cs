@@ -35,9 +35,10 @@ sealed class Flat
         for (var i = 0; i < given.Count; i++)
         {
             all.AddRange(given[i].Rules.Select(rule => ((object)rule, i)));
-            if (functionOf is not null) all.AddRange(given[i].Rules.SelectMany(r => Checks.Dependencies.FunctionsCalledBy(r, functionOf)).Distinct().OrderBy(f => f, StringComparer.Ordinal).Select(f => ((object)functionOf(f), i)));
+            AddFunctions(given[i].Rules, i);
         }
 
+        AddFunctions(others.OfType<Solved>(), given.Count);
         all.AddRange(others.Select(other => (other, given.Count)));
         Owners = [.. all.Select(o => o.Owner)];
         foreach (var node in Owners.SelectMany(Nodes.All)) tables.LearnNode(node);
@@ -47,6 +48,14 @@ sealed class Flat
         Groups = [.. given.Select((_, i) => together[i])];
         var ownerPlaces = places = owners.Reserve(all.Count);
         for (var i = 0; i < all.Count; i++) Add(all[i].Owner, ownerPlaces[i], together[all[i].Group]);
+
+        void AddFunctions(IEnumerable<object> callers, int group)
+        {
+            if (functionOf is null) return;
+            var known = new HashSet<string>();
+            foreach (var caller in callers) known.UnionWith(Nodes.AllCalled(caller, functionOf).OfType<RowFunction>().Select(f => f.Name));
+            all.AddRange(known.OrderBy(name => name, StringComparer.Ordinal).Select(name => ((object)functionOf(name), group)));
+        }
     }
 
     /// <summary>Adds a rule, a function, an order or a solution. Its parts come before what they are in.</summary>

@@ -118,6 +118,9 @@ sealed partial class Divider
         var route = RouteOf(partition, divided.Sides[(number, side)]);
         var (maker, which) = divided.BucketsOf(number, side);
         var place = Times.Of(maker, 2 * which);
+
+        // On the CPU the buckets have the words of keys too, and are chosen when it runs.
+        if (!isGpu) return bucketed[(number, side)] = new(route, [], -1, -1, named[new(Parameter.LookupStart, place + 1, 0)], named[new(Parameter.LookupMembers, place + 1, 0)]);
         return bucketed[(number, side)] = new(
             route, [.. Enumerable.Range(1, keys.Sum(k => WordCount(k.Type))).Select(word => named[new(Parameter.ApplyWrites, place, word)])], -1, -1,
             named[new(Parameter.GatherStart, place + 1, 0)], named[new(Parameter.GatherMembers, place + 1, 0)]);
@@ -390,12 +393,9 @@ sealed partial class Divider
                     case Task.GiveKeys:
                         var keys = node switch { Join join => join.RightKeys, Exists exists => exists.OtherKeys, _ => number == 0 ? ((Fewer)node).KeysOfOne : ((Fewer)node).KeysOfTwo };
                         var side = SideOf(partition, of, number, keys);
-
-                        // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
-                        var areNumbers = !isGpu && side.Words.Count <= 2;
-                        if (areNumbers) cpu.Indexes.Add(side.Start);
+                        if (!isGpu) cpu.Indexes.Add(side.Start);
                         var words = WordsOf(w, keys);
-                        given.AddRange([.. words, areNumbers ? w.Int(0) : w.Bucket(words, w.RowCount(side.Route.From.Rows))]);
+                        given.AddRange([.. words, !isGpu ? w.Int(0) : w.Bucket(words, w.RowCount(side.Route.From.Rows))]);
                         break;
                     default: throw new NotSupportedException(task.ToString());
                 }

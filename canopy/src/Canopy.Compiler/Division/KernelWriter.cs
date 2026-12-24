@@ -34,6 +34,9 @@ sealed class KernelWriter
     readonly Dictionary<Ref<Recorded>, Ref<Recorded>> looked = [];
     readonly Stack<Ref<Block>> loops = new();
 
+    /// <summary>The conditions of what the kernel does now.</summary>
+    readonly Stack<Ref<Recorded>> holding = new();
+
     /// <summary>The blocks that end with what they are in.</summary>
     readonly HashSet<Ref<Block>> rests = [];
     Ref<Block> block;
@@ -313,6 +316,14 @@ sealed class KernelWriter
     /// <summary>The bucket of a key among those that some starts belong to.</summary>
     public Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => recorder.Indexes.Contains(start) ? Only(QuantityKind.Bucket, Primitive.I32, start, List(words)) : Bucket(words, buckets);
 
+    /// <summary>Whether a row in the bucket of a key has that key, where buckets have the words of keys too.</summary>
+    /// <param name="at">Its place among the rows of all buckets.</param>
+    public Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words) => new(Add(QuantityKind.HasKey, Primitive.Bool, start, kept: KeptIn([members]), a: List([at, .. words])), 0, Primitive.Bool);
+
+    /// <summary>The row at a place among those of all buckets.</summary>
+    public Leaf RowOf(int start, int members, Leaf at) =>
+        recorder.Indexes.Contains(start) ? new(Add(QuantityKind.RowOf, Primitive.I32, start, kept: KeptIn([members]), a: Of(at)), 0, Primitive.I32) : ColumnAt(members, at);
+
     /// <summary>Whether two values of one type are equal.</summary>
     public Leaf AreEqual(Value left, Value right) => Only(QuantityKind.Binary, Primitive.Bool, (int)BinaryKind.Equal, Of(left), Of(right));
 
@@ -554,10 +565,19 @@ sealed class KernelWriter
             return;
         }
 
+        // What is asked again inside is known.
         var asked = Of(condition);
+        if (holding.Contains(asked))
+        {
+            then();
+            return;
+        }
+
         var from = effects;
         Do(Act.If, operands: asked);
+        holding.Push(asked);
         Inside(then);
+        holding.Pop();
         if (otherwise is null) return;
         Do(Act.Else);
         Inside(otherwise);
@@ -626,10 +646,28 @@ sealed class KernelWriter
     /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
     public void Store(IReadOnlyList<int> columns, Value value) => StoreAt(columns, Parts(value), Current);
 
+    /// <summary>
+    /// If there is such, columns may have less room than there are places, and what has no room is not stored. Gets the columns whose rooms, called
+    /// n and the number of the column, the kernel needs for that.
+    /// </summary>
+    public ISet<int>? Bounded { get; set; }
+
     /// <summary>Stores a row of columns at a place.</summary>
     public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
     {
-        for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place, values[i]);
+        if (Bounded is null || columns.Count == 0)
+        {
+            StoreAll();
+            return;
+        }
+
+        Bounded.Add(columns[0]);
+        When(Op(BinaryKind.Less, place, Named($"n{columns[0]}", Primitive.I32)), StoreAll);
+
+        void StoreAll()
+        {
+            for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place, values[i]);
+        }
     }
 
     /// <summary>Gives a row its bit if a condition holds, and lets those that wait for it know.</summary>
@@ -749,6 +787,21 @@ sealed class KernelWriter
         Do(Act.EndOfGrow, head: head);
         for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: made[i]);
         Do(Act.CountMade, x: result);
+    }
+
+    /// <summary>
+    /// The same if a condition holds. The row is stored in any case, and the next one over it if it does not, because whether it does cannot
+    /// be foreseen. Only for values that are quick to compute.
+    /// </summary>
+    public void MakeIf(Leaf condition, int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+    {
+        List<Ref<Recorded>> made = [.. values.Select(Of)];
+        var (kept, head) = (Of(condition), effects);
+        Do(Act.Grow, x: result);
+        for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, from: recorder.StoredAs(writes[i]), x: result, y: i, head: head);
+        Do(Act.EndOfGrow, head: head);
+        for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: [made[i], kept]);
+        Do(Act.CountMade, x: result, operands: kept);
     }
 
     /// <summary>Writes pieces of bytes to one result of the general form.</summary>
