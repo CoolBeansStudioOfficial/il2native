@@ -92,6 +92,7 @@ sealed partial class CudaKernels
                             if (had) { atomicAdd(&agains[warp], 1u); }
                             if (is_far({{(isSmallest ? "value" : "~value")}})) {
                                 atomicOrOrdered(&c{{all[i].Next[1]}}[word], bit);
+                                stays_far({{(isSmallest ? "value" : "~value")}});
                                 return;
                             }
                             if ((atomicOrOrdered(&c{{all[i].Next[0]}}[word], bit) & bit) == 0u) { found(({{i}}u << 28) | row); }
@@ -111,7 +112,11 @@ sealed partial class CudaKernels
                     """);
                 due.Append($$"""
                         if (part == {{i}}u) {
-                            if (is_far({{key}})) { return false; }
+                            var own = {{key}};
+                            if (is_far(own)) {
+                                stays_far(own);
+                                return false;
+                            }
                             atomicAndOrdered(&c{{all[i].Next[1]}}[word], ~bit);
                             return (atomicOrOrdered(&c{{all[i].Next[0]}}[word], bit) & bit) == 0u;
                         }
