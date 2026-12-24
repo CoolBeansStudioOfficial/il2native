@@ -302,6 +302,8 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
+                    // Recorded with fewer rounds than were allowed before, a run that needs more ends so, and the next one has all of them.
+                    if (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
@@ -317,7 +319,7 @@ public class RoundTests
         foreach (var device in Devices.Parallel) Assert.Equal(41L, Passed(device, 40, mayAsk: true));
     }
 
-    /// <summary>A card records as few rounds as the last run took. More than that is found out without asking, up to what was allowed before.</summary>
+    /// <summary>A card records as few rounds as the last run took. A run that needs more ends so, and the next has as many as were allowed before.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
     public void Rounds_that_were_learned_are_no_limit()

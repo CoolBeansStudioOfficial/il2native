@@ -72,6 +72,8 @@ public class EstimateTests
                     var input = new P.Input();
                     for (var i = 0; i < 100_000; i++) input.N.Add(new(i));
                     var result = P.Run(input, device, new RunOptions { Unsolved = true, Capture = capture });
+                    // A card guesses what a new program takes, and the next run has what this one lacked.
+                    for (var i = 0; i < 3 && result.Status == RunStatus.NeedsMoreRoom; i++) result = P.Run(input, device, new RunOptions { Unsolved = true, Capture = capture });
                     return result.Status == RunStatus.Done ? result.MemoryNeeded : throw new Exception($"{result.Status} {result.Problem}");
                 }
             }

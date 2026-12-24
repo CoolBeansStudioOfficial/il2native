@@ -53,18 +53,17 @@ sealed class GpuRecording
 
     /// <param name="alignment">What the start of each part of the script must be a multiple of, in words.</param>
     /// <param name="room">The most words the heap can have, which bounds how many rows there can be to sort.</param>
-    /// <param name="result">How many words of outputs are copied out of the heap in the same submission.</param>
     /// <param name="rounds">How many rounds are recorded of each loop that has no limit of its own.</param>
     /// <param name="mostRounds">The same for those that nothing is known of yet.</param>
     /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits, int atOnceFrom)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits, int atOnceFrom)
     {
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom, digits);
         this.atOnceFrom = atOnceFrom;
 
-        Allowed = NewCount();
+        (Allowed, ResultRoom) = (NewCount(), NewCount());
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
 
         // Sorting rows takes two words for each, and there is at least one word to sort by.
@@ -105,7 +104,7 @@ sealed class GpuRecording
             outputs.Add(new(written.Bytes, Slot(written.Bytes), words, 1));
         }
 
-        PublishOutputs(result);
+        PublishOutputs();
         Flush();
         var prepare = GpuCommands.PrepareFor(Math.Max(mostPlaced, placed.Count));
         for (var i = 0; i < steps.Count; i++)
@@ -148,6 +147,9 @@ sealed class GpuRecording
 
     /// <summary>Where the state says how many words the host allows.</summary>
     public int Allowed { get; }
+
+    /// <summary>Where the state says how many words of outputs can be read back.</summary>
+    public int ResultRoom { get; }
 
     public int StateSize { get; }
 
@@ -1728,7 +1730,7 @@ sealed class GpuRecording
     IEnumerable<int> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), WordsPerRow(a) }).SelectMany(c => c);
 
     /// <summary>Copies the outputs to the result, one after another, if they fit there together.</summary>
-    void PublishOutputs(uint room)
+    void PublishOutputs()
     {
         ReleaseFinished();
         var before = NewCount();
@@ -1742,7 +1744,7 @@ sealed class GpuRecording
             before = after;
         }
 
-        Add(Step.Publish, before, (int)room);
+        Add(Step.Publish, before, ResultRoom);
         foreach (var (output, words, start) in works) Run(GpuCommands.Publish, words, [words, output.Slot, start]);
     }
 }

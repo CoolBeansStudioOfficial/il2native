@@ -183,12 +183,6 @@ public sealed class RunResult<O> where O : class
     public TimeSpan Computation { get; internal init; }
 
     /// <summary>
-    /// How often the work was given to the device before this result was there: more than once if a guess of the memory or the rounds
-    /// was too small, or the outputs were larger than what comes back with the run. Nobody can know the size of an answer before it.
-    /// </summary>
-    public int Submissions { get; internal init; } = 1;
-
-    /// <summary>
     /// How long kernels were translated for the device before this run could use them. Zero once they are, and on processors.
     /// </summary>
     public TimeSpan Preparation { get; internal init; }

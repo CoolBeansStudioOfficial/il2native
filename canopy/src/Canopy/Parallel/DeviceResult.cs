@@ -18,8 +18,6 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
 
     public TimeSpan Preparation { get; init; }
 
-    public int Submissions { get; init; } = 1;
-
     public IReadOnlyDictionary<string, byte[]> Written { get; init; } = new Dictionary<string, byte[]>();
 }
 
@@ -122,7 +120,6 @@ public static class PipelineRun
                 FindCosts = costs => [.. costs.Select(c => c.Rows < 0 ? c with { Rows = 0 } : c)],
                 Measurement = Measured(result.Status, device, columns, default, result.Memory),
                 Preparation = result.Preparation,
-                Submissions = result.Submissions,
                 Computation = result.Computation,
             };
         var store = new Store(run =>
@@ -138,7 +135,6 @@ public static class PipelineRun
         return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
         {
             Measurement = Measured(result.Status, device, columns, Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
-            Submissions = result.Submissions,
             Preparation = result.Preparation,
             Reasons = reasons,
             Computation = result.Computation,

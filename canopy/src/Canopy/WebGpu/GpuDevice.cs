@@ -42,6 +42,8 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
 
+    internal int Waits { get; private set; }
+
     /// <summary>For tests: called after a run is submitted, while the device works.</summary>
     internal Action? AfterSubmit { get; set; }
 
@@ -162,9 +164,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
             (session.Preparing, session.MostBytes, session.FailsProbe) = (default, MostBytes, FailsProbe);
             var result = await session.RunAsync(program, input, options, DigitsFrom, AtOnceFrom, AfterSubmit);
-            Submissions = session.Submissions;
+            (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
-            return result with { Preparation = opened + session.Preparing, Submissions = Submissions };
+            return result with { Preparation = opened + session.Preparing };
         }
         catch (DeviceLostException lost)
         {
@@ -297,7 +299,7 @@ sealed partial class GpuSession : IDisposable
     }
 
     /// <summary>Runs everything at once, with the inputs where the state says.</summary>
-    async ValueTask<T> Execute<T>(Prepared prepared, Schedule schedule, InputColumns input, uint[] initial, long room, Action? afterSubmit, Func<nint, IReadOnlyList<int>, T> finish)
+    async ValueTask<T> Execute<T>(Prepared prepared, Schedule schedule, InputColumns input, uint[] initial, long room, long results, Action? afterSubmit, Func<nint, IReadOnlyList<int>, T> finish)
     {
         api.ClearError();
         var recording = prepared.Recording;
@@ -306,16 +308,17 @@ sealed partial class GpuSession : IDisposable
         Reserve(heap, (ulong)room * 4, Storage | CopySource | CopyTarget);
         Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
         Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect);
-        Reserve(result, prepared.Results * 4, Storage | CopySource);
+        Reserve(result, (ulong)results * 4, Storage | CopySource);
         Reserve(resolved, MostPasses * 16, QueryResolve | CopySource);
         var stateBytes = StateBytes(initial.Length);
-        var answerSize = stateBytes + MostPasses * 16 + prepared.Results * 4;
+        var answerSize = stateBytes + MostPasses * 16 + (ulong)results * 4;
         Reserve(answer, answerSize, MapRead | CopyTarget);
 
         WriteInputs(schedule, recording, input, initial);
         Write<uint>(state.Handle, 0, initial);
-        var passes = Submit(prepared, initial.Length, stateBytes, isTimedByRule);
+        var passes = Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
         afterSubmit?.Invoke();
+        Waits++;
         return await api.Read(answer.Handle, answerSize, answers => finish(answers, passes));
     }
 
@@ -395,7 +398,7 @@ sealed partial class GpuSession : IDisposable
     }
 
     /// <summary>Submits everything at once, and returns which rule each timed pass belongs to.</summary>
-    List<int> Submit(Prepared prepared, int stateWords, ulong stateBytes, bool isWanted)
+    List<int> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, bool isWanted)
     {
         var recording = prepared.Recording;
         var window = 4UL << windowBits;
@@ -445,7 +448,7 @@ sealed partial class GpuSession : IDisposable
             Record(GpuOp.Copy, resolved.Handle, 0, answer.Handle, (nint)(stateBytes / 4), passes.Count * 4);
         }
 
-        Record(GpuOp.Copy, result.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4), (nint)prepared.Results);
+        Record(GpuOp.Copy, result.Handle, 0, answer.Handle, (nint)((stateBytes + MostPasses * 16) / 4), (nint)results);
         SubmitRecorded();
         api.ReleaseGroup(first);
         api.ReleaseGroup(toArguments);
@@ -466,32 +469,6 @@ sealed partial class GpuSession : IDisposable
     {
         api.Submit(CollectionsMarshal.AsSpan(recorded));
         Submissions++;
-    }
-
-    /// <summary>Copies outputs out of the heap that were too large to come with the submission.</summary>
-    async ValueTask<Dictionary<int, Array>> Fetch(Schedule schedule, GpuRecording recording, uint[] state)
-    {
-        var size = 0UL;
-        foreach (var output in recording.Outputs) size += (ulong)state[output.Rows] * (uint)output.WordsPerRow * 4;
-        var target = api.NewBuffer(size, MapRead | CopyTarget);
-        recorded.Clear();
-        var at = 0UL;
-        foreach (var output in recording.Outputs)
-        {
-            var length = (ulong)state[output.Rows] * (uint)output.WordsPerRow * 4;
-            if (length > 0) Record(GpuOp.Copy, heap.Handle, (nint)state[output.Slot], target, (nint)(at / 4), (nint)(length / 4));
-            at += length;
-        }
-
-        SubmitRecorded();
-        try
-        {
-            return await api.Read(target, size, bytes => Outputs(schedule, recording, state, bytes));
-        }
-        finally
-        {
-            api.DestroyBuffer(target);
-        }
     }
 
     public void Dispose()

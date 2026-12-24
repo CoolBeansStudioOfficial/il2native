@@ -22,25 +22,112 @@ public class RunningTests
         run([.. library.Devices, .. cuda.Devices]);
     }
 
-    /// <summary>Only the first run of a program cannot know how large its answer is, and says that it submitted more than once.</summary>
+    /// <summary>How often the last run of a card gave it work, and waited for it.</summary>
+    static (int Submissions, int Waits) Asked(Device device) =>
+        device is GpuDevice gpu ? (gpu.Submissions, gpu.Waits) : (((CudaDevice)device).Submissions, ((CudaDevice)device).Waits);
+
+    /// <summary>Also the first run of a program, which cannot know how large its answer is.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
-    public void Large_outputs_need_one_submission() => OnCards(devices =>
+    public void Large_outputs_need_one_submission_and_one_wait() => OnCards(devices =>
     {
-        var input = Ops(1_000_000);
         foreach (var device in devices)
-        {
-            var first = Encoded.Run(input, device);
-            Assert.Equal(RunStatus.Done, first.Status);
-            if (device is GpuDevice gpu)
+            for (var i = 0; i < 3; i++)
             {
-                Assert.True(first.Submissions > 1, $"{device.Name}: {first.Submissions}");
-                Assert.Equal(first.Submissions, gpu.Submissions);
+                var result = Encoded.Run(Ops(400_000), device);
+                Assert.True((result.Status, Asked(device)) == (RunStatus.Done, (1, 1)), $"{device.Name}, run {i}: {result.Status} {Asked(device)} {result.Problem}");
+            }
+    });
+
+    /// <summary>Every row of one table with every row of another takes far more than a new program is guessed to take.</summary>
+    const string Pairs = """
+        [Table] public readonly partial record struct N(int X, int Same);
+        [Fact(Combine.Any)] public readonly partial record struct F(Ref<N> A, Ref<N> B);
+        [Stage(Reads = [typeof(N)])] public static class S
+        {
+            [Rule] static Facts<F> R(Table<N> ns) => from a in ns.Rows join b in ns.Rows on a.Same equals b.Same select new F(a, b);
+        }
+        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(F)])] public static partial class P;
+        public static class Host
+        {
+            public static (RunStatus, long, int) Run(Device device)
+            {
+                var input = new P.Input();
+                for (var i = 0; i < 1500; i++) input.N.Add(new(i, 0));
+                var result = P.Run(input, device);
+                return (result.Status, result.MemoryNeeded, result.Output?.F.Count ?? 0);
+            }
+        }
+        """;
+
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Too_little_memory_ends_the_run_and_the_next_one_fits()
+    {
+        var run = Build.Load(Pairs).GetType("Host")!.GetMethod("Run")!;
+        OnCards(devices =>
+        {
+            foreach (var device in devices)
+            {
+                var (status, needed, rows) = ((RunStatus, long, int))run.Invoke(null, [device])!;
+                Assert.Equal((RunStatus.NeedsMoreRoom, 0, (1, 1)), (status, rows, Asked(device)));
+                Assert.True(needed > 16 << 20, $"{device.Name}: {needed}");
+
+                // One more run is enough, because it gets all that the host allows.
+                (status, needed, rows) = ((RunStatus, long, int))run.Invoke(null, [device])!;
+                Assert.Equal((1, 1), Asked(device));
+                Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {needed}");
+                Assert.Equal((RunStatus.Done, 2_250_000), (status, rows));
+            }
+        });
+    }
+
+    /// <summary>What a chain of edges reaches, one edge a round, where rounds are recorded beforehand.</summary>
+    const string Chain = """
+        [Table] public readonly partial record struct Node(bool IsStart);
+        [Table] public readonly partial record struct Edge(Ref<Node> From, Ref<Node> To);
+        [Fact(Combine.Any)] public readonly partial record struct Reached(Ref<Node> Node);
+        [Repeat(BoundedBy = "nodes")] static class Reaching
+        {
+            [Rule] static Facts<Reached> First(Table<Node> nodes) => from node in nodes.Rows where node.IsStart select new Reached(node);
+            [Rule] static Facts<Reached> Next(Table<Reached> reached, Table<Edge> edges) =>
+                from at in reached join edge in edges.Rows on at.Node equals edge.From select new Reached(edge.To);
+        }
+        [Stage(Reads = [typeof(Node), typeof(Edge)], Rules = [typeof(Reaching)])] public static class S;
+        [Pipeline(Inputs = [typeof(Node), typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Reached)])] public static partial class P;
+        public static class Host
+        {
+            public static (RunStatus, int) Run(Device device)
+            {
+                var input = new P.Input();
+                var nodes = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(System.Linq.Enumerable.Range(0, 300), i => input.Node.Add(new(i == 0))));
+                for (var i = 0; i < 299; i++) input.Edge.Add(new(nodes[i], nodes[i + 1]));
+                var result = P.Run(input, device, new RunOptions { Unsolved = true });
+                return (result.Status, result.Output?.Reached.Count ?? 0);
+            }
+        }
+        """;
+
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Too_few_rounds_end_the_run_and_a_later_one_has_enough()
+    {
+        var run = Build.Load(Chain).GetType("Host")!.GetMethod("Run")!;
+        using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+        {
+            device.FirstRounds = 4;
+            var (status, rows) = ((RunStatus, int))run.Invoke(null, [device])!;
+            Assert.Equal((RunStatus.NeedsMoreRounds, 0, (1, 1)), (status, rows, Asked(device)));
+            for (var i = 0; i < 12 && status == RunStatus.NeedsMoreRounds; i++)
+            {
+                (status, rows) = ((RunStatus, int))run.Invoke(null, [device])!;
+                Assert.Equal((1, 1), Asked(device));
             }
 
-            for (var i = 0; i < 2; i++) Assert.Equal((RunStatus.Done, 1), (Encoded.Run(input, device).Status, Encoded.Run(input, device).Submissions));
+            Assert.Equal((RunStatus.Done, 300), (status, rows));
         }
-    });
+    }
 
     [Fact]
     [Trait("Needs", "Cards")]
