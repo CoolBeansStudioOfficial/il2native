@@ -69,8 +69,6 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         return Add(() => new(Role.Chain, next, heads) { Texts = writer.Lines.Given, Inner = [Fill.Body(writer)] }, [writer]);
     }
 
-    public override bool HasShortcuts(IReadOnlyList<Spreading> given) => true;
-
     public override KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link)
     {
         var writer = recorder.Record(link);
@@ -96,7 +94,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.Words >= 0, Traits.Valued) | If(fact.IsSmallest, Traits.Least),
     };
 
-    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing)
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, bool inRounds)
     {
         // The facts that something waits for come first, so their numbers are those of parts. What a body does for a row is a function.
         List<Spreading> all = [.. given.Where(f => f.Uses.Count > 0), .. given.Where(f => f.Uses.Count == 0)];
