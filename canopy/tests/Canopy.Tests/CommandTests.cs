@@ -620,17 +620,21 @@ public partial class CommandTests
         random.NextBytes(input);
         int[] lengths = new int[size * 3], first = new int[size * 3], second = new int[size * 3], third = new int[size * 3];
         var expected = new List<byte>();
+        // Past a row of workgroups it is the number of rows and pieces that counts. Most of those pieces are empty, so that the bytes take
+        // little of a card's memory, and pieces of every kind and length are among the rest.
+        var isPastADispatch = size > 1 << 20;
         for (var i = 0; i < lengths.Length; i++)
         {
+            var isEmpty = isPastADispatch && random.Next(8) != 0;
             if (random.Next(3) == 0)
             {
-                (lengths[i], third[i]) = (random.Next(4) == 0 ? random.Next(Math.Min(size, 200) + 13) : random.Next(7), -1);
+                (lengths[i], third[i]) = (isEmpty ? 0 : random.Next(4) == 0 ? random.Next(Math.Min(size, 200) + 13) : random.Next(7), -1);
                 first[i] = random.Next(input.Length - lengths[i] + 1);
                 expected.AddRange(input.AsSpan(first[i], lengths[i]));
                 continue;
             }
 
-            (lengths[i], first[i], second[i], third[i]) = (random.Next(13), random.Next(), random.Next(), random.Next());
+            (lengths[i], first[i], second[i], third[i]) = (isEmpty ? 0 : random.Next(13), random.Next(), random.Next(), random.Next());
             expected.AddRange(((int[])[first[i], second[i], third[i]]).SelectMany(BitConverter.GetBytes).Take(lengths[i]));
         }
 
@@ -639,8 +643,8 @@ public partial class CommandTests
         var bytes = bench.Bytes(input);
         var (length, output) = (bench.Count(), bench.Column('b'));
         bench.Writes(length, output);
-        // Past a row of workgroups the pieces need more than a card gives a program without facts.
-        bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected], memory: size > 1 << 20 ? 512 << 20 : null);
+        // So many pieces need more than a card gives a program without facts.
+        bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected], memory: isPastADispatch ? 200 << 20 : null);
     }
 
     /// <summary>

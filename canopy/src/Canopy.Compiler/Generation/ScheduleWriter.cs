@@ -82,30 +82,29 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
         {
             var listed = of.Rules.DistinctBy(r => r.Name).ToDictionary(r => r.Name);
             if (unsolved is null || listed.Count == 0) return [];
-            var all = unsolved.Contents.Stages.SelectMany(s => s.Steps).SelectMany(step => Model.RulesOf(step).Select(r => (Step: step, Rule: r))).ToList();
-            return [.. all.Where(r => !listed.ContainsKey(r.Rule.Name)).Select(gone =>
+            var all = unsolved.Contents.Stages.SelectMany(s => s.Steps).SelectMany(Model.RulesOf).ToList();
+            var into = TakenIn(all, listed.ContainsKey);
+            return [.. all.Index().Where(r => !listed.ContainsKey(r.Item.Name)).Select(gone =>
             {
-                var (into, seen, facts) = (new List<string>(), new HashSet<string>(), new Queue<Rule>([gone.Rule]));
-                var rounds = 0;
-                while (facts.TryDequeue(out var from))
-                {
-                    if (from.Output is not Emit made) continue;
-                    foreach (var reader in all.Select(r => r.Rule).Where(r => r.Reads.Contains(made.Fact) && seen.Add(r.Name)))
-                    {
-                        if (!listed.TryGetValue(reader.Name, out var kept))
-                        {
-                            facts.Enqueue(reader);
-                            continue;
-                        }
-
-                        into.Add(OperationOf(reader.Name, run) is { Length: > 0 } operation ? operation : reader.Name);
-                        rounds = kept.Rounds;
-                    }
-                }
-
-                var states = Nodes.All(gone.Rule).Select(n => n switch { CarriedState state => state.States, Transition state => state.States, _ => 0 }).Where(n => n > 0);
-                return new PlacedRule(tables.NameOf(gone.Rule.Name), -1, -1, rounds, null, Numbers(states), tables.Bytes(string.Join(", ", into.Distinct())));
+                var readers = into[gone.Index].Order().Select(i => all[i]).ToList();
+                var operations = readers.Select(r => OperationOf(r.Name, run) is { Length: > 0 } operation ? operation : r.Name).Distinct();
+                var rounds = readers.Count > 0 ? listed[readers[^1].Name].Rounds : 0;
+                var states = Nodes.All(gone.Item).Select(n => n switch { CarriedState state => state.States, Transition state => state.States, _ => 0 }).Where(n => n > 0);
+                return new PlacedRule(tables.NameOf(gone.Item.Name), -1, -1, rounds, null, Numbers(states), tables.Bytes(string.Join(", ", operations)));
             })];
+        }
+
+        // Which rules that are still there took in each that is gone, as rules find it.
+        static ILookup<int, int> TakenIn(IReadOnlyList<Rule> all, Func<string, bool> isKept)
+        {
+            var facts = new Dictionary<string, int>();
+            int FactOf(string name) => facts.TryGetValue(name, out var number) ? number : facts[name] = facts.Count;
+            var input = new Absorptions.Input();
+            var told = input.Told.AddRange([.. all.Select(r => new Told(r.Output is Emit made ? FactOf(made.Fact) : -1, isKept(r.Name)))]);
+            for (var i = 0; i < all.Count; i++) input.ToldReads.AddRange([.. all[i].Reads.Select(read => new ToldReads(told[i], FactOf(read)))]);
+            var result = OwnRules.Finish(options => Absorptions.Run(input, Device.SingleCore, options));
+            var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+            return output.TakenInBy.ToLookup(t => t.Gone.Index, t => t.Kept.Index);
         }
 
         PlacedRule Placed((string Name, int Rows, int Bytes, int Rounds) rule, Pipeline run)
