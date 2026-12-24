@@ -36,4 +36,37 @@ public class EstimateTests
     {
         foreach (var device in Devices.Parallel) Assert.True(Encoded.Estimate(Input(200_000), device).Time > Encoded.Estimate(Input(1000), device).Time);
     }
+
+    /// <summary>Section 4.2: "Space is reused after a table's last reader". Ten tables after each other must not need the room of ten.</summary>
+    [Fact]
+    public void Space_is_used_again_after_a_tables_last_reader()
+    {
+        var facts = Enumerable.Range(1, 10).ToList();
+        var program = Build.Load($$"""
+            [Table] public readonly partial record struct N(int X);
+            [Fact(Combine.Max)] public readonly partial record struct F0(Ref<N> N, long V);
+            {{string.Join("\n", facts.Select(i => $"[Fact(Combine.Max)] public readonly partial record struct F{i}(Ref<N> N, long V);"))}}
+            [Stage(Reads = [typeof(N)])] public static class S
+            {
+                [Rule] static Facts<F0> R0(Table<N> ns) => from n in ns.Rows select new F0(n, n.X);
+                {{string.Join("\n", facts.Select(i => $"[Rule] static Facts<F{i}> R{i}(Table<F{i - 1}> all) => from one in all select new F{i}(one.N, one.V * 3 + {i});"))}}
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(F10)])] public static partial class P;
+            public static class Host
+            {
+                public static long Run(Device device, bool capture)
+                {
+                    var input = new P.Input();
+                    for (var i = 0; i < 100_000; i++) input.N.Add(new(i));
+                    var result = P.Run(input, device, new RunOptions { Unsolved = true, Capture = capture });
+                    return result.Status == RunStatus.Done ? result.MemoryNeeded : throw new Exception($"{result.Status} {result.Problem}");
+                }
+            }
+            """).GetType("Host")!.GetMethod("Run")!;
+        foreach (var device in Devices.Parallel)
+        {
+            var (reused, kept) = ((long)program.Invoke(null, [device, false])!, (long)program.Invoke(null, [device, true])!);
+            Assert.True(reused < kept * 0.6, $"{device.Name}: {reused} bytes, and {kept} if every table is kept");
+        }
+    }
 }
