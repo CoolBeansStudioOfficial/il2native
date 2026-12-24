@@ -3,8 +3,8 @@ using Canopy.Compiler.Plan;
 namespace Canopy.Compiler.Rules;
 
 /// <summary>That something outside of repeats makes a fact.</summary>
-/// <param name="IsPlain">Whether it looks at one row alone to do so.</param>
-[Fact(Combine.Any)] public readonly partial record struct MadeOutside(Ref<Declared> Fact, bool IsPlain);
+/// <param name="IsPlain">Whether everything that does looks at one row alone.</param>
+[Fact(Combine.All)] public readonly partial record struct MadeOutside(Ref<Declared> Fact, bool IsPlain);
 
 /// <summary>That a solution carries something from row to row.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsCarrying(Ref<Owner> Solution);

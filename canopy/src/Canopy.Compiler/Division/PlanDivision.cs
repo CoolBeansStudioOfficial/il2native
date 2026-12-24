@@ -98,6 +98,16 @@ sealed class PlanDivision
     /// <param name="HasMaps">Whether anything is carried along the rows.</param>
     public sealed record Folded(int Solution, bool HasMaps, IReadOnlyList<FoldedResult> Results);
 
+    /// <summary>What most of a solution asks of a row. See <see cref="Guarding"/>.</summary>
+    /// <param name="Conditions">Every one of these must hold for a row to matter, in the order in which they are asked.</param>
+    /// <param name="Inside">The results and the carried parts that nothing happens to where the conditions do not hold.</param>
+    public sealed record Guard(IReadOnlyList<Expr> Conditions, HashSet<object> Inside);
+
+    /// <summary>For each solution that has one, by the number of its node.</summary>
+    readonly Dictionary<int, Guard> guards = [];
+
+    public Guard? GuardOf(int solution) => guards.GetValueOrDefault(solution);
+
     public IReadOnlyDictionary<(int Partition, int Step), Folded> Folds { get; } = new Dictionary<(int, int), Folded>();
 
     /// <summary>What a step looks for, by its number and which of its rows it is.</summary>
@@ -136,9 +146,16 @@ sealed class PlanDivision
     /// <summary>The steps of a plan, by their numbers.</summary>
     public static IEnumerable<(int Number, PlanStep Step)> StepsOf(Pipeline plan) => plan.Contents.Stages.SelectMany(s => s.Steps).Index();
 
+    readonly Dictionary<Pipeline, (FactUses Cpu, FactUses Cards)> factUses = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What a plan does with its facts.</summary>
+    public FactUses UsesOf(Pipeline plan, bool onCards) => onCards ? factUses[plan].Cards : factUses[plan].Cpu;
+
     /// <param name="hasCards">Whether there are kernels for graphics cards.</param>
     public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards)
     {
+        foreach (var (plan, found) in plans.Zip(FactUses.Of(plans, isMerged))) factUses[plan.Plan] = found;
+
         // The rules come first among all owners, and then the solutions.
         var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
@@ -218,7 +235,7 @@ sealed class PlanDivision
             {
                 var place = input.Partition.Add(new(target, isMerged, plans[i].IsSolved, slots));
                 partitions[plans[i].Plan].Add(target, place.Index);
-                var uses = new FactUses(plans[i].Plan, contents[i], target != Target.Cpu);
+                var uses = UsesOf(plans[i].Plan, target != Target.Cpu);
                 foreach (var (at, (_, number, step)) in divided.Index().Where(d => d.Item.Plan == i))
                 {
                     input.DividedRule.Add(new(place, 2 * number + 1, owners[at], step is RunRule { Rule.Output: Emit emit } && uses.GoesToPlaces((FactTable)tableOf[emit.Fact])));
@@ -233,10 +250,9 @@ sealed class PlanDivision
 
                 foreach (var fact in plans[i].Plan.Contents.Tables.OfType<FactTable>())
                 {
-                    var (first, last, isGrown, isInOrder) = uses.StepsOf(fact);
+                    var use = uses.Of(fact.Name);
                     input.FactIn.Add(new(
-                        place, tables.TableOf(fact.Name), uses.IsDirect(fact), uses.GoesToPlaces(fact), uses.IsOnlyRule(fact.Name), first, last, isGrown, isInOrder, uses.WayOf(fact, isMerged), uses.IsRead(fact),
-                        !uses.StaysInPlace(fact)));
+                        place, tables.TableOf(fact.Name), use.IsDirect, use.HasPlaces, use.IsOfOneRule, use.First, use.Last, use.GrownAt, use.IsGrownInOrder, use.Way, use.IsRead, use.HasTable));
                 }
 
                 input.LoneTree.AddRange([.. lone.Where(t => t.Plan == i).Select(t => new LoneTree(place, -1 - t.Tree.Index, t.Tree))]);
@@ -271,6 +287,15 @@ sealed class PlanDivision
         foreach (var (number, name) in Tables.Index()) numbers.Add(name, number);
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number)))
             .Concat(output.TableDoing.Select(d => (d.In, d.Body, Does: new Does(d.Do, tables.Tables[d.Fact.Index], d.Fact.Index, d.Number)))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
+        var (asked, spared) = (output.GuardedBy.ToDictionary(g => g.Condition.Index, g => g.Parts), output.IsSpared.Select(s => s.Item.Index).ToHashSet());
+        if (asked.Count > 0)
+            foreach (var owner in owners.Select(o => input.Owner[o]).Where(o => o.Kind == OwnerKind.Solution))
+            {
+                List<int> own = [.. Enumerable.Range(owner.Nodes[0].Index, owner.Nodes.Count)];
+                List<Expr> conditions = [.. own.Where(asked.ContainsKey).OrderBy(n => asked[n]).Select(n => (Expr)Parts[n])];
+                if (conditions.Count > 0) guards.Add(owner.Root.Index, new(conditions, new(own.Where(spared.Contains).Select(n => Parts[n]), ReferenceEqualityComparer.Instance)));
+            }
+
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
         foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);

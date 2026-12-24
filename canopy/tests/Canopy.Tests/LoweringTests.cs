@@ -1,6 +1,8 @@
 using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
+using Source = Canopy.Compiler.Division.Source;
 
 namespace CanopyTests;
 
@@ -24,6 +26,18 @@ public class LoweringTests
         bodies.Lower();
         var code = kernels.Finish();
         return (code.Split("for (; i < to; i++)")[1].Split("static ")[0], code.Contains("Vector<int>.Count"));
+    }
+
+    /// <summary>A name in a frame that nothing has, or a block without an end, would else only be found by a program that needs the frame.</summary>
+    [Fact]
+    public void Every_frame_can_be_read()
+    {
+        foreach (var kernel in Enum.GetValues<Role>().Where(r => r is > Role.None and < Role.Body))
+        {
+            Assert.All(Enumerable.Range(0, Frames.Variants), variant => Assert.NotEmpty(Frames.Cuda(kernel, variant)));
+            Assert.All(Enumerable.Range(0, 2), variant => Assert.NotEmpty(Frames.WebGpu(kernel, variant)));
+            Assert.NotEmpty(Frames.Cpu(kernel, 2));
+        }
     }
 
     static int Times(string code, string part) => code.Split(part).Length - 1;

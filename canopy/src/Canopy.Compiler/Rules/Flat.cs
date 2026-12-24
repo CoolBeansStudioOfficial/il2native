@@ -123,7 +123,7 @@ sealed class Flat
                 case string text when Shape.IsTable(property): table ??= text; break;
                 case string text:
                     name ??= text;
-                    if (node is Plan.Const) number = text switch { "true" => 1, "false" => 2, _ => 0 };
+                    if (node is Plan.Const) number = text switch { "true" => 1, "false" => 2, "0" => 3, _ => 0 };
                     break;
                 case Enum of: number = System.Convert.ToInt32(of, null); break;
                 case bool of: number = of ? 1 : 0; break;

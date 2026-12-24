@@ -327,7 +327,7 @@ sealed partial class Divider
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
-                (Solved)tasks[0].Node,
+                (Solved)tasks[0].Node, divided.GuardOf(tasks[0].Of),
                 [.. step.Results.Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Number && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 HeldFor(partition, tasks[0].Of), Changes(Parameter.AlongChanges), isMeasure);
 
@@ -501,7 +501,7 @@ sealed partial class Divider
             case Task.GiveTotals: given.AddRange(w.Parts(Read(w, ReducedOf(fact).Values[0], Column(Parameter.KeepIndex, Completing.Kept, 0)))); break;
 
             case Task.GiveWords:
-                var isByRow = uses.WayOf(fact, isMerged) == FinishingWay.ByRow;
+                var isByRow = uses.Of(fact.Name).Way == FinishingWay.ByRow;
                 given.AddRange((isByRow && !isGpu ? sources.Skip(fact.Keys) : fact.Combine == Combining.Sum ? sources.Take(fact.Keys) : sources).SelectMany(s => w.Words(w.Read(s))));
                 break;
 
@@ -553,7 +553,7 @@ sealed partial class Divider
         void Place(FactTable fact, int number)
         {
             int Of(Parameter parameter, int part = 0) => divided[partition, new(parameter, number, part)] is { } name && (name.As == Parameter.PartColumn || name.As == Parameter.PartRows || named.ContainsKey(name) || name.As == Parameter.Never) ? NumberOf(partition, name) : -1;
-            var isDirect = uses.WayOf(fact, isMerged) == FinishingWay.InPlace;
+            var isDirect = uses.Of(fact.Name).Way == FinishingWay.InPlace;
             List<int> columns = isDirect ? [.. ColumnsFor(fact).SelectMany(c => c)] : [.. ColumnsOf(fact, part => Of(Parameter.TableColumn, part))];
             var next = 0;
             var (isThere, places) = isDirect ? ReducedOf(fact) : (-1, []);

@@ -8,10 +8,14 @@ namespace Canopy.Compiler.Rules;
 // find nothing in most rounds. So on a card whose threads go on whatever others do, one kernel stays until nothing is left. Whoever takes a new
 // fact goes through every rule that reads it, and what that gives is a new fact for others to take. A fact can be found before it is taken, so
 // of two that belong together whoever comes later finds the other one. The facts of a repeat only grow, so the order in which they come makes no
-// difference. Where threads may not wait for each other there are rounds, but with the same few kernels for all rules and facts together.
+// difference. If a value improves, its row is taken again. What was found with the value before still holds, because what rules give only gets
+// better too. Where threads may not wait for each other there are rounds, but with the same few kernels for all rules and facts together.
 
 /// <summary>That the rules of a repeat cannot all be in the same kernels.</summary>
 [Fact(Combine.Any)] public readonly partial record struct NeedsLoop(Ref<Together> In);
+
+/// <summary>That a fact of it has a value that can improve.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasBetterValues(Ref<Together> In);
 
 /// <summary>That a rule of it asks whether a set has a member.</summary>
 [Fact(Combine.Any)] public readonly partial record struct AsksForMembers(Ref<Together> In);
@@ -45,7 +49,17 @@ public static class Flowing
     static bool IsOneByOne(Ref<Declared> fact) =>
         fact.Limit == 0 && (fact.Combine is Combining.Union or Combining.Only || (fact.Combine == Combining.Any && fact.Keys == fact.Columns.Count));
 
-    [Rule] static Facts<NeedsLoop> ByFacts(Table<GrownFact> facts) => from fact in facts.Rows where !IsOneByOne(fact.Fact) select new NeedsLoop(fact.In);
+    static bool IsNumber(Ref<Typed> type) => type.Form == TypeForm.Ref || (type.Form == TypeForm.Optional
+        ? type.Of is { } inside && inside.Form == TypeForm.Ref
+        : type.Form is TypeForm.Primitive or TypeForm.Named && type.Fields.Count == 0 && type.Primitive is Primitive.I32 or Primitive.U32 or Primitive.I64 or Primitive.U64);
+
+    /// <summary>Whether a fact has a value of which a card can keep the best of two in one step.</summary>
+    internal static bool Improves(Ref<Declared> fact) =>
+        fact.Limit == 0 && fact.Nesting == 0 && fact.Combine is Combining.Min or Combining.Max && fact.Columns.Count == fact.Keys + 1 && fact.Columns.At(fact.Keys) is { } value && IsNumber(value.Type);
+
+    [Rule] static Facts<NeedsLoop> ByFacts(Table<GrownFact> facts) => from fact in facts.Rows where !IsOneByOne(fact.Fact) && !Improves(fact.Fact) select new NeedsLoop(fact.In);
+
+    [Rule] static Facts<HasBetterValues> Better(Table<GrownFact> facts) => from fact in facts.Rows where Improves(fact.Fact) select new HasBetterValues(fact.In);
 
     [Rule] static Facts<NeedsLoop> ByRules(Table<BeginsAnew> rules) => from one in rules select new NeedsLoop(one.Rule.In);
 
@@ -58,7 +72,7 @@ public static class Flowing
     [Rule] static Facts<UsesIn> CountReads(Table<BeginsAt> reads) => from read in reads where !Beginning.IsAll(read.Read) select new UsesIn(read.Read.Owner.In, 1);
 
     static bool Flows(Ref<DividedRepeat> repeat) =>
-        repeat.In.Target != Target.Cpu && repeat.In.IsSolved && !repeat.Rules.NeedsLoop && (repeat.In.Target == Target.Cuda || !repeat.Rules.AsksForMembers)
+        repeat.In.Target != Target.Cpu && repeat.In.IsSolved && !repeat.Rules.NeedsLoop && (repeat.In.Target == Target.Cuda || (!repeat.Rules.AsksForMembers && !repeat.Rules.HasBetterValues))
         && repeat.Grows.Count <= CudaFlow.MostFacts && repeat.Rules.UsesIn <= CudaFlow.MostUses;
 
     [Rule] static Facts<RoundRepeat> InRounds(Table<DividedRepeat> repeats) => from repeat in repeats.Rows where !Flows(repeat) select new RoundRepeat(repeat.In, repeat.Step, repeat.Rules, repeat.Grows);
@@ -70,7 +84,7 @@ public static class Flowing
     [Rule]
     static Facts<Command> Commands(Table<FlowRepeat> repeats) =>
         from repeat in repeats
-        select new Command(repeat.In, new Time(repeat.Step, Repeating.Loop(), 0), repeat.In.Target == Target.Cuda ? CommandKind.Flow : CommandKind.Advance, null);
+        select new Command(repeat.In, new Time(repeat.Step, Repeating.Loop(repeat.Step), 0), repeat.In.Target == Target.Cuda ? CommandKind.Flow : CommandKind.Advance, null);
 
     /// <summary>In place of the place of a loop: what a rule does is part of the kernels for all.</summary>
     internal const int AtOncePlace = -1;
