@@ -26,6 +26,11 @@ sealed class PlanDivision
         /// <summary>The parts of its rules, if few kernels make all of it at once.</summary>
         public IReadOnlyList<FlowUse> Flows { get; init; } = [];
 
+        /// <summary>For a repeat that has no rounds: what its kernels are written with for each fact that grows, and how large its tasks are.</summary>
+        public IReadOnlyList<FlowShape> Shapes { get; init; } = [];
+
+        public FlowTasks? Tasks { get; init; }
+
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
@@ -347,12 +352,16 @@ sealed class PlanDivision
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)]));
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
+        var shapes = output.FlowShape.ToLookup(s => (s.In.Index, s.Step));
+        var tasks = output.FlowTasks.ToDictionary(t => (t.In.Index, t.Step));
         foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
             this.steps.Add(step.Key, new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. results[step.Key].OrderBy(r => r.Number)], [.. OwnersFor(step.Key).SelectMany(o => searched[o]).Distinct()])
             {
                 Rules = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. OwnersOf(dividedRepeats[step.Key]).Select(o => (o, ruleNodes[o], (Rule)flat.Owners[o], helpers.ContainsKey(((Emit)((Rule)flat.Owners[o]).Output).Fact)))],
                 Grows = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
                 Flows = [.. flows[step.Key]],
+                Shapes = [.. shapes[step.Key].OrderBy(s => s.Item)],
+                Tasks = tasks.TryGetValue(step.Key, out var sizes) ? sizes : null,
                 Left = [.. left[step.Key]],
             });
 

@@ -480,7 +480,7 @@ public static class Routing
         typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(Untelling), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
-        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList),
+        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks), typeof(FactRead), typeof(ReferenceList),
         typeof(MadeTable), typeof(HandedTo), typeof(SameSide), typeof(IsQuickAlong), typeof(SpreadsFrom), typeof(WaitsOn), typeof(LaidColumn),
         typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold)])]
 public static partial class RuleDividing;

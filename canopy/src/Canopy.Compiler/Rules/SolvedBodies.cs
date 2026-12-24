@@ -17,8 +17,9 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct FoldBody(Ref<FoldCommand> Of, Label Body);
 
 /// <summary>One of the parts of a body that is about a row.</summary>
+/// <param name="IsCarryingRow">Whether anything is carried in it: not in a kernel that only takes results to places.</param>
 /// <param name="Knows">Whether what is carried to the row is known in it, or there is nothing.</param>
-[Fact(Combine.Any)] public readonly partial record struct RowPart(Ref<Partition> In, Label Body, int Part, bool IsAlong, bool IsMeasure, bool Knows, Ref<Node> Solved);
+[Fact(Combine.Any)] public readonly partial record struct RowPart(Ref<Partition> In, Label Body, int Part, bool IsAlong, bool IsMeasure, bool IsCarryingRow, bool Knows, Ref<Node> Solved);
 
 /// <summary>How many states a solution carries before one, how many of those go on from row to row, and how many totals before one.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct StatesBefore(Ref<Node> Part, long Number);
@@ -84,14 +85,14 @@ public static class SolvedReading
 
     [Rule] static Facts<FoldBody> Folds(Table<FoldCommand> all) => from one in all.Rows where FoldDividing.HasKernel(one.Do) select new FoldBody(one, FoldDividing.BodyOf(one));
 
-    [Rule] static Facts<RowPart> Along(Table<AlongBody> all) => from one in all select new RowPart(one.Of.In, one.Body, 1, true, one.IsMeasure, true, one.Of.Solved);
+    [Rule] static Facts<RowPart> Along(Table<AlongBody> all) => from one in all select new RowPart(one.Of.In, one.Body, 1, true, one.IsMeasure, true, true, one.Of.Solved);
 
     [Rule]
     static Facts<RowPart> OnCards(Table<FoldBody> all) =>
         from one in all.Rows
         where one.Of.Number >= Fold.Update
         from slot in one.Of.Of.In.Slots.Part(1, one.Of.Do == CommandKind.Fold ? 2 : 1).Rows
-        select new RowPart(one.Of.Of.In, one.Body, one.Of.Do == CommandKind.Fold ? slot.Number : 0, false, false, one.Of.Do != CommandKind.Fold || slot.Number == 2, one.Of.Of.Solved);
+        select new RowPart(one.Of.Of.In, one.Body, one.Of.Do == CommandKind.Fold ? slot.Number : 0, false, false, one.Of.Do == CommandKind.Fold, one.Of.Do != CommandKind.Fold || slot.Number == 2, one.Of.Of.Solved);
 }
 
 /// <summary>What the marks of a solution are of.</summary>
@@ -242,7 +243,7 @@ public static class CarryTelling
     [Rule]
     static Facts<Binding> Carried(Table<RowPart> all, Table<Inside> parts) =>
         from one in all.Rows
-        where one.Knows
+        where one.IsCarryingRow && one.Knows
         join part in parts.Rows on one.Solved equals part.Of
         where IsCarried(part.Part)
         from variable in part.Part.First
@@ -253,7 +254,7 @@ public static class CarryTelling
     [Rule]
     static Facts<Binding> StatesWithout(Table<RowPart> all, Table<Inside> parts) =>
         from one in all.Rows
-        where !one.Knows
+        where one.IsCarryingRow && !one.Knows
         join part in parts.Rows on one.Solved equals part.Of
         where part.Part.Kind == NodeKind.CarriedState
         from variable in part.Part.First
@@ -262,7 +263,7 @@ public static class CarryTelling
     [Rule]
     static Facts<Binding> StatesAfter(Table<RowPart> all, Table<Inside> parts) =>
         from one in all.Rows
-        where !one.IsAlong
+        where one.IsCarryingRow && !one.IsAlong
         join part in parts.Rows on one.Solved equals part.Of
         where part.Part.Kind == NodeKind.CarriedState
         from variable in part.Part.Second
@@ -699,7 +700,7 @@ public static class GivingTelling
     };
 
     [Rule]
-    static Facts<Reckoning> Computes(Table<FoldBody> all) =>
+    static Facts<Reckoning> Reckons(Table<FoldBody> all) =>
         from one in all.Rows
         where one.Of.Number < Fold.Update
         from slot in one.Of.Of.In.Slots.Part(0, 8).Rows
