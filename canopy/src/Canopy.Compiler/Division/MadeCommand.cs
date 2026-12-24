@@ -31,17 +31,18 @@ sealed class CommandTables
     readonly FlatTables tables;
     readonly Ref<CommandForm>[] forms;
 
-    static readonly IReadOnlyList<(CommandKind Kind, IReadOnlyList<Parameter> Lists)> Forms = [.. Enum.GetValues<CommandKind>().Select(FormOf)];
+    /// <summary>What each kind of command takes: how many arguments, and which of them are lists that it always has.</summary>
+    public static readonly IReadOnlyList<(CommandKind Kind, int Arguments, IReadOnlyList<Parameter> Lists)> Forms = [.. Enum.GetValues<CommandKind>().Select(FormOf)];
 
-    static Parameter Of(CommandKind kind, int number) => (Parameter)(32 * (int)kind + number);
+    public static Parameter Of(CommandKind kind, int number) => (Parameter)(32 * (int)kind + number);
 
     /// <summary>What the record of a command says of it. Lists that may be left out are stated where they are not.</summary>
-    static (CommandKind, IReadOnlyList<Parameter>) FormOf(CommandKind kind)
+    static (CommandKind, int, IReadOnlyList<Parameter>) FormOf(CommandKind kind)
     {
         var parameters = typeof(Schedule).Assembly.GetType($"{typeof(Schedule).Namespace}.{kind}", throwOnError: true)!.GetConstructors().Single(c => c.IsPublic).GetParameters();
         var names = parameters.Select(p => Enum.Parse<Parameter>(kind + p.Name)).ToList();
         if (names.Where((name, i) => name != Of(kind, i)).Any()) throw new InvalidOperationException($"The parameters of {kind} have another order than its record.");
-        return (kind, [.. names.Where((_, i) => parameters[i].ParameterType.IsArray && !parameters[i].IsOptional && kind != CommandKind.Loop)]);
+        return (kind, names.Count, [.. names.Where((_, i) => parameters[i].ParameterType.IsArray && !parameters[i].IsOptional && kind != CommandKind.Loop)]);
     }
 
     public CommandTables(ProgramWriting.Input input, FlatTables tables)

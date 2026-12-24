@@ -107,7 +107,7 @@ public enum Parameter
 /// </summary>
 /// <param name="As">The parameter that it is given to in order to be made.</param>
 /// <param name="Of">For what a command makes: its place, which is <see cref="Time.At"/>, or <see cref="Time.Inside"/> if it is in a loop.</param>
-/// <param name="Part">Which of several it is. They need not follow each other.</param>
+/// <param name="Part">For one of a list: its place there, which is above 0. Places need not follow each other.</param>
 public readonly record struct Label(Parameter As, int Of, int Part);
 
 static class Labels
@@ -118,8 +118,8 @@ static class Labels
 
     public static Label RowNumber() => new(Parameter.RowNumber, 0, 0);
 
-    /// <summary>A part of one of several things that each may have some, such as the variables of rows with the leaves of their types.</summary>
-    public static int PartOf(int number, int leaf) => number * 64 + leaf;
+    /// <summary>The place in a list of a part of one of several things, such as a variable of some rows and one of the columns that its type needs.</summary>
+    public static int PartOf(int number, int leaf) => number * 64 + leaf + 1;
 }
 
 /// <summary>When something happens in a run. What is less in the first of these that differs comes first.</summary>

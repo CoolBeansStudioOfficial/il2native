@@ -6,8 +6,8 @@ namespace Canopy.Compiler.Rules;
 // The division of a plan, as rules: from the relations of its rules to commands, and to what their kernels do.
 //
 // Every kind of relation has rules of its own. They say
-//   - which variables its input must have (IsAsked, from the output of a rule down to what it goes over),
-//   - where its rows are (Frame, and KeptAt for each variable that is needed after it),
+//   - which variables its input must have (NeededAfter, from the output of a rule down to what it goes over),
+//   - where its rows are (Frame, and KeptAt for each variable that is needed after it), if they are stored or are those of a table,
 //   - which commands make them (Command and Argument), and
 //   - what the kernels of these do (Doing).
 // All facts have the partition that they are for, because back ends may do something in different ways. What is the same for all of them needs
@@ -19,7 +19,8 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A plan as one back end is to run it.</summary>
 /// <param name="IsMerged">Whether steps are merged into larger kernels.</param>
 /// <param name="IsSolved">Whether the plan is a solution, whose rules are no longer looked at one by one.</param>
-[Table] public readonly partial record struct Partition(Target Target, bool IsMerged, bool IsSolved);
+/// <param name="Slots">All numbers there are, so that a rule can make as many of something as it needs.</param>
+[Table] public readonly partial record struct Partition(Target Target, bool IsMerged, bool IsSolved, Range<Slot> Slots);
 
 /// <summary>A step of the plan that is a rule, and is divided by rules and not by C#.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
@@ -28,10 +29,13 @@ namespace Canopy.Compiler.Rules;
 // What is asked for.
 
 /// <summary>A variable that an expression, or anything else in a rule, uses.</summary>
-[Fact(Combine.Any)] public readonly partial record struct UsesVariable(Ref<Node> Node, Ref<Node> Variable);
+[Fact(Combine.Union)] public readonly partial record struct UsesVariable(Ref<Node> Node, Ref<Node> Variable);
 
 /// <summary>That something after a relation uses a variable of its rows. The relation itself may not have it.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsAsked(Ref<Node> Rows, Ref<Node> Variable);
+[Fact(Combine.Union)] public readonly partial record struct NeededAfter(Ref<Node> Relation, Ref<Node> Variable);
+
+/// <summary>A variable that rows of a relation have.</summary>
+[Fact(Combine.Union)] public readonly partial record struct Has(Ref<Node> Relation, Ref<Node> Variable);
 
 // Where rows are.
 
@@ -70,6 +74,9 @@ public enum Stored { Narrow, Wide, Small, Text }
 /// <summary>What is given to a parameter of a command.</summary>
 public enum Giving
 {
+    /// <summary>This says nothing.</summary>
+    Nothing,
+
     /// <summary>The number of the column with a label. The command reads or changes it.</summary>
     Column,
 
@@ -98,13 +105,41 @@ public enum Giving
     TwoValues, FormsLoop, TooDeep,
 }
 
-/// <summary>What a command is given, for a parameter that is no list or for one item of a list.</summary>
+/// <summary>What is given to a parameter, or is one of the items of what is given.</summary>
+public readonly record struct Handed(Giving Is, Label Label, Stored Stored, int Number);
+
+/// <summary>What a command is given.</summary>
 /// <param name="Item">Which list or record it is in or begins, if there are several.</param>
 /// <param name="Field">Which field of a record it is or is in, from 1 on. 0 for what is not in a record.</param>
-/// <param name="Place">For what is in a list: its place, above 0. Places need not follow each other.</param>
+/// <param name="Place">For what is in a list: its place, above 0. Places need not follow each other. A new column has it as the part of its label.</param>
 /// <param name="Table">For what is said if something is wrong.</param>
-[Fact(Combine.Any)] public readonly partial record struct Argument(
-    Ref<Partition> In, Time At, Parameter As, int Item, int Field, int Place, Giving Is, Label Label, Stored Stored, int Number, Ref<Declared>? Table);
+[Fact(Combine.Any)] public readonly partial record struct Argument(Ref<Partition> In, Time At, Parameter As, int Item, int Field, int Place, Handed Value, Ref<Declared>? Table);
+
+/// <summary>Everything that can be given.</summary>
+static class Hand
+{
+    /// <summary>For a parameter that other rules say something of, or that is a list.</summary>
+    public static Handed Nothing() => new(Giving.Nothing, Labels.One(), Stored.Narrow, 0);
+
+    public static Handed Column(Label label) => new(Giving.Column, label, Stored.Narrow, 0);
+
+    public static Handed NewColumn(Stored stored) => new(Giving.NewColumn, Labels.One(), stored, 0);
+
+    public static Handed Count(Label label) => new(Giving.Count, label, Stored.Narrow, 0);
+
+    public static Handed NewCount() => new(Giving.NewCount, Labels.One(), Stored.Narrow, 0);
+
+    public static Handed Kernel(KernelForm form, Label body) => new(Giving.Kernel, body, Stored.Narrow, (int)form);
+
+    /// <summary>What the kernels of the command read.</summary>
+    public static Handed ColumnsRead() => new(Giving.ColumnsRead, Labels.One(), Stored.Narrow, 0);
+
+    public static Handed CountsRead() => new(Giving.CountsRead, Labels.One(), Stored.Narrow, 0);
+
+    public static Handed Number(int number) => new(Giving.Number, Labels.One(), Stored.Narrow, number);
+
+    public static Handed Flag(bool isSo) => new(isSo ? Giving.True : Giving.False, Labels.One(), Stored.Narrow, 0);
+}
 
 // Kernels.
 
@@ -139,32 +174,48 @@ public enum KernelForm
     Count,
 }
 
-/// <summary>One thing that a body does for its row, of those that <see cref="Doing"/> has in their order.</summary>
+/// <summary>One thing that a body does for its row.</summary>
 public enum Task
 {
-    /// <summary>The variables of a relation's rows are those of the row that is at hand. If there is a label, that is the column that has its number.</summary>
+    /// <summary>The variables of a relation, which is the node, are those of the row at hand.</summary>
     Bind,
 
-    /// <summary>A variable gets the value of the node, which is computed where it is needed.</summary>
+    /// <summary>Does the step that is the node: tests what it tests, and gives its variables what they mean. The row may be left out.</summary>
+    Run,
+
+    /// <summary>Only gives the variables of the step what they mean, for rows that meet it.</summary>
     Define,
 
-    /// <summary>A variable gets what is inside of an optional, for rows that certainly have it.</summary>
-    DefineInside,
+    /// <summary>Goes over the rows that the step gives the row at hand, and does with each what follows.</summary>
+    GoOver,
 
-    /// <summary>The row goes on only if the node holds, or if the optional that it is has a value.</summary>
-    Require, RequireInside,
+    /// <summary>
+    /// The row at hand is one of those that the step gives another one, which its command Expand has put next to each other. The other one is
+    /// at hand from then on. Enter does with it what is done with rows that are gone over, and At only gives variables what they mean.
+    /// </summary>
+    Enter, At,
 
-    /// <summary>Goes over the rows of the range that the node is.</summary>
-    Over,
+    /// <summary>Stores where the rows begin that the step gives the row at hand, and how many there are, in the columns that the command makes.</summary>
+    StoreRange,
 
-    /// <summary>The columns from the label on get the value of the node.</summary>
-    Store,
-
-    /// <summary>The same for the words that order it. The number is 1 if the largest comes first.</summary>
-    StoreWords,
+    /// <summary>Gives the columns of the fact that the node emits.</summary>
+    GiveFact,
 }
 
 /// <summary>What the body of a kernel does.</summary>
-/// <param name="Body">The label of the body: the command it is for, and the parameter that has the kernel.</param>
-/// <param name="Place">When it does it. What is less comes first.</param>
-[Fact(Combine.Any)] public readonly partial record struct Doing(Ref<Partition> In, Label Body, int Place, Task Do, Ref<Node>? Node, Ref<Node>? Variable, Label Label, int Number);
+/// <param name="Body">The label of the body: the command that it is for, and the parameter that has the kernel.</param>
+/// <param name="Place">When it does it. What is less comes first. For a step that is the number of the node.</param>
+[Fact(Combine.Any)] public readonly partial record struct Doing(Ref<Partition> In, Label Body, int Place, Task Do, Ref<Node> Node);
+
+// Between rules and C#, for as long as there is some of both.
+
+/// <summary>A column that is needed for a value of a type.</summary>
+/// <param name="Leaf">Its place among them.</param>
+[Table] public readonly partial record struct TypeColumn(Ref<Typed> Type, int Leaf, Stored As);
+
+/// <summary>The same for a column of a table.</summary>
+[Table] public readonly partial record struct TableColumn(Ref<Declared> Table, int Column, int Leaf, Stored As);
+
+/// <summary>What a rule has made of its fact, before that is combined.</summary>
+/// <param name="First">The label of its columns, but for the part. That is <see cref="Labels.PartOf"/> the column and the leaf.</param>
+[Fact(Combine.Any)] public readonly partial record struct MadeFacts(Ref<Partition> In, int Step, Label Rows, Label First);

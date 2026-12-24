@@ -78,6 +78,35 @@ sealed partial class Divider
 
     bool Contains(Relation relation, Relation part) => Nodes.All(relation).Any(n => ReferenceEquals(n, part));
 
+    /// <summary>What a relation does with each row of its input.</summary>
+    static Step StepOf(Relation relation)
+    {
+        switch (relation)
+        {
+            case Filter filter: return new(w => w.Require(w.Evaluate(filter.Condition).Only), _ => { });
+
+            case Let let:
+                void Name(KernelWriter w) => w.DefineLater(let.Variable.Id, let.Value);
+                return new(Name, Name);
+
+            case Present present:
+                Value Define(KernelWriter w)
+                {
+                    var optional = w.Evaluate(present.Optional);
+                    w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
+                    return optional;
+                }
+
+                return new(w => w.Require(Define(w).Leaves[0]), w => Define(w));
+
+            case Expand expand:
+                void Row(KernelWriter w, Leaf row) => w.Define(expand.Row.Id, new(expand.Row.Type, [row]));
+                return new(new Goes(w => w.Evaluate(expand.Range).Leaves is var range ? (range[0], range[1]) : default, null, Row, Row));
+
+            default: throw new NotSupportedException(relation.GetType().Name);
+        }
+    }
+
     Route RouteOf(Relation relation, HashSet<int> needed)
     {
         if (drive?.Leaf is { } leaf && ReferenceEquals(leaf, relation)) return drive.Begin();
@@ -87,15 +116,14 @@ sealed partial class Divider
             case Filter filter:
             {
                 var route = RouteOf(filter.Input, With(needed, filter.Condition));
-                route.Steps.Add(new(w => w.Require(w.Evaluate(filter.Condition).Only), _ => { }));
+                route.Steps.Add(StepOf(filter));
                 return route;
             }
 
             case Let let:
             {
                 var route = RouteOf(let.Input, With(needed, let.Value));
-                void Define(KernelWriter w) => w.DefineLater(let.Variable.Id, let.Value);
-                route.Steps.Add(new(Define, Define));
+                route.Steps.Add(StepOf(let));
                 route.Variables.Add(let.Variable);
                 return route;
             }
@@ -103,14 +131,7 @@ sealed partial class Divider
             case Present present:
             {
                 var route = RouteOf(present.Input, With(needed, present.Optional));
-                Value Define(KernelWriter w)
-                {
-                    var optional = w.Evaluate(present.Optional);
-                    w.Define(present.Value.Id, optional.Part(1, present.Value.Type, optional.Leaves.Count - 1));
-                    return optional;
-                }
-
-                route.Steps.Add(new(w => w.Require(Define(w).Leaves[0]), w => Define(w)));
+                route.Steps.Add(StepOf(present));
                 route.Variables.Add(present.Value);
                 return route;
             }
@@ -118,8 +139,7 @@ sealed partial class Divider
             case Expand expand:
             {
                 var route = RouteOf(expand.Input, With(needed, expand.Range));
-                void Define(KernelWriter w, Leaf row) => w.Define(expand.Row.Id, new(expand.Row.Type, [row]));
-                route.Steps.Add(new(new Goes(w => w.Evaluate(expand.Range).Leaves is var range ? (range[0], range[1]) : default, null, Define, Define)));
+                route.Steps.Add(StepOf(expand));
                 route.Variables.Add(expand.Row);
                 return route;
             }

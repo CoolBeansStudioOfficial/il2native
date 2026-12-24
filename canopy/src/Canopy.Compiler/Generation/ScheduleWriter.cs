@@ -18,8 +18,8 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
 
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
     /// <param name="hasCards">Whether there are kernels for graphics cards, as there are unless a project that never uses one leaves them out.</param>
-    public static Divisions Divide(Pipeline plan, Bodies bodies, bool isMerged, bool hasCards) => new(
-        plan, Divider.Divide(plan, Target.Cpu, bodies, isMerged), Divider.Divide(plan, Target.WebGpu, bodies, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, isMerged, hasCards));
+    public static Divisions Divide(Pipeline plan, Bodies bodies, PlanDivision divided, bool isMerged, bool hasCards) => new(
+        plan, Divider.Divide(plan, Target.Cpu, bodies, divided, isMerged), Divider.Divide(plan, Target.WebGpu, bodies, divided, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, divided, isMerged, hasCards));
 
     /// <param name="depth">How deep the class is in others.</param>
     public Ref<ProgramParts> Add(Divisions divided, string name, int depth)

@@ -25,6 +25,7 @@ sealed partial class Divider
     sealed record Frame(int Rows, Dictionary<int, Source> Variables);
 
     readonly Pipeline plan;
+    readonly Target target;
 
     /// <summary>Whether this is a division for a graphics card, or else the CPU's.</summary>
     readonly bool isGpu;
@@ -53,9 +54,9 @@ sealed partial class Divider
     /// <summary>Which step of the plan commands are made for, as <see cref="Time.Step"/>.</summary>
     int now;
 
-    Divider(Pipeline plan, Target target, Bodies bodies, bool isMerged, bool isLeftOut)
+    Divider(Pipeline plan, Target target, Bodies bodies, PlanDivision? divided, bool isMerged, bool isLeftOut)
     {
-        (this.plan, isGpu, this.bodies, this.isMerged, this.isLeftOut) = (plan, target != Target.Cpu, bodies, isMerged, isLeftOut);
+        (this.plan, this.target, isGpu, this.bodies, this.divided, this.isMerged, this.isLeftOut) = (plan, target, target != Target.Cpu, bodies, divided, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
         var recorder = new KernelRecorder(bodies, layouts, storage, target);
@@ -68,7 +69,9 @@ sealed partial class Divider
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
-    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, bool isMerged, bool isWanted = true) => new Divider(plan, target, bodies, isMerged, !isWanted).Divide();
+    /// <param name="divided">What rules made of its steps, or null to divide all of them here.</param>
+    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision? divided, bool isMerged, bool isWanted = true) =>
+        new Divider(plan, target, bodies, divided, isMerged, !isWanted).Divide();
 
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
@@ -301,7 +304,7 @@ sealed partial class Divider
                 return;
             }
 
-            var part = Emitted(step, emit);
+            var part = divided?[plan, target, (now - 1) / 2] is { } made ? Take(made, fact) : Emitted(step, emit);
             produced[emit.Fact].Add(part);
             rules.Add((step.Name, part.Rows, RowNumber, One));
             return;
