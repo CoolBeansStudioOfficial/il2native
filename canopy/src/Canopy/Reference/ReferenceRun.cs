@@ -119,11 +119,26 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             case Scatter scatter: Execute(scatter); break;
             case Gather gather:
             {
-                var (starts, members) = Lists(Columns.Narrow(gather.Key), Counts[gather.Rows], PlacesOf(gather));
+                var (starts, members) = Lists(Columns.Narrow(gather.Key), Counts[gather.Rows], Math.Max(Counts[gather.Places], 1));
                 Store(gather.Start, -1, starts);
                 var values = gather.Value < 0 ? null : Columns.Narrow(gather.Value);
                 var kept = NewNarrow(gather.Members, members.Length);
                 all.Apply(members.Length, i => kept[i] = values is null ? members[i] : values[members[i]]);
+                break;
+            }
+
+            case Lookup lookup:
+            {
+                var (rows, left) = (Counts[lookup.Rows], lookup.Left < 0 ? null : Columns.Narrow(lookup.Left));
+                int[][] words = [.. lookup.Words.Select(Columns.Narrow)];
+                var (index, places, shift) = IndexOf(lookup);
+                var size = 1 << shift;
+                var keys = new int[rows];
+                all.Apply(rows, i => keys[i] = left is not null && left[i] < 0 ? -1 : words.Length switch { 1 => index.Place(words[0][i]), 2 => index.Place(words[0][i], words[1][i]), _ => index.Place([.. words.Select(w => w[i])]) });
+                var (starts, members) = Lists(keys, rows, places);
+                Store(lookup.Start, -1, starts);
+                var kept = NewNarrow(lookup.Members, size * members.Length);
+                all.Apply(size * members.Length, i => kept[i] = i % size == size - 1 ? members[i / size] : i % size < words.Length ? words[i % size][members[i / size]] : 0);
                 break;
             }
 

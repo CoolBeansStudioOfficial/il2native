@@ -33,7 +33,7 @@ static unsafe class Sorting
     public const int MostBitsFar = 10;
 
     /// <summary>How many bytes the last cache holds, or what is usual if the processor does not say.</summary>
-    static readonly long LastCache = FindLastCache();
+    public static readonly long LastCache = FindLastCache();
 
     static long FindLastCache()
     {

@@ -223,8 +223,8 @@ sealed class PlanDivision
     /// <summary>The step whose buckets one uses, and which of its rows these are, if they are not its own.</summary>
     readonly Dictionary<(int User, int Number), (int User, int Number)> shared = [];
 
-    /// <summary>The step that has put the rows into buckets which another one looks for.</summary>
-    public (int User, int Number) BucketsOf(int user, int number) => shared.GetValueOrDefault((user, number), (user, number));
+    /// <summary>The step that has put the rows into buckets which another one looks for. A step that finds them in the order of their table has not.</summary>
+    public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) && !Sides[first].IsSearched ? first : (user, number);
 
     /// <summary>
     /// Finds the steps that look for the same rows by the same keys as others before them. Rules that were made from one have the same

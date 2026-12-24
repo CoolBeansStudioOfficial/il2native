@@ -20,7 +20,7 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     public Target Target => target;
 
-    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
+    /// <summary>The columns of starts whose places the runtime chooses.</summary>
     public HashSet<int> Indexes { get; } = [];
 
     /// <summary>The growing sets in which kernels look for something, by their numbers.</summary>
