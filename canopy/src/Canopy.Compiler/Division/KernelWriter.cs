@@ -598,10 +598,28 @@ sealed class KernelWriter
     /// <summary>Stores a value as <see cref="Layouts.Storage(PlanType)"/> says.</summary>
     public void Store(IReadOnlyList<int> columns, Value value) => StoreAt(columns, Parts(value), Current);
 
+    /// <summary>
+    /// If there is such, columns may have less room than there are places, and what has no room is not stored. Gets the columns whose rooms, called
+    /// n and the number of the column, the kernel needs for that.
+    /// </summary>
+    public ISet<int>? Bounded { get; set; }
+
     /// <summary>Stores a row of columns at a place.</summary>
     public void StoreAt(IReadOnlyList<int> columns, IReadOnlyList<Leaf> values, Leaf place)
     {
-        for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place, values[i]);
+        if (Bounded is null || columns.Count == 0)
+        {
+            StoreAll();
+            return;
+        }
+
+        Bounded.Add(columns[0]);
+        When(Op(BinaryKind.Less, place, Named($"n{columns[0]}", Primitive.I32)), StoreAll);
+
+        void StoreAll()
+        {
+            for (var i = 0; i < columns.Count; i++) StoreColumn(columns[i], place, values[i]);
+        }
     }
 
     /// <summary>Gives a row its bit if a condition holds, and lets those that wait for it know.</summary>

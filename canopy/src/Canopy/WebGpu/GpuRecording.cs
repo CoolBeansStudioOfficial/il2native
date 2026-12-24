@@ -1207,7 +1207,9 @@ sealed class GpuRecording
 
             case Gather gather:
             {
-                var (rows, places, counted) = (Rows(gather.Rows), Rows(gather.Places), NewSlot());
+                // Whoever looks for a key looks in some place, so there is always one, even if it is empty.
+                var (rows, places, counted) = (Rows(gather.Rows), NewCount(), NewSlot());
+                Add(Step.If, places, Rows(gather.Places), Rows(gather.Places), Rows(Schedule.One));
                 Place(counted, places);
                 Run(GpuCommands.Fill, places, [places, counted, 0]);
                 Run(GpuCommands.CountKeys, rows, [rows, Slot(gather.Key), places, counted]);
