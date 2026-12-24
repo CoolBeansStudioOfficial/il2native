@@ -78,7 +78,7 @@ sealed partial class WgslKernels
             }
 
             text.Fill(Script + $"const uses = {all.Count}u;\nvar<private> record: array<u32, §n0§>;\nvar<private> next_first: u32;\nvar<private> next_count: u32;\nvar<private> next_list: u32;\nfn at(parameter: u32) -> u32 {{ return state[script[parameter]]; }}\n", record);
-            text.Add(called).Add(bodies);
+            text.Add(Called()).Add(bodies);
             text.Fill($"fn run(which: u32, row: u32{members}, one: u32) {{\n    switch (which) {{\n");
             for (var u = 0; u < all.Count; u++)
                 if (all[u].Count > number) text.Fill($"        case §n0§u: {{ run§n0§(row{Each(number - 1, m => $", m{m}")}, one); }}\n", u);
@@ -184,7 +184,7 @@ sealed partial class WgslKernels
                 bodies.Fill("}\n");
             }
 
-            text.Fill(Shared + Script + "fn at(parameter: u32) -> u32 { return state[script[parameter]]; }\n").Add(called).Add(bodies);
+            text.Fill(Shared + Script + "fn at(parameter: u32) -> u32 { return state[script[parameter]]; }\n").Add(Called()).Add(bodies);
             text.Fill("""
                 // Records, words of a record, found, how many of each fact have rows, where the records of each begin in the log, first rows, log, lists of records, and for each how many there are and where.
                 fn record_of(number: u32) -> u32 {

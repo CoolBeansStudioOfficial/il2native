@@ -7,10 +7,11 @@ using CommandKind = Canopy.Compiler.Rules.CommandKind;
 namespace Canopy.Compiler.Division;
 
 /// <summary>A pipeline divided into commands for one back end, with its kernels.</summary>
+/// <param name="Cpu">The kernels of the CPU, as methods.</param>
 /// <param name="Texts">All constant texts that rows write, one after another. They are only there for graphics cards.</param>
 sealed record DividedPipeline(
     string Columns, int Counts, IReadOnlyList<TableLayout> Inputs, IReadOnlyList<TableLayout> Facts,
-    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<MadeCommand> Commands, int Kernels, IReadOnlyList<CodeLine> Cpu, IReadOnlyList<string> Card, string Texts);
+    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<MadeCommand> Commands, int Kernels, string Cpu, IReadOnlyList<string> Card, string Texts);
 
 /// <summary>
 /// Divides a plan the unmerged way: one step, one kernel. What a step gives the next is stored in columns, and only
@@ -53,13 +54,13 @@ sealed partial class Divider
     /// <summary>Which step of the plan commands are made for, as <see cref="Time.Step"/>.</summary>
     int now;
 
-    Divider(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isLeftOut)
+    Divider(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isLeftOut, int depth)
     {
         (this.plan, this.target, isGpu, this.bodies, this.divided, this.isMerged, this.isLeftOut) = (plan, target, target != Target.Cpu, bodies, divided, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
         recorder = new KernelRecorder(bodies, layouts, storage, target);
-        cpu = new(recorder);
+        cpu = new(recorder, depth);
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
@@ -68,8 +69,9 @@ sealed partial class Divider
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
     /// <param name="divided">What rules made of its steps.</param>
-    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isWanted = true) =>
-        new Divider(plan, target, bodies, divided, isMerged, !isWanted).Divide();
+    /// <param name="depth">How deep the CPU's methods are in classes and namespaces.</param>
+    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isWanted = true, int depth = 0) =>
+        new Divider(plan, target, bodies, divided, isMerged, !isWanted, depth).Divide();
 
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
@@ -122,7 +124,7 @@ sealed partial class Divider
 
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, isGpu ? [] : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
+            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();
