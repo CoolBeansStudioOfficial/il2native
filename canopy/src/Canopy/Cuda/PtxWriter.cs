@@ -4,8 +4,8 @@ using System.Text;
 namespace Canopy.Cuda;
 
 /// <summary>
-/// Writes a CUDA kernel as PTX, which NVIDIA's driver translates for the card. Calls are written where they happen, so values
-/// stay in registers. Only arrays that are too long for that have memory.
+/// Writes a CUDA kernel as PTX, which NVIDIA's driver translates for the card. Functions are written where they are called, so values
+/// stay in registers, unless that would make a kernel very long. Only arrays that are too long for registers have memory.
 /// </summary>
 /// <remarks>
 /// Every kernel is launched with the same things: where the run's state, its script, the status of chained tiles and the
@@ -48,9 +48,16 @@ sealed class PtxWriter
         public sealed record Memory(CudaType Type, string Space, string Address, long Offset) : Place(Type);
     }
 
-    sealed class Scope(Scope? outer)
+    /// <param name="caller">Where a function was called whose names these are. What is known there stays so.</param>
+    sealed class Scope(Scope? outer, Scope? caller = null)
     {
         readonly Dictionary<string, Place> names = [];
+        readonly Dictionary<string, Value> constants = [];
+
+        /// <summary>A constant that was computed on every way that leads here.</summary>
+        public Value? Constant(string name) => constants.TryGetValue(name, out var known) ? known : (caller ?? outer)?.Constant(name);
+
+        public void Remember(string name, Value value) => constants.Add(name, value);
 
         public Place? Find(string name) => names.TryGetValue(name, out var known) ? known : outer?.Find(name);
 
@@ -64,10 +71,19 @@ sealed class PtxWriter
     int words, truths, longs, labels, arrays;
     (Place? Result, string End) returning;
 
-    PtxWriter(CudaText kernel) => this.kernel = kernel;
+    /// <summary>The names whose values change in the function being written.</summary>
+    HashSet<string> changes = [];
 
-    /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name.</summary>
-    const string Threads = "// threads: ", Entry = ".visible .entry kernel(";
+    /// <summary>The registers of variables that change. All others keep what they get, and so need no copy.</summary>
+    readonly HashSet<string> changing = [];
+
+    /// <summary>The functions that are called, and not written wherever they are used.</summary>
+    readonly CudaCalls called;
+
+    PtxWriter(CudaText kernel, CudaCalls called) => (this.kernel, this.called) = (kernel, called);
+
+    /// <summary>What a kernel begins with, before its number of threads. A module gives each of its kernels another name, and so what those call.</summary>
+    const string Threads = "// threads: ", Entry = ".visible .entry kernel(", Function = "function_";
 
     static readonly CudaText Library = new(CudaLibrary.Text);
 
@@ -75,7 +91,8 @@ sealed class PtxWriter
     public static string Write(string text)
     {
         var kernel = new CudaText(text, Library);
-        return $"{Threads}{kernel.Threads}\n{new PtxWriter(kernel).Write()}";
+        var called = new CudaCalls(kernel);
+        return $"{Threads}{kernel.Threads}\n{string.Concat(called.Apart.Select(f => new PtxWriter(kernel, called).Write(f)))}{new PtxWriter(kernel, called).Write()}";
     }
 
     /// <summary>A module of some kernels, with a name for each, and how many threads its blocks have.</summary>
@@ -87,7 +104,7 @@ sealed class PtxWriter
         {
             var name = $"kernel{i}";
             names.Add((name, int.Parse(kernels[i].Substring(Threads.Length, kernels[i].IndexOf('\n') - Threads.Length), CultureInfo.InvariantCulture)));
-            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}("));
+            module.Append(kernels[i].Replace(Entry, $".visible .entry {name}(").Replace(Function, $"{name}_"));
         }
 
         return (module.ToString(), names);
@@ -155,19 +172,19 @@ sealed class PtxWriter
         foreach (var item in kernel.Own)
         {
             var (own, type) = (item.Key, item.Value);
-            var variable = NewVariable(type);
+            var variable = NewVariable(type, isChanged: true);
             global.Add(own, variable);
             Store(variable, Zero(type));
         }
 
         var end = Label();
         returning = (null, end);
+        changes = [.. CudaFunction.ChangedBy(kernel.Main)];
         Write(kernel.Main, global);
         At(end);
         Line("ret");
         var text = new StringBuilder($"{Entry}.param .u64 state, .param .u64 script, .param .u64 status, .param .u64 counter, .param .u64 handle, .param .u32 rule, .param .align 4 .b8 given[{4 * NumbersGiven}]){(kernel.Registers > 0 ? $" .maxnreg {kernel.Registers}" : "")}\n{{\n");
-        text.Append($"    .reg .b32 %r<{words + 1}>;\n    .reg .pred %p<{truths + 1}>;\n    .reg .b64 %d<{longs + 1}>;\n");
-        return text.Append(memory).Append(code).Append("}\n").ToString();
+        return text.Append(Registers()).Append(memory).Append(code).Append("}\n").ToString();
 
         void Given(string parameter, CudaType type)
         {
@@ -176,6 +193,78 @@ sealed class PtxWriter
             global.Add(parameter, new Place.Registers(type, [register]));
         }
     }
+
+    // Functions that are called. They get where the state is, and then each number and pointer of their parameters.
+
+    /// <summary>How a number or a pointer is given to a function. A truth is a whole number then.</summary>
+    static string Given(CudaType leaf) => IsWide(KindOf(leaf)) ? "b64" : "b32";
+
+    static string ResultOf(CudaType type) => type.Leaves.Count == 1 ? $".param .{Given(type.Leaves[0])} result" : $".param .align 8 .b8 result[{8 * type.Leaves.Count}]";
+
+    string Write(CudaFunction function)
+    {
+        var inner = new Scope(global);
+        var state = Long();
+        Line($"ld.param.b64 {state}, [state]");
+        global.Add("state", new Place.Registers(new CudaType.Pointer(CudaType.ULong, "global"), [state]));
+        var parameters = new List<string>();
+        foreach (var (name, type) in function.Parameters)
+        {
+            var value = new Value(type, [.. type.Leaves.Select(leaf =>
+            {
+                parameters.Add($", .param .{Given(leaf)} p{parameters.Count}");
+                return Taken($"p{parameters.Count - 1}", leaf);
+            })]);
+            inner.Add(name, NewVariable(name, value, function.Changes));
+        }
+
+        var result = NewVariable(function.Result!, isChanged: false);
+        (returning, changes) = ((result, Label()), function.Changes);
+        Write(function.Body, inner);
+        At(returning.End);
+        var made = Load(result);
+        for (var i = 0; i < made.Parts.Count; i++) Line($"st.param.{Given(function.Result!.Leaves[i])} [result+{8 * i}], {(KindOf(function.Result.Leaves[i]) == 'b' ? Whole(made.Parts[i]) : made.Parts[i])}");
+        Line("ret");
+        return $".func ({ResultOf(function.Result!)}) {Function}{function.Name}(.param .b64 state{string.Concat(parameters)})\n{{\n{Registers()}{memory}{code}}}\n";
+    }
+
+    /// <summary>What a function was given or gives back.</summary>
+    string Taken(string parameter, CudaType leaf)
+    {
+        var register = Register(KindOf(leaf) == 'b' ? 'u' : KindOf(leaf));
+        Line($"ld.param.{Given(leaf)} {register}, [{parameter}]");
+        if (KindOf(leaf) != 'b') return register;
+        var truth = Truth();
+        Line($"setp.ne.u32 {truth}, {register}, 0");
+        return truth;
+    }
+
+    Value CallApart(CudaFunction function, IReadOnlyList<CudaExpr> arguments, Scope scope)
+    {
+        List<(CudaType Leaf, string Part)> given = [];
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var value = Convert(Evaluate(arguments[i], scope), function.Parameters[i].Type);
+            given.AddRange(value.Type.Leaves.Zip(value.Parts, (leaf, part) => (leaf, KindOf(leaf) == 'b' ? Whole(part) : IsConstant(part) ? Moved(part, KindOf(leaf)) : part)));
+        }
+
+        code.Append("    {\n");
+        Line(ResultOf(function.Result!));
+        Line(".param .b64 own_state");
+        Line($"st.param.b64 [own_state], {((Place.Registers)global.Find("state")!).Parts[0]}");
+        for (var i = 0; i < given.Count; i++)
+        {
+            Line($".param .{Given(given[i].Leaf)} p{i}");
+            Line($"st.param.{Given(given[i].Leaf)} [p{i}], {given[i].Part}");
+        }
+
+        Line($"call (result), {Function}{function.Name}, (own_state{string.Concat(given.Select((_, i) => $", p{i}"))})");
+        var made = new Value(function.Result!, [.. function.Result!.Leaves.Select((leaf, i) => Taken($"result+{8 * i}", leaf))]);
+        code.Append("    }\n");
+        return made;
+    }
+
+    string Registers() => $"    .reg .b32 %r<{words + 1}>;\n    .reg .pred %p<{truths + 1}>;\n    .reg .b64 %d<{longs + 1}>;\n";
 
     // Values.
 
@@ -206,11 +295,22 @@ sealed class PtxWriter
 
     Value Zero(CudaType type) => new(type, [.. type.Leaves.Select(l => KindOf(l) == 'b' ? TruthOf(false) : "0")]);
 
-    Place NewVariable(CudaType type)
+    Place NewVariable(CudaType type, bool isChanged)
     {
         var leaves = type.Leaves;
-        if (type is not CudaType.Array && !HasLongArray(type)) return new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]);
-        return type is CudaType.Array && leaves.Count <= InRegisters ? new Place.Registers(type, [.. leaves.Select(l => Register(KindOf(l)))]) : InMemory(type);
+        if (type is CudaType.Array ? leaves.Count > InRegisters : HasLongArray(type)) return InMemory(type);
+        List<string> registers = [.. leaves.Select(l => Register(KindOf(l)))];
+        if (isChanged) changing.UnionWith(registers);
+        return new Place.Registers(type, registers);
+    }
+
+    /// <summary>A variable that has a value from the beginning. If neither ever changes, it is that value.</summary>
+    Place NewVariable(string name, Value value, HashSet<string> changes)
+    {
+        if (!changes.Contains(name) && value.Type is not CudaType.Array && !HasLongArray(value.Type) && !value.Parts.Any(changing.Contains)) return new Place.Registers(value.Type, value.Parts);
+        var variable = NewVariable(value.Type, changes.Contains(name));
+        Store(variable, value);
+        return variable;
     }
 
     Place.Memory InMemory(CudaType type)
@@ -276,7 +376,7 @@ sealed class PtxWriter
         var kind = KindOf(memory.Type.Leaves[leaf]);
         if (IsConstant(part)) part = Moved(part, kind);
         var bits = kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind);
-        Line($"{how}.{memory.Space}.{bits} {Address(memory, leaf)}, {(kind == 'b' ? Whole(part) : part)}");
+        Line($"{Access(how, memory.Space)}.{bits} {Address(memory, leaf)}, {(kind == 'b' ? Whole(part) : part)}");
     }
 
     string Moved(string part, char kind)
@@ -325,7 +425,7 @@ sealed class PtxWriter
                 {
                     var kind = KindOf(leaf);
                     var register = Register(kind == 'b' ? 'u' : kind);
-                    Line($"{how}.{memory.Space}.{(kind == 'b' ? "b32" : kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind))} {register}, {Address(memory, i)}");
+                    Line($"{Access(how, memory.Space)}.{(kind == 'b' ? "b32" : kind is 'c' or 'h' or 's' or 't' ? Name(kind) : Bits(kind))} {register}, {Address(memory, i)}");
                     if (kind != 'b') return register;
                     var truth = Truth();
                     Line($"setp.ne.u32 {truth}, {register}, 0");
@@ -334,6 +434,9 @@ sealed class PtxWriter
             default: throw new NotSupportedException(place.GetType().Name);
         }
     }
+
+    /// <summary>How memory is read or written. What other threads change is never taken from what a thread has read before.</summary>
+    static string Access(string how, string space) => space != "live" ? $"{how}.{space}" : how is "ld" or "st" ? $"{how}.volatile.global" : $"{how}.global";
 
     void Select(string result, string ifTrue, string ifFalse, string condition, char kind)
     {
@@ -351,7 +454,7 @@ sealed class PtxWriter
     }
 
     /// <summary>A value in registers of its own, which nothing changes.</summary>
-    Value Kept(Value value) => new(value.Type, [.. value.Parts.Select((part, i) => IsConstant(part) ? part : Moved(part, KindOf(value.Type.Leaves[i])))]);
+    Value Kept(Value value) => new(value.Type, [.. value.Parts.Select((part, i) => changing.Contains(part) ? Moved(part, KindOf(value.Type.Leaves[i])) : part)]);
 
     Value Convert(Value value, CudaType? to)
     {
@@ -411,9 +514,15 @@ sealed class PtxWriter
             case CudaStatement.Declare declare:
             {
                 var value = declare.Value is null ? null : Convert(Evaluate(declare.Value, scope), declare.Type);
-                var variable = NewVariable(declare.Type is { } type ? Widened(type) : value!.Type);
-                Store(variable, value ?? Zero(variable.Type));
-                scope.Add(declare.Name, variable);
+                if (declare.Type is { } type && value is null)
+                {
+                    var variable = NewVariable(Widened(type), isChanged: true);
+                    Store(variable, Zero(variable.Type));
+                    scope.Add(declare.Name, variable);
+                    break;
+                }
+
+                scope.Add(declare.Name, NewVariable(declare.Name, value!, changes));
                 break;
             }
 
@@ -430,13 +539,22 @@ sealed class PtxWriter
 
             case CudaStatement.If choice:
             {
-                var (condition, otherwise, end) = (Condition(choice.Condition, scope), Label(), Label());
-                Line($"@!{condition} bra {otherwise}");
-                Write(choice.Then, scope);
+                // What only jumps away needs no other jump around it.
+                var (asked, isNot) = choice.Condition is CudaExpr.Unary { Operator: '!' } not ? (not.Value, "") : (choice.Condition, "!");
+                var condition = Condition(asked, scope);
+                if (choice.Else is null && JumpOf(choice.Then) is { } target)
+                {
+                    Line($"@{(isNot == "" ? "!" : "")}{condition} bra {target}");
+                    break;
+                }
+
+                var (otherwise, end) = (Label(), Label());
+                Line($"@{isNot}{condition} bra {otherwise}");
+                Write(choice.Then, new(scope));
                 if (choice.Else is not null) Line($"bra {end}");
                 At(otherwise);
                 if (choice.Else is null) break;
-                Write(choice.Else, scope);
+                Write(choice.Else, new(scope));
                 At(end);
                 break;
             }
@@ -447,14 +565,14 @@ sealed class PtxWriter
                 if (loop.First is not null) Write(loop.First, outer);
                 var (top, next, end) = (Label(), Label(), Label());
                 At(top);
-                if (loop.Condition is not null) Line($"@!{Condition(loop.Condition, outer)} bra {end}");
+                if (loop.Condition is not null) Line($"@!{Condition(loop.Condition, new(outer))} bra {end}");
                 breaks.Push(end);
                 continues.Push(next);
-                Write(loop.Body, outer);
+                Write(loop.Body, new(outer));
                 breaks.Pop();
                 continues.Pop();
                 At(next);
-                if (loop.Next is not null) Write(loop.Next, outer);
+                if (loop.Next is not null) Write(loop.Next, new(outer));
                 Line($"bra {top}");
                 At(end);
                 break;
@@ -469,6 +587,16 @@ sealed class PtxWriter
             default: throw new NotSupportedException(statement.GetType().Name);
         }
     }
+
+    /// <summary>Where a statement goes that does nothing else.</summary>
+    string? JumpOf(CudaStatement statement) => statement switch
+    {
+        CudaStatement.Block { Statements: [var only] } => JumpOf(only),
+        CudaStatement.Return { Value: null } => returning.End,
+        CudaStatement.Break => breaks.Peek(),
+        CudaStatement.Continue => continues.Peek(),
+        _ => null,
+    };
 
     string Condition(CudaExpr expr, Scope scope) => Convert(Evaluate(expr, scope), CudaType.Truth).Only;
 
@@ -548,7 +676,15 @@ sealed class PtxWriter
         switch (expr)
         {
             case CudaExpr.Literal literal: return new(literal.Type, [literal.Type == CudaType.Truth ? TruthOf(literal.Value == "1") : Constant(literal.Value, literal.Type.Kind)]);
-            case CudaExpr.Name name when scope.Find(name.Text) is null && kernel.Constants.TryGetValue(name.Text, out var constant): return Evaluate(constant, global);
+            case CudaExpr.Name name when scope.Find(name.Text) is null && kernel.Constants.TryGetValue(name.Text, out var constant):
+            {
+                if (constant is CudaExpr.Literal) return Evaluate(constant, global);
+                if (scope.Constant(name.Text) is { } known) return known;
+                var made = Evaluate(constant, new(global));
+                scope.Remember(name.Text, made);
+                return made;
+            }
+
             case CudaExpr.Name or CudaExpr.Field or CudaExpr.Index or CudaExpr.Unary { Operator: '*' }: return Load(PlaceOf(expr, scope));
             case CudaExpr.Cast cast: return Convert(Evaluate(cast.Value, scope), cast.Type);
 
@@ -592,7 +728,7 @@ sealed class PtxWriter
                 var (result, end) = (Truth(), Label());
                 Move(result, Condition(both.Left, scope), 'b');
                 Line($"@{(both.Operator == "&&" ? "!" : "")}{result} bra {end}");
-                Move(result, Condition(both.Right, scope), 'b');
+                Move(result, Condition(both.Right, new(scope)), 'b');
                 At(end);
                 return new(CudaType.Truth, [result]);
             }
@@ -605,15 +741,27 @@ sealed class PtxWriter
                 return Operate(binary.Operator, left, Evaluate(binary.Right, scope));
             }
 
+            // One number of memory or a constant, as for a row that may be missing. An instruction can be left out by itself, without a way around it.
+            case CudaExpr.Choice { IfTrue: CudaExpr.Index { Of: CudaExpr.Name column } entry, IfFalse: CudaExpr.Literal other } choice when !CanWait(entry.At) && !CanWait(choice.Condition) && IsNumbers(column.Text, scope):
+            {
+                var condition = Condition(choice.Condition, scope);
+                var memory = (Place.Memory)PlaceOf(entry, scope);
+                var (type, stored) = (Widened(memory.Type), KindOf(memory.Type));
+                var result = Register(KindOf(type));
+                Move(result, Convert(Evaluate(other, scope), type).Only, KindOf(type));
+                Line($"@{condition} {Access("ld", memory.Space)}.{(stored is 'c' or 'h' or 's' or 't' ? Name(stored) : Bits(stored))} {result}, {Address(memory, 0)}");
+                return new(type, [result]);
+            }
+
             case CudaExpr.Choice choice when CanWait(choice.IfTrue) || CanWait(choice.IfFalse):
             {
                 // Which kind the result has is known only from both sides, so each side is written apart first.
                 var condition = Condition(choice.Condition, scope);
                 var (otherwise, end, start) = (Label(), Label(), code.Length);
-                var ifTrue = Evaluate(choice.IfTrue, scope);
+                var ifTrue = Evaluate(choice.IfTrue, new(scope));
                 var first = code.ToString(start, code.Length - start);
                 code.Length = start;
-                var ifFalse = Evaluate(choice.IfFalse, scope);
+                var ifFalse = Evaluate(choice.IfFalse, new(scope));
                 var second = code.ToString(start, code.Length - start);
                 code.Length = start;
                 var type = Common(ifTrue, ifFalse);
@@ -647,6 +795,10 @@ sealed class PtxWriter
             default: throw new NotSupportedException(expr.GetType().Name);
         }
     }
+
+    /// <summary>Whether a name is a pointer to numbers.</summary>
+    bool IsNumbers(string name, Scope scope) =>
+        (scope.Find(name)?.Type ?? (kernel.Constants.TryGetValue(name, out var constant) && constant is CudaExpr.Cast cast ? cast.Type : null)) is CudaType.Pointer { Of: CudaType.Number of } && of != CudaType.Truth;
 
     /// <summary>Whether an expression is better not computed unless it is needed.</summary>
     static bool CanWait(CudaExpr expr) => expr switch
@@ -723,6 +875,12 @@ sealed class PtxWriter
             }
 
             return new(CudaType.Truth, [result]);
+        }
+
+        if (kind is 'i' or 'u' && IsConstant(a) && IsConstant(b) && operation is "+" or "-" or "*")
+        {
+            var (x, y) = (unchecked((uint)long.Parse(a, CultureInfo.InvariantCulture)), unchecked((uint)long.Parse(b, CultureInfo.InvariantCulture)));
+            return new(type, [Constant(unchecked(operation == "+" ? x + y : operation == "-" ? x - y : x * y).ToString(CultureInfo.InvariantCulture), kind)]);
         }
 
         // Two constants are never both in one instruction, and those with a fraction are given as bits.
@@ -923,7 +1081,7 @@ sealed class PtxWriter
         var given = values.Skip(1).Select(v => Reg(Convert(v, to.Type))).ToList();
         var result = Register(kind);
         var order = function.EndsWith("Ordered", StringComparison.Ordinal) ? "acq_rel.gpu." : "";
-        Line($"atom.{order}{to.Space}.{function.Replace("Ordered", "") switch
+        Line($"atom.{order}{(to.Space == "live" ? "global" : to.Space)}.{function.Replace("Ordered", "") switch
         {
             "atomicAdd" => $"add.{(IsWide(kind) ? "u64" : "u32")}",
             "atomicMin" => $"min.{Name(kind)}",
@@ -939,30 +1097,21 @@ sealed class PtxWriter
 
     Value Call(CudaFunction function, CudaExpr.Call call, Scope scope)
     {
-        var inner = new Scope(global);
+        if (called.IsApart(function.Name)) return CallApart(function, call.Arguments, scope);
+        var inner = new Scope(global, scope);
         for (var i = 0; i < function.Parameters.Count; i++)
         {
-            var (name, type) = function.Parameters[i];
-            var value = Convert(Evaluate(call.Arguments[i], scope), type);
-
             // A constant stays one, so that what it decides is decided now.
-            if (value.Parts.All(IsConstant) && !function.Changes.Contains(name))
-            {
-                inner.Add(name, new Place.Registers(type, value.Parts));
-                continue;
-            }
-
-            var parameter = NewVariable(type);
-            Store(parameter, value);
-            inner.Add(name, parameter);
+            var (name, type) = function.Parameters[i];
+            inner.Add(name, NewVariable(name, Convert(Evaluate(call.Arguments[i], scope), type), function.Changes));
         }
 
-        var before = returning;
-        var result = function.Result is null ? null : NewVariable(function.Result);
-        returning = (result, Label());
+        var (before, outer) = (returning, changes);
+        var result = function.Result is null ? null : NewVariable(function.Result, isChanged: false);
+        (returning, changes) = ((result, Label()), function.Changes);
         Write(function.Body, inner);
         At(returning.End);
-        returning = before;
+        (returning, changes) = (before, outer);
         return result is null ? Nothing : Load(result);
     }
 }

@@ -112,12 +112,21 @@ sealed record CudaFunction(string Name, IReadOnlyList<(string Name, CudaType Typ
     /// <summary>The names that are given new values.</summary>
     public HashSet<string> Changes => field ??= [.. ChangedBy(Body)];
 
-    static IEnumerable<string> ChangedBy(CudaStatement? statement) => statement switch
+    public static IEnumerable<string> ChangedBy(CudaStatement? statement) => statement switch
     {
         CudaStatement.Block block => block.Statements.SelectMany(ChangedBy),
-        CudaStatement.Assign { Target: CudaExpr.Name name } => [name.Text],
+        CudaStatement.Assign assign => ChangedBy(assign.Target),
         CudaStatement.If choice => ChangedBy(choice.Then).Concat(ChangedBy(choice.Else)),
         CudaStatement.Loop loop => ChangedBy(loop.First).Concat(ChangedBy(loop.Next)).Concat(ChangedBy(loop.Body)),
+        _ => [],
+    };
+
+    /// <summary>The variable that a place is, or is a part of.</summary>
+    static IEnumerable<string> ChangedBy(CudaExpr target) => target switch
+    {
+        CudaExpr.Name name => [name.Text],
+        CudaExpr.Field field => ChangedBy(field.Of),
+        CudaExpr.Index index => ChangedBy(index.Of),
         _ => [],
     };
 }
@@ -127,6 +136,7 @@ sealed record CudaFunction(string Name, IReadOnlyList<(string Name, CudaType Typ
 /// <c>shared</c> declares what a block shares, <c>own</c> what each thread keeps, <c>stack</c> an array in memory of the thread's
 /// own, whose content is not known at first, and <c>kernel(n)</c> is where blocks of n threads begin. A second number is how many
 /// registers each thread may have, which decides how many blocks a processor can work on at a time.
+/// What is behind a <c>live</c> pointer is read again each time, because other threads change it.
 /// </summary>
 sealed class CudaText
 {
@@ -228,7 +238,7 @@ sealed class CudaText
 
     CudaType ReadType()
     {
-        var space = Is("shared") ? "shared" : "global";
+        var space = Is("shared") ? "shared" : Is("live") ? "live" : "global";
         if (!types.TryGetValue(Take(), out var type)) throw Unclear();
         while (Is("*")) type = new CudaType.Pointer(type, space);
         return type;
@@ -449,7 +459,7 @@ sealed class CudaText
     CudaExpr ReadUnary()
     {
         if (tokens[next] is "-" or "!" or "~" or "&" or "*") return new CudaExpr.Unary(Take()[0], ReadUnary());
-        if (tokens[next] == "(" && (IsType(next + 1) || tokens[next + 1] == "shared"))
+        if (tokens[next] == "(" && (IsType(next + 1) || tokens[next + 1] is "shared" or "live"))
         {
             next++;
             var type = ReadType();

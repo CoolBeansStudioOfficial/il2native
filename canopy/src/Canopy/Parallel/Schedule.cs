@@ -349,6 +349,56 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// <param name="Changed">A column with one row, which the kernel of a graphics card sets if it marks something.</param>
 public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed) : Command;
 
+/// <summary>
+/// Makes all facts of a repeat at once, without rounds. A new fact is taken by whoever has nothing to do, and gives more. If a table turns out to
+/// be too short, it gets longer and everybody goes on.
+/// </summary>
+/// <param name="Given">The row counts of what there is to begin with: first what other rules found of each fact, and then the rows of rules that wait for no fact.</param>
+/// <param name="Control">A column in which the threads count.</param>
+/// <param name="Tasks">How many tasks a block of threads has at most.</param>
+/// <param name="TaskWords">How many words each of them has.</param>
+/// <param name="Made">Where to put how many rows each of some rules has made.</param>
+public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made) : Command;
+
+/// <summary>The table of a fact that a <see cref="Flow"/> or an <see cref="Advance"/> makes, and what finds its rows.</summary>
+/// <param name="Rows">Where the number of rows goes.</param>
+/// <param name="Candidates">How many rows others found.</param>
+/// <param name="Columns">The columns that have an entry for each row.</param>
+/// <param name="Ready">One that says which rows are written, or -1.</param>
+/// <param name="Slots">What finds rows by a hash, or -1.</param>
+/// <param name="Held">The columns that this hash is of.</param>
+/// <param name="IsKeyed">Whether these have so few bits that they are what finds a row themselves.</param>
+/// <param name="Indexes">What finds rows by other hashes: the first row of each list.</param>
+/// <param name="Places">How many rows there are that it can be about, or -1.</param>
+/// <param name="Firsts">What finds rows by those.</param>
+/// <param name="Sizes">How many each of those has, or -1.</param>
+/// <param name="Problem">What to say if there are two values for one fact, or null if it has none.</param>
+/// <param name="TooDeep">What to say if rows are nested too deep, or null if they are not nested.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, bool IsKeyed, int[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
+{
+    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes, .. Firsts, Sizes];
+}
+
+/// <summary>
+/// Makes all facts of a repeat round by round, with one kernel for each part that rules have, however many rules and facts there are. For a card on which
+/// threads may not wait for each other.
+/// </summary>
+/// <param name="Kernel">The first of the kernels: one for each part of rules, one that gives new facts their rows, one that finds out which are new, and one
+/// that makes what they are found by larger.</param>
+/// <param name="Given">The same as for <see cref="Flow"/>.</param>
+/// <param name="Uses">For each fact, and then for all that is there to begin with, what each row is for: how many rules read it.</param>
+/// <param name="Parts">What rules do in each part.</param>
+/// <param name="RecordWords">How many words say all of a fact.</param>
+public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, FlowTable[] Facts, int[] Made) : Command;
+
+/// <summary>What some part of all rules does.</summary>
+/// <param name="HasFacts">Whether it gives facts.</param>
+/// <param name="GoesOn">Whether it gives rows for the next part.</param>
+/// <param name="HasLists">Whether some of those are found one after another.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record AdvancePart(bool HasFacts, bool GoesOn, bool HasLists);
+
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds
 {

@@ -6,7 +6,7 @@ namespace Canopy.Cuda;
 /// <summary>A small step between commands. What <c>a</c> to <c>e</c> are is said at <see cref="CudaPreparing.Operands"/>.</summary>
 enum Step
 {
-    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift,
+    End, Begin, Release, Scale, Add, Divide, Hear, Place, Trim, MustEqual, Move, Break, EndRound, Exchange, Grow, Adopt, Renew, Subtract, If, IfNot, IfMore, Shift, GrowExactly, RenewExactly, Gap,
 }
 
 /// <summary>A kernel that follows a preparation.</summary>
@@ -89,7 +89,7 @@ static class CudaPreparing
     [
         CudaCommands.Fill, CudaCommands.CopyFew, CudaCommands.Scatter, CudaCommands.Expand, CudaCommands.Pick, CudaCommands.GroupTotal, CudaCommands.Total, CudaCommands.Keep,
         CudaGrowing.Widen, CudaGrowing.Rehash, CudaGrowing.Find, CudaGrowing.FindRow, CudaGrowing.Add, CudaGrowing.Link, CudaGrowing.Limit, CudaGrowing.Best, CudaGrowing.Improve,
-        CudaGrowing.ListNew, CudaGrowing.ListSets, CudaGrowing.Unstamp,
+        CudaGrowing.ListNew, CudaGrowing.ListSets, CudaGrowing.Unstamp, CudaFlowing.Split, CudaFlowing.MoveKeys,
     ];
 
     /// <summary>Which of them a launch is, or -1.</summary>
@@ -129,12 +129,15 @@ static class CudaPreparing
         // The rest of a round does nothing if a is zero. The end of a round, of which there are at most a, and which b counts.
         Step.Break => "r----",
         Step.EndRound => "-u---",
-        Step.Grow => "ppr-p",
-        Step.Renew => "pr-wu",
+        Step.Grow or Step.GrowExactly => "ppr-p",
+        Step.Renew or Step.RenewExactly => "pr-wu",
+
+        // How many bytes are free next to each other. All that is free may be in many small places.
+        Step.Gap => "w----",
         _ => "-----",
     };
 
-    static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin;
+    static bool IsAlone(Step step) => step is Step.Break or Step.EndRound or Step.Begin or Step.Gap;
 
     static bool OnlyComputes(Step step) => step is Step.Scale or Step.Add or Step.Divide or Step.Shift or Step.Hear or Step.MustEqual or Step.Subtract or Step.If or Step.IfNot or Step.IfMore or Step.Break or Step.EndRound;
 
@@ -329,6 +332,7 @@ static class CudaPreparing
         shared uint dues[8];
         shared ulong few[{{MostInFew}}];
         shared ulong timed;
+        shared ulong widest;
 
         // What has a place, in the order of the places: where the state has its address, the address and the bytes.
         {{(isNear ? $$"""
@@ -463,8 +467,9 @@ static class CudaPreparing
             sync();
         }
 
-        // How many rows a column with room for so many gets if it needs so many. A new one has room for some rows.
-        ulong rows_for(ulong needed, ulong old) { return max(max(needed, old * 2ul), 64ul); }
+        // How many rows a column with room for so many gets if it needs so many. A new one has room for some rows, and one that gets longer for twice
+        // as many, unless whoever asks says exactly how many.
+        ulong rows_for(ulong needed, ulong old, bool isExact) { return max(isExact ? needed : max(needed, old * 2ul), 64ul); }
 
         // How many rows there are in so many bytes, if each has 1, 2, 4 or 8.
         ulong rows_in(ulong size, uint each) { return size >> ((each >> 1) - (each >> 3)); }
@@ -481,14 +486,14 @@ static class CudaPreparing
             if (step == {{(int)Step.Trim}}u) { return near[b] * c + d < near[a + 1u]; }
             if (step == {{(int)Step.Adopt}}u) { return near[b + 1u] != 0ul; }
             if (step == {{(int)Step.Exchange}}u) { return near[c] != 0ul; }
-            if (step == {{(int)Step.Grow}}u) {
+            if (step == {{(int)Step.Grow}}u || step == {{(int)Step.GrowExactly}}u) {
                 var old = rows_in(near[b + 1u], d);
                 if (old == 0ul || near[c] > old) { return true; }
                 near[e] = 0ul;
                 near[e + 1u] = old;
                 return false;
             }
-            if (step == {{(int)Step.Renew}}u) {
+            if (step == {{(int)Step.Renew}}u || step == {{(int)Step.RenewExactly}}u) {
                 var old = rows_in(near[a + 1u], c);
                 if (old == 0ul || near[b] > old) { return true; }
                 near[d] = 0ul;
@@ -531,18 +536,36 @@ static class CudaPreparing
                 return;
             }
 
+            if (step == {{(int)Step.Gap}}u) {
+                if (tid == 0u) { widest = 0ul; }
+                sync();
+                for (uint i = tid; i <= (uint)near[5]; i += 256u) {
+                    var from = near[7];
+                    if (i > 0u) { from = starts[i - 1u] + taken(sizes[i - 1u]); }
+                    var end = near[7] + near[4];
+                    if (i < (uint)near[5]) { end = starts[i]; }
+                    atomicMax(&widest, end - from);
+                }
+                sync();
+                if (tid == 0u) { near[a] = widest; }
+                sync();
+                return;
+            }
+
             // Columns that are too short for some rows get a larger place. What was in one that grows is still in the old one, and what is made again
             // starts a count over.
             var first = near[b];
             var had = near[a + 1u];
             ulong rows = 0ul;
             ulong size = 0ul;
-            if (step == {{(int)Step.Grow}}u) {
+            var grows = step == {{(int)Step.Grow}}u || step == {{(int)Step.GrowExactly}}u;
+            var renews = step == {{(int)Step.Renew}}u || step == {{(int)Step.RenewExactly}}u;
+            if (grows) {
                 had = rows_in(near[b + 1u], d);
-                rows = rows_for(near[c], had);
+                rows = rows_for(near[c], had, step == {{(int)Step.GrowExactly}}u);
                 size = rows * d;
-            } else if (step == {{(int)Step.Renew}}u) {
-                rows = rows_for(first, rows_in(had, c));
+            } else if (renews) {
+                rows = rows_for(first, rows_in(had, c), step == {{(int)Step.RenewExactly}}u);
                 size = rows * c;
             } else if (step == {{(int)Step.Place}}u || step == {{(int)Step.Trim}}u) { size = first * c + d; }
             sync();
@@ -556,16 +579,16 @@ static class CudaPreparing
                 sync();
                 return;
             }
-            if (step != {{(int)Step.Grow}}u && step != {{(int)Step.Place}}u) { release_column(a); }
+            if (!grows && step != {{(int)Step.Place}}u) { release_column(a); }
             if (step == {{(int)Step.Release}}u || step == {{(int)Step.Trim}}u) { return; }
             if (size != 0ul) {
                 place_column(a, size);
                 if (tid == 0u) {
-                    if (step == {{(int)Step.Grow}}u) {
+                    if (grows) {
                         near[e] = rows;
                         near[e + 1u] = had;
                     }
-                    if (step == {{(int)Step.Renew}}u) {
+                    if (renews) {
                         near[d] = rows;
                         if (e != 0u) { near[e] = 0ul; }
                     }
