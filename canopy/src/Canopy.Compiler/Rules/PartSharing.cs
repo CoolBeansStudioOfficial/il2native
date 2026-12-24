@@ -186,7 +186,16 @@ static class Choosing
 {
     [Rule] static Facts<ChoiceOf> All(Table<ChoiceCount> counts) => from one in counts select new ChoiceOf(one.Kernel, one.Role, 0, one.Count, 0);
 
-    [Rule] static Facts<ChoiceOf> First(Table<ChoiceOf> choices) => from one in choices where one.Count > 1 select new ChoiceOf(one.Kernel, one.Role, one.From, one.Count / 2, one.Depth + 1);
+    /// <summary>More than there is to choose from, and more halvings than that takes.</summary>
+    const int MostChoices = 1 << 30, MostHalvings = 32;
 
-    [Rule] static Facts<ChoiceOf> Second(Table<ChoiceOf> choices) => from one in choices where one.Count > 1 select new ChoiceOf(one.Kernel, one.Role, one.From + one.Count / 2, one.Count - one.Count / 2, one.Depth + 1);
+    [Rule]
+    static Facts<ChoiceOf> First(Table<ChoiceOf> choices) =>
+        from one in choices where one.Count > 1 && one.Depth < MostHalvings select new ChoiceOf(one.Kernel, one.Role, one.From, one.Count / 2, one.Depth + 1);
+
+    [Rule]
+    static Facts<ChoiceOf> Second(Table<ChoiceOf> choices) =>
+        from one in choices
+        where one.Count > 1 && one.Count <= MostChoices && one.From >= 0 && one.From <= MostChoices && one.Depth < MostHalvings
+        select new ChoiceOf(one.Kernel, one.Role, one.From + one.Count / 2, one.Count - one.Count / 2, one.Depth + 1);
 }

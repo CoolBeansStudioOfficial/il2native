@@ -55,6 +55,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That some fact of a repeat has values.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SpreadsValues(Ref<Together> Repeat);
 
+/// <summary>
+/// That a graphics card may let the fact of a repeat spread by going over the rows of all rules again and again. So it is where the repeat only says of rows
+/// that something is so, and has one fact. See <see cref="Parallel.Mark.Swept"/>.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSwept(Ref<SpreadRepeat> In);
+
 /// <summary>That some rule of a repeat goes over the facts themselves.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsGoneOver(Ref<GrownFact> Fact);
 
@@ -97,16 +103,21 @@ static class Spread
     public const int Words = 0, Known = 1, Itself = 2, Values = 3;
 
     // For each wait: what its rows wait for or mark, the lists of those that wait for the same row, how many wait at all, and what a kernel
-    // reads of them, in the order in which it comes to them.
+    // reads of them, in the order in which it comes to them. They are made after what is so from the start, which may say that they are not needed.
     public const int Keys = 8, Lists = 9, Waiting = 10, Laid = 11;
 
     // After that: the bits that are new in a round, twice, whether anything changed, what is so from the start, and the rounds.
-    public const int New = 16, Later = 17, Changed = 18, Earlier = 19, Starts = 20, Mark = 21, Loop = 22, Push = 23, Break = 24;
+    public const int New = 16, Later = 17, Changed = 18, Earlier = 19, Starts = 20, Mark = 21;
+
+    // Where the fact may spread without lists, what says whether they are needed, and then the times of the four commands that make them. See IsSwept.
+    public const int Needed = 22, Late = 23;
+
+    public const int Loop = 27, Push = 28, Break = 29;
 
     // At the end how much each rule made, and the facts as tables.
-    public const int CountedRows = 25, Counts = 26, Unpack = 27, Given = 28;
+    public const int CountedRows = 30, Counts = 31, Unpack = 32, Given = 33;
 
-    public const int All = 29;
+    public const int All = 34;
 
     /// <summary>How many parts one kernel counts at most: a workgroup of WebGPU has 64 members to add up its numbers.</summary>
     public const int MostCounted = 64;
@@ -119,7 +130,7 @@ static class Spread
 
     /// <summary>The place of a command. The number says which of several of its kind it is, if that is not said by what it is for.</summary>
     public static int PlaceOf(int what, int of, int number) =>
-        what < Keys ? Times.BeforeNodes(what, of, 0) : what < New ? Times.Of(of, what) : Times.AfterNodes(what - New + AfterAmounts, of, number);
+        what < Keys ? Times.BeforeNodes(what, of, 0) : Times.AfterNodes((what < New ? Late + what - Keys : what) - New + AfterAmounts, of, number);
 
     static Label Made(Parameter by, int what, int of, int part) => new(by, PlaceOf(what, of, 0), part);
 
@@ -148,7 +159,12 @@ static class Spread
     /// <param name="column">Its place among those that are.</param>
     public static Label LaidOut(int read, int column, int leaf) => Made(Parameter.ApplyWrites, Laid, read, Labels.PartOf(column, leaf));
 
+    /// <summary>The rows of a rule for which lists are made: all of them, or none if the lists are not needed.</summary>
+    public static Label NeededOf(int read) => Made(Parameter.EitherResult, Needed, read, 0);
+
     // For the repeat itself, with the number of its first fact.
+
+    public static Label LeftOf(int repeat) => Made(Parameter.MarkLeft, Mark, repeat, 0);
 
     public static Label ChangedIn(int repeat) => Made(Parameter.ScatterResult, Changed, repeat, 0);
 
@@ -354,8 +370,8 @@ public static class SpreadDividing
 
     /// <summary>On a graphics card each round is one turn of a loop. A processor goes on until nothing is left.</summary>
     static Time At(Ref<SpreadRepeat> repeat, int what, int of, int number) =>
-        what is Spread.Push or Spread.Break && !IsCpu(repeat)
-            ? new(repeat.Step, Spread.PlaceOf(Spread.Loop, of, 0), Spread.PlaceOf(what, of, 0)) : new(repeat.Step, Spread.PlaceOf(what, of, number), 0);
+        what is Spread.Push or Spread.Break && !IsCpu(repeat) ? new(repeat.Step, Spread.PlaceOf(Spread.Loop, of, 0), Spread.PlaceOf(what, of, 0))
+        : new(repeat.Step, Spread.PlaceOf(what, of, number), 0);
 
     static CommandKind ForFact(Ref<SpreadRepeat> repeat, Ref<GrownFact> fact, int what) => what switch
     {
@@ -395,14 +411,31 @@ public static class SpreadDividing
         where kind != CommandKind.Unsupported
         select new SpreadCommand(
             wait.In, At(wait.In, slot.Number, wait.Wait.Read.Number, 0), slot.Number, wait.Wait.Read.Number, kind,
-            slot.Number == Spread.Laid ? Spread.HowManyWait(wait.Wait.Read.Number) : RowsOf(wait.Wait.Rule), null, wait, null);
+            slot.Number == Spread.Laid ? Spread.HowManyWait(wait.Wait.Read.Number) : ListedRows(wait), null, wait, null);
+
+    // What a rule's lists are made of. The rows that wait for their own number mark at once what they have, so that is made anyway.
+    static Label ListedRows(Ref<Awaiting> wait) => wait.In.IsSwept && !wait.IsOwn ? Spread.NeededOf(wait.Wait.Read.Number) : RowsOf(wait.Wait.Rule);
+
+    [Rule]
+    static Facts<SpreadCommand> Needing(Table<Awaiting> waits) =>
+        from wait in waits.Rows
+        where wait.In.IsSwept && !wait.IsOwn
+        select new SpreadCommand(
+            wait.In, At(wait.In, Spread.Needed, wait.Wait.Read.Number, 0), Spread.Needed, wait.Wait.Read.Number, CommandKind.Either, RowsOf(wait.Wait.Rule), null, wait, null);
 
     // What rules find without knowing anything, and in the end how much each has made. Counting that means looking at all rows again, so only a
     // program that is not solved does it.
 
+    [Rule]
+    static Facts<IsSwept> Sweeping(Table<SpreadRepeat> repeats) =>
+        from repeat in repeats.Rows
+        where repeat.In.Target != Target.Cpu && !repeat.Rules.SpreadsValues && repeat.Rules.AwaitedIn > 0 && repeat.Rules.HasStarts && repeat.Grows.At(1) == null
+        select new IsSwept(repeat);
+
+    // A rule that waits for something gives nothing before anything is known, unless the rows are gone over again.
     static CommandKind ForRule(Ref<SpreadRepeat> repeat, Ref<Owner> rule, int what) => what switch
     {
-        Spread.Starts => rule.MustWait ? CommandKind.Unsupported : CommandKind.Tally,
+        Spread.Starts => rule.MustWait && !repeat.IsSwept ? CommandKind.Unsupported : CommandKind.Tally,
         Spread.CountedRows => repeat.In.IsSolved ? CommandKind.Unsupported : CommandKind.Tally,
         Spread.Counts => repeat.In.IsSolved ? CommandKind.Unsupported : CommandKind.Count,
         _ => CommandKind.Unsupported,
@@ -474,6 +507,10 @@ public static class SpreadDividing
         3 => Hand.CountsRead(),
         4 => one.Do == CommandKind.Count ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
         5 => one.Do == CommandKind.Mark ? Hand.Column(Spread.ChangedIn(one.Of)) : Hand.Nothing(),
+        6 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.Column(Spread.BitsOf(one.Of)) : Hand.Number(-1),
+        7 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept && one.In.Grows.At(0) is { } fact ? Hand.Count(RowsFor(fact)) : Hand.Number(-1),
+        8 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.Column(Spread.NewOf(one.Of, false)) : Hand.Number(-1),
+        9 => one.Do != CommandKind.Mark ? Hand.Nothing() : one.In.IsSwept ? Hand.NewCount() : Hand.Number(-1),
         _ => Hand.Nothing(),
     };
 
@@ -484,6 +521,7 @@ public static class SpreadDividing
     {
         CommandKind.Quotient => number switch { 0 => Hand.Count(one.Rows), 1 => Hand.Number(32), 2 => Hand.NewCount(), _ => Hand.Nothing() },
         CommandKind.Scatter => Filled(one, number),
+        CommandKind.Either => number switch { 0 => Hand.Count(one.Rows), 1 => Hand.Count(Spread.LeftOf(FirstOf(one.In))), 2 => Hand.NewCount(), _ => Hand.Nothing() },
         CommandKind.Gather => number switch
         {
             0 => Hand.Column(Spread.KeyOf(one.Of)), 1 => Hand.Column(one.Wait is { } wait && wait.IsLast ? Spread.MarkedBy(one.Of) : Labels.RowNumber()), 2 => Hand.Count(one.Rows),

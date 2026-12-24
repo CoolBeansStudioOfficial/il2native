@@ -27,6 +27,29 @@ static class Devices
     /// <summary>Whether CUDA's kernels look at each address before they use it, which finds faults but is slow. Set CANOPY_CHECKED to "yes".</summary>
     static readonly bool IsChecked = Environment.GetEnvironmentVariable("CANOPY_CHECKED") == "yes";
 
+    /// <summary>
+    /// Section 7: work sizes and schedules do not change what comes out. Sets the cards, before their first run, to ways of working that a seed
+    /// chooses, and gives a processor that divides its work by the seed too.
+    /// </summary>
+    public static Device Varied(WebGpuLibrary? library, int seed)
+    {
+        var random = new Random(seed);
+        if (library is not null)
+        {
+            library.Features = (random.Next(3) > 0, random.Next(4) > 0, random.Next(4) > 0);
+            foreach (var card in library.Devices.Cast<GpuDevice>())
+            {
+                card.FirstRounds = random.Next(1, 40);
+                card.DigitsFrom = random.Next(2) == 0 ? 0 : card.DigitsFrom;
+                card.WindowBits = random.Next(2) == 0 ? 18 : card.WindowBits;
+            }
+
+            foreach (var card in (own ?? Cuda.Value).Devices.Cast<CudaDevice>()) card.LongestKernel = random.Next(3) == 0 ? 1_000_000UL : card.LongestKernel;
+        }
+
+        return new CpuDevice(new(1 + random.Next(7), Grain: 1 + random.Next(random.Next(2) == 0 ? 8 : 5000)));
+    }
+
     public static string LibraryPath { get; } = Find();
 
     static readonly Lazy<WebGpuLibrary> Library = new(Open);

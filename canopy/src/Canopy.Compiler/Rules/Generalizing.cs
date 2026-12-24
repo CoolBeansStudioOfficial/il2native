@@ -46,45 +46,11 @@ public readonly record struct Length(int Parts, bool HasNames);
 /// <summary>That something is carried along the rows up to a step.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasCarried(Ref<Node> Step);
 
-/// <summary>What a step of a rule is in the general form, where the rows it takes are formed already.</summary>
-public enum StepForm
-{
-    /// <summary>The rows of a table, which everything begins with.</summary>
-    Rows,
+/// <summary>A step of a rule that is in the general form, and how many steps are before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Formed(Ref<Owner> Rule, Ref<Node> Step, int Before);
 
-    /// <summary>The rows of a range of each row before, written over the variables of the rows alone.</summary>
-    Over,
-
-    /// <summary>A test joins the condition.</summary>
-    Test,
-
-    /// <summary>A value gets a name.</summary>
-    Name,
-
-    /// <summary>An optional gets a name, what is in it gets one, and the condition asks whether there is something in it.</summary>
-    Present,
-
-    /// <summary>The rows of a table, one after another, with a state carried along them.</summary>
-    Sequence,
-
-    /// <summary>The rows of a range of each row before, with a state that begins anew in each.</summary>
-    SequenceOver,
-
-    /// <summary>One more for each row that meets the condition is carried along, and its position is that.</summary>
-    Numbered,
-
-    /// <summary>An amount of each row that meets the condition is carried along.</summary>
-    Totaled,
-
-    /// <summary>The rows of a table, and what a tree or graph gives each.</summary>
-    Climbed,
-
-    /// <summary>The same, and the condition is that the walk reaches the row.</summary>
-    Visited,
-}
-
-/// <summary>A step of a rule in the general form: what it is, and how many steps are before it.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Formed(Ref<Owner> Rule, Ref<Node> Step, int Before, StepForm Form);
+/// <summary>That rows are left out up to a step, by a test that says more than that something is so.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSifted(Ref<Node> Step);
 
 /// <summary>How many steps are before one.</summary>
 [Fact(Combine.Only)] public readonly partial record struct StepsBefore(Ref<Node> Step, int Number);
@@ -242,23 +208,31 @@ public static class Generalizing
 
     // The general form.
 
-    static StepForm FormOf(Ref<Node> step) => step.Kind switch
+    /// <summary>Whether a step is a test that leaves nothing out.</summary>
+    internal static bool IsTrivial(Ref<Node> step) => step.Kind == NodeKind.Filter && step.Second is { } test && test.Kind == NodeKind.Const && test.Number == 1;
+
+    static bool IsAfterTests(Ref<Node> step) => HasInput(step) && step.First is { } input && input.IsSifted;
+
+    /// <summary>The lines that are written for a step. Where tests come before it, its own joins theirs.</summary>
+    static Passage PassageOf(Ref<Node> step) => step.Kind switch
     {
-        NodeKind.Scan => StepForm.Rows,
-        NodeKind.Filter => StepForm.Test,
-        NodeKind.Let => StepForm.Name,
-        NodeKind.Present => StepForm.Present,
-        NodeKind.Expand => StepForm.Over,
-        NodeKind.SolveSequence => IsOver(step) ? StepForm.SequenceOver : StepForm.Sequence,
-        NodeKind.Number => StepForm.Numbered,
-        NodeKind.RunningTotal => StepForm.Totaled,
-        NodeKind.Visit => StepForm.Visited,
-        _ => StepForm.Climbed,
+        NodeKind.Scan => Passage.Rows,
+        NodeKind.Filter => IsTrivial(step) ? Passage.TestTrivial : IsAfterTests(step) ? Passage.TestMore : Passage.Test,
+        NodeKind.Let => Passage.Name,
+        NodeKind.Present => IsAfterTests(step) ? Passage.PresentMore : Passage.Present,
+        NodeKind.Expand => Passage.Over,
+        NodeKind.SolveSequence => IsOver(step) ? Passage.SequenceOver : Passage.Sequence,
+        NodeKind.Number => Passage.Numbered,
+        NodeKind.RunningTotal => IsAfterTests(step) ? Passage.TotaledMore : Passage.Totaled,
+        NodeKind.Visit => Passage.Visited,
+        _ => Passage.Climbed,
     };
 
     [Rule]
     static Facts<Formed> Forms(Table<IsStep> steps) =>
-        from one in steps where IsGeneral(one.Step.Owner) from before in one.Step.StepsBefore select new Formed(one.Step.Owner, one.Step, before, FormOf(one.Step));
+        from one in steps where IsGeneral(one.Step.Owner) from before in one.Step.StepsBefore select new Formed(one.Step.Owner, one.Step, before);
+
+    [Rule] static Facts<Begun> Equations(Table<IsStep> steps) => from one in steps where IsGeneral(one.Step.Owner) select new Begun(one.Step, one.Step.Owner, PassageOf(one.Step));
 
     // Orders.
 
@@ -344,6 +318,12 @@ static class Measuring
 [Repeat(BoundedBy = "how many steps a rule has")]
 static class Stepping
 {
+    [Rule]
+    static Facts<IsSifted> Tests(Table<IsStep> all) =>
+        from one in all where one.Step.Kind is NodeKind.Present or NodeKind.Visit || (one.Step.Kind == NodeKind.Filter && !Generalizing.IsTrivial(one.Step)) select new IsSifted(one.Step);
+
+    [Rule] static Facts<IsSifted> TestedBefore(Table<IsStep> all) => from one in all where Generalizing.HasInput(one.Step) from input in one.Step.First where input.IsSifted select new IsSifted(one.Step);
+
     [Rule] static Facts<StepsBefore> NoneBefore(Table<IsStep> all) => from one in all where !Generalizing.HasInput(one.Step) select new StepsBefore(one.Step, 0);
 
     [Rule] static Facts<StepsBefore> MoreBefore(Table<IsStep> all) => from one in all where Generalizing.HasInput(one.Step) from input in one.Step.First from before in input.StepsBefore select new StepsBefore(one.Step, before + 1);
@@ -381,6 +361,9 @@ static class Stepping
 [Repeat(BoundedBy = "how many keys an order has")]
 static class Matching
 {
+    /// <summary>More keys than an order has.</summary>
+    const int MostMatched = 1 << 20;
+
     [Rule] static Facts<OrderMatches> Nothing(Table<Ordered> all) => from one in all select new OrderMatches(one.By, 0, 0);
 
     [Rule]
@@ -418,12 +401,14 @@ static class Matching
         from one in all
         join row in rows on new { one.By, Number = one.Variable } equals new { row.By, row.Number }
         where FactOf(row.Variable) is { } fact && one.Columns == Ordering.KeyOf(fact)
-        select new OrderMatches(one.By, one.Variable + 1, one.First + one.Columns);
+        let keys = one.First + one.Columns
+        where one.Variable < MostMatched && keys >= 0 && keys <= MostMatched
+        select new OrderMatches(one.By, one.Variable + 1, keys);
 }
 
 /// <summary>Finds the rules that have the general form, how they go through tables, and the repeats that find values.</summary>
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte)],
-    Stages = [typeof(Numbering), typeof(Generalizing)],
-    Outputs = [typeof(IsNotGeneral), typeof(TiledBy), typeof(FindsValues), typeof(Formed)])]
+    Stages = [typeof(Numbering), typeof(Generalizing), typeof(Equating)],
+    Outputs = [typeof(IsNotGeneral), typeof(TiledBy), typeof(FindsValues), typeof(Formed), typeof(Dictated)])]
 public static partial class GeneralFinding;
