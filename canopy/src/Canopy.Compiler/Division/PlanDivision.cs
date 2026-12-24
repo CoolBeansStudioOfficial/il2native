@@ -4,7 +4,7 @@ using Task = Canopy.Compiler.Rules.Task;
 
 namespace Canopy.Compiler.Division;
 
-/// <summary>How a repeat is divided, as <see cref="Choosing"/> says.</summary>
+/// <summary>How a repeat is divided, as <see cref="WayFinding"/> says.</summary>
 enum RepeatWay { Grows, Spreads, Unites }
 
 /// <summary>

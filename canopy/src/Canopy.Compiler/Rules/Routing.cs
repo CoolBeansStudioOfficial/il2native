@@ -475,7 +475,7 @@ public static class Routing
         typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn),
         typeof(PiecesIn), typeof(MadeEarlier), typeof(RuleIn), typeof(byte)],
     Stages = [
-        typeof(Beginning), typeof(Choosing), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
+        typeof(Beginning), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(Guarding), typeof(SpreadDividing), typeof(Uniting), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
         typeof(Arrivals), typeof(Untelling), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling)],
     Outputs = [

@@ -92,7 +92,7 @@ public enum Said { IsThere, IfAny, Value }
         typeof(RepeatStep), typeof(Partition), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot),
         typeof(OneWordType), typeof(GrownOf), typeof(StillGrows), typeof(GivenBy)],
     Rules = [typeof(BeingLate), typeof(AskingAll), typeof(PairingUp)])]
-public static class Choosing
+public static class WayFinding
 {
     static bool IsOnePerRow(Ref<Declared> fact) => fact.Combine != Combining.Union && fact.Keys == 1 && fact.Columns.At(0) is { } key && key.Type.Form == TypeForm.Ref;
 
