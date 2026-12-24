@@ -85,6 +85,7 @@ sealed partial class CudaKernels
                 {
                     Traits = traits | If(number == 0, Traits.Begins) | If(stage.Next >= 0, Traits.Lists) | If(next >= 0, Traits.Goes),
                     Lines = code,
+                    Sizes = writers[group[0]].Sizes,
                     Inner = [.. Enumerable.Range(0, number).Select(m => new Fill(Role.Found) { Texts = [Met(m)] }), .. Enumerable.Range(0, Math.Min(number, most)).Select(m => new Fill(Role.Passed) { Texts = [Met(m)] })],
                 });
                 for (var i = 0; i < group.Count; i++)

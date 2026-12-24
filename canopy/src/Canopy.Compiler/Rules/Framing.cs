@@ -194,9 +194,10 @@ public enum Filling
 /// <param name="Columns">A bit for each of A to F that is a column which gets a name, and 64 times that for those whose size has one.</param>
 /// <param name="Texts">What values are called, or anything else that is a text already.</param>
 /// <param name="Lines">For a body: what it does.</param>
+/// <param name="Sizes">For a body: the columns whose size it needs besides those that its lines say.</param>
 /// <param name="Whole">For what a kernel has: the filler that is the kernel itself.</param>
 [Table] public readonly partial record struct Filler(
-    Ref<Divided> In, Role Role, int Place, Traits Traits, int A, int B, int C, int D, int E, int F, int Columns, Primitive Kind, Range<Operand> Texts, Range<Instruction> Lines, Range<Filler> Inner, Ref<Filler>? Whole);
+    Ref<Divided> In, Role Role, int Place, Traits Traits, int A, int B, int C, int D, int E, int F, int Columns, Primitive Kind, Range<Operand> Texts, Range<Instruction> Lines, Range<NumberOf> Sizes, Range<Filler> Inner, Ref<Filler>? Whole);
 
 /// <param name="IsIndex">Whether numbers may find their place in this column of starts without a hash.</param>
 [Table] public readonly partial record struct StoredColumn(Primitive Kind, bool IsIndex);
@@ -301,6 +302,8 @@ public static class Framing
     [Rule]
     static Facts<Mentions> Sizing(Table<Filler> fillers) =>
         from one in fillers.Rows from line in one.Lines.Rows where NamesSize(line, one.In.Target) && line.A < one.In.Columns.Count select new Mentions(ScopeOf(one), true, line.A);
+
+    [Rule] static Facts<Mentions> SizingElsewhere(Table<Filler> fillers) => from one in fillers.Rows from size in one.Sizes.Rows select new Mentions(ScopeOf(one), true, size.Value);
 
     static int ValueOf(Ref<Filler>? of, int field, int place) => of is { } one ? field switch { 0 => one.A, 1 => one.B, 2 => one.C, 3 => one.D, 4 => one.E, 5 => one.F, _ => place } : place;
 
