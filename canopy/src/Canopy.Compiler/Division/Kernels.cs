@@ -60,6 +60,7 @@ sealed class Kernels
             var isCpu = recorder.Target == Target.Cpu;
             var sets = input.Filler.Reserve(isCpu ? 0 : recorder.Sets.Count);
             var whole = input.Divided.Add(new(recorder.Target, input.StoredColumn.AddRange([.. recorder.Columns.Select((c, i) => new StoredColumn(c, recorder.Indexes.Contains(i)))]), functions, sets, fields, FirstCount + recorder.Counts));
+            if (recorder.Target == Target.WebGpu && input.LibraryText.Count == 0) AddLibrary(whole);
             var number = 0;
             foreach (var kernel in division.All()) Add(whole, number++, kernel, input.Filler.Reserve(1)[0], division.Depth);
             for (var i = 0; i < functions.Count; i++)
@@ -72,7 +73,7 @@ sealed class Kernels
 
         var result = KernelWriting.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var left = new Dictionary<Target, ReadOnlyMemory<byte>> { [Target.Cpu] = output.Cpu, [Target.Cuda] = output.Cuda };
+        var left = new Dictionary<Target, ReadOnlyMemory<byte>> { [Target.Cpu] = output.Cpu, [Target.Cuda] = output.Cuda, [Target.WebGpu] = output.WebGpu };
 
         // The CPU's kernels are one text for each division, and those of a graphics card one each.
         foreach (var division in divisions.Where(d => d.Count > 0)) division.Texts = [.. Enumerable.Range(0, division.Recorder.Target == Target.Cpu ? 1 : division.Count).Select(_ => Next(division.Recorder.Target))];
@@ -90,7 +91,19 @@ sealed class Kernels
         void Add(Ref<Divided> whole, int number, Fill fill, Ref<Filler> place, int depth)
         {
             Put(whole, number, fill, place);
-            input.Kernel.Add(new(whole, number, FrameOf(input.Divided[whole].Target == Target.Cpu ? Frames.Cpu(fill.Role, depth) : Frames.Cuda(fill.Role, fill.Variant)), place));
+            input.Kernel.Add(new(whole, number, FrameOf(input.Divided[whole].Target switch { Target.Cpu => Frames.Cpu(fill.Role, depth), Target.Cuda => Frames.Cuda(fill.Role, fill.Variant), _ => Frames.WebGpu(fill.Role, fill.Variant) }), place));
+        }
+
+        // The library's functions, by the names that the rules have for them.
+        void AddLibrary(Ref<Divided> whole)
+        {
+            var parts = WebGpu.WgslLibrary.Parts;
+            var (places, own) = (input.LibraryText.Reserve(parts.Count), input.Filler.Reserve(parts.Count));
+            for (var i = 0; i < parts.Count; i++)
+            {
+                Put(whole, i, new(Role.Library) { Texts = [parts[i].Text, parts[i].Shared] }, own[i]);
+                input.LibraryText[places[i]] = new(parts[i].Part, own[i], input.LibraryNeed.AddRange([.. parts[i].Needs.Select(n => new LibraryNeed(places[n]))]));
+            }
         }
 
         Range<Filler> Inside(Ref<Divided> whole, IReadOnlyList<Fill> inner, Ref<Filler> kernel)
@@ -104,9 +117,9 @@ sealed class Kernels
         Filler Row(Ref<Divided> whole, Fill fill, int place, Ref<Filler>? kernel, Range<Filler> inner)
         {
             int Number(int field) => field < fill.Numbers.Count ? fill.Numbers[field] : -1;
-            var columns = 0;
+            var (columns, target) = (0, input.Divided[whole].Target);
             for (var field = 0; field < fill.Numbers.Count; field++)
-                if (fill.Numbers[field] >= 0) columns |= Roles.ColumnsOf(fill.Role) & (1 << field | 1 << (field + Roles.Index));
+                if (fill.Numbers[field] >= 0 && target != Target.WebGpu) columns |= Roles.ColumnsOf(fill.Role) & (1 << field | 1 << (field + Roles.Index));
             return new(
                 whole, fill.Role, place, fill.Traits | Fill.If(place == 0, Traits.First) | Fill.If(fill.Kind == Primitive.Bool, Traits.Truth) | Fill.If(Layouts.IsWide(fill.Kind), Traits.Wide),
                 Number(0), Number(1), Number(2), Number(3), Number(4), Number(5), columns, fill.Kind,
