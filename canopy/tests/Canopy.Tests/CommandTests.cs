@@ -371,7 +371,8 @@ public class CommandTests
 
     /// <summary>
     /// So many rows that cards may group them by a hash table, which is given up if a sample was wrong about how many groups there are. What the totals
-    /// are of is computed after the rows are sorted, and the rows of groups are looked up before their best ones are found.
+    /// are of is computed after the rows are sorted, and the rows of groups are looked up before their best ones are found. WebGPU only sorts them, which
+    /// other tests cover, and some of its cards cannot have so much memory at once.
     /// </summary>
     [Theory]
     [InlineData(100, 0)]
@@ -427,7 +428,7 @@ public class CommandTests
                 new PickBest([table[2]], order, rows, start, count, true, last),
             ],
             [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
-            devices: Devices.On(library), memory: 1L << 30));
+            devices: Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), memory: 1L << 30));
     }
 
     [Theory, MemberData(nameof(Sizes))]
