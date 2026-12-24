@@ -53,10 +53,16 @@ static class PipelineWriter
             [.. Enum.GetValues<PipeLineKind>().SelectMany(line => Enum.GetValues<StepPart>().Where(p => p == StepPart.Begin || line == PipeLineKind.Step).Select(part => new PipeLine(line, part)))]);
         // The lines of all kernels are found together.
         var bodies = new Bodies();
-        var plans = program.Pipelines.Select(p => (p.Plan, Solved: isMerged ? Solving.Solver.Solve(p.Plan) : null, Depth: DepthOf(p))).ToList();
-        var byRules = new PlanDivision([.. plans.SelectMany(p => p.Solved is null ? new[] { (p.Plan, false) } : [(p.Plan, false), (p.Solved, true)])], isMerged, hasCards);
+        var plans = program.Pipelines.Select(p =>
+        {
+            Pipeline? forCards = null;
+            var solved = isMerged ? Solving.Solver.Solve(p.Plan, out forCards) : null;
+            return (p.Plan, Solved: solved, ForCards: hasCards ? forCards : null, Depth: DepthOf(p));
+        }).ToList();
+        var byRules = new PlanDivision(
+            [.. plans.SelectMany(p => new[] { (p.Plan, false), (p.Solved!, true), (p.ForCards!, true) }.Where(one => one.Item1 is not null))], isMerged, hasCards);
         var divisions = plans.ConvertAll(p => (
-            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards, p.Depth), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards, p.Depth) with { Unsolved = p.Plan } : null));
+            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards, p.Depth), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards, p.Depth, p.ForCards) with { Unsolved = p.Plan } : null));
         bodies.Lower();
         var schedules = new ScheduleWriter(input, tables);
         foreach (var (at, (pipeline, divided)) in program.Pipelines.Zip(divisions).Index())

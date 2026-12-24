@@ -56,9 +56,18 @@ sealed class Solver
         General? InForm(Rule rule, int number) => found.Others.Contains(number) ? null : General.From(rule, found.Steps[number], name => tables[name]);
     }
 
-    public static Pipeline Solve(Pipeline plan)
+    public static Pipeline Solve(Pipeline plan) => Solve(plan, out _);
+
+    /// <param name="forCards">The solution for graphics cards, where it is another one.</param>
+    public static Pipeline Solve(Pipeline plan, out Pipeline? forCards)
     {
-        var shortest = Shortest.Of(plan.Contents, plan.Outputs);
+        var (shortest, cardsDiffer) = Shortest.Of(plan.Contents, plan.Outputs, forCards: false);
+        forCards = cardsDiffer ? SolveFrom(plan, Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps) : null;
+        return SolveFrom(plan, shortest);
+    }
+
+    static Pipeline SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest)
+    {
         var found = General.Find([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
         var (solver, solved) = Solve([]);
 

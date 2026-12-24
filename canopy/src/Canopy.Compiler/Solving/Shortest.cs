@@ -15,24 +15,28 @@ sealed class Shortest
     readonly IReadOnlyList<string> outputs;
     readonly Dictionary<string, TableDeclaration> tables;
     readonly Numbers numbers;
+    readonly bool forCards;
+    bool cardsDiffer;
     List<PlanStep> steps;
 
-    Shortest(Library contents, IReadOnlyList<string> outputs)
+    Shortest(Library contents, IReadOnlyList<string> outputs, bool forCards)
     {
-        (this.contents, this.outputs) = (contents, outputs);
+        (this.contents, this.outputs, this.forCards) = (contents, outputs, forCards);
         tables = contents.Tables.ToDictionary(t => t.Name);
         steps = [.. contents.Stages.SelectMany(s => s.Steps)];
         numbers = new([.. steps]);
     }
 
-    public static IReadOnlyList<PlanStep> Of(Library contents, IReadOnlyList<string> outputs)
+    /// <param name="forCards">Whether the steps are for graphics cards.</param>
+    /// <returns>The steps, and whether those for graphics cards can be others.</returns>
+    public static (IReadOnlyList<PlanStep> Steps, bool CardsDiffer) Of(Library contents, IReadOnlyList<string> outputs, bool forCards)
     {
-        var shortest = new Shortest(contents, outputs);
+        var shortest = new Shortest(contents, outputs, forCards);
         while (shortest.steps.Count > 0 && shortest.Shorten(shortest.LookAt()))
         {
         }
 
-        return shortest.steps;
+        return (shortest.steps, shortest.cardsDiffer);
     }
 
     static IReadOnlyList<Rule> RulesOf(PlanStep step) => step is Repeat repeat ? repeat.Rules : [((RunRule)step).Rule];
@@ -231,7 +235,7 @@ sealed class Shortest
         foreach (var fact in kinds.Select(k => k.Makes).Concat(outputs).Concat(look.Mentions.SelectMany(m => m))) if (fact is not null) names.LearnTable(fact);
         var formulas = new Formulas(names, input.Formula, said.SelectMany(s => s.Items.Select(i => i.Is).Concat(s.Named.Keys).Concat(s.Named.Values).Concat<object?>([s.Made, s.Begins]).OfType<object>()));
 
-        var whole = input.AllOfIt.Add(new(0));
+        var whole = input.AllOfIt.Add(new(forCards));
         var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count, whole))]);
         var sayings = input.Saying.AddRange([.. kinds.Select(k => new Saying(turns[k.Step], k.Makes is null ? null : names.TableOf(k.Makes), k.Kind))]);
         var sayingOf = kinds.Select((k, i) => (k.Step, i)).GroupBy(k => k.Step).ToDictionary(g => g.Key, g => g.First().i);
@@ -253,6 +257,7 @@ sealed class Shortest
         input.IsOutput.AddRange([.. outputs.Select(o => new IsOutput(names.TableOf(o)))]);
         var result = OwnRules.Finish(options => DetourFinding.Run(input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        cardsDiffer |= made.TreeTakenOver.Count > 0;
         if (made.GoesByRows.Count == 0 && made.SpareNow.Count == 0) return false;
 
         var writing = new Writing(made, formulas, numbers);

@@ -85,6 +85,17 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         }
     }
 
+    /// <summary>A graphics card waits between rounds, so there what a tree finds in few steps is not left to them.</summary>
+    [Fact]
+    public void Graphics_cards_keep_what_a_tree_finds()
+    {
+        var one = Solver.Solve(PlanText.Read<Pipeline>(Canopy.Examples.Calls.OwnedByTree.Plan), out var cards);
+        Assert.DoesNotContain(Nodes.All(one.Contents.Stages), n => n is SolveDown);
+        Assert.Contains(Nodes.All(Assert.IsType<Pipeline>(cards).Contents.Stages), n => n is SolveDown);
+        Solver.Solve(PlanText.Read<Pipeline>(Canopy.Examples.Calls.OwnedByGroup.Plan), out var none);
+        Assert.Null(none);
+    }
+
     static int Facts(Pipeline plan) => plan.Contents.Tables.OfType<FactTable>().Count();
 
     static int Steps(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);

@@ -21,22 +21,32 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
     {
         /// <summary>For a solution: the plan it solved, whose rules are all reported.</summary>
         public Pipeline? Unsolved { get; init; }
+
+        /// <summary>What graphics cards run, where it is another solution than <see cref="Plan"/>.</summary>
+        public Pipeline? ForCards { get; init; }
     }
 
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
     /// <param name="depth">How deep the class for it is in others.</param>
     /// <param name="hasCards">Whether there are kernels for graphics cards, as there are unless a project that never uses one leaves them out.</param>
-    public static Divisions Divide(Pipeline plan, Bodies bodies, PlanDivision divided, bool isMerged, bool hasCards, int depth) => new(
-        plan, Divider.Divide(plan, Target.Cpu, bodies, divided, isMerged, depth: depth + 1), Divider.Divide(plan, Target.WebGpu, bodies, divided, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, divided, isMerged, hasCards));
+    /// <param name="forCards">What graphics cards run, where it is another solution.</param>
+    public static Divisions Divide(Pipeline plan, Bodies bodies, PlanDivision divided, bool isMerged, bool hasCards, int depth, Pipeline? forCards = null) => new(
+        plan, Divider.Divide(plan, Target.Cpu, bodies, divided, isMerged, depth: depth + 1), Divider.Divide(forCards ?? plan, Target.WebGpu, bodies, divided, isMerged, hasCards),
+        Divider.Divide(forCards ?? plan, Target.Cuda, bodies, divided, isMerged, hasCards))
+    {
+        ForCards = forCards,
+    };
 
     /// <param name="depth">How deep the class is in others.</param>
     public Ref<ProgramParts> Add(Divisions divided, string name, int depth)
     {
         var (plan, unsolved, cpu, webGpu, cuda) = (divided.Plan, divided.Unsolved, divided.Cpu(), divided.WebGpu(), divided.Cuda());
+        var onCards = divided.ForCards ?? plan;
         Sizes.Add((plan.Name, Target.Cpu, cpu.Kernels, cpu.Cpu.Length));
         foreach (var (target, of) in new[] { (Target.WebGpu, webGpu), (Target.Cuda, cuda) }) Sizes.Add((plan.Name, target, of.Card.Count, of.Card.Sum(k => (long)k.Length)));
         return input.ProgramParts.Add(new(
-            tables.Bytes(name), depth, Divided(cpu), Divided(webGpu), Divided(cuda), Numbers(Enumerable.Range(0, cpu.Kernels)), input.AssumedTiling.AddRange([.. plan.Assumes.Select(Assumed)]),
+            tables.Bytes(name), depth, Divided(cpu, plan), Divided(webGpu, onCards), Divided(cuda, onCards), Numbers(Enumerable.Range(0, cpu.Kernels)),
+            input.AssumedTiling.AddRange([.. plan.Assumes.Union(onCards.Assumes).Select(Assumed)]),
             Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(cpu.Cpu), parts));
 
         Range<TableUse> Uses(IEnumerable<string> names) => input.TableUse.AddRange([.. names.Select(n => new TableUse(tables.TableOf(n)))]);
@@ -49,19 +59,26 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
             return new(known.IndexOf(tiling.Owner), layout.Columns.Take(column).Sum(c => c.Count), tiling.Table == Model.Bytes.Name ? -1 : known.IndexOf(tiling.Table));
         }
 
-        Ref<Rules.Division> Divided(DividedPipeline divided)
+        Ref<Rules.Division> Divided(DividedPipeline divided, Pipeline run)
         {
-            var solvedAway = SolvedAway(divided);
+            var solvedAway = SolvedAway(divided, run);
             var (made, arguments) = commands.Add(divided.Commands);
             return input.Division.Add(new(
                 tables.Bytes(divided == cpu ? "" : PackedText.Pack(string.Concat(divided.Card.Select(k => k + "\0")))), tables.Bytes(divided.Columns), divided.Counts,
-                Places(divided.Inputs, _ => false), Places(divided.Facts, plan.Outputs.Contains), input.PlacedRule.AddRange([.. divided.Rules.Select(Placed).Concat(solvedAway)]),
+                Places(divided.Inputs, _ => false), Places(Listed(divided.Facts), plan.Outputs.Contains), input.PlacedRule.AddRange([.. divided.Rules.Select(r => Placed(r, run)).Concat(solvedAway)]),
                 made, arguments,
                 tables.Bytes(divided.Texts.Length == 0 ? "" : Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(divided.Texts, true))));
         }
 
+        // A pipeline reads a fact by its place among those of one core. Graphics cards that keep more have the others after them.
+        IReadOnlyList<TableLayout> Listed(IReadOnlyList<TableLayout> facts)
+        {
+            var places = cpu.Facts.Select((f, i) => (f.Table.Name, i)).ToDictionary(f => f.Name, f => f.i);
+            return [.. facts.OrderBy(f => places.GetValueOrDefault(f.Table.Name, int.MaxValue))];
+        }
+
         // Every rule is reported. One that was solved away is part of what reads its fact, itself or through other rules that were.
-        List<PlacedRule> SolvedAway(DividedPipeline of)
+        List<PlacedRule> SolvedAway(DividedPipeline of, Pipeline run)
         {
             var listed = of.Rules.DistinctBy(r => r.Name).ToDictionary(r => r.Name);
             if (unsolved is null || listed.Count == 0) return [];
@@ -81,7 +98,7 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
                             continue;
                         }
 
-                        into.Add(OperationOf(reader.Name) is { Length: > 0 } operation ? operation : reader.Name);
+                        into.Add(OperationOf(reader.Name, run) is { Length: > 0 } operation ? operation : reader.Name);
                         rounds = kept.Rounds;
                     }
                 }
@@ -91,20 +108,20 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
             })];
         }
 
-        PlacedRule Placed((string Name, int Rows, int Bytes, int Rounds) rule)
+        PlacedRule Placed((string Name, int Rows, int Bytes, int Rounds) rule, Pipeline run)
         {
             // What is no rule is work of a step or of a fact.
             if (rule.Name.Contains(' ')) return new(tables.Later(rule.Name), rule.Rows, rule.Bytes, rule.Rounds, null, Numbers([]), tables.Bytes(""));
-            var found = plan.Contents.Stages.SelectMany(s => s.Steps).SelectMany(step => Model.RulesOf(step).Where(r => r.Name == rule.Name).Select(r => (Step: step, Rule: r))).First();
+            var found = run.Contents.Stages.SelectMany(s => s.Steps).SelectMany(step => Model.RulesOf(step).Where(r => r.Name == rule.Name).Select(r => (Step: step, Rule: r))).First();
             var states = Nodes.All(found.Step is Solved ? found.Step : found.Rule).Select(n => n switch { CarriedState state => state.States, Transition state => state.States, _ => 0 }).Where(n => n > 0);
             return new(
                 tables.NameOf(rule.Name), rule.Rows, rule.Bytes, rule.Rounds, found.Rule.Output is Emit emit ? tables.TableOf(emit.Fact) : null, Numbers(states),
-                tables.Bytes(OperationOf(rule.Name)));
+                tables.Bytes(OperationOf(rule.Name, run)));
         }
 
         // What a rule became part of: a step that is for several rules, or nothing.
-        string OperationOf(string rule) =>
-            plan.Contents.Stages.SelectMany(s => s.Steps).First(step => Model.RulesOf(step).Any(r => r.Name == rule)) switch
+        string OperationOf(string rule, Pipeline run) =>
+            run.Contents.Stages.SelectMany(s => s.Steps).First(step => Model.RulesOf(step).Any(r => r.Name == rule)) switch
             {
                 Solved { Results.Count: > 1 } solved => solved.Name,
                 Repeat repeat => repeat.Name,
