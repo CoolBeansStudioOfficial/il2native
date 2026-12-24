@@ -164,20 +164,20 @@ public static class FoldDividing
         !IsOver(one) ? new(Parameter.TableRows, one.Owner.Number, 0) : IsCovered(one) ? Carrying.RowsThrough(one.Solved) : new(Parameter.ExpandExpanded, Times.Of(one.Solved.Number, Fold.Members), 0);
 
     [Rule]
-    static Facts<KeptAt> OwnRow(Table<Folding> all) =>
+    static Facts<HeldFor> OwnRow(Table<Folding> all) =>
         from one in all.Rows
         from rows in one.Solved.First
         from row in rows.Kind == NodeKind.Scan ? rows.First : rows.Third
-        select new KeptAt(one.In, one.Solved, row, IsOver(one) && !IsCovered(one) ? Located.Columns : Located.Row, Fold.RowOf(one.Solved.Number));
+        select new HeldFor(one.In, one.Solved, row, IsOver(one) && !IsCovered(one) ? Located.Columns : Located.Row, Fold.RowOf(one.Solved.Number));
 
     [Rule]
-    static Facts<KeptAt> OwnerRow(Table<Folding> all) =>
+    static Facts<HeldFor> OwnerRow(Table<Folding> all) =>
         from one in all.Rows
         where IsOver(one) && one.Solved.UsesOwner
         from rows in one.Solved.First
         from owner in rows.First
         from row in owner.First
-        select new KeptAt(one.In, one.Solved, row, Located.Columns, Fold.OwnerOf(one.Solved.Number));
+        select new HeldFor(one.In, one.Solved, row, Located.Columns, Fold.OwnerOf(one.Solved.Number));
 
     // Results.
 
@@ -467,7 +467,7 @@ public static class ChangingPlaces
     static Facts<Argument> Values(Table<ChangesPlaces> all, Table<TableColumn> columns) =>
         from one in all.Rows
         join column in columns.Rows on new { Table = one.Fact, Column = one.Fact.Keys } equals new { column.Table, column.Column }
-        select new Argument(one.In, one.At, one.As, 0, 0, Labels.PartOf(one.Number, column.Leaf), Hand.Column(new Label(Parameter.PlaceValue, one.Fact.Number, column.Leaf)), null);
+        select new Argument(one.In, one.At, one.As, 0, 0, Labels.PartOf(one.Number, column.Leaf), Hand.Column(new Label(Parameter.PlaceValue, one.Fact.Number, column.Leaf + 1)), null);
 
     static bool SaysItself(Ref<Declared> fact) => fact.Combine == Combining.Only && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Ref;
 

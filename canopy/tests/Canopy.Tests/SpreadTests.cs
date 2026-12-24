@@ -174,6 +174,38 @@ public class SpreadTests
         }
     }
 
+    /// <summary>What makes long ways faster takes memory. If the host does not allow that much, the run does without.</summary>
+    [Theory]
+    [InlineData("line, any order")]
+    [InlineData("comb, both ways")]
+    public void Values_need_no_more_memory_than_before(string shape)
+    {
+        const int Size = 9000;
+        var type = Program.Value.GetType("FarRun")!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, Links(shape, Size, new Random(3), 0), 3, 100, 1])!;
+        var expected = Agreement.Run(type, input, Device.SingleCore);
+        foreach (var device in Devices.Parallel)
+        {
+            // Each amount is tried on a program that knows nothing yet of how much it takes.
+            var done = 0;
+            for (var memory = 1L << 19; memory <= 1L << 24; memory += memory / 4)
+            {
+                object result;
+                do result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Memory = memory }])!;
+                while (RunStatus.NeedsMoreRounds.Equals(Get(result, "Status")));
+                if (RunStatus.NeedsMoreRoom.Equals(Get(result, "Status")) && done == 0) continue;
+                Assert.True(RunStatus.Done.Equals(Get(result, "Status")), $"{device.Name}, {memory} bytes: {Get(result, "Status")} {Get(result, "Problem")}");
+                done++;
+                var (left, right) = (Get(Get(expected, "Output")!, "Far")!, Get(Get(result, "Output")!, "Far")!);
+                Assert.True(((System.Collections.IEnumerable)left).Cast<object>().Select(f => f.ToString()).SequenceEqual(((System.Collections.IEnumerable)right).Cast<object>().Select(f => f.ToString())), $"{device.Name}, {memory} bytes: Far differs.");
+            }
+
+            Assert.True(done > 0, device.Name);
+        }
+
+        static object? Get(object of, string name) => of.GetType().GetProperty(name)!.GetValue(of);
+    }
+
     [Theory]
     [MemberData(nameof(Shapes))]
     public void Values_spread_alike_along_every_shape(string shape)

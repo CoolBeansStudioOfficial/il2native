@@ -253,11 +253,11 @@ sealed partial class Divider
             switch (Tree.Role(number))
             {
                 case Tree.HandedOn:
-                    foreach (var (variable, at) in divider.divided.Kept[(divider.divided.PartitionOf(divider.plan, divider.target), n)].Where(k => input.Variables.ContainsKey(k.Variable.Id)))
+                    foreach (var (variable, _) in divider.divided.Kept[n].Where(k => input.Variables.ContainsKey(k.Variable.Id) && divider.named.ContainsKey(Tree.Column(n, number, Labels.PartOf(k.Variable.Id, 0)))))
                     {
                         var value = w.Evaluate(variable);
-                        divider.setsOf[at.First] = value.Set;
-                        w.Store([.. divider.layouts.Storage(variable.Type).Select((_, leaf) => Of(at.First with { Part = at.First.Part + leaf }))], value);
+                        divider.setsOf[variable.Id] = value.Set;
+                        w.Store([.. divider.layouts.Storage(variable.Type).Select((_, leaf) => Made(number, Labels.PartOf(variable.Id, leaf)))], value);
                     }
 
                     break;

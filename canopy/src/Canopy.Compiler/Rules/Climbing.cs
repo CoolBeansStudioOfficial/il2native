@@ -26,6 +26,10 @@ namespace Canopy.Compiler.Rules;
 /// <summary>How many values the state of a tree has, or all that is carried in a solution together.</summary>
 [Fact(Combine.Only)] public readonly partial record struct StatesOf(Ref<Node> Node, int Number);
 
+/// <summary>Where a solution finds something of its rows.</summary>
+/// <param name="First">The name of the first column. Others have the next parts.</param>
+[Fact(Combine.Any)] public readonly partial record struct HeldFor(Ref<Partition> In, Ref<Node> Solution, Ref<Node> Variable, Located As, Label First);
+
 /// <summary>That something needs a value that a tree gives each row.</summary>
 /// <param name="Value">Its place among those that it gives.</param>
 [Fact(Combine.Union)] public readonly partial record struct NeedsValue(Ref<Node> Tree, int Value);
@@ -34,9 +38,9 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Only)] public readonly partial record struct RowIs(Ref<Node> Tree, Ref<Node> Variable);
 
 /// <summary>A variable that the rows of a sequence have from the row that their range is of, and that something needs after it.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HandsOn(Ref<Node> Sequence, Ref<Node> Variable);
+[Fact(Combine.Any)] public readonly partial record struct PassesOn(Ref<Node> Sequence, Ref<Node> Variable);
 
-[Fact(Combine.Any)] public readonly partial record struct HandsOnAny(Ref<Node> Sequence);
+[Fact(Combine.Any)] public readonly partial record struct PassesAny(Ref<Node> Sequence);
 
 /// <summary>One of the commands of a tree.</summary>
 /// <param name="At">When it comes. What is in a loop has the time of the loop, and its own number after that.</param>
@@ -225,7 +229,7 @@ public static class StoringRanges
 /// <summary>Divides trees.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TypeColumn),
-    typeof(Slot), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree), typeof(Has)])]
+    typeof(Slot), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree), typeof(Has), typeof(RowIs)])]
 public static class Climbing
 {
     /// <summary>Which value of its rows a part of a tree is, or -1.</summary>
@@ -257,18 +261,16 @@ public static class Climbing
 
     [Rule] static Facts<NeedsValue> ByOthers(Table<LoneTree> all) => from one in all.Rows from slot in one.In.Slots.Part(0, 2).Rows select new NeedsValue(one.Tree, slot.Number);
 
-    [Rule] static Facts<RowIs> Rows(Table<Inside> parts) => from part in parts.Rows where IsSolved(part.Of.Kind) && part.Role == Ordering.RoleOfRow(part.Of.Kind) select new RowIs(part.Of, part.Part);
-
     [Rule]
-    static Facts<HandsOn> FromInput(Table<TreeAt> trees) =>
+    static Facts<PassesOn> FromInput(Table<TreeAt> trees) =>
         from tree in trees.Rows
         where tree.Tree.Kind == NodeKind.SolveSequence
         from input in tree.Tree.First
         from variable in input.Has
         where tree.Step < 0 || tree.Tree.NeededAfter.Contains(variable)
-        select new HandsOn(tree.Tree, variable);
+        select new PassesOn(tree.Tree, variable);
 
-    [Rule] static Facts<HandsOnAny> FromInputs(Table<HandsOn> all) => from one in all select new HandsOnAny(one.Sequence);
+    [Rule] static Facts<PassesAny> FromInputs(Table<PassesOn> all) => from one in all select new PassesAny(one.Sequence);
 
     // Something uses a variable if it is a part of anything else than what gives it.
     [Rule]
@@ -329,7 +331,7 @@ public static class Climbing
         var kind = tree.Tree.Kind;
         var isWanted = tree.Tree.NeedsValue.Contains(0) || tree.Tree.NeedsValue.Contains(1);
         if (kind == NodeKind.SolveSequence)
-            return number is Tree.Ranges or Tree.Members || (number == Tree.HandedOn && tree.Tree.HandsOnAny)
+            return number is Tree.Ranges or Tree.Members || (number == Tree.HandedOn && tree.Tree.PassesAny)
                 || (isWanted && (number is Tree.Link or Tree.DownMaps or Tree.Give || Tree.RoundsOf(number) == Tree.DownSlow));
         return number switch
         {
@@ -730,7 +732,7 @@ public static class Climbing
             one.Do == CommandKind.Update ? Hand.Column(Tree.Value(part.Of.Kind, part.Of.Number, true, false, value, column.Leaf)) : Hand.NewColumn(column.As), null);
 
     [Rule]
-    static Facts<Argument> Handed(Table<TreeCommand> all, Table<HandsOn> variables, Table<TypeColumn> columns) =>
+    static Facts<Argument> Handed(Table<TreeCommand> all, Table<PassesOn> variables, Table<TypeColumn> columns) =>
         from one in all.Rows
         where one.Number == Tree.HandedOn
         join given in variables.Rows on one.Tree.Tree equals given.Sequence
@@ -738,36 +740,43 @@ public static class Climbing
         join column in columns.Rows on type equals column.Type
         select new Argument(one.Tree.In, one.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf(given.Variable.Operator, column.Leaf), Hand.NewColumn(column.As), null);
 
-    [Rule]
-    static Facts<KeptAt> HandedVariables(Table<TreeAt> trees, Table<HandsOn> variables) =>
-        from tree in trees.Rows
-        join given in variables.Rows on tree.Tree equals given.Sequence
-        select new KeptAt(tree.In, tree.Tree, given.Variable, Located.Columns, Tree.Column(tree.Tree.Number, Tree.HandedOn, Labels.PartOf(given.Variable.Operator, 0)));
+    // Where all of it is.
+
+    static Label NameOf(Ref<Node> tree, Ref<Node> variable, int leaf) => new(Parameter.RelationColumn, tree.Number, Labels.PartOf(variable.Operator, leaf));
 
     [Rule]
-    static Facts<KeptAt> Values(Table<TreeAt> trees, Table<Inside> parts) =>
+    static Facts<AlsoCalled> HandedVariables(Table<TreeAt> trees, Table<PassesOn> variables, Table<TypeColumn> columns) =>
+        from tree in trees.Rows
+        join given in variables.Rows on tree.Tree equals given.Sequence
+        from type in given.Variable.Type
+        join column in columns.Rows on type equals column.Type
+        select new AlsoCalled(tree.In, NameOf(tree.Tree, given.Variable, column.Leaf), Tree.Column(tree.Tree.Number, Tree.HandedOn, Labels.PartOf(given.Variable.Operator, column.Leaf)));
+
+    [Rule]
+    static Facts<AlsoCalled> Values(Table<TreeAt> trees, Table<Inside> parts, Table<TypeColumn> columns) =>
         from tree in trees.Rows
         join part in parts.Rows on tree.Tree equals part.Of
         let value = ValueAt(part.Of.Kind, part.Role)
         where value >= 0 && IsStored(tree, value)
-        select new KeptAt(tree.In, tree.Tree, part.Part, Located.Columns, Tree.Value(part.Of.Kind, part.Of.Number, IsCpu(tree), part.Of.IsFree is not null, value, 0));
+        from type in part.Part.Type
+        join column in columns.Rows on type equals column.Type
+        select new AlsoCalled(tree.In, NameOf(tree.Tree, part.Part, column.Leaf), Tree.Value(part.Of.Kind, part.Of.Number, IsCpu(tree), part.Of.IsFree is not null, value, column.Leaf));
+
+    [Rule]
+    static Facts<AlsoCalled> OwnRow(Table<TreeAt> trees) =>
+        from tree in trees.Rows
+        where tree.Tree.Kind is NodeKind.Visit or NodeKind.SolveSequence
+        from row in tree.Tree.RowIs
+        select new AlsoCalled(tree.In, NameOf(tree.Tree, row, 0), tree.Tree.Kind == NodeKind.Visit ? Tree.Index(tree.Tree.Number, Tree.Visited) : Tree.MemberOf(tree.Tree.Number));
 
     // A solution goes over the same rows, or looks up what a tree gave them.
     [Rule]
-    static Facts<KeptAt> ForSolutions(Table<ClimbedBy> all, Table<Inside> values) =>
+    static Facts<HeldFor> ForSolutions(Table<ClimbedBy> all, Table<Inside> values) =>
         from one in all.Rows
         join value in values.Rows on new { Of = one.Climbed, Role = 1 } equals new { value.Of, value.Role }
         where one.Tree.NeedsValue.Contains(value.Place)
-        select new KeptAt(
+        select new HeldFor(
             one.In, one.Climbed.Owner.Root, value.Part, Located.Columns, Tree.Value(one.Tree.Kind, one.Tree.Number, one.In.Target == Target.Cpu, one.Tree.IsFree is not null, value.Place, 0));
-
-    [Rule]
-    static Facts<KeptAt> OwnRow(Table<TreeAt> trees) =>
-        from tree in trees.Rows
-        from row in tree.Tree.RowIs
-        select new KeptAt(
-            tree.In, tree.Tree, row, tree.Tree.Kind is NodeKind.Visit or NodeKind.SolveSequence ? Located.Columns : Located.Row,
-            tree.Tree.Kind == NodeKind.Visit ? Tree.Index(tree.Tree.Number, Tree.Visited) : Tree.MemberOf(tree.Tree.Number));
 
     [Rule]
     static Facts<AlsoCalled> HowMany(Table<TreeAt> trees) =>

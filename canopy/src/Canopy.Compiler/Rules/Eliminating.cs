@@ -8,13 +8,13 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>One rule in the general form, as an equation for the fact that it makes.</summary>
 /// <param name="Scans">The fact whose rows it goes over, if they are a fact's.</param>
+/// <param name="Row">The variable that goes over them.</param>
 /// <param name="Through">
-/// The rule that alone makes that fact. This one can go over the rows of that one instead, and then has the direct condition and output.
+/// The first rule that makes that fact. If this one went over the rows of that one instead, it would have the direct condition and output.
 /// </param>
-/// <param name="NeedsUnique">Whether that is the same only if the other one makes at most one fact for each of its rows.</param>
 [Table] public readonly partial record struct Law(
-    Ref<Declared>? Fact, Ref<Route> Over, Ref<Declared>? Scans, Ref<Formula> Condition, Ref<Formula> Output,
-    Ref<Law>? Through, bool NeedsUnique, Ref<Formula>? DirectCondition, Ref<Formula>? DirectOutput);
+    Ref<Declared>? Fact, Ref<Route> Over, Ref<Declared>? Scans, Ref<Formula>? Row, Ref<Formula> Condition, Ref<Formula> Output,
+    Ref<Law>? Through, Ref<Formula>? DirectCondition, Ref<Formula>? DirectOutput);
 
 /// <summary>One column of what a rule makes.</summary>
 [Table] public readonly partial record struct LawColumn(Ref<Law> Of, int Place, Ref<Formula> Value, Ref<Formula>? Direct);
@@ -25,7 +25,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A fact that only rules in the general form make.</summary>
 /// <param name="Value">What reading it of a row gives, by the placeholders of its rules, if that can be said.</param>
 /// <param name="Row">The variable that is the row in that.</param>
-/// <param name="IsNeeded">Whether something needs it that is not in the general form.</param>
+/// <param name="IsNeeded">Whether something needs it that is no formula: a rule that is not in the general form, or what rows a rule goes over.</param>
 [Table] public readonly partial record struct Removable(Ref<Declared> Fact, Ref<Formula>? Value, Ref<Formula>? Row, bool IsNeeded);
 
 /// <summary>A fact that a rule reads although it could compute it itself.</summary>
@@ -42,6 +42,28 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>That something may use a total of the rows before a row, itself or through what it reads.</summary>
 [Fact(Combine.Any)] public readonly partial record struct MayHaveTotal(Ref<Formula> Formula);
+
+[Fact(Combine.Min)] public readonly partial record struct FirstLaw(Ref<Declared> Fact, Ref<Law> Law);
+
+[Fact(Combine.Max)] public readonly partial record struct LastLaw(Ref<Declared> Fact, Ref<Law> Law);
+
+/// <summary>A variable that goes over the rows of a fact.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOwnRow(Ref<Formula> Variable);
+
+/// <summary>That something uses such a row itself, and not only its columns.</summary>
+[Fact(Combine.Any)] public readonly partial record struct UsesOwnRow(Ref<Formula> Formula);
+
+/// <summary>That something names rows of a fact that could be replaced, other than the one that is gone over. Such rows must be there.</summary>
+[Fact(Combine.Any)] public readonly partial record struct NamesRows(Ref<Formula> Formula, Ref<Declared> Of);
+
+/// <summary>That something uses what other rows give.</summary>
+[Fact(Combine.Any)] public readonly partial record struct UsesOthers(Ref<Formula> Formula);
+
+/// <summary>That something uses what a tree or a graph gives.</summary>
+[Fact(Combine.Any)] public readonly partial record struct UsesTree(Ref<Formula> Formula);
+
+/// <summary>That a rule can go over the rows that a fact is made from, unless that has to be one fact for each.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MayGoThrough(Ref<Law> Law);
 
 /// <summary>That something uses the state that it is inside of.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsInState(Ref<Formula> Formula);
@@ -126,7 +148,7 @@ public enum WayToFact
     Reads = [
         typeof(Formula), typeof(Meaning), typeof(Making), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable), typeof(Keeping), typeof(Typed),
         typeof(Declared), typeof(Name), typeof(Field)],
-    Rules = [typeof(Totaling), typeof(InState), typeof(AskingForFacts), typeof(DirectParts), typeof(ChoosingRows), typeof(Meaningful)])]
+    Rules = [typeof(NamingRows), typeof(Totaling), typeof(InState), typeof(AskingForFacts), typeof(DirectParts), typeof(ChoosingRows), typeof(Meaningful)])]
 public static class Weighing
 {
     /// <summary>The place of a rule's condition among its columns.</summary>
@@ -149,6 +171,33 @@ public static class Weighing
     [Rule] static Facts<AsRemovable> Removables(Table<Removable> all) => from one in all.Rows select new AsRemovable(one.Fact, one);
 
     [Rule] static Facts<KeptBy> Kept(Table<Keeping> all) => from one in all select new KeptBy(one.Reader, one.Fact);
+
+    // Which rules can go over what the facts that they go over are made from.
+
+    [Rule] static Facts<IsOwnRow> OwnRows(Table<Law> laws) => from law in laws.Rows from row in law.Row select new IsOwnRow(row);
+
+    [Rule] static Facts<FirstLaw> FirstMaker(Table<Law> laws) => from law in laws.Rows from fact in law.Fact select new FirstLaw(fact, law);
+
+    [Rule] static Facts<LastLaw> LastMaker(Table<Law> laws) => from law in laws.Rows from fact in law.Fact select new LastLaw(fact, law);
+
+    /// <summary>Whether rows that say the same twice make no difference, so that all of what a fact is made from can be gone over.</summary>
+    internal static bool IsSet(Ref<Law> law, Ref<Declared> scanned) =>
+        scanned.Limit == 0 && !Bypassing.HasValue(scanned) && !law.Condition.UsesOthers && !law.Output.UsesOthers && law.Output.Kind == NodeKind.Emit && law.Output.Table is { } made && made.Combine != Combining.Sum;
+
+    // A row itself must not be used, because there will be none.
+    [Rule]
+    static Facts<MayGoThrough> Through(Table<Law> laws) =>
+        from law in laws.Rows
+        from maker in law.Through
+        from fact in law.Scans
+        where maker != law && fact.FirstLaw == fact.LastLaw && (fact.Combine != Combining.Union || IsSet(law, fact)) && !law.Condition.UsesOwnRow && !law.Output.UsesOwnRow && !law.Condition.UsesTree && !law.Output.UsesTree
+        select new MayGoThrough(law);
+
+    [Rule] static Facts<IsNeeded> ByOwnRow(Table<Law> laws) => from law in laws.Rows from fact in law.Scans where law.Condition.UsesOwnRow || law.Output.UsesOwnRow select new IsNeeded(fact);
+
+    [Rule] static Facts<IsNeeded> NamedInCondition(Table<NamesRows> all, Table<Law> laws) => from one in all join law in laws.Rows on one.Formula equals law.Condition select new IsNeeded(one.Of);
+
+    [Rule] static Facts<IsNeeded> NamedInOutput(Table<NamesRows> all, Table<Law> laws) => from one in all join law in laws.Rows on one.Formula equals law.Output select new IsNeeded(one.Of);
 
     [Rule]
     static Facts<IsNotClosed> NotClosed(Table<IsInDirect> all) =>
@@ -265,6 +314,51 @@ public static class Weighing
         from one in all where one.How == WayToFact.Elsewhere from fact in one.Read.Formula.Table select new IsReadElsewhere(fact);
 }
 
+[Repeat(BoundedBy = "how deep expressions are")]
+static class NamingRows
+{
+    static bool Is(Ref<Formula>? part) => part is { } known && known.IsOwnRow;
+
+    [Rule] static Facts<UsesOwnRow> Itself(Table<Formula> formulas) => from f in formulas.Rows where f.Kind != NodeKind.ColumnOf && (Is(f.A) || Is(f.B) || Is(f.C)) select new UsesOwnRow(f);
+
+    [Rule] static Facts<UsesOwnRow> OnlyNamed(Table<Meaning> meanings) => from one in meanings where one.Value.IsOwnRow select new UsesOwnRow(one.Variable);
+
+    [Rule]
+    static Facts<UsesOwnRow> InParts(Table<Formula> formulas) =>
+        from f in formulas.Rows where (f.A is { } a && a.UsesOwnRow) || (f.B is { } b && b.UsesOwnRow) || (f.C is { } c && c.UsesOwnRow) select new UsesOwnRow(f);
+
+    [Rule] static Facts<UsesOwnRow> ByMeaning(Table<Meaning> meanings) => from one in meanings where one.Value.UsesOwnRow select new UsesOwnRow(one.Variable);
+
+    /// <summary>The fact whose rows something names.</summary>
+    static Ref<Declared>? Named(Ref<Formula> formula) => formula.Kind == NodeKind.NestingOf ? formula.Table : formula.Type is { } type && !formula.IsOwnRow ? Bypassing.RowOf(type) : null;
+
+    [Rule] static Facts<NamesRows> Rows(Table<Formula> formulas) => from f in formulas.Rows from fact in Named(f) where fact.AsRemovable is not null select new NamesRows(f, fact);
+
+    [Rule] static Facts<NamesRows> RowsInA(Table<NamesRows> all, Table<Formula> formulas) => from one in all join f in formulas.Rows on one.Formula equals f.A select new NamesRows(f, one.Of);
+
+    [Rule] static Facts<NamesRows> RowsInB(Table<NamesRows> all, Table<Formula> formulas) => from one in all join f in formulas.Rows on one.Formula equals f.B select new NamesRows(f, one.Of);
+
+    [Rule] static Facts<NamesRows> RowsInC(Table<NamesRows> all, Table<Formula> formulas) => from one in all join f in formulas.Rows on one.Formula equals f.C select new NamesRows(f, one.Of);
+
+    [Rule] static Facts<NamesRows> RowsByMeaning(Table<NamesRows> all, Table<Meaning> meanings) => from one in all join named in meanings on one.Formula equals named.Value select new NamesRows(named.Variable, one.Of);
+
+    [Rule] static Facts<UsesTree> Trees(Table<Formula> formulas) => from f in formulas.Rows where f.Kind == NodeKind.Climbed select new UsesTree(f);
+
+    [Rule]
+    static Facts<UsesTree> TreesInParts(Table<Formula> formulas) =>
+        from f in formulas.Rows where (f.A is { } a && a.UsesTree) || (f.B is { } b && b.UsesTree) || (f.C is { } c && c.UsesTree) select new UsesTree(f);
+
+    [Rule] static Facts<UsesTree> TreesByMeaning(Table<Meaning> meanings) => from one in meanings where one.Value.UsesTree select new UsesTree(one.Variable);
+
+    [Rule] static Facts<UsesOthers> Carried(Table<Formula> formulas) => from f in formulas.Rows where Weighing.IsCarried(f.Kind) || f.Kind == NodeKind.Climbed select new UsesOthers(f);
+
+    [Rule]
+    static Facts<UsesOthers> CarriedInParts(Table<Formula> formulas) =>
+        from f in formulas.Rows where (f.A is { } a && a.UsesOthers) || (f.B is { } b && b.UsesOthers) || (f.C is { } c && c.UsesOthers) select new UsesOthers(f);
+
+    [Rule] static Facts<UsesOthers> CarriedByMeaning(Table<Meaning> meanings) => from one in meanings where one.Value.UsesOthers select new UsesOthers(one.Variable);
+}
+
 [Repeat(BoundedBy = "how facts are made from each other")]
 static class Totaling
 {
@@ -288,7 +382,7 @@ static class Totaling
 
     [Rule]
     static Facts<MayHaveTotal> ByDirectCondition(Table<Placeholder> places) =>
-        from one in places where one.Place == Weighing.OfCondition from direct in one.Of.DirectCondition where direct.MayHaveTotal select new MayHaveTotal(one.Variable);
+        from one in places where one.Place == Weighing.OfCondition && one.Of.MayGoThrough from direct in one.Of.DirectCondition where direct.MayHaveTotal select new MayHaveTotal(one.Variable);
 
     [Rule]
     static Facts<MayHaveTotal> ByColumn(Table<Placeholder> places, Table<LawColumn> columns) =>
@@ -296,7 +390,7 @@ static class Totaling
 
     [Rule]
     static Facts<MayHaveTotal> ByDirectColumn(Table<Placeholder> places, Table<LawColumn> columns) =>
-        from one in places join column in columns on new { one.Of, one.Place } equals new { column.Of, column.Place } from direct in column.Direct where direct.MayHaveTotal select new MayHaveTotal(one.Variable);
+        from one in places where one.Of.MayGoThrough join column in columns on new { one.Of, one.Place } equals new { column.Of, column.Place } from direct in column.Direct where direct.MayHaveTotal select new MayHaveTotal(one.Variable);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]
@@ -331,9 +425,9 @@ static class AskingForFacts
 [Repeat(BoundedBy = "how deep expressions are")]
 static class DirectParts
 {
-    [Rule] static Facts<IsInDirect> Conditions(Table<Law> laws) => from law in laws.Rows from direct in law.DirectCondition select new IsInDirect(law, direct);
+    [Rule] static Facts<IsInDirect> Conditions(Table<Law> laws) => from law in laws.Rows where law.MayGoThrough from direct in law.DirectCondition select new IsInDirect(law, direct);
 
-    [Rule] static Facts<IsInDirect> Outputs(Table<Law> laws) => from law in laws.Rows from direct in law.DirectOutput select new IsInDirect(law, direct);
+    [Rule] static Facts<IsInDirect> Outputs(Table<Law> laws) => from law in laws.Rows where law.MayGoThrough from direct in law.DirectOutput select new IsInDirect(law, direct);
 
     [Rule] static Facts<IsInDirect> InA(Table<IsInDirect> all) => from one in all from part in one.Formula.A select new IsInDirect(one.Law, part);
 
@@ -347,13 +441,16 @@ static class DirectParts
 [Repeat(BoundedBy = "how many rules go over what others make")]
 static class ChoosingRows
 {
-    [Rule] static Facts<GoesThrough> Own(Table<Law> laws) => from law in laws.Rows where law.Through is null || law.IsNotClosed select new GoesThrough(law, false);
-
-    [Rule] static Facts<GoesThrough> Free(Table<Law> laws) => from law in laws.Rows where law.Through is not null && !law.IsNotClosed && !law.NeedsUnique select new GoesThrough(law, true);
+    [Rule] static Facts<GoesThrough> Own(Table<Law> laws) => from law in laws.Rows where !law.MayGoThrough || law.IsNotClosed select new GoesThrough(law, false);
 
     [Rule]
+    static Facts<GoesThrough> Free(Table<Law> laws) =>
+        from law in laws.Rows where law.MayGoThrough && !law.IsNotClosed from fact in law.Scans where Weighing.IsSet(law, fact) select new GoesThrough(law, true);
+
+    // Otherwise the other rule must make at most one fact for each of its rows.
+    [Rule]
     static Facts<GoesThrough> IfUnique(Table<Law> laws) =>
-        from law in laws.Rows where !law.IsNotClosed && law.NeedsUnique from other in law.Through from isOwn in other.IsAboutOwnRow select new GoesThrough(law, isOwn);
+        from law in laws.Rows where law.MayGoThrough && !law.IsNotClosed from fact in law.Scans where !Weighing.IsSet(law, fact) from other in law.Through from isOwn in other.IsAboutOwnRow select new GoesThrough(law, isOwn);
 
     [Rule] static Facts<Along> OwnRows(Table<Law> laws) => from law in laws.Rows from goes in law.GoesThrough where !goes select new Along(law, law.Over);
 

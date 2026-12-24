@@ -77,7 +77,7 @@ sealed partial class Divider
                 }, writes, rows);
         }
 
-        var variables = KeptBy(partition, n);
+        var variables = HeldFor(partition, n);
         if (number < Fold.All)
         {
             var result = solved.Results[number - Fold.Update];

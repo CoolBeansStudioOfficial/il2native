@@ -21,6 +21,8 @@ sealed partial class Divider
 
     bool IsReducible(FactTable fact) => isMerged && uses.IsReducible(fact);
 
+    public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
+
     /// <summary>Makes a place for each value of each row, and one that says whether the row has any.</summary>
     (int IsThere, IReadOnlyList<Reduced> Values) Places(int rows, IReadOnlyList<(Combining Combine, PlanType? Type)> values)
     {
@@ -30,10 +32,13 @@ sealed partial class Divider
         {
             w.Store(isThere, w.Int(0));
             foreach (var place in places.Where(p => p.Column >= 0))
-                w.Store(place.Column, place.Combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(place.Combine is Combining.Min or Combining.All ? -1 : 0));
+                w.Store(place.Column, Beginning(w, place.Combine));
         });
         return (isThere, places);
     }
+
+    /// <summary>What a place has before anything is given to it.</summary>
+    static Leaf Beginning(KernelWriter w, Combining combine) => combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(combine is Combining.Min or Combining.All ? -1 : 0);
 
     static int[] ChangedBy(int isThere, IReadOnlyList<Reduced> places) => [.. places.SelectMany(p => p.Columns).Append(isThere).Where(c => c >= 0)];
 

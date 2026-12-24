@@ -44,7 +44,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly ulong mostRoom;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
-    readonly Dictionary<(ParallelProgram Program, bool Capture), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge), Prepared> programs = [];
 
     /// <summary>How many bytes a program took for each byte of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
@@ -185,16 +185,17 @@ sealed unsafe class CudaSession : IDisposable
         return values;
     }
 
-    Prepared Prepare(ParallelProgram program, bool capture)
+    /// <param name="isLarge">Whether there are so many rows that its graph has more ways to group them. Few would wait for the kernels of those.</param>
+    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge)
     {
         uses++;
-        if (programs.TryGetValue((program, capture), out var known))
+        if (programs.TryGetValue((program, capture, isLarge), out var known))
         {
             known.LastUse = uses;
             return known;
         }
 
-        var recording = new CudaRecording(program.CudaSchedule, capture);
+        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge);
         var steps = CountOf(recording.Nodes);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Steps) + steps > MostSteps)
         {
@@ -202,7 +203,7 @@ sealed unsafe class CudaSession : IDisposable
             programs.Remove(key);
             Disconnect(oldest);
             Check(Driver.Free(oldest.Script));
-            if (ReferenceEquals(key.Program, program) || programs.ContainsKey((key.Program, !key.Capture))) continue;
+            if (ReferenceEquals(key.Program, program) || programs.Keys.Any(k => ReferenceEquals(k.Program, key.Program))) continue;
 
             // Nothing of that program is left, so its kernels go too, and what was learned of it.
             learned.Remove(key.Program);
@@ -214,7 +215,7 @@ sealed unsafe class CudaSession : IDisposable
         ulong script;
         Check(Driver.Allocate(&script, (nuint)recording.Script.Length * 4));
         Write<uint>(script, recording.Script);
-        return programs[(program, capture)] = new(recording, steps, script) { LastUse = uses };
+        return programs[(program, capture, isLarge)] = new(recording, steps, script) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
     }
@@ -252,7 +253,7 @@ sealed unsafe class CudaSession : IDisposable
                 {
                     // The condition begins as true, and the last step of each round decides it.
                     if (!loop.IsDecidedBefore) Check(Driver.GraphCreateHandle(&condition, graph, context, 1, 1));
-                    var what = new Driver.LoopNode { Kind = Driver.Conditional, Handle = condition, Condition = Driver.While, Bodies = 1, Context = context };
+                    var what = new Driver.LoopNode { Kind = Driver.Conditional, Handle = condition, Condition = loop.IsOnce ? Driver.If : Driver.While, Bodies = 1, Context = context };
                     Check(Driver.GraphAddLoop(&node, into, &before, before == 0 ? 0u : 1, &what));
                     Add(what.Made[0], loop.Body, condition);
                     (before, rule) = (node, null);
@@ -287,7 +288,8 @@ sealed unsafe class CudaSession : IDisposable
 
     static ulong Aligned(ulong size) => (size + CudaState.Alignment - 1) / CudaState.Alignment * CudaState.Alignment;
 
-    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options)
+    /// <param name="longest">For how many nanoseconds a kernel goes on that works until nothing is left.</param>
+    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, ulong longest)
     {
         Check(Driver.ContextSetCurrent(context));
         var schedule = program.CudaSchedule;
@@ -322,7 +324,7 @@ sealed unsafe class CudaSession : IDisposable
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
         var room = Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
         if (used > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {used} bytes.", (long)used, []);
-        var prepared = Prepare(program, options.Capture);
+        var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
         var recording = prepared.Recording;
 
         // A sort has the most tiles: 256 statuses for each of its own, of rows that have at least three columns of 4 bytes.
@@ -343,6 +345,9 @@ sealed unsafe class CudaSession : IDisposable
         (initial[CudaState.LastRule], initial[CudaState.Times]) = ((ulong)schedule.Rules.Count, (ulong)recording.TimesStart);
         (initial[CudaState.Epoch], initial[CudaState.Tiles]) = (epoch, status.Size / 8);
         initial[CudaRecording.Rows(Schedule.One)] = 1;
+        initial[recording.Allowed] = allowed;
+        initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
+        initial[recording.Longest] = longest;
         for (var t = 0; t < rows.Length; t++) initial[CudaRecording.Rows(schedule.Inputs[t].Rows)] = (ulong)rows[t];
         for (var i = 0; i < placed.Count; i++)
         {
@@ -388,7 +393,7 @@ sealed unsafe class CudaSession : IDisposable
             learned[program] = needed * 2.0 / Math.Max(used, 1);
 
             // Only a guess of the memory was too small, and not what the host allows. The attempt left nothing behind.
-            if (room < allowed) return Run(program, input, options);
+            if (room < allowed) return Run(program, input, options, longest);
             return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs);
         }
 

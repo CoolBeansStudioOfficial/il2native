@@ -18,10 +18,12 @@ sealed class FactUses(Pipeline plan, Layouts layouts, bool isGpu)
     {
         Combining.Sum => true,
         Combining.Any when type is null => true,
-        Combining.Any or Combining.All or Combining.Min or Combining.Max =>
-            type is not null and not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)],
+        Combining.Any or Combining.All or Combining.Min or Combining.Max => type is not null && HasOneWord(layouts, type),
         _ => false,
     };
+
+    /// <summary>Whether one word orders the values of a type, which are one number.</summary>
+    public static bool HasOneWord(Layouts layouts, PlanType type) => type is not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)];
 
     public bool IsReducible(FactTable fact) => fact.AtMostOnePerRow && fact.Nesting == 0 && IsReducible(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null);
 

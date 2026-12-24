@@ -46,6 +46,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         foreach (var line in code) hasNames |= writer.Recorder.Target == Target.Cpu && lines[line.Line.Index].Do is Act.Forever or Act.OverCount;
         var all = Spell(writer, code, isVector: false, given, hasNames);
         foreach (var line in all) Learn(line, result, functions, isInFunction && !hasNames && writer.Recorder.Target != Target.Cuda, writer.Recorder.Target);
+        result.Sizes.UnionWith(writer.Sizes);
         return result with
         {
             Code = all, Given = given, Functions = functions,

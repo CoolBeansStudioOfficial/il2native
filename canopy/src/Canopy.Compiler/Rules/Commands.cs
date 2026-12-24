@@ -15,7 +15,7 @@ public enum CommandKind
 {
     Unsupported, Apply, Keep, Expand, Sort, Divide, Pick, PickBest, GroupTotal, RunningTotal, Take, Concat, Scatter, Collapse, Gather, Fold, Produce, Along, Climb,
     Ascend, Rise, Walk, Emplace, Chain, Compact, Settle, Merge, Cover, Prefer, Update, Either, Quotient, Push, Unpack, Count, Mark, Loop, Break, Carry, Tally, MustEqual,
-    WriteBytes,
+    WriteBytes, Flow, Advance,
 }
 
 /// <summary>
@@ -69,6 +69,8 @@ public enum Parameter
     MustEqualExpected = 32 * (int)CommandKind.MustEqual, MustEqualActual, MustEqualProblem,
     WriteBytesRows = 32 * (int)CommandKind.WriteBytes, WriteBytesPieces, WriteBytesLength, WriteBytesFirst, WriteBytesSecond, WriteBytesThird, WriteBytesInput,
     WriteBytesSize, WriteBytesOutput,
+    FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade,
+    AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade,
 
     // What there is that no command makes, or that is known by something else than the command that does. After these a label has the number of
     // a table, or 0.
@@ -100,6 +102,9 @@ public enum Parameter
     /// <summary>The count of the rows of a relation that are stored. The number is that of its node, and not of a table.</summary>
     RelationRows,
 
+    /// <summary>A column of a variable of these rows. The part is <see cref="Labels.PartOf"/> the variable.</summary>
+    RelationColumn,
+
     /// <summary>For facts that have a place for each row that they could be about: whether it has one, and the value or the word that orders it.</summary>
     PlaceIsThere, PlaceValue,
 }
@@ -125,6 +130,9 @@ static class Labels
     public static Label RowsOf(Ref<Node> relation) =>
         relation.Kind == NodeKind.Unit ? One()
         : relation.Kind == NodeKind.Scan && relation.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : new(Parameter.RelationRows, relation.Number, 0);
+
+    /// <summary>The first column of a variable of the rows of a relation. The others have the next parts.</summary>
+    public static Label VariableOf(Ref<Node> relation, Ref<Node> variable) => new(Parameter.RelationColumn, relation.Number, PartOf(variable.Operator, 0));
 
     /// <summary>The place in a list of a part of one of several things, such as a variable of some rows and one of the columns that its type needs.</summary>
     public static int PartOf(int number, int leaf) => number * 64 + leaf + 1;

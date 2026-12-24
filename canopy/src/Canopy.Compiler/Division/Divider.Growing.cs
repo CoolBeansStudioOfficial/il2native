@@ -42,68 +42,9 @@ sealed partial class Divider
             layouts.Tables.Add(fact.Fact.Name, Layout(fact, columns));
         }
 
-        // Nothing is known yet, so only rules that do not wait for a fact give anything.
-        foreach (var fact in growing.Values)
-        {
-            fact.Candidates = (never, [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command(CommandKind.Concat, new List<int>(), new List<IReadOnlyList<int>>(), Count(), fact.Candidates.Columns);
-        }
-
-        Merge();
-        var numbers = new Dictionary<Rule, int>();
-        foreach (var step in repeat.Rules)
-        {
-            // What a helper costs is no cost of a rule that anyone wrote.
-            numbers.Add(step, rule = helpers.ContainsKey(((Emit)step.Output).Fact) ? -1 : rules.Count);
-            if (rule >= 0) rules.Add((step.Name, Count(), RowNumber, Count()));
-            if (!NeedsFacts(step, growing)) Produce(step, growing);
-            rule = -1;
-        }
-
-        foreach (var fact in growing.Values)
-        {
-            // Rules outside the repeat may have produced some too.
-            fact.Parts.AddRange(produced[fact.Fact.Name]);
-            fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
-            fact.Parts.Clear();
-        }
-
-        var preferred = isGpu ? null : PreferenceOf(repeat, growing);
         var drives = repeat.Rules.ToDictionary(r => r, r => DrivesOf(r, leaves[r]));
-        List<int> from = [], to = [], countsFrom = [], countsTo = [];
-        Loop(0, Rounds.Waits, () =>
-        {
-            Merge();
-            if (preferred is var (isLargest, improving)) Command(CommandKind.Prefer, growing.Values.Select(f => layouts.Tables[f.Fact.Name].Grown), isLargest, improving, growing.Values.SelectMany(f => IsAboutRow(f.Fact) ? new[] { f.New.Place, f.Changed.Row } : [f.New.Place]));
-            Command(CommandKind.Break, growing.Values.Select(f => f.New.Rows));
-            foreach (var step in repeat.Rules)
-            {
-                rule = numbers[step];
-                if (drives[step].Count > 0 && rule >= 0) Command(CommandKind.Tally, rules[rule].Rounds, One);
-                foreach (var begin in drives[step])
-                {
-                    drive = begin.Leaf is null ? null : begin;
-                    Produce(step, growing);
-                    drive = null;
-                }
-
-                rule = -1;
-            }
-
-            foreach (var fact in growing.Values)
-            {
-                var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
-                Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), rows, columns);
-                from.AddRange(columns);
-                to.AddRange(fact.Candidates.Columns);
-                countsFrom.Add(rows);
-                countsTo.Add(fact.Candidates.Rows);
-                fact.Parts.Clear();
-            }
-
-            Command(CommandKind.Carry, from, to, countsFrom, countsTo);
-        });
+        if (CanFlow(repeat, growing, drives)) Flow(repeat, growing, drives);
+        else GrowInRounds(repeat, growing, drives);
         foreach (var leaf in leaves.Values.SelectMany(l => l)) ready.Remove(leaf);
         foreach (var helper in growing.Keys.Where(helpers.ContainsKey).ToList())
         {
@@ -140,6 +81,72 @@ sealed partial class Divider
         sides.Clear();
         concerned.Clear();
         concernedGrowing.Clear();
+    }
+
+    /// <summary>Lets facts grow round by round, with kernels of its own for each rule.</summary>
+    void GrowInRounds(Repeat repeat, Dictionary<string, Growing> growing, Dictionary<Rule, IReadOnlyList<Drive>> drives)
+    {
+        // Nothing is known yet, so only rules that do not wait for a fact give anything.
+        foreach (var fact in growing.Values)
+        {
+            fact.Candidates = (never, [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
+            Command(CommandKind.Concat, new List<int>(), new List<IReadOnlyList<int>>(), Count(), fact.Candidates.Columns);
+        }
+
+        Merge();
+        var numbers = new Dictionary<Rule, int>();
+        foreach (var step in repeat.Rules)
+        {
+            // What a helper costs is no cost of a rule that anyone wrote.
+            numbers.Add(step, rule = helpers.ContainsKey(((Emit)step.Output).Fact) ? -1 : rules.Count);
+            if (rule >= 0) rules.Add((step.Name, Count(), RowNumber, Count()));
+            if (!NeedsFacts(step, growing)) Produce(step, growing);
+            rule = -1;
+        }
+
+        foreach (var fact in growing.Values)
+        {
+            // Rules outside the repeat may have produced some too.
+            fact.Parts.AddRange(produced[fact.Fact.Name]);
+            fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
+            Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
+            fact.Parts.Clear();
+        }
+
+        var preferred = isGpu ? null : PreferenceOf(repeat, growing);
+        List<int> from = [], to = [], countsFrom = [], countsTo = [];
+        Loop(0, Rounds.Waits, () =>
+        {
+            Merge();
+            if (preferred is var (isLargest, improving)) Command(CommandKind.Prefer, growing.Values.Select(f => layouts.Tables[f.Fact.Name].Grown), isLargest, improving, growing.Values.SelectMany(f => IsAboutRow(f.Fact) ? new[] { f.New.Place, f.Changed.Row } : [f.New.Place]));
+            Command(CommandKind.Break, growing.Values.Select(f => f.New.Rows));
+            foreach (var step in repeat.Rules)
+            {
+                rule = numbers[step];
+                if (drives[step].Count > 0 && rule >= 0) Command(CommandKind.Tally, rules[rule].Rounds, One);
+                foreach (var begin in drives[step])
+                {
+                    drive = begin.Leaf is null ? null : begin;
+                    Produce(step, growing);
+                    drive = null;
+                }
+
+                rule = -1;
+            }
+
+            foreach (var fact in growing.Values)
+            {
+                var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
+                Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), rows, columns);
+                from.AddRange(columns);
+                to.AddRange(fact.Candidates.Columns);
+                countsFrom.Add(rows);
+                countsTo.Add(fact.Candidates.Rows);
+                fact.Parts.Clear();
+            }
+
+            Command(CommandKind.Carry, from, to, countsFrom, countsTo);
+        });
 
         void Merge()
         {

@@ -100,4 +100,50 @@ public class NumberTests
             }
         }
     }
+
+    /// <summary>
+    /// Products of numbers of which some bits are known. NVIDIA's driver took the lowest bits for zeros if both numbers had bits that are
+    /// certainly ones.
+    /// </summary>
+    [Fact]
+    public void Products_of_numbers_with_known_bits_agree()
+    {
+        string[] conditions =
+        [
+            "((x | int.MaxValue) * (x | int.MaxValue) & 1) == 1", "((x | 1) * (x | 1) & 1) == 1", "((x | 1) * (x | 3) & 1) != 0", "((x | 3) * (x | 5) & 3) == 1",
+            "((x | 0xFFFF) * (x | 0xFFFF) & 1) == 1", "(((uint)x | 7u) * ((uint)x | 7u) & 7u) == 1u", "((x | 1) * (x | 1) * (x | 1) & 1) == 1", "((x | 1) * (x | 1)) % 2 != 0",
+            "((x | 9) * 3 & 1) == 1", "((x & 6) * (x & 6) & 3) == 0", "((x & ~3 | 1) * (x & ~3 | 2) & 3) == 2", "((x + 1) * (x | 1) & 1) == 1", "((x << 1 | 1) * (x << 2 | 1) & 1) == 1",
+            "((y | 1) * (y | 1) & 1) == 1", "((y | long.MaxValue) * (y | 5) & 1) == 1", "((x | 1) * (x | 1) >> 1 & 1) == 0", "Math.Max(x | 1, 1) * (x | 1) % 2 != 0",
+        ];
+        var names = Enumerable.Range(0, conditions.Length).ToList();
+        var program = Build.Load($$"""
+            using Canopy;
+            using System;
+            using System.Linq;
+            [Table] public readonly partial record struct N(int X, long Y);
+            {{string.Join("\n", names.Select(i => $"[Fact(Combine.Any)] public readonly partial record struct F{i}(Ref<N> N);"))}}
+            [Stage(Reads = [typeof(N)])]
+            public static class S
+            {
+                {{string.Join("\n", names.Select(i => $"[Rule] static Facts<F{i}> R{i}(Table<N> ns) => from n in ns.Rows let x = n.X let y = n.Y where {conditions[i]} select new F{i}(n);"))}}
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [{{string.Join(", ", names.Select(i => $"typeof(F{i})"))}}])] public static partial class P;
+            public static class Host
+            {
+                public static object Fill()
+                {
+                    var input = new P.Input();
+                    foreach (var x in (int[])[0, 1, 2, 3, -1, -2, 7, 12345678, -98765, int.MaxValue, int.MinValue]) input.N.Add(new(x, x * 5_000_000_019L));
+                    return input;
+                }
+            }
+            """);
+        var (type, input) = (program.GetType("P")!, program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, null)!);
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.For(20))
+        {
+            Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+            Agreement.SameSolved(type, input, expected, device, device.Name);
+        }
+    }
 }

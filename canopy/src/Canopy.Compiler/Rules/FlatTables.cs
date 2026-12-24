@@ -23,6 +23,9 @@ sealed class FlatTables(
     /// <summary>The names, by their numbers.</summary>
     public IReadOnlyList<string> Names { get; private set; } = [];
 
+    /// <summary>Whether <see cref="FillNumbers"/> will be asked for. The names of all values of enums are learned only then.</summary>
+    public bool HasNumbers { get; init; }
+
     public void Learn(string text) => texts.Add(text);
 
     public void LearnTable(string name)
@@ -52,6 +55,8 @@ sealed class FlatTables(
                         texts.Add(field.Name);
                         LearnType(field.Type);
                     }
+                else if (HasNumbers && declarationOf(name) is EnumDeclaration numbers)
+                    foreach (var value in numbers.Values) texts.Add(value.Name);
 
                 break;
         }
@@ -91,6 +96,15 @@ sealed class FlatTables(
 
     /// <summary>The types, each with its row.</summary>
     public IReadOnlyDictionary<PlanType, Ref<Typed>> Types => typeOf;
+
+    /// <summary>Adds the numbers of all enums that <see cref="TypeOf"/> was asked for so far.</summary>
+    public void FillNumbers(TableBuilder<EnumNumber> numbers)
+    {
+        foreach (var (type, place) in typeOf)
+            if (type is NamedType { Name: var name } && declarationOf(name) is EnumDeclaration declaration)
+                foreach (var value in declaration.Values)
+                    numbers.Add(new(place, nameOf[value.Name], value.Number.StartsWith('-') ? long.Parse(value.Number, System.Globalization.CultureInfo.InvariantCulture) : unchecked((long)ulong.Parse(value.Number, System.Globalization.CultureInfo.InvariantCulture))));
+    }
 
     public Range<byte> Bytes(string text) => bytes.AddRange(Encoding.UTF8.GetBytes(text));
 
