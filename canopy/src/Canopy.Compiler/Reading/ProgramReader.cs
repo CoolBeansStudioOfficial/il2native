@@ -132,12 +132,16 @@ sealed class ProgramReader
 
             // The rules, with those of each repeat together.
             var groups = held.Where(h => h.Rule is not null).GroupBy(h => holders[h.Holder].Attribute("RepeatAttribute") is not null ? h.Holder : -1).ToList();
+            var used = stages.Index().Where(s => s.Item.Plan is not null).SelectMany(s => Model.RulesOf(s.Item.Plan!).Select(r => (Stage: s.Index, Rule: r))).ToList();
+            List<Description> described = [.. model.OwnDescriptions];
             var flat = new Flat(
-                names, (input.Node, input.Inside, input.Together, input.Owner), [.. groups.Select(g => ((IReadOnlyList<Rule>)[.. g.Select(h => h.Rule!)], g.Key >= 0))], [.. orders.Select(o => o.Order)], model.RowFunction,
+                names, (input.Node, input.Inside, input.Together, input.Owner),
+                [.. groups.Select(g => ((IReadOnlyList<Rule>)[.. g.Select(h => h.Rule!)], g.Key >= 0)), ([.. used.Select(u => u.Rule)], false)], [.. orders.Select(o => o.Order), .. described], model.RowFunction,
                 out var owners);
             var ownerOf = flat.Owners.Index().Where(o => o.Item is Rule).ToDictionary(o => o.Item, o => owners[o.Index], ReferenceEqualityComparer.Instance);
 
-            Fill(ownerOf, [.. flat.Owners.Index().Where(o => o.Item is Number).Select(o => owners[o.Index])]);
+            Fill(used, ownerOf, [.. flat.Owners.Index().Where(o => o.Item is Number).Select(o => owners[o.Index])]);
+            input.OwnDescription.AddRange([.. Enumerable.Range(flat.Owners.Count - described.Count, described.Count).Select(i => new OwnDescription(owners[i]))]);
             var result = ProgramCheck.Run(input, Device.SingleCore);
             var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
             Report(output);
@@ -146,14 +150,14 @@ sealed class ProgramReader
             var rules = held.Select(h => h.Rule is { } rule ? rule with { Reads = reads.TryGetValue(ownerOf[rule].Index, out var tables) ? tables : Seq<string>.Empty } : null).ToList();
             var unread = output.HasUnread.Select(h => h.Holder.Index).ToHashSet();
             reader.Rules = [.. held.Index().Where(h => rules[h.Index] is not null && !unread.Contains(h.Item.Holder)).Select(h => (h.Item.Method, rules[h.Index]!))];
-            Assemble(reader, output, rules, flat.Tables);
+            Assemble(reader, output, rules, flat);
         }
 
         static IEnumerable<string> TablesOf(Stage stage) => stage.Reads.Concat(stage.Produces).Concat(Model.RulesOf(stage).SelectMany(r => r.Reads)).Distinct();
 
         static IEnumerable<Rule> BytesOf(StageSource stage) => stage.Plan is { } plan ? Model.RulesOf(plan).Where(r => r.Output is WriteBytes) : [];
 
-        void Fill(Dictionary<object, Ref<Owner>> ownerOf, IReadOnlyList<Ref<Owner>> orderOf)
+        void Fill(IReadOnlyList<(int Stage, Rule Rule)> used, Dictionary<object, Ref<Owner>> ownerOf, IReadOnlyList<Ref<Owner>> orderOf)
         {
             var holderAt = new Dictionary<INamedTypeSymbol, Ref<RuleHolder>>(SymbolEqualityComparer.Default);
             foreach (var (i, type) in holders.Index())
@@ -180,6 +184,7 @@ sealed class ProgramReader
                         if (holderAt.TryGetValue(type, out var holder)) input.StageHolder.Add(new(at, holder, place));
             }
 
+            input.LibraryRule.AddRange([.. used.Select(u => new LibraryRule(stageAt[u.Stage], ownerOf[u.Rule]))]);
             foreach (var (i, pipeline) in pipelines.Index())
             {
                 var type = pipeline.Symbol;
@@ -206,8 +211,10 @@ sealed class ProgramReader
         }
 
         /// <summary>Makes the plans of the stages and pipelines that nothing is wrong with.</summary>
-        void Assemble(ProgramReader reader, ProgramCheck.Output output, IReadOnlyList<Rule?> rules, IReadOnlyList<TableDeclaration> tables)
+        void Assemble(ProgramReader reader, ProgramCheck.Output output, IReadOnlyList<Rule?> rules, Flat flat)
         {
+            var tables = flat.Tables;
+            var typeNames = names.Types.Where(t => t.Key is NamedType).ToDictionary(t => t.Value.Index, t => ((NamedType)t.Key).Name);
             var broken = output.IsBrokenStage.Select(s => s.Stage.Index).ToHashSet();
             var after = output.StepAfter.ToDictionary(s => (s.Stage, s.Step), s => s.Steps);
             var places = output.HoldsAt.ToDictionary(h => (h.Stage.Index, h.Holder.Index), h => h.Place);
@@ -218,12 +225,17 @@ sealed class ProgramReader
                 steps[s.Index].GroupBy(r => r.Step).OrderBy(g => after.TryGetValue((g.First().Stage, g.Key), out var count) ? count : 0)
                     .ThenBy(g => places[(s.Index, held[g.Key.Index].Holder)]).ThenBy(g => g.Key.Index).Select(StepOf).ToSeq())).ToList();
 
+            var usedTypes = output.BundledType.Select(b => (In: b.In?.Index ?? -1, Is: typeNames.GetValueOrDefault(b.Type.Index))).Where(b => b.Is is not null).ToLookup(b => b.In, b => b.Is!);
+            var usedTables = output.BundledTable.ToLookup(b => b.In?.Index ?? -1, b => tables[b.Table.Index].Name);
+            var usedFunctions = output.BundledOwner.Select(b => (In: b.In?.Index ?? -1, Is: (flat.Owners[b.Owner.Index] as RowFunction)?.Name)).Where(b => b.Is is not null).ToLookup(b => b.In, b => b.Is!);
             var own = plans.Where((plan, i) => plan is not null && stages[i].IsOwn).Select(p => p!).ToList();
-            if (own.Count > 0) reader.Library = model.Contents(own, [], isLibrary: true);
+            if (own.Count > 0) reader.Library = Contents(null, own);
 
             var silent = output.IsBrokenPipeline.Select(p => p.Pipeline.Index).Concat(output.FirstFault.Where(f => f.Site == FaultSite.Pipeline).Select(f => f.At)).ToHashSet();
-            reader.Pipelines = [.. pipelines.Index().Where(p => !silent.Contains(p.Index)).Select(p => p.Item).Select(p => new PipelineSource(p.Symbol, new(
-                Names.Of(p.Symbol), p.Inputs!.ToSeq(), p.Outputs!.ToSeq(), model.Contents([.. p.Stages.Select(s => plans[s]!)], p.Inputs!.Concat(p.Outputs!)), Seq<Tiling>.Empty)))];
+            reader.Pipelines = [.. pipelines.Index().Where(p => !silent.Contains(p.Index)).Select(p => new PipelineSource(p.Item.Symbol, new(
+                Names.Of(p.Item.Symbol), p.Item.Inputs!.ToSeq(), p.Item.Outputs!.ToSeq(), Contents(p.Index, [.. p.Item.Stages.Select(s => plans[s]!)]), Seq<Tiling>.Empty)))];
+
+            Library Contents(int? pipeline, IReadOnlyList<Stage> all) => model.Contents(all, usedTypes[pipeline ?? -1], usedTables[pipeline ?? -1], usedFunctions[pipeline ?? -1]);
 
             PlanStep StepOf(IGrouping<Ref<HeldRule>, RuleInStage> step)
             {
