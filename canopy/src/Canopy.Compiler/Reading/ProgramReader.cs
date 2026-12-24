@@ -33,7 +33,9 @@ sealed class ProgramReader
     public static ProgramReader ReadTables(Compilation compilation, CancellationToken cancel)
     {
         var reader = new ProgramReader(new Model(compilation, cancel));
-        reader.Tables = [.. reader.model.TablesOf(compilation.Assembly)
+        var declared = reader.model.TablesOf(compilation.Assembly);
+        if (declared.Count > 0) reader.model.Learn(declared);
+        reader.Tables = [.. declared
             .Select(type => (type, reader.model.Try(() => reader.model.Table(type))!))
             .Where(table => table.Item2 is not null)];
         return reader;
@@ -200,19 +202,14 @@ sealed class ProgramReader
 
         void Report(ProgramCheck.Output output)
         {
-            var at = 0;
-            foreach (var ((first, number), size) in output.FirstFault.Zip(output.FaultNumber).Zip(output.FaultSize))
-            {
-                var place = first.Site switch
+            foreach (var (fault, problem, message) in Model.Messages(output.FirstFault, output.FaultNumber, output.FaultSize, output.Messages))
+                model.Report(Diagnostic.Create(problem, fault.Site switch
                 {
-                    FaultSite.Rule => held[first.At].Method.Place(),
-                    FaultSite.Repeat => holders[first.At].Attribute("RepeatAttribute")!.Location(),
-                    FaultSite.Order => orders[first.At].Place,
-                    _ => pipelines[first.At].Attribute.Location(),
-                };
-                model.Problems.Add(Diagnostic.Create(Canopy.Compiler.Problems.All[number.Number - 1], place ?? Location.None, System.Text.Encoding.UTF8.GetString(output.Messages.Slice(at, size.Bytes).ToArray())));
-                at += size.Bytes;
-            }
+                    FaultSite.Rule => held[fault.At].Method.Place(),
+                    FaultSite.Repeat => holders[fault.At].Attribute("RepeatAttribute")!.Location(),
+                    FaultSite.Order => orders[fault.At].Place,
+                    _ => pipelines[fault.At].Attribute.Location(),
+                } ?? Location.None, message));
         }
 
         /// <summary>Makes the plans of the stages and pipelines that nothing is wrong with.</summary>
