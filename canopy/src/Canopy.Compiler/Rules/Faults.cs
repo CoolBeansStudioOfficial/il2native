@@ -16,6 +16,18 @@ public enum FaultSite
 
     /// <summary>The attribute of a pipeline: <see cref="PipelineClass"/>.</summary>
     Pipeline,
+
+    /// <summary>Where a type is used: <see cref="Rules.Symbol"/>.</summary>
+    Type,
+
+    /// <summary>A property: <see cref="SymbolColumn"/>.</summary>
+    Column,
+
+    /// <summary>Where a type is declared: <see cref="Rules.Symbol"/>.</summary>
+    Symbol,
+
+    /// <summary>What marks a type as a fact.</summary>
+    Mark,
 }
 
 /// <summary>Everything that the build rejects by rules. Of several that are wrong with one thing, the first is said.</summary>
@@ -29,6 +41,10 @@ public enum FaultKind
 
     // Pipelines.
     Misshapen, InputIsFact, InputRefersToOther, NotAStage, StageTwice, ReadsUnknown, MadeLater, MadeInSeveral, NoStageMakes, TwoOutputs, TwoInputs,
+
+    // Types and tables. From WrongLimit on they are about what [Fact] says.
+    NoSuchType, NotATable, StructShape, TableShape, OuterShape, HiddenTable, NoColumns, ColumnType, TableAndFact, NameOfColumn,
+    WrongLimit, WrongNesting, NestingColumn, AllOfOther, OptionalValue, SumOfOther, MinOfOther, MaxOfOther, FloatKey,
 }
 
 /// <summary>Something that is wrong, and the names that a message about it has.</summary>
@@ -48,6 +64,7 @@ public static class Faults
 {
     static int NumberOf(FaultKind kind) => kind switch
     {
+        FaultKind.NoSuchType or FaultKind.NotATable or FaultKind.StructShape or FaultKind.ColumnType => 2,
         FaultKind.Tie => 5,
         FaultKind.NotGiven => 10,
         FaultKind.Loops => 11,
@@ -81,7 +98,7 @@ public static class Faults
         return after;
     }
 
-    static Write Message(Ref<Fault> fault) => fault.Kind < FaultKind.NotGiven ? OfRepeat(fault) : fault.Kind < FaultKind.Misshapen ? OfStage(fault) : OfPipeline(fault);
+    static Write Message(Ref<Fault> fault) => fault.Kind < FaultKind.NotGiven ? OfRepeat(fault) : fault.Kind < FaultKind.Misshapen ? OfStage(fault) : fault.Kind < FaultKind.NoSuchType ? OfPipeline(fault) : fault.Kind < FaultKind.WrongLimit ? OfType(fault) : OfFact(fault);
 
     static Write OfRepeat(Ref<Fault> fault) => fault.Kind switch
     {
@@ -122,5 +139,32 @@ public static class Faults
         FaultKind.NoStageMakes => Write.Text("No stage produces the output ") + Text(fault.One) + Write.Text("."),
         FaultKind.TwoOutputs => Write.Text("Two outputs are named ") + Text(fault.One) + Write.Text("."),
         _ => Write.Text("Two inputs are named ") + Text(fault.One) + Write.Text("."),
+    };
+
+    static Write OfType(Ref<Fault> fault) => fault.Kind switch
+    {
+        FaultKind.NoSuchType => Write.Text("Rules have no ") + Text(fault.One) + Write.Text(". Use bool, integers of 8 to 64 bits, float, double, enums, positional record structs of these, Ref and Range."),
+        FaultKind.NotATable => Text(fault.One) + Write.Text(" is not a table. Mark it with [Table] or [Fact]."),
+        FaultKind.StructShape => Text(fault.One) + Write.Text(" must be a positional record struct of numbers, bools, enums and such structs."),
+        FaultKind.TableShape => Text(fault.One) + Write.Text(" must be a readonly partial record struct without type parameters."),
+        FaultKind.OuterShape => Text(fault.One) + Write.Text(" must be partial and have no type parameters, because it contains the table ") + Text(fault.Other) + Write.Text("."),
+        FaultKind.HiddenTable => Text(fault.One) + Write.Text(" must be public or internal, so that Canopy can use it."),
+        FaultKind.NoColumns => Text(fault.One) + Write.Text(" must list its columns after its name, as in ") + Text(fault.One) + Write.Text("(int Size), and have no other properties."),
+        FaultKind.ColumnType => Write.Text("The column ") + Text(fault.One) + Write.Text(" cannot have this type. Only a Ref may be optional, and a set is a fact combined by Union."),
+        FaultKind.TableAndFact => Text(fault.One) + Write.Text(" is either a table or a fact, not both."),
+        _ => Text(fault.One) + Write.Text(" has a column with the name of the fact ") + Text(fault.Other) + Write.Text(", so ") + Text(fault.One) + Write.Text(".") + Text(fault.Other) + Write.Text(" would mean both."),
+    };
+
+    static Write OfFact(Ref<Fault> fault) => fault.Kind switch
+    {
+        FaultKind.WrongLimit => Write.Text("Only a fact combined by Union has a limit, and it is positive."),
+        FaultKind.WrongNesting => Write.Text("A nesting is positive, and a fact combined by Union or Sum has none."),
+        FaultKind.NestingColumn => Text(fault.One) + Write.Text(" states a nesting, so none of its columns can have that name."),
+        FaultKind.AllOfOther => Write.Text("A fact combined by All needs a bool as its last column."),
+        FaultKind.OptionalValue => Write.Text("The value ") + Text(fault.One) + Write.Text(" cannot be optional. Leave the fact out instead."),
+        FaultKind.SumOfOther => Write.Text("A fact combined by Sum needs an integer as its last column. The total of floating-point values depends on their order."),
+        FaultKind.MinOfOther => Write.Text("A fact combined by Min needs an integer, enum or Ref as its last column."),
+        FaultKind.MaxOfOther => Write.Text("A fact combined by Max needs an integer, enum or Ref as its last column."),
+        _ => Text(fault.One) + Write.Text(" cannot identify a fact, because floating-point equality is not identity."),
     };
 }
