@@ -77,7 +77,12 @@ public sealed class ScalarRun
     }
 
     /// <summary>Takes the bytes a rule wrote.</summary>
-    public void Emit(Bytes bytes) => written.Add(rule, bytes.ToArray(store.Charge));
+    public void Emit(Bytes bytes)
+    {
+        var made = bytes.ToArray(store.Charge);
+        written.Add(rule, made);
+        costs[rule] = costs[rule] with { Memory = made.Length };
+    }
 
     /// <summary>For generated code: the rows of a fact, to be given to <see cref="Settle"/>.</summary>
     public object Rows<T>() where T : struct, ITable<T> => store.Facts<T>();

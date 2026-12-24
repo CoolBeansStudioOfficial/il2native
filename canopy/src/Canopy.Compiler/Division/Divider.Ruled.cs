@@ -481,9 +481,19 @@ sealed partial class Divider
         List<(FactTable Fact, int Number, Finishing How)> all = [.. divided.Finished[(partition, now)]];
 
         // Rows in their final places may refer to each other, so all of those tables come first.
-        foreach (var (fact, number, _) in all.Where(f => f.How.Way == FinishingWay.AsItIs)) Place(fact, number);
+        foreach (var (fact, number, _) in all.Where(f => f.How.Way == FinishingWay.AsItIs)) Named(fact, number);
+        var after = commands.Count;
         if (divided.After(partition, now) is { } made) Add(made);
-        foreach (var (fact, number, _) in all) Place(fact, number);
+        Own(commands, after, (all.Count == 1 ? "fact " : "facts ") + string.Join(", ", all.Select(f => f.Fact.Name)), null, One);
+        foreach (var (fact, number, _) in all) Named(fact, number);
+
+        // Combining a fact's rows is for none of the rules that make them.
+        void Named(FactTable fact, int number)
+        {
+            var first = commands.Count;
+            Place(fact, number);
+            Own(commands, first, "fact " + fact.Name, null, One);
+        }
 
         void Place(FactTable fact, int number)
         {

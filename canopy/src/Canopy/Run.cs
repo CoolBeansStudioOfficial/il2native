@@ -50,6 +50,12 @@ public abstract class Device
 
     internal abstract DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options);
 
+    /// <summary>Translates a program's kernels for the device, and says how long it took. Processors run what is built.</summary>
+    internal virtual TimeSpan Prepare(ParallelProgram program) => default;
+
+    /// <summary>What preparing is expected to take before the next run of a program. Zero if it is prepared.</summary>
+    internal virtual TimeSpan ExpectedPreparation(ParallelProgram program) => default;
+
     sealed class ScalarDevice : Device
     {
         public override string Name => "scalar";
@@ -100,7 +106,10 @@ public enum RunStatus
     Defect,
 }
 
-/// <summary>What one rule cost.</summary>
+/// <summary>
+/// What one rule cost. Work that is for no rule by itself, such as combining a fact's rows, is listed by the name of its repeat or
+/// fact, which has a space in it.
+/// </summary>
 /// <param name="Rule">The rule's name.</param>
 /// <param name="Rows">The rows it produced, over every round, or -1 if only an unsolved run would count them.</param>
 /// <param name="Rounds">How many times it ran.</param>
@@ -122,12 +131,13 @@ public sealed class RunResult<O> where O : class
 {
     readonly Store? store;
     readonly RunOptions options;
+    readonly IReadOnlyList<RuleCost> costs;
 
     internal RunResult(
         RunStatus status, O? output, string? problem, long memory, IReadOnlyList<RuleCost> costs, Store? store,
         RunOptions options)
     {
-        (Status, Output, Problem, MemoryNeeded, Costs) = (status, output, problem, memory, costs);
+        (Status, Output, Problem, MemoryNeeded, this.costs) = (status, output, problem, memory, costs);
         (this.store, this.options) = (store, options);
     }
 
@@ -154,9 +164,18 @@ public sealed class RunResult<O> where O : class
     public TimeSpan Computation { get; internal init; }
 
     /// <summary>
-    /// What each rule cost. In a solved program, a rule whose facts were solved away is not there, because it was never run.
+    /// How long kernels were translated for the device before this run could use them. Zero once they are, and on processors.
     /// </summary>
-    public IReadOnlyList<RuleCost> Costs { get; }
+    public TimeSpan Preparation { get; internal init; }
+
+    /// <summary>
+    /// What each rule cost. In a solved program, a rule whose facts were solved away has no rows and no time of its own, and its
+    /// <see cref="RuleCost.Operation"/> says what took it in.
+    /// </summary>
+    public IReadOnlyList<RuleCost> Costs => field ??= FindCosts is null ? costs : FindCosts(costs);
+
+    /// <summary>Completes what the run counted, if anyone asks.</summary>
+    internal Func<IReadOnlyList<RuleCost>, IReadOnlyList<RuleCost>>? FindCosts { get; set; }
 
     /// <summary>
     /// The operations the run was made of, and how close each is to the least work that could do it. Empty for scalar, which

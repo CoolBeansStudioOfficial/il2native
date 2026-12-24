@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -62,8 +63,23 @@ sealed unsafe class CudaSession : IDisposable
     ulong epoch;
     long uses;
 
-    public CudaSession(int device, bool isChecked)
+    /// <summary>Where translated kernels are kept, and what they were translated for.</summary>
+    readonly string? folder;
+    readonly string card = "";
+
+    /// <summary>How long the last run had kernels translated and graphs made.</summary>
+    public TimeSpan Preparing { get; set; }
+
+    /// <summary>Has a program's kernels translated, if they are not.</summary>
+    public void Translated(ParallelProgram program)
     {
+        Check(Driver.ContextSetCurrent(context));
+        if (!kernels.ContainsKey(program)) kernels.Add(program, Translate([.. program.Cuda]));
+    }
+
+    public CudaSession(int device, bool isChecked, string? cache)
+    {
+        folder = cache;
         const uint WaitsByLooking = 1;
         fixed (nint* made = &context) Check(Driver.ContextCreate(made, WaitsByLooking, device));
         if (isChecked) checks = new();
@@ -75,6 +91,13 @@ sealed unsafe class CudaSession : IDisposable
         int version;
         Check(Driver.GetVersion(&version));
         leavesOut = version >= Driver.LeavesOut;
+        var called = stackalloc byte[256];
+        int major, driver;
+        const int Major = 75;
+        Check(Driver.DeviceGetName(called, 256, device));
+        Check(Driver.DeviceGetAttribute(&major, Major, device));
+        Check(Driver.GetVersion(&driver));
+        card = $"{Marshal.PtrToStringUTF8((nint)called)} {major} {driver}\n";
         IReadOnlyList<string> all = [.. CudaPreparing.All(leavesOut), .. CudaCommands.All];
         (var translated, own) = Translate([.. all.AsParallel().AsOrdered().Select(PtxWriter.Write)]);
         foreach (var (text, kernel) in all.Zip(translated)) commands.Add(text, kernel);
@@ -141,6 +164,8 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>What the card runs for the text of a module.</summary>
     byte[] Link(string code)
     {
+        var kept = folder is null ? null : Path.Combine(folder, KernelFiles.NameOf(Encoding.UTF8.GetBytes(card + code)));
+        if (kept is not null && KernelFiles.Read(kept) is { } known) return known;
         const int ErrorLog = 5, ErrorLogSize = 6, Room = 8192, Text = 1;
         var names = stackalloc int[2] { ErrorLog, ErrorLogSize };
         var log = stackalloc byte[Room];
@@ -150,7 +175,7 @@ sealed unsafe class CudaSession : IDisposable
         nuint length;
         log[0] = 0;
         Check(Driver.ContextGetCurrent(&before));
-        Check(Driver.ContextSetCurrent(context));
+        if (before != context) Check(Driver.ContextSetCurrent(context));
         try
         {
             Check(Driver.LinkCreate(2, names, values, &link));
@@ -160,7 +185,9 @@ sealed unsafe class CudaSession : IDisposable
                 fixed (byte* data = text)
                     if (Driver.LinkAdd(link, Text, data, (nuint)text.Length, null, 0, null, null) != 0 || Driver.LinkComplete(link, &image, &length) != 0)
                         throw new InvalidOperationException($"A kernel was rejected. {Marshal.PtrToStringUTF8((nint)log)}");
-                return new ReadOnlySpan<byte>(image, (int)length).ToArray();
+                var made = new ReadOnlySpan<byte>(image, (int)length).ToArray();
+                if (kept is not null) KernelFiles.Write(kept, made);
+                return made;
             }
             finally
             {
@@ -169,7 +196,8 @@ sealed unsafe class CudaSession : IDisposable
         }
         finally
         {
-            _ = Driver.ContextSetCurrent(before);
+            // A thread of the pool is left without one. What it had may be gone by now, and giving that back would end the process.
+            if (before != context) _ = Driver.ContextSetCurrent(0);
         }
     }
 
@@ -210,6 +238,7 @@ sealed unsafe class CudaSession : IDisposable
             return known;
         }
 
+        var started = Stopwatch.GetTimestamp();
         var recording = new CudaRecording(program.CudaSchedule, capture, isLarge);
         var steps = CountOf(recording.Nodes);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Steps) + steps > MostSteps)
@@ -232,6 +261,7 @@ sealed unsafe class CudaSession : IDisposable
         Check(Driver.Allocate(&script, (nuint)recording.Script.Length * 4));
         Write<uint>(script, recording.Script);
         Check(Driver.Allocate(&nodes, (nuint)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8));
+        Preparing += Stopwatch.GetElapsedTime(started);
         return programs[(program, capture, isLarge)] = new(recording, steps, script, nodes) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
