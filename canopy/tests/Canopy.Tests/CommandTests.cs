@@ -454,13 +454,20 @@ public partial class CommandTests
     [InlineData(4_000_000, 0)]
     public void Groups_of_many_rows(int groups, int alone)
     {
-        const int Size = (1 << 22) + 1;
+        Groups((1 << 22) + 1, groups, alone, library => Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), 1L << 30);
+
+        // Some cards of WebGPU give no buffer of the size that so many rows need. Their table is used from far fewer rows on.
+        Groups((1 << 19) + 1, groups, alone / 8, library => Devices.On(library).OfType<Canopy.WebGpu.GpuDevice>(), 1L << 27);
+    }
+
+    static void Groups(int size, int groups, int alone, Func<Canopy.WebGpu.WebGpuLibrary?, IEnumerable<Device>> on, long memory)
+    {
         var random = new Random(groups);
-        int[] low = new int[Size], high = new int[Size], value = Numbers(random, Size, int.MinValue, int.MaxValue);
-        for (var i = 0; i < Size; i++)
+        int[] low = new int[size], high = new int[size], value = Numbers(random, size, int.MinValue, int.MaxValue);
+        for (var i = 0; i < size; i++)
         {
             // Some groups may have many rows, and all the others one, at the end where a few looks do not tell.
-            var group = i < Size - alone ? random.Next(groups) : groups + i;
+            var group = i < size - alone ? random.Next(groups) : groups + i;
             (low[i], high[i]) = (group * 7919, group % 3);
         }
 
@@ -471,7 +478,7 @@ public partial class CommandTests
         bench.Output(count, first, key, least, last, total);
         var names = new Dictionary<(int, int), int>();
         var (firsts, leasts, lasts, totals) = (new List<int>(), new List<int>(), new List<int>(), new List<long>());
-        for (var i = 0; i < Size; i++)
+        for (var i = 0; i < size; i++)
         {
             if (names.TryAdd((high[i], low[i]), firsts.Count))
             {
@@ -489,7 +496,7 @@ public partial class CommandTests
         }
 
         var sorted = names.OrderBy(n => n.Key.Item1).ThenBy(n => (uint)n.Key.Item2).Select(n => n.Value).ToArray();
-        long[] ones = new long[Size];
+        long[] ones = new long[size];
         Array.Fill(ones, 1);
         var (_, given) = bench.Input(ones);
         Devices.WithOwn(library => bench.Check(
@@ -500,7 +507,7 @@ public partial class CommandTests
                 new PickBest([table[2]], order, rows, start, count, true, last),
             ],
             [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
-            devices: Devices.On(library), memory: 1L << 30));
+            devices: on(library), memory: memory));
     }
 
     [Theory, MemberData(nameof(Sizes))]
