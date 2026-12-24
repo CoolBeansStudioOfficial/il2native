@@ -16,7 +16,7 @@ static class Levels
         foreach (var command in commands)
         {
             // Nothing moves across the end of a round, or across what is handed to the next.
-            var isBoundary = command is Break or Carry or Loop or Collapse or Flow or Advance;
+            var isBoundary = IsBoundary(command);
             var (reads, writes) = Needs(command);
             var level = isBoundary ? levels.Count : first;
             foreach (var read in reads) level = Math.Max(level, readable.GetValueOrDefault(read));
@@ -31,7 +31,11 @@ static class Levels
         return [.. levels.SelectMany(l => l.Chunk(Most))];
     }
 
-    static (HashSet<int> Reads, HashSet<int> Writes) Needs(Command command)
+    /// <summary>Whether nothing may move across a command.</summary>
+    public static bool IsBoundary(Command command) => command is Break or Carry or Loop or Collapse or Flow or Advance;
+
+    /// <summary>What a command reads and writes: each column as an even number, and each row count as an odd one.</summary>
+    public static (HashSet<int> Reads, HashSet<int> Writes) Needs(Command command)
     {
         var written = Liveness.WrittenBy(command).ToHashSet();
 
@@ -53,6 +57,7 @@ static class Levels
         Sort c => ([c.Rows], []),
         Divide c => ([c.Rows], [c.Groups]),
         Pick c => ([c.Groups], []),
+        Cuda.Grouping c => ([c.Sort.Rows], [c.Divide.Groups]),
         PickBest c => ([c.Rows, c.Groups], []),
         GroupTotal c => ([c.Rows, c.Groups], []),
         RunningTotal c => ([c.Rows], []),

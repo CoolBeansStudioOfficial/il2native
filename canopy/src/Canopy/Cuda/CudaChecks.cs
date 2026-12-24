@@ -146,17 +146,20 @@ sealed unsafe partial class CudaChecks : IDisposable
             var line = lines[i];
             if (Access().Match(line) is { Success: true } used)
             {
-                var (space, bits, gets, address, offset) = (used.Groups[1].Value, used.Groups[2].Value, used.Groups[3].Value, used.Groups[4].Value, used.Groups[5].Value);
+                var (condition, space, bits, gets) = (used.Groups[1].Value, used.Groups[2].Value, used.Groups[3].Value, used.Groups[4].Value);
+                var (address, offset) = (used.Groups[5].Value, used.Groups[6].Value);
                 result.Append(CultureInfo.InvariantCulture, $$"""
                         add.s64 %look0, {{address}}, {{(offset == "" ? "0" : offset)}};
                         ld.param.u64 %look1, [state];
                         ld.global.b64 %look1, [%look1+{{8 * CudaState.Regions}}];
-                        call (%fine), check_, (%look0, {{int.Parse(bits, CultureInfo.InvariantCulture) / 8}}, %look1, {{places.Count}}, {{(space == "shared" ? near : 0)}});
+                        mov.u32 %fine, 1;
+                        {{condition}}call (%fine), check_, (%look0, {{int.Parse(bits, CultureInfo.InvariantCulture) / 8}}, %look1, {{places.Count}}, {{(space == "shared" ? near : 0)}});
                         setp.ne.u32 %is_fine, %fine, 0;
 
                     """);
-                if (gets != "") result.Append(CultureInfo.InvariantCulture, $"    mov.{(gets[1] == 'd' ? "b64" : "b32")} {gets}, 0;\n");
-                line = $"    @%is_fine {line.TrimStart()}";
+                if (gets != "") result.Append(CultureInfo.InvariantCulture, $"    {condition}mov.{(gets[1] == 'd' ? "b64" : "b32")} {gets}, 0;\n");
+                if (condition != "") result.Append(CultureInfo.InvariantCulture, $"    and.pred %is_fine, %is_fine, {condition.Trim()[1..]};\n");
+                line = $"    @%is_fine {line.TrimStart()[condition.Length..]}";
                 places.Add($"{lines.First(l => l.Contains(".entry", StringComparison.Ordinal))}\n{string.Join('\n', lines[Math.Max(0, i - LinesBefore)..(i + 1)])}");
             }
 
@@ -180,7 +183,7 @@ sealed unsafe partial class CudaChecks : IDisposable
         _ = Driver.FreeOnHost(told);
     }
 
-    [GeneratedRegex(@"^\s*(?:ld|st|atom)\.(?:[a-z_]+\.)*?(global|shared)\.(?:[a-z]+\.)?[a-z](\d+) (?:(%\w+), )?\[(%d\d+)(?:\+(-?\d+))?\]")]
+    [GeneratedRegex(@"^\s*(@!?%p\d+ )?(?:ld|st|atom)\.(?:[a-z_]+\.)*?(global|shared)\.(?:[a-z]+\.)?[a-z](\d+) (?:(%\w+), )?\[(%d\d+)(?:\+(-?\d+))?\]")]
     private static partial Regex Access();
 
     [GeneratedRegex(@"\.shared \.align 8 \.b8 \w+\[(\d+)\]")]

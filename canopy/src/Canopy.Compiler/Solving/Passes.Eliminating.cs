@@ -58,7 +58,7 @@ sealed partial class Passes
         Local NameOf(int law, int column) => names.TryGetValue((law, column), out var name) ? name
             : names[(law, column)] = numbers.New(column < 0 ? Bool : ((Emit)plain[law].Output).Columns[column].Type);
         var values = makers.ToDictionary(m => m.Key, m => ValueOf(facts[m.Key], [.. m], NameOf));
-        var direct = plain.Select((law, i) => Through(law, i)).ToList();
+        var direct = plain.Select(Through).ToList();
 
         var solving = new Passes(
             contents, [.. plain.SelectMany(ExpressionsOf), .. direct.OfType<General>().SelectMany(ExpressionsOf), .. values.Values.OfType<Expr>(), .. names.Values, .. rowOf.Values], makers.Select(m => m.Key));
@@ -70,11 +70,10 @@ sealed partial class Passes
         for (var i = 0; i < laws.Count; i++)
         {
             var (law, other) = (plain[i], direct[i]);
-            var scanned = law.Rows is Scan scan && makers.Contains(scan.Table) ? scan.Table : null;
+            var (scanned, row) = law.Rows is Scan scan && makers.Contains(scan.Table) ? (scan.Table, scan.Row) : ((string?)null, null);
             input.Law[places[i]] = new(
                 law.Output is Emit emit && makers.Contains(emit.Fact) ? solving.tables.TableOf(emit.Fact) : null, routePlaces[over[i]], scanned is null ? null : solving.tables.TableOf(scanned),
-                solving.Of(law.Condition), solving.Of(law.Output),
-                other is null ? null : places[makers[scanned!].Single()], scanned is not null && !IsSetFor(law, facts[scanned]), other is null ? null : solving.Of(other.Condition), other is null ? null : solving.Of(other.Output));
+                row is null ? null : solving.Of(row), solving.Of(law.Condition), solving.Of(law.Output), other is null ? null : places[makers[scanned!].First()], other is null ? null : solving.Of(other.Condition), other is null ? null : solving.Of(other.Output));
             if (law.Output is not Emit { Columns: var columns }) continue;
             for (var c = 0; c < columns.Count; c++) input.LawColumn.Add(new(places[i], c, solving.Of(columns[c]), other is null ? null : solving.Of(((Emit)other.Output).Columns[c])));
         }
@@ -83,7 +82,7 @@ sealed partial class Passes
         foreach (var fact in makers.Select(m => m.Key))
             input.Removable.Add(new(
                 solving.tables.TableOf(fact), values[fact] is { } value ? solving.Of(value) : null, values[fact] is null ? null : solving.Of(RowOf(((RefType)facts[fact].Columns[0].Type).Table)),
-                needed.Contains(fact) || plain.Any(law => MustRead(law, fact))));
+                needed.Contains(fact) || plain.Any(law => IsReadByRows(law, fact))));
         foreach (var (rule, fact) in kept)
             for (var i = 0; i < laws.Count; i++)
                 if (laws[i].Rule == rule && makers.Contains(fact)) input.Keeping.Add(new(places[i], solving.tables.TableOf(fact)));
@@ -101,18 +100,11 @@ sealed partial class Passes
             })],
             [.. made.ComputesOften.Select(c => (laws[c.Reader.Index].Rule, solving.tables.Tables[c.Fact.Index].Name))]);
 
-        // Whether rows that say the same twice make no difference, so that all of what a fact is made from can be gone over.
-        bool IsSetFor(General law, FactTable scanned) =>
-            scanned.Limit == 0 && (scanned.Combine == Combining.Union || !scanned.HasValue) && !law.Carries && law.Output is Emit emit && facts[emit.Fact].Combine != Combining.Sum;
-
-        // A rule over a fact's rows as one over the rows of the only rule that makes the fact, or null if that is another thing.
-        General? Through(General law, int number)
+        // A rule over a fact's rows as one over the rows of the first rule that makes the fact.
+        General? Through(General law)
         {
-            if (law.Rows is not Scan scan || !makers.Contains(scan.Table) || makers[scan.Table].ToList() is not [var from] || from == number || law.Parts.Any(p => p is Climbed)) return null;
-            if (facts[scan.Table].Combine == Combining.Union && !IsSetFor(law, facts[scan.Table])) return null;
-
-            // The row itself must not be used, because there will be none.
-            if (UsesRow(law, scan.Row)) return null;
+            if (law.Rows is not Scan scan || !makers.Contains(scan.Table)) return null;
+            var from = makers[scan.Table].First();
             var copy = law.Renamed(numbers, law.RowVariables);
             var fact = facts[scan.Table];
             Expr In(Expr expr) => Nodes.Rewrite(expr, node => node is ColumnOf column && column.Row.Equals(scan.Row) ? NameOf(from, fact.Columns.ToList().FindIndex(c => c.Name == column.Name)) : node);
@@ -131,19 +123,10 @@ sealed partial class Passes
             return copy;
         }
 
-        bool UsesRow(General law, Local row) =>
-            law.Parts.Concat<object>([law.Condition, law.Output]).SelectMany(Nodes.All).Any(n => n is not ColumnOf && Nodes.Children(n).Any(c => c.Equals(row))) || law.Condition.Equals(row);
-
-        // Whether a rule needs a fact in a way that nothing else can take the place of: its rows themselves, or what goes over them.
-        bool MustRead(General law, string fact)
-        {
-            var isOver = law.Rows is Scan scan && scan.Table == fact;
-            if (!isOver && Nodes.All(law.Rows).Any(n => (n is Scan s && s.Table == fact) || (n is FactOf f && f.Fact == fact) || (n is ColumnOf c && c.Table == fact))) return true;
-            if (isOver && UsesRow(law, ((Scan)law.Rows).Row)) return true;
-            var nodes = law.Parts.Concat<object>([law.Condition, law.Output]).SelectMany(Nodes.All).ToList();
-            if (nodes.OfType<Expr>().Any(e => !(isOver && e.Equals(((Scan)law.Rows).Row)) && (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact)) return true;
-            return law.Parts.OfType<Climbed>().Any(c => Nodes.All(c).Any(n => n is FactOf f && f.Fact == fact)) || nodes.OfType<NestingOf>().Any(n => n.Fact == fact);
-        }
+        // Whether what says which rows a rule goes over reads a fact, itself or for a tree.
+        static bool IsReadByRows(General law, string fact) =>
+            (law.Rows is Scan ? [] : Nodes.All(law.Rows)).Any(n => (n is Scan s && s.Table == fact) || (n is FactOf f && f.Fact == fact) || (n is ColumnOf c && c.Table == fact))
+            || law.Parts.OfType<Climbed>().SelectMany(Nodes.All).Any(n => (n is FactOf f && f.Fact == fact) || (n is Expr e && (e.Type is OptionalType optional ? optional.Of : e.Type) is RefType row && row.Table == fact));
     }
 
     /// <summary>What reading a fact of a row gives, by the condition and the value of each rule that makes it. Null if that cannot be said.</summary>
