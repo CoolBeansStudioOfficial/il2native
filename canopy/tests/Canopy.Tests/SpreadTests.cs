@@ -266,6 +266,26 @@ public class SpreadTests
         }
     }
 
+    /// <summary>
+    /// A row with thousands of links is shared by all workgroups of a graphics card, one kernel later, and not by the workgroup that finds
+    /// it. Here there are such rows one behind another, so that they come up in different rounds.
+    /// </summary>
+    [Fact]
+    public void Rows_that_many_wait_for_spread_alike()
+    {
+        const int Size = 40_000, Hubs = 12, Many = 9000;
+        var random = new Random(11);
+        var links = Enumerable.Range(0, Hubs).SelectMany(h => Enumerable.Range(0, Many).Select(_ => (h, random.Next(Hubs, Size))).Append((h, h + 1)))
+            .Concat(Enumerable.Range(0, Size).Select(_ => (random.Next(Hubs, Size), random.Next(Size)))).ToArray();
+        foreach (var pipeline in new[] { "GetRun", "ReachRun", "FarRun", "WideRun" })
+        {
+            var type = Program.Value.GetType(pipeline)!;
+            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, links, 5, 100, -1])!;
+            var expected = Agreement.Run(type, input, Device.SingleCore);
+            foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, $"{pipeline}, {device.Name}");
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Shapes))]
     public void Values_spread_alike_along_every_shape(string shape)
