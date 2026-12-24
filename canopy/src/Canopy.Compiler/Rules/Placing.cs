@@ -131,7 +131,7 @@ public enum Side
 /// <summary>Finds where steps are done.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity),
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
         typeof(Deed), typeof(Takes), typeof(Given)],
     Rules = [typeof(Weighting), typeof(HavingZones), typeof(BlocksIn), typeof(MaybeBeingIn), typeof(NotBeingIn), typeof(Deepening), typeof(Rising), typeof(Turning), typeof(BeingDue), typeof(Seeing)])]
 public static class Placing

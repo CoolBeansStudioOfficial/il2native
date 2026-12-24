@@ -117,7 +117,6 @@ static class CudaHashing
             }
             var rows = (uint)at(0u);
             if (tid == 0u) {
-                note();
                 state[arg(1u)] = 0ul;
                 state[arg(2u)] = 0ul;
             }

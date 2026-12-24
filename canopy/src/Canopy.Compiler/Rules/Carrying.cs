@@ -6,12 +6,6 @@ namespace Canopy.Compiler.Rules;
 // The general form: one kernel goes over rows in their order, for any number of rules. A state and totals are carried from each row to the
 // next. On the CPU each core does so with a block of rows, after another kernel has found what is carried to it.
 
-/// <summary>What a plan does with one of its facts.</summary>
-/// <param name="IsDirect">Whether each row that it could be about has a place for it, and there is no table.</param>
-/// <param name="HasPlaces">Whether what is made of it goes straight to such places, even if they become a table then.</param>
-/// <param name="IsOfOneRule">Whether only one rule makes it.</param>
-[Table] public readonly partial record struct FactIn(Ref<Partition> In, Ref<Declared> Fact, bool IsDirect, bool HasPlaces, bool IsOfOneRule);
-
 /// <summary>That the ranges of a column cover a table exactly, one after another.</summary>
 [Table] public readonly partial record struct CoveredBy(Ref<Partition> In, Ref<Declared> Owner, Ref<Name> Column, Ref<Declared> Table);
 

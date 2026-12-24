@@ -1,5 +1,5 @@
+using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Division;
-using Canopy.Compiler.Generation;
 using Canopy.Compiler.Plan;
 
 namespace CanopyTests;
@@ -14,14 +14,16 @@ public class LoweringTests
 
     static Layouts Of(params Function[] functions) => new(new(Seq<TypeDeclaration>.Empty, Seq<TableDeclaration>.Empty, functions.ToSeq(), Seq<Description>.Empty, Seq<Stage>.Empty));
 
-    /// <summary>The C# of a kernel over some columns of 32 bits, and whether it can do several rows at a time.</summary>
-    static (string Code, bool HasVectors) Kernel(Action<KernelWriter> body)
+    /// <summary>What a kernel does for one row, over some columns of 32 bits, and whether it can do several rows at a time.</summary>
+    /// <param name="changes">The columns that it changes in any place, if it does.</param>
+    static (string Code, bool HasVectors) Kernel(Action<KernelWriter> body, params int[] changes)
     {
-        var layouts = Of(Slow);
         var bodies = new Bodies();
-        var kernel = new KernelRecorder(bodies, layouts, [.. new string('n', 16)], Target.Cpu).Record(body, mayBeVectors: true);
+        var kernels = new CSharpKernels(new(bodies, Of(Slow), [.. new string('n', 16)], Target.Cpu), 0);
+        kernels.Add(body, changes, isUpdate: changes.Length > 0);
         bodies.Lower();
-        return (CpuWriter.Write(kernel.Lines.Code, 0), kernel.Lines.Vectors is not null);
+        var code = kernels.Finish();
+        return (code.Split("for (; i < to; i++)")[1].Split("static ")[0], code.Contains("Vector<int>.Count"));
     }
 
     static int Times(string code, string part) => code.Split(part).Length - 1;
@@ -173,15 +175,11 @@ public class LoweringTests
     [Fact]
     public void What_a_kernel_changes_is_read_in_its_order()
     {
-        var layouts = Of();
-        var bodies = new Bodies();
-        var kernel = new KernelRecorder(bodies, layouts, [.. "nn"], Target.Cpu).Record(
-            w =>
-            {
-                w.StoreAt([0], [w.Op(BinaryKind.Add, w.ColumnAt(0, w.Here), w.Int(1))], w.Here);
-                w.Store(1, w.ColumnAt(0, w.Here));
-            }, changes: [0]);
-        bodies.Lower();
-        Assert.Equal(3, Times(CpuWriter.Write(kernel.Lines.Code, 0), "c0[i]"));
+        var (code, _) = Kernel(w =>
+        {
+            w.StoreAt([0], [w.Op(BinaryKind.Add, w.ColumnAt(0, w.Here), w.Int(1))], w.Here);
+            w.Store(1, w.ColumnAt(0, w.Here));
+        }, 0);
+        Assert.Equal(3, Times(code, "c0[i]"));
     }
 }

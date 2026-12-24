@@ -42,7 +42,7 @@ sealed partial class Divider
     /// <summary>The rows of a tree in such a step. It is solved where it is first asked for.</summary>
     Frame TreeRows(Relation relation)
     {
-        var (made, tree) = divided![plan, target, relation];
+        var (made, tree) = divided[plan, target, relation];
         if (!solvedTrees.ContainsKey(tree))
         {
             if (relation is SolveSequence { Input: not (Scan or Unit) } sequence) given.TryAdd(divided.InputOf(tree), Rows(sequence.Input, VariablesOf([sequence.Input, sequence.Range, sequence.Start])));
@@ -238,7 +238,7 @@ sealed partial class Divider
         /// <summary>Along ranges, where each row follows the one before it.</summary>
         void DoSequence(KernelWriter w, SolveSequence sequence)
         {
-            var input = divider.FrameOf(divider.divided!.PartitionOf(divider.plan, divider.target), divider.divided.InputOf(n));
+            var input = divider.FrameOf(divider.divided.PartitionOf(divider.plan, divider.target), divider.divided.InputOf(n));
             if (number == Tree.Ranges)
             {
                 w.Bind(input.Variables);

@@ -15,7 +15,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Finds what has to be there for each body. Only what its lines do counts, because what nothing needs has none.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity),
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
         typeof(Deed), typeof(Zone), typeof(Area), typeof(KernelLine)],
     Rules = [typeof(Reaching)])]
 public static class ReadingBodies

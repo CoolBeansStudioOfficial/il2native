@@ -153,7 +153,7 @@ static class WgslLibrary
 
         // 64 bits by 32, whose first ones are less than what they are divided by: the quotient, and what is left. Each half of the quotient is guessed
         // from the first half of the divisor, and is at most two too large (Warren, Hacker's Delight, 9-4). There is no loop, not even a short one:
-        // drivers write out loops whose length they know, and every call, so some divisions by single bits took them minutes and gigabytes.
+        // drivers write out every call and loops whose length they know. AMD's took 10 s for a kernel with 60 divisions bit by bit, and takes 2 with these.
         fn div32(high: u32, low: u32, by: u32) -> vec2<u32> {
             let s = countLeadingZeros(by);
             let v = by << s;

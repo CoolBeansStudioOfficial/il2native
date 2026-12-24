@@ -27,6 +27,9 @@ namespace Canopy.Compiler.Rules;
 /// <param name="GoesToPlaces">Whether what it makes goes straight to the places that its fact has for each row that it could be about.</param>
 [Table] public readonly partial record struct DividedRule(Ref<Partition> In, int Step, Ref<Owner> Rule, bool GoesToPlaces);
 
+/// <summary>A rule in a step that is divided by rules, alone or with others. What does not depend on how it ends is said for these.</summary>
+[Fact(Combine.Any)] public readonly partial record struct OwnerIn(Ref<Partition> In, int Step, Ref<Owner> Rule);
+
 // What is asked for.
 
 /// <summary>A variable that an expression, or anything else in a rule, uses.</summary>
@@ -146,6 +149,14 @@ static class Hand
 
     public static Handed Number(int number) => new(Giving.Number, Labels.One(), Stored.Narrow, number);
 
+    /// <summary>Begins one of several lists. What has the same item is in it.</summary>
+    public static Handed List() => new(Giving.List, Labels.One(), Stored.Narrow, 0);
+
+    public static Handed Combine(Parallel.GrownCombine combine) => new(Giving.Combine, Labels.One(), Stored.Narrow, (int)combine);
+
+    /// <summary>What is said if something is wrong with the table that the argument has.</summary>
+    public static Handed Saying(Giving what) => new(what, Labels.One(), Stored.Narrow, 0);
+
     /// <summary>Says that the command has its last argument, which is a list.</summary>
     public static Handed LastList() => new(Giving.LastList, Labels.One(), Stored.Narrow, 0);
 
@@ -180,6 +191,9 @@ public enum KernelForm
 
     /// <summary>Each row makes one or none.</summary>
     Compact,
+
+    /// <summary>Each row writes bytes, or stores the pieces that they are made of.</summary>
+    Bytes, Pieces,
 
     /// <summary>Rows are made findable by the words that the body gives.</summary>
     Chain,
@@ -250,6 +264,21 @@ public enum Task
 
     /// <summary>Gives what the places of the node, a group, have before anything is given to them, and what is at the place of a row in the end.</summary>
     GiveStart, GiveTotals,
+
+    /// <summary>Writes the bytes that the node says, or gives the pieces that they are made of.</summary>
+    GiveBytes,
+
+    /// <summary>For a fact whose rows are put in an order: how deep each is nested, and whether that is deeper than it states.</summary>
+    GiveDepth, CountDeep,
+
+    /// <summary>For sets with a limit: whether each is unknown, how many members it keeps, and that with 64 bits.</summary>
+    GiveSizes,
+
+    /// <summary>For sets: the row that each is about, where its members begin, and how many there are, or -1 if it is unknown.</summary>
+    GiveLists,
+
+    /// <summary>Gives the fact of a row that has one, whose place says where it is.</summary>
+    GiveInOrder,
 
     /// <summary>Gives the words of the keys that the node, a step, looks for rows by, and their bucket after them. The number says which rows.</summary>
     GiveKeys,

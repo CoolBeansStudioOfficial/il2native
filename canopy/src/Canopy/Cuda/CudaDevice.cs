@@ -13,7 +13,11 @@ public sealed class CudaDriver : IDisposable
     }
 
     /// <summary>The cards that can run Canopy, or none if this computer has no such driver or only an old one.</summary>
-    public static unsafe CudaDriver Open()
+    /// <param name="isChecked">
+    /// Whether kernels look at each address before they use it, and a run fails with the place in the kernel where one is wrong. That is slow,
+    /// and only for finding faults in Canopy.
+    /// </param>
+    public static unsafe CudaDriver Open(bool isChecked = false)
     {
         const int VoltaMajor = 7, Major = 75;
         var result = new CudaDriver();
@@ -25,7 +29,7 @@ public sealed class CudaDriver : IDisposable
         {
             int device;
             if (Driver.DeviceGet(&device, i) == 0 && Driver.DeviceGetAttribute(&major, Major, device) == 0 && major >= VoltaMajor && Driver.DeviceGetName(name, 256, device) == 0)
-                result.devices.Add(new(device, Marshal.PtrToStringUTF8((nint)name)! + " (CUDA)"));
+                result.devices.Add(new(device, Marshal.PtrToStringUTF8((nint)name)! + " (CUDA)", isChecked));
         }
 
         return result;
@@ -40,7 +44,7 @@ public sealed class CudaDriver : IDisposable
 }
 
 /// <summary>One of NVIDIA's cards. Runs on it take turns.</summary>
-sealed class CudaDevice(int number, string name) : Device, IDisposable
+sealed class CudaDevice(int number, string name, bool isChecked) : Device, IDisposable
 {
     readonly Lock turn = new();
     CudaSession? session;
@@ -65,7 +69,7 @@ sealed class CudaDevice(int number, string name) : Device, IDisposable
         {
             try
             {
-                session ??= new(number);
+                session ??= new(number, isChecked);
                 return session.Run(program, input, options, LongestKernel);
             }
             catch (DeviceLostException lost)

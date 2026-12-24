@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 public enum Act
 {
-    /// <summary>An empty line.</summary>
+    /// <summary>Nothing.</summary>
     Blank,
 
     // Statements.
@@ -125,9 +125,6 @@ public enum Act
 
     // Those that are kept of several rows, which are put next to each other.
 
-    /// <summary>Says that all are kept so far.</summary>
-    VectorAll,
-
     /// <summary>Leaves out the rows for which the operand does not hold.</summary>
     VectorKeep,
 
@@ -140,83 +137,8 @@ public enum Act
     /// <summary>Counts those that are kept.</summary>
     VectorMade,
 
-    // Whole kernels and functions.
-
-    /// <summary>A is its number.</summary>
-    Kernel, EndOfKernel,
-
-    /// <summary>A is its number, and B is 1 if it writes bytes and gives nothing.</summary>
-    Function,
-
-    /// <summary>The same for one that gives several values, whose kinds follow.</summary>
-    FunctionOfSeveral, FirstKind, NextKind, EndOfKinds, Parameter, EndOfParameters,
-
-    /// <summary>A is the column.</summary>
-    NameColumn, NameIndex, NewSums,
-
     /// <summary>A is how many numbers it has.</summary>
     NewArray,
-
-    FinishSums,
-
-    // What goes over rows.
-
-    FromFirst, OverVectors, OverRest, OverAll, NextLabel, NameBefore, NameNumber,
-
-    /// <summary>A is the count of the part's rows.</summary>
-    EndOfPart, OverPart, NextPart,
-
-    /// <summary>A is the column of the numbers, and B the part.</summary>
-    AddNumber,
-
-    /// <summary>A is the fact's column, and B the count of its rows.</summary>
-    NameRows,
-
-    TakeFact,
-
-    /// <summary>A is the fact.</summary>
-    OfFact,
-
-    OwnRow,
-
-    /// <summary>A is the column of starts.</summary>
-    OverMembers,
-
-    /// <summary>A is the column of members, or -1 if the row itself is meant.</summary>
-    NameMember, ReachMember,
-
-    // What kernels are given and give back. A is the number of the result, and B that of its column.
-
-    NameOnly, NoneMade, GiveMade, NameWritten, NameResult, NameMade, GiveResult, IfFirst,
-
-    /// <summary>A is the number of what is carried.</summary>
-    TakeCarried, GiveCarried,
-
-    // Trees. A is the column of the parents.
-
-    ClimbInOrder,
-
-    /// <summary>A is the number of the state, and B the column of what is known after each row. The operand is what a row without a parent has.</summary>
-    StateOfParent, StateAbove, StateOfChild,
-
-    /// <summary>B is the column that says who is done.</summary>
-    ClimbUp, AlongPath, EndOfClimb,
-
-    /// <summary>A is the column of starts, and B that of the members.</summary>
-    AscendFrom, OverChildren,
-
-    /// <summary>A is the number of the state.</summary>
-    BeginState, KeepState,
-
-    /// <summary>B is the column of how many children wait.</summary>
-    EndOfAscend,
-
-    NameCombined, RiseInOrder, GiveToParent,
-
-    /// <summary>A is the column of the states, and B what those without children begin with.</summary>
-    RiseUp,
-
-    EndOfRise,
 
     // Graphics cards. The frames of their kernels are texts with holes. Each text between two holes is a piece, and so is what fills one.
 

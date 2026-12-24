@@ -12,6 +12,7 @@ sealed record FactRecord(IReadOnlyList<int> Columns, IReadOnlyList<int> Values, 
 sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> storage, Target target)
 {
     readonly Dictionary<string, List<KernelWriter>> functions = [];
+    readonly List<KernelWriter> finished = [];
 
     public Bodies Bodies => bodies;
 
@@ -24,6 +25,12 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     /// <summary>The growing sets in which kernels look for something, by their numbers.</summary>
     public Dictionary<int, TableLayout> Sets { get; } = [];
+
+    /// <summary>The row functions in the order of their ranks.</summary>
+    public IReadOnlyList<KernelWriter> Functions => finished;
+
+    /// <summary>What kind of number each column has.</summary>
+    public IEnumerable<Primitive> Columns => storage.Select((_, i) => StoredAs(i));
 
     /// <summary>For a repeat without rounds: where each of its facts is kept until it has a row.</summary>
     public IReadOnlyList<FactRecord> Records { get; set; } = [];
@@ -91,6 +98,8 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
         List<Value> values = [.. parameters.Select((p, i) => new Value(p.Type, [.. layouts.Leaves(p.Type).Select((kind, j) => writer.Named($"p{i}_{j}", kind))], p.Set))];
         writer.Parameters = [.. parameters.SelectMany((p, i) => layouts.Leaves(p.Type).Select((kind, j) => new Spelled($"p{i}_{j}", kind)))];
         write(writer, values);
+        writer.Rank = finished.Count;
+        finished.Add(writer);
         known.Add(writer);
         return writer;
     }

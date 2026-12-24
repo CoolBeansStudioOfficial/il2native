@@ -12,25 +12,39 @@ sealed class Bodies
 {
     readonly BodyLowering.Input input = new();
     readonly List<KernelWriter> writers = [];
-    readonly Dictionary<string, Range<byte>> texts = [];
     readonly Dictionary<string, Ref<Shape>> shapes = [];
     readonly Dictionary<string, Ref<Kept>> kept = [];
     readonly Dictionary<FactPlace, Ref<FactPlace>> places = [];
     int most = 8;
 
+    /// <summary>The kernels that have these bodies.</summary>
+    public Kernels Kernels { get; } = new();
+
     /// <summary>What each body reads and which row counts it looks at, with what the functions that it calls do, by its number.</summary>
     ILookup<int, int> columns = Array.Empty<int>().ToLookup(n => n), counts = Array.Empty<int>().ToLookup(n => n);
 
-    /// <summary>Everything that is computed, with what it is called if it has a name or is a constant.</summary>
-    readonly List<(Quantity Quantity, string Text)> quantities = [];
+    /// <summary>Everything that is computed, and the names and constants among that.</summary>
+    readonly List<Recorded> quantities = [];
+    readonly List<string> said = [];
+    readonly Dictionary<string, Ref<Said>> saidBy = [];
     readonly List<Effect> effects = [];
 
-    public Ref<Quantity> Add(Quantity quantity, string text = "")
+    public Ref<Recorded> Add(Recorded quantity, string text = "")
     {
-        quantities.Add((quantity with { Text = Text(text) }, text));
+        quantities.Add(quantity with { Order = quantities.Count, Said = text.Length == 0 ? null : Say(text) });
         most = Math.Max(most, quantity.Size);
-        return input.Quantity.Add(quantities[^1].Quantity);
+        return input.Recorded.Add(quantities[^1]);
     }
+
+    Ref<Said> Say(string text)
+    {
+        if (saidBy.TryGetValue(text, out var known)) return known;
+        said.Add(text);
+        return saidBy[text] = input.Said.Add(new(input.Bytes.AddRange(Encoding.UTF8.GetBytes(text))));
+    }
+
+    /// <summary>What a name or a constant is.</summary>
+    public string TextOf(Ref<Said>? one) => one is null ? "" : said[one.Index];
 
     public Ref<Effect> Add(Effect effect)
     {
@@ -40,7 +54,7 @@ sealed class Bodies
 
     public TableBuilder<Block> Blocks => input.Block;
 
-    public (Quantity Quantity, string Text) this[Ref<Quantity> quantity] => quantities[quantity.Index];
+    public Recorded this[Ref<Recorded> quantity] => quantities[quantity.Index];
 
     public Effect this[Ref<Effect> effect] => effects[effect.Index];
 
@@ -54,7 +68,16 @@ sealed class Bodies
     /// <summary>The body with a number.</summary>
     public KernelWriter this[int number] => writers[number];
 
-    Range<byte> Text(string text) => text.Length == 0 ? Range<byte>.Empty : texts.TryGetValue(text, out var known) ? known : texts[text] = input.Bytes.AddRange(Encoding.UTF8.GetBytes(text));
+    /// <summary>Some functions and all that they call, each after those that it calls.</summary>
+    public IReadOnlyList<KernelWriter> CalledBy(IEnumerable<int> functions)
+    {
+        var all = new HashSet<int>();
+        var left = new Stack<int>(functions);
+        while (left.TryPop(out var one))
+            if (all.Add(one))
+                foreach (var other in writers[one].Lines.Functions) left.Push(other);
+        return [.. all.Select(f => writers[f]).OrderBy(f => f.Rank)];
+    }
 
     public Ref<Shape> Shape(Grouped form, IReadOnlyList<Primitive> leaves)
     {
@@ -83,10 +106,16 @@ sealed class Bodies
 
     IEnumerable<int> CountsOf(KernelWriter body) => counts[body.Number];
 
-    /// <summary>Has the rules find what every body does, line by line.</summary>
+    /// <summary>Has the rules find what every body does, line by line, and write the kernels.</summary>
     public void Lower()
     {
         if (writers.Count == 0) return;
+        FindLines();
+        Kernels.Write(this);
+    }
+
+    void FindLines()
+    {
 
         // No quantity has more steps than eight for each leaf and some more, and no line more pieces than two for each operand.
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 8 * most + 32).Select(i => new Slot(i))]);

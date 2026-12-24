@@ -24,6 +24,9 @@ static class Devices
     /// </summary>
     static readonly bool HasCards = Environment.GetEnvironmentVariable("CANOPY_CARDS") != "no";
 
+    /// <summary>Whether CUDA's kernels look at each address before they use it, which finds faults but is slow. Set CANOPY_CHECKED to "yes".</summary>
+    static readonly bool IsChecked = Environment.GetEnvironmentVariable("CANOPY_CHECKED") == "yes";
+
     public static string LibraryPath { get; } = Find();
 
     static readonly Lazy<WebGpuLibrary> Library = new(Open);
@@ -46,7 +49,7 @@ static class Devices
         try
         {
             using var library = Open();
-            using var cuda = own = CudaDriver.Open();
+            using var cuda = own = CudaDriver.Open(IsChecked);
             run(library);
         }
         finally
@@ -92,5 +95,5 @@ static class Devices
         [Device.SingleCore, FineGrained, .. library is null || Environment.GetEnvironmentVariable("CANOPY_CARDS") == "cuda" ? [] : Found(library), .. library is not null ? (own ?? Cuda.Value).Devices : []];
 
     /// <summary>NVIDIA's cards through their own driver, if there are any.</summary>
-    static readonly Lazy<CudaDriver> Cuda = new(CudaDriver.Open);
+    static readonly Lazy<CudaDriver> Cuda = new(() => CudaDriver.Open(IsChecked));
 }

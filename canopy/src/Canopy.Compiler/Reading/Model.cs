@@ -1,7 +1,7 @@
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 using Canopy.Parallel;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Canopy.Compiler.Reading;
 
@@ -55,9 +55,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         }
         catch (Rejected rejected)
         {
-            // A function or table used in several places is reported once.
-            if (!Problems.Any(p => p.Location == rejected.Diagnostic.Location && p.Id == rejected.Diagnostic.Id))
-                Problems.Add(rejected.Diagnostic);
+            Report(rejected.Diagnostic);
         }
         catch (NotCSharp)
         {
@@ -79,54 +77,135 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         if (symbol.SpecialType == SpecialType.System_Byte) return Bytes;
         var name = Names.Of(symbol);
         if (tables.TryGetValue(name, out var known)) return known;
-        symbols[name] = (INamedTypeSymbol)symbol;
-        return tables[name] = ReadTable((INamedTypeSymbol)symbol, name);
+        if (!judged.ContainsKey(symbol)) Learn([symbol]);
+        return tables.TryGetValue(name, out var read) ? read : throw new NotCSharp();
     }
 
     /// <summary>The type of a column, a field or a value.</summary>
     public PlanType Type(ITypeSymbol type, Location? place)
     {
-        var primitive = type.SpecialType switch
+        if (!judged.TryGetValue(type, out var known) || (known is { Type: null, Fault: null } && !known.IsAsked))
         {
-            SpecialType.System_Boolean => Primitive.Bool,
-            SpecialType.System_SByte => Primitive.I8,
-            SpecialType.System_Byte => Primitive.U8,
-            SpecialType.System_Int16 => Primitive.I16,
-            SpecialType.System_UInt16 => Primitive.U16,
-            SpecialType.System_Int32 => Primitive.I32,
-            SpecialType.System_UInt32 => Primitive.U32,
-            SpecialType.System_Int64 => Primitive.I64,
-            SpecialType.System_UInt64 => Primitive.U64,
-            SpecialType.System_Single => Primitive.F32,
-            SpecialType.System_Double => Primitive.F64,
-            _ => (Primitive?)null,
-        };
-        if (primitive is { } kind) return new PrimitiveType(kind);
-        if (type.TypeKind == TypeKind.Error) throw new NotCSharp();
-
-        if (type is INamedTypeSymbol named)
-        {
-            if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
-                return new OptionalType(Type(named.TypeArguments[0], place));
-            if (type.Is("Ref"))
-            {
-                var row = new RefType(RowsOf(named, place));
-                return type.NullableAnnotation == NullableAnnotation.Annotated ? new OptionalType(row) : row;
-            }
-
-            if (type.Is("Range") && type.NullableAnnotation != NullableAnnotation.Annotated) return new RangeType(RowsOf(named, place));
-            if (type.Is("Set")) return new SetType(Type(named.TypeArguments[0], place));
-            if (IsTable(type)) return new RefType(TableName(type));
-            if (type.TypeKind == TypeKind.Enum) return Declared(named, ReadEnum);
-            if (type.TypeKind == TypeKind.Struct && !type.IsTupleType && !named.IsGenericType && IsPlainStruct(named))
-                return Declared(named, ReadStruct);
+            Learn([type]);
+            known = judged[type];
         }
 
-        throw new Rejected(
-            Canopy.Compiler.Problems.Type, place,
-            $"Rules have no {type.ToDisplayString()}. Use bool, integers of 8 to 64 bits, float, double, enums, "
-            + "positional record structs of these, Ref and Range.");
+        return known.Type ?? throw (known.Fault is { } fault ? new Rejected(fault.Problem, place, fault.Message) : new NotCSharp());
     }
+
+    /// <summary>What Canopy's own rules said of a type.</summary>
+    /// <param name="Fault">What to say where it is used, if it cannot be. That is found only for those that were asked for.</param>
+    sealed record Judged(PlanType? Type, (DiagnosticDescriptor Problem, string Message)? Fault, bool IsAsked);
+
+    readonly Dictionary<ITypeSymbol, Judged> judged = new(SymbolEqualityComparer.IncludeNullability);
+
+    /// <summary>
+    /// Has Canopy's own rules look at types, and at all that these need. It is quicker for many types at once than for one after the other.
+    /// </summary>
+    public void Learn(IEnumerable<ITypeSymbol> asked)
+    {
+        cancel.ThrowIfCancellationRequested();
+        var symbolTables = new SymbolTables(this, asked);
+        var result = DeclarationCheck.Run(symbolTables.Input, Device.SingleCore);
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var found = symbolTables.Found;
+
+        var said = new Dictionary<int, (DiagnosticDescriptor, string)>();
+        foreach (var (fault, problem, message) in Messages(output.FirstFault, output.FaultNumber, output.FaultSize, output.Messages))
+        {
+            if (fault.Site == FaultSite.Type)
+            {
+                said.Add(fault.At, (problem, message));
+                continue;
+            }
+
+            var place = fault.Site switch
+            {
+                FaultSite.Column => symbolTables.PlaceOfColumn(fault.At),
+                FaultSite.Mark => found[fault.At].Attribute("FactAttribute")!.Location(),
+                _ => found[fault.At].Place(),
+            };
+            Report(Diagnostic.Create(problem, place ?? Location.None, message));
+        }
+
+        var standings = output.SymbolUse.ToDictionary(m => m.Symbol.Index, m => m.Use);
+        var unfit = output.IsUnusable.Select(u => u.Symbol.Index).ToHashSet();
+        var used = output.IsUsedSymbol.Select(u => u.Symbol.Index).Order().ToList();
+        foreach (var at in used)
+            if (!judged.TryGetValue(found[at], out var known) || (!known.IsAsked && symbolTables.IsAsked(at)))
+                judged[found[at]] = new(unfit.Contains(at) ? null : PlanOf(at), said.TryGetValue(at, out var fault) ? fault : null, symbolTables.IsAsked(at));
+
+        // What is declared, now that all types are known.
+        var bad = output.IsBadTable.Select(t => t.Symbol.Index).ToHashSet();
+        var keys = output.KeyCount.ToDictionary(k => k.Symbol.Index, k => k.Keys);
+        foreach (var at in used)
+        {
+            if (unfit.Contains(at) || standings[at] is not (TypeUse.Enum or TypeUse.Struct or TypeUse.Row)) continue;
+            var type = (INamedTypeSymbol)found[at];
+            var name = Names.Of(type);
+            Seq<Column> Columns() => symbolTables.ColumnsOf(at).Select(c => new Column(c.Name, judged[c.Type].Type!)).ToSeq();
+            if (standings[at] == TypeUse.Row)
+            {
+                if (bad.Contains(at) || tables.ContainsKey(name)) continue;
+                var facts = symbolTables.FactOf(at);
+                tables[name] = facts is { } fact ? new FactTable(name, Columns(), keys[at], fact.Combine, fact.Limit, fact.Nesting) : new InputTable(name, Columns());
+            }
+            else if (!types.ContainsKey(name)) types[name] = standings[at] == TypeUse.Enum ? ReadEnum(type, name) : new StructDeclaration(name, Columns());
+        }
+
+        PlanType PlanOf(int at)
+        {
+            PlanType Inside() => PlanOf(symbolTables.InsideOf(at));
+            string Rows() => TableName(found[symbolTables.InsideOf(at)]);
+            return standings[at] switch
+            {
+                TypeUse.Primitive => new PrimitiveType(PrimitiveOf(found[at])!.Value),
+                TypeUse.Optional => new OptionalType(Inside()),
+                TypeUse.Ref => found[at].NullableAnnotation == NullableAnnotation.Annotated ? new OptionalType(new RefType(Rows())) : new RefType(Rows()),
+                TypeUse.Range => new RangeType(Rows()),
+                TypeUse.Set => new SetType(Inside()),
+                TypeUse.Row => new RefType(TableName(found[at])),
+                _ => new NamedType(Names.Of(found[at])),
+            };
+        }
+    }
+
+    /// <summary>Says what is wrong with something, once. A function or table that is used in several places is reported at the first.</summary>
+    public void Report(Diagnostic problem)
+    {
+        if (!Problems.Any(p => p.Location == problem.Location && p.Id == problem.Id)) Problems.Add(problem);
+    }
+
+    /// <summary>What rules said of each thing that is wrong.</summary>
+    internal static IEnumerable<(FirstFault Fault, DiagnosticDescriptor Problem, string Message)> Messages(
+        IEnumerable<FirstFault> faults, IEnumerable<FaultNumber> numbers, IEnumerable<FaultSize> sizes, ReadOnlyMemory<byte> text)
+    {
+        var at = 0;
+        foreach (var ((fault, number), size) in faults.Zip(numbers).Zip(sizes))
+        {
+            yield return (fault, Canopy.Compiler.Problems.All[number.Number - 1], System.Text.Encoding.UTF8.GetString(text.Slice(at, size.Bytes).ToArray()));
+            at += size.Bytes;
+        }
+    }
+
+    internal static Primitive? PrimitiveOf(ITypeSymbol type) => type.SpecialType switch
+    {
+        SpecialType.System_Boolean => Primitive.Bool,
+        SpecialType.System_SByte => Primitive.I8,
+        SpecialType.System_Byte => Primitive.U8,
+        SpecialType.System_Int16 => Primitive.I16,
+        SpecialType.System_UInt16 => Primitive.U16,
+        SpecialType.System_Int32 => Primitive.I32,
+        SpecialType.System_UInt32 => Primitive.U32,
+        SpecialType.System_Int64 => Primitive.I64,
+        SpecialType.System_UInt64 => Primitive.U64,
+        SpecialType.System_Single => Primitive.F32,
+        SpecialType.System_Double => Primitive.F64,
+        _ => null,
+    };
+
+    /// <summary>Whether a type was looked at, and whether it can be used.</summary>
+    internal bool? IsFit(ITypeSymbol type) => judged.TryGetValue(type, out var known) ? known.Type is not null : null;
 
     /// <summary>The table and column that divide a table into sequences, or null if it is one sequence.</summary>
     public (INamedTypeSymbol Table, Column Column)? Sequences(ITypeSymbol rows, Location? place)
@@ -342,11 +421,6 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         }
     }
 
-    string RowsOf(INamedTypeSymbol type, Location? place) =>
-        type.TypeArguments[0] is var rows && rows.TypeKind == TypeKind.Error ? throw new NotCSharp()
-        : IsTable(rows) ? TableName(rows)
-        : throw new Rejected(Canopy.Compiler.Problems.Type, place, $"{rows.Name} is not a table. Mark it with [Table] or [Fact].");
-
     /// <summary>Names a table without reading it, because tables refer to each other.</summary>
     string TableName(ITypeSymbol type)
     {
@@ -356,34 +430,14 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         return name;
     }
 
-    NamedType Declared(INamedTypeSymbol type, Func<INamedTypeSymbol, string, TypeDeclaration> read)
-    {
-        var name = Names.Of(type);
-        if (!types.ContainsKey(name)) types[name] = read(type, name);
-        return new(name);
-    }
-
     TypeDeclaration ReadEnum(INamedTypeSymbol type, string name) => new EnumDeclaration(
-        name, ((PrimitiveType)Type(type.EnumUnderlyingType!, type.Place())).Kind,
+        name, PrimitiveOf(type.EnumUnderlyingType!)!.Value,
         type.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
             .Select(f => new EnumValue(f.Name, System.Convert.ToString(f.ConstantValue, System.Globalization.CultureInfo.InvariantCulture)!))
             .ToSeq());
 
-    static bool IsPlainStruct(INamedTypeSymbol type) =>
-        type.DeclaringSyntaxReferences.Length == 0 || type.IsRecord;
-
-    TypeDeclaration ReadStruct(INamedTypeSymbol type, string name)
-    {
-        var fields = Positional(type).Select(p => new Column(p.Name, Type(p.Type, p.Place() ?? type.Place()))).ToSeq();
-        if (fields.Count == 0 || fields.Any(f => f.Type is not (PrimitiveType or NamedType)))
-            throw new Rejected(
-                Canopy.Compiler.Problems.Type, type.Place(),
-                $"{type.Name} must be a positional record struct of numbers, bools, enums and such structs.");
-        return new StructDeclaration(name, fields);
-    }
-
     /// <summary>The properties that a positional record struct declares, in order.</summary>
-    static IReadOnlyList<IPropertySymbol> Positional(INamedTypeSymbol type)
+    internal static IReadOnlyList<IPropertySymbol> Positional(INamedTypeSymbol type)
     {
         var properties = type.GetMembers().OfType<IPropertySymbol>()
             .Where(p => !p.IsStatic && p.ExplicitInterfaceImplementations.IsEmpty).ToDictionary(p => p.Name);
@@ -392,67 +446,6 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
             && c.Parameters.All(p => properties.TryGetValue(p.Name, out var property)
                 && SymbolEqualityComparer.Default.Equals(p.Type, property.Type)));
         return constructor is null ? [] : [.. constructor.Parameters.Select(p => properties[p.Name])];
-    }
-
-    TableDeclaration ReadTable(INamedTypeSymbol type, string name)
-    {
-        Rejected Bad(string message, Location? place = null) =>
-            new(Canopy.Compiler.Problems.Declaration, place ?? type.Place(), message);
-
-        if (type.DeclaringSyntaxReferences.Length > 0)
-        {
-            var parts = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancel)).OfType<TypeDeclarationSyntax>();
-            var partial = parts.Any(p => p.Modifiers.Any(m => m.Text == "partial"));
-            if (!type.IsRecord || !type.IsReadOnly || !partial || type.IsGenericType)
-                throw Bad($"{type.Name} must be a readonly partial record struct without type parameters.");
-            for (var outer = type.ContainingType; outer is not null; outer = outer.ContainingType)
-                if (outer.IsGenericType || !outer.DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancel))
-                    .OfType<TypeDeclarationSyntax>().Any(p => p.Modifiers.Any(m => m.Text == "partial")))
-                    throw Bad($"{outer.Name} must be partial and have no type parameters, because it contains the table {type.Name}.");
-            for (INamedTypeSymbol? outer = type; outer is not null; outer = outer.ContainingType)
-                if (outer.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal))
-                    throw Bad($"{type.Name} must be public or internal, so that Canopy can use it.");
-        }
-
-        var columns = Positional(type).Select(p => new Column(p.Name, Type(p.Type, p.Place()))).ToSeq();
-        if (columns.Count == 0)
-            throw Bad($"{type.Name} must list its columns after its name, as in {type.Name}(int Size), and have no other properties.");
-        foreach (var column in columns)
-            if (column.Type is SetType or OptionalType { Of: not RefType })
-                throw new Rejected(
-                    Canopy.Compiler.Problems.Type, type.Place(),
-                    $"The column {column.Name} cannot have this type. Only a Ref may be optional, and a set is a fact combined by Union.");
-
-        if (type.Attribute("FactAttribute") is not { } fact) return new InputTable(name, columns);
-        if (type.Attribute("TableAttribute") is not null) throw Bad($"{type.Name} is either a table or a fact, not both.");
-        if (fact.ConstructorArguments.Length != 1 || fact.ConstructorArguments[0].Value is not int number) throw new NotCSharp();
-
-        var combine = (Combining)number;
-        var last = columns[columns.Count - 1];
-        var isBool = last.Type.Equals(new PrimitiveType(Primitive.Bool));
-        var hasValue = combine != Combining.Any || isBool;
-        var limit = fact.Named("Limit")?.Value is int stated ? stated : 0;
-        var nesting = fact.Named("Nesting")?.Value is int depth ? depth : 0;
-        var place = fact.Location();
-        if (limit < 0 || (limit > 0 && combine != Combining.Union)) throw Bad("Only a fact combined by Union has a limit, and it is positive.", place);
-        if (nesting < 0 || (nesting > 0 && combine is Combining.Union or Combining.Sum))
-            throw Bad("A nesting is positive, and a fact combined by Union or Sum has none.", place);
-        if (nesting > 0 && columns.Any(c => c.Name == "Nesting")) throw Bad($"{type.Name} states a nesting, so none of its columns can have that name.", place);
-        if (combine == Combining.All && !isBool) throw Bad("A fact combined by All needs a bool as its last column.", place);
-        if (hasValue && last.Type is OptionalType) throw Bad($"The value {last.Name} cannot be optional. Leave the fact out instead.", place);
-        if (combine == Combining.Sum && !IsInteger(last.Type))
-            throw Bad("A fact combined by Sum needs an integer as its last column. The total of floating-point values depends on their order.", place);
-        if (combine is Combining.Min or Combining.Max && !IsOrdered(last.Type))
-            throw Bad($"A fact combined by {combine} needs an integer, enum or Ref as its last column.", place);
-        foreach (var column in columns)
-            if (HasFloat(column.Type) && (column != last || !hasValue || combine == Combining.Union))
-                throw Bad($"{column.Name} cannot identify a fact, because floating-point equality is not identity.", place);
-
-        var keys = columns.Count - (hasValue ? 1 : 0);
-        if (keys == 1 && columns[0].Type is RefType row && row.Table != Bytes.Name && symbols[row.Table] is var target
-            && Positional(target).Any(p => p.Name == type.Name))
-            throw Bad($"{target.Name} has a column with the name of the fact {type.Name}, so {target.Name}.{type.Name} would mean both.");
-        return new FactTable(name, columns, keys, combine, limit, nesting);
     }
 
     public bool HasFloat(PlanType type) => type switch

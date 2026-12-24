@@ -1,5 +1,6 @@
 using Canopy;
 using Canopy.Cpu;
+using Canopy.Cuda;
 using Canopy.Parallel;
 using Canopy.Scalar;
 
@@ -72,14 +73,25 @@ public class CommandTests
             var schedule = Schedule(commands);
             var program = new ParallelProgram(schedule, _ => { }, [], [], schedule, [], schedule);
             foreach (var device in devices ?? Devices.For(given.Tables.Select(t => t.Rows).Append(given.Bytes?.Length ?? 0).Max()))
-            {
-                var result = device.Run(program, given, new() { Memory = memory });
-                Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
-                for (var table = 0; table < expected.Length; table++)
-                    for (var column = 0; column < expected[table].Length; column++)
-                        Same(expected[table][column], result.Facts[table]![column], $"{device.Name}, table {table}, column {column}");
-                if (bytes is not null) Same(bytes, result.Written["bytes"], device.Name);
-            }
+                CheckOn(device, program, expected, bytes, memory);
+        }
+
+        /// <summary>What a device says to commands, whatever that is.</summary>
+        public DeviceResult Run(Device device, params Command[] commands)
+        {
+            var schedule = Schedule(commands);
+            return device.Run(new(schedule, _ => { }, [], [], schedule, [], schedule), given, new());
+        }
+
+        /// <summary>The same for a program that may have been run before, with an input of the same shape.</summary>
+        public void CheckOn(Device device, ParallelProgram program, Array[][] expected, byte[]? bytes = null, long? memory = null)
+        {
+            var result = device.Run(program, given, new() { Memory = memory });
+            Assert.True(result.Status == RunStatus.Done, $"{device.Name}: {result.Status} {result.Problem}");
+            for (var table = 0; table < expected.Length; table++)
+                for (var column = 0; column < expected[table].Length; column++)
+                    Same(expected[table][column], result.Facts[table]![column], $"{device.Name}, table {table}, column {column}");
+            if (bytes is not null) Same(bytes, result.Written["bytes"], device.Name);
         }
 
         static void Same(Array expected, Array actual, string where)
@@ -623,6 +635,197 @@ public class CommandTests
         bench.Writes(length, output);
         bench.Check([new WriteBytes(rows, 1, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
     }
+
+    /// <summary>
+    /// Commands that need nothing from each other run at the same time, each with as many blocks as its rows need, and are left out
+    /// without rows. Here each round has about half of the rows of the one before it, until there are none, and then all of them again.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(700)]
+    [InlineData(100_000)]
+    public void Commands_beside_each_other(int size)
+    {
+        const int Rounds = 25;
+        var bench = new Bench();
+        var random = new Random(size);
+        int[] flags = Numbers(random, size, 0, 2), others = Numbers(random, size, 0, 2), word = Numbers(random, size, 0, 50), counts = Numbers(random, size, 0, 4);
+        flags[0] = 0;
+        var (rows, table) = bench.Input(flags, word, counts, others);
+        int now = bench.Count(), kept = bench.Count(), counted = bench.Count(), expanded = bench.Count(), groups = bench.Count();
+        int index = bench.Column(), second = bench.Column(), owner = bench.Column(), row = bench.Column(), order = bench.Column(), start = bench.Column();
+        int[] all = [bench.Count(), bench.Count(), bench.Count(), bench.Count()], numbers = [.. all.Select(_ => bench.Column())];
+        for (var i = 0; i < all.Length; i++) bench.Output(all[i], numbers[i]);
+        var loop = new Loop(
+            Rounds, Canopy.Parallel.Rounds.Waits,
+            [
+                new Keep(table[0], now, kept, index), new Keep(table[3], now, counted, second), new Expand(table[1], table[2], now, expanded, owner, row), new Sort([table[1]], now, order),
+                new Divide([table[1]], order, now, groups, start),
+                new Tally(all[0], kept), new Tally(all[1], counted), new Tally(all[2], expanded), new Tally(all[3], groups), new Carry([], [], [kept], [now]),
+            ]);
+        var expected = new int[all.Length];
+        for (var time = 0; time < 2; time++)
+            for (var (round, some) = (0, size); round < Rounds; round++, some = flags.Take(some).Sum())
+            {
+                expected[0] += flags.Take(some).Sum();
+                expected[1] += others.Take(some).Sum();
+                expected[2] += counts.Take(some).Sum();
+                expected[3] += word.Take(some).Distinct().Count();
+            }
+
+        bench.Check(
+            [new Tally(now, rows), loop, new Tally(now, rows), loop, .. all.Select((count, i) => new Scatter(Schedule.RowNumber, Schedule.RowNumber, count, count, numbers[i], 0))],
+            [.. expected.Select(e => new Array[] { Enumerable.Range(0, e).ToArray() })]);
+    }
+
+    /// <summary>
+    /// Commands with few rows in programs with so many columns that the list of what has a place is not kept near by, but in the card's
+    /// memory. The commands that a preparation carries out itself must find their own columns then too.
+    /// </summary>
+    [Theory]
+    [InlineData(5, 0)]
+    [InlineData(5, 300)]
+    [InlineData(5, 1200)]
+    [InlineData(200, 1200)]
+    [InlineData(3000, 1200)]
+    public void Few_rows_among_many_columns(int size, int unused)
+    {
+        var random = new Random(size);
+        var bench = new Bench();
+        for (var i = 0; i < unused; i++) bench.Column();
+        int[] starts = Numbers(random, size, 0, 1000), sizes = Numbers(random, size, 0, 4), flags = Numbers(random, size, 0, 2), index = [.. Enumerable.Range(0, size).Reverse()];
+        var (rows, table) = bench.Input(starts, sizes, flags, index);
+        int expanded = bench.Count(), kept = bench.Count(), total = bench.Count();
+        int owner = bench.Column(), row = bench.Column(), found = bench.Column(), taken = bench.Column(), both = bench.Column(), scattered = bench.Column(), again = bench.Column();
+        bench.Output(expanded, owner, row, again);
+        bench.Output(kept, found);
+        bench.Output(rows, taken, scattered);
+        bench.Output(total, both);
+        var all = Enumerable.Range(0, size).SelectMany(i => Enumerable.Range(0, sizes[i]).Select(j => (Owner: i, Row: starts[i] + j))).ToList();
+        bench.Check(
+            [
+                new Expand(table[0], table[1], rows, expanded, owner, row), new Keep(table[2], rows, kept, found), new Take(table[3], rows, [table[0]], [taken]),
+                new Take(owner, expanded, [taken], [again]), new Concat([rows, expanded], [[table[1]], [row]], total, [both]), new Scatter(table[3], table[0], rows, rows, scattered, 7),
+            ],
+            [
+                [all.Select(p => p.Owner).ToArray(), all.Select(p => p.Row).ToArray(), all.Select(p => starts[index[p.Owner]]).ToArray()], [Enumerable.Range(0, size).Where(i => flags[i] != 0).ToArray()],
+                [index.Select(i => starts[i]).ToArray(), index.Select(i => starts[i]).ToArray()], [(int[])[.. sizes, .. all.Select(p => p.Row)]],
+            ]);
+    }
+
+    /// <summary>
+    /// Whoever looks for a key in a table without rows still looks in the first place, which must be empty whatever was in that memory before.
+    /// </summary>
+    [Fact]
+    public void Tables_without_rows_have_an_empty_place()
+    {
+        foreach (var isFirst in (bool[])[true, false])
+        {
+            var bench = new Bench();
+            var (rows, table) = bench.Input(Enumerable.Repeat(396, isFirst ? 20_000 : 0).ToArray());
+            var (two, _) = bench.Input(new int[2]);
+            int start = bench.Column(), members = bench.Column(), copy = bench.Column(), again = bench.Column();
+            if (isFirst)
+            {
+                // Leaves something in the memory that the second one gets.
+                bench.Output(rows, copy, again);
+                bench.Check([new Take(table[0], rows, [table[0], table[0]], [copy, again])], [[Enumerable.Repeat(396, 20_000).ToArray(), Enumerable.Repeat(396, 20_000).ToArray()]]);
+                continue;
+            }
+
+            bench.Output(two, start);
+            bench.Check([new Gather(table[0], Schedule.RowNumber, rows, rows, start, members)], [[new int[2]]]);
+        }
+    }
+
+    /// <summary>
+    /// Kernels on CUDA that look at each address first say where one is wrong, and the card goes on to work. A few rows are taken by a
+    /// preparation, more by a kernel of their own.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3000)]
+    public void Wrong_addresses_are_found(int size)
+    {
+        if (Environment.GetEnvironmentVariable("CANOPY_CARDS") == "no") return;
+        using var driver = CudaDriver.Open(isChecked: true);
+        foreach (var isWrong in (bool[])[false, true, false])
+        {
+            var bench = new Bench();
+            int[] values = [.. Enumerable.Range(0, size)], index = [.. values];
+            if (isWrong) index[size / 2] = 1 << 28;
+            var (rows, table) = bench.Input(values, index);
+            var taken = bench.Column();
+            bench.Output(rows, taken);
+            foreach (var device in driver.Devices)
+            {
+                var result = bench.Run(device, new Take(table[1], rows, [table[0]], [taken]));
+                if (isWrong) Assert.True(result.Status == RunStatus.DeviceLost && result.Problem!.Contains("outside of what the run has"), $"{result.Status} {result.Problem}");
+                else Assert.True(result.Status == RunStatus.Done && result.Facts[0]![0] is int[] facts && facts.SequenceEqual(values), $"{result.Status} {result.Problem}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// What a small command on CUDA works with is fetched by number, and some of its numbers are values that only look like the place of a
+    /// column. The address and the bytes of each column stay together all the same.
+    /// </summary>
+    [Fact]
+    public void Columns_of_small_commands_keep_their_sizes()
+    {
+        const int FirstSlot = 40, End = 100;
+        for (var value = 0; value < End; value++)
+        {
+            Launch Of(string command, params int[] numbers) => new(20, 0, 0, 256) { Command = command, Numbers = numbers };
+            var script = Assert.Single(CudaPreparing.Compile([], [Of(CudaCommands.Fill, 20, 50, value, 4), Of(CudaGrowing.Rehash, 21, 60, 1, 70)], 80, FirstSlot..80, End));
+            foreach (var slot in (int[])[50, 60, 70])
+            {
+                var at = CudaPreparing.FetchedFor(script, slot);
+                Assert.True(at >= 0 && script[at] == slot && script[at + 1] == slot + 1, $"value {value}, column at {slot}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Programs that take turns on one device, with inputs that grow and shrink. What a device keeps for all programs is larger and smaller
+    /// from run to run then, while each program has what it was prepared with before.
+    /// </summary>
+    [Fact]
+    public void Programs_take_turns_with_more_and_less_memory() => Devices.WithOwn(library =>
+    {
+        var prepared = new Dictionary<int, ParallelProgram>();
+        int[] sizes = [3_000_000, 700, 1_200_000, 3_000_000, 600_000, 1, 2_000_000, 150_000, 3_000_000, 1_200_000, 45_000, 850_000];
+        foreach (var device in Devices.On(library).Where(d => d.Backend != Backend.Cpu))
+            for (var turn = 0; turn < 3; turn++)
+                for (var i = 0; i < sizes.Length; i++)
+                    foreach (var which in (int[])[(i + turn) % 3, 0])
+                    {
+                        var size = sizes[(i + 5 * turn) % sizes.Length];
+                        var bench = new Bench();
+                        int[] flags = new int[size], others = new int[size];
+                        for (var row = 0; row < size; row++) (flags[row], others[row]) = (row % 7 == 0 ? 1 : 0, row % 5 == 0 ? 1 : 0);
+                        var (rows, table) = bench.Input(flags, others);
+                        var (first, second) = (bench.Count(), bench.Count());
+                        int one = bench.Column(), two = bench.Column(), order = bench.Column(), start = bench.Column();
+                        var groups = bench.Count();
+                        bench.Output(first, one);
+                        bench.Output(second, two);
+                        Command[] both = [new Keep(table[0], rows, first, one), new Keep(table[1], rows, second, two)];
+                        Command[] commands = which switch
+                        {
+                            0 => both,
+                            1 => [.. both, new Sort([table[1], table[0]], rows, order), new Divide([table[1]], order, rows, groups, start)],
+                            _ => [.. both, new Divide([table[0]], Schedule.RowNumber, rows, groups, start)],
+                        };
+                        if (!prepared.TryGetValue(which, out var program))
+                        {
+                            var schedule = bench.Schedule(commands);
+                            prepared[which] = program = new(schedule, _ => { }, [], [], schedule, [], schedule);
+                        }
+
+                        bench.CheckOn(device, program, [[Enumerable.Range(0, (size + 6) / 7).Select(n => 7 * n).ToArray()], [Enumerable.Range(0, (size + 4) / 5).Select(n => 5 * n).ToArray()]], memory: 1L << 28);
+                    }
+    });
 
     /// <summary>More rows than one dimension of workgroups holds, which is 2,097,152, and than two levels of totals hold.</summary>
     [Theory]
