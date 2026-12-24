@@ -282,6 +282,18 @@ static class GpuCommands
                         state[a] = select(0u, state[c], is_due);
                         state[b] = select(0u, 1u << (32u - countLeadingZeros(max(state[c], 1u) - 1u)), is_due);
                     }
+                    // Leaves out some steps unless a number is more than zero.
+                    case 24u: { if (state[a] == 0u) { next += 6u * b; } }
+                    // The same as 17 for so many places for each row, whose number is only ever doubled.
+                    case 25u: {
+                        let had = state[b + 1u];
+                        let needs = multiply(state[c], d);
+                        if (had == 0u || needs > had) {
+                            var words = select(had, 64u * d, had == 0u);
+                            while (words < needs) { words = add(words, words); }
+                            place(a, words);
+                        }
+                    }
                     case 13u: {
                         state[a] = heap[state[b] + c];
                         heap[state[b] + c] = 0u;
@@ -1054,6 +1066,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortLoad, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, PickBest, GroupTotal,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuComponents.All, .. GpuLeaping.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All,
     ];
 }
