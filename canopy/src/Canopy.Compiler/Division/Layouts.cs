@@ -83,7 +83,7 @@ sealed class TableLayout(TableDeclaration table, int rows, IReadOnlyList<IReadOn
 }
 
 /// <summary>How the types of a plan are stored and taken apart.</summary>
-sealed class Layouts(Library contents)
+sealed class Layouts(Library contents, ColumnsKept? columns = null)
 {
     readonly Dictionary<string, TypeDeclaration> types = contents.Types.ToDictionary(t => t.Name);
     readonly Dictionary<string, Function> functions = contents.Functions.ToDictionary(f => f.Name);
@@ -120,30 +120,64 @@ sealed class Layouts(Library contents)
     public IReadOnlyList<Primitive> Words(PlanType type) =>
         type is OptionalType { Of: RefType } ? [Primitive.I32] : [.. Leaves(type).SelectMany(k => Enumerable.Repeat(Primitive.U32, IsWide(k) ? 2 : 1))];
 
-    /// <summary>How a value is stored. A missing reference is -1, so it needs no column of its own.</summary>
-    public string Storage(PlanType type) =>
-        type is OptionalType { Of: RefType } ? "n" : string.Concat(Leaves(type).Select(k => IsWide(k) ? 'w' : 'n'));
+    /// <summary>How a value is stored, as <see cref="ColumnChoosing"/> says: a letter for each column.</summary>
+    public string Storage(PlanType type) => columns!.Of(type);
+
+    /// <summary>The same for a column of a table.</summary>
+    public string Storage(TableDeclaration table, int column) => columns!.Of(table, column);
 
     public static bool IsWide(Primitive kind) => kind is Primitive.I64 or Primitive.U64 or Primitive.F64;
 
-    /// <summary>How a column of a table is stored. Totals keep 64 bits, and are narrowed when they are read.</summary>
-    public string Storage(TableDeclaration table, int column) =>
-        table is FactTable { Combine: Combining.Sum } fact && column == fact.Keys ? "w"
-        : table.Name == Reading.Model.Bytes.Name ? "b"
-        : table is InputTable ? SmallStorage(table.Columns[column].Type)
-        : Storage(table.Columns[column].Type);
-
-    /// <summary>The same for a column of an input table, with a byte for each value that <see cref="TableCode.IsNarrow"/>.</summary>
-    string SmallStorage(PlanType type) => type switch
+    /// <summary>The leaves of a value, with what says how each is stored.</summary>
+    /// <param name="isWhole">Whether it is all there is to store.</param>
+    public IEnumerable<(Primitive Kind, bool FitsByte, bool IsOfReference, bool IsOfWhole)> Described(PlanType type, bool isWhole = true) => type switch
     {
-        PrimitiveType { Kind: var kind } when TableCode.IsNarrow(true, IsSmall(kind, null)) => "s",
-        NamedType named when Structure(type) is null => TableCode.IsNarrow(true, IsSmall(Enumeration(named).Underlying, Enumeration(named))) ? "s" : Storage(type),
-        NamedType => string.Concat(Structure(type)!.Fields.Select(f => SmallStorage(f.Type))),
-        OptionalType { Of: not RefType } optional => "s" + SmallStorage(optional.Of),
-        _ => Storage(type),
+        PrimitiveType primitive => [(primitive.Kind, IsSmall(primitive.Kind, null), false, false)],
+        OptionalType optional => [(Primitive.Bool, true, optional.Of is RefType, isWhole), .. Described(optional.Of, false)],
+        NamedType named when types[named.Name] is EnumDeclaration e => [(e.Underlying, IsSmall(e.Underlying, e), false, false)],
+        NamedType => Structure(type)!.Fields.SelectMany(f => Described(f.Type, false)),
+        _ => Leaves(type).Select(kind => (kind, false, false, false)),
     };
 
     /// <summary>Whether a byte without a sign holds every value.</summary>
     public static bool IsSmall(Primitive kind, EnumDeclaration? values) =>
         values is null ? kind is Primitive.Bool or Primitive.U8 : values.Values.All(v => byte.TryParse(v.Number, out _));
+}
+
+/// <summary>How all values and all columns of some tables are stored.</summary>
+sealed class ColumnsKept
+{
+    readonly Dictionary<PlanType, string> values = [];
+    readonly Dictionary<(string Table, int Column), string> columns = [];
+
+    public string Of(PlanType type) => values[type];
+
+    public string Of(TableDeclaration table, int column) => columns[(table.Name, column)];
+
+    /// <summary>Has the rules say it.</summary>
+    public ColumnsKept(Layouts layouts, IEnumerable<TableDeclaration> tables, IEnumerable<PlanType> types)
+    {
+        var input = new ColumnStoring.Input();
+        var asked = new List<Action<string>>();
+        var owners = new List<int>();
+
+        void Ask(PlanType type, bool isInput, bool isText, bool isTotal, Action<string> said)
+        {
+            var of = asked.Count;
+            asked.Add(said);
+            List<StoredLeaf> leaves = [.. layouts.Described(type).Select((l, place) => new StoredLeaf(of, place, l.Kind, l.FitsByte, l.IsOfReference, l.IsOfWhole, isInput, isText, isTotal))];
+            owners.AddRange(leaves.Select(_ => of));
+            input.StoredLeaf.AddRange([.. leaves]);
+        }
+
+        foreach (var type in types) Ask(type, false, false, false, said => values[type] = said);
+        foreach (var table in tables)
+            foreach (var (column, declared) in table.Columns.Index())
+                Ask(declared.Type, table is InputTable, table.Name == Reading.Model.Bytes.Name, table is FactTable { Combine: Combining.Sum } fact && column == fact.Keys, said => columns[(table.Name, column)] = said);
+
+        var result = OwnRules.Finish(options => ColumnStoring.Run(input, Device.SingleCore, options));
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var found = output.ColumnOfLeaf.ToLookup(c => owners[c.Leaf.Index]);
+        foreach (var (of, said) in asked.Index()) said(string.Concat(found[of].OrderBy(c => c.Place).Select(c => c.As switch { Stored.Wide => 'w', Stored.Small => 's', Stored.Text => 'b', _ => 'n' })));
+    }
 }
