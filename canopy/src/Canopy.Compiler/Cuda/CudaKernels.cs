@@ -20,7 +20,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     /// <summary>What kind of register holds a value of a column.</summary>
     Primitive RegisterOf(int column) => recorder.IsWide(column) ? Primitive.U64 : Primitive.U32;
 
-    public override IReadOnlyList<string> Finish() => [.. kernels.Texts.Select(PtxWriter.Write)];
+    public override IReadOnlyList<string> Finish() => kernels.Texts.AsParallel().AsOrdered().Select(PtxWriter.Write).ToArray();
 
     public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
     {
