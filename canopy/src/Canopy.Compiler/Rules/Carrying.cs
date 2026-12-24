@@ -58,7 +58,7 @@ public enum Landing
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TableColumn),
-        typeof(FactIn), typeof(CoveredBy), typeof(Slot)])]
+        typeof(FactIn), typeof(CoveredBy), typeof(Slot), typeof(IsTabled), typeof(TabledBy)])]
 public static class Carrying
 {
     [Rule]
@@ -191,6 +191,27 @@ public static class Carrying
         from one in all.Rows
         from slot in one.In.Slots.Part(0, 7).Rows
         select new Argument(one.In, one.At, Parameter.AlongKernel + slot.Number, 0, 0, 0, ArgumentOf(one, slot.Number), null);
+
+    // For a state that a table finds: the column that the table is for, and the column for what it is before each row.
+
+    [Rule]
+    static Facts<Argument> ClassOfTable(Table<GoingAlong> all, Table<TabledBy> tabled) =>
+        from one in all.Rows
+        join found in tabled on one.Solved equals found.Solved
+        select new Argument(one.In, one.At, Parameter.AlongClass, 0, 0, 0, Hand.Column(new Label(Parameter.TableColumn, found.Table.Number, Labels.PartOf(found.Column, 0))), null);
+
+    [Rule]
+    static Facts<Argument> BeforeOfTable(Table<GoingAlong> all) =>
+        from one in all.Rows
+        where one.Solved.IsTabled
+        select new Argument(one.In, one.At, Parameter.AlongBefore, 0, 0, 0, Hand.NewColumn(Stored.Small), null);
+
+    [Rule]
+    static Facts<Argument> NoTable(Table<GoingAlong> all) =>
+        from one in all.Rows
+        where !one.Solved.IsTabled
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Argument(one.In, one.At, Parameter.AlongClass + slot.Number, 0, 0, 0, Hand.Number(-1), null);
 
     /// <summary>The rows of the table that a solution goes through.</summary>
     internal static Label RowsThrough(Ref<Node> solved) => solved.RowOfAll is { } row && row.Type is { } type && type.Declared is { } table ? new Label(Parameter.TableRows, table.Number, 0) : Labels.One();

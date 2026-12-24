@@ -157,7 +157,7 @@ sealed partial class Divider
         // Everything gets its number first, because a kernel may be for several commands.
         foreach (var argument in step.Commands.SelectMany(c => step.Arguments[c.At]))
             if (argument.Value.Is is Giving.NewColumn or Giving.NewCount)
-                named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', _ => 'n' }));
+                named.Add(NameOf(argument), argument.Value.Is == Giving.NewCount ? Count() : Column(argument.Value.Stored switch { Stored.Wide => 'w', Stored.Text => 'b', Stored.Small => 's', _ => 'n' }));
         PlaceSpreading(step);
         PlaceUnited(step);
         isAtOnce = step.Flows.Count > 0;
@@ -334,7 +334,7 @@ sealed partial class Divider
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
-                (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
+                (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)), divided.Tabled.Contains(tasks[0].Of),
                 [.. step.Results.Where(r => r.At == command.At).OrderBy(r => r.Item).Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Item && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 Changes(Parameter.AlongChanges), isMeasure);
 
