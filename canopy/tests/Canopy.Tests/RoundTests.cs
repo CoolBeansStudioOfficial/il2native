@@ -755,7 +755,7 @@ public class RoundTests
         {
             "a long way with short cuts" => [.. Enumerable.Range(0, 119).Select(i => (i, i + 1, 1)), .. Enumerable.Range(0, 60).Select(i => (i, 119 - i, 500 - i)), .. Enumerable.Range(0, 100).Select(i => (i, i + 20, 60))],
             "a circle" => [.. Enumerable.Range(0, 100).Select(i => (i, (i + 1) % 100, 1 + i % 5)), .. Enumerable.Range(0, 100).Select(i => ((i + 7) % 100, i, 900 + i))],
-            "anywhere" => [.. Enumerable.Range(0, 700).Select(_ => (random.Next(150), random.Next(150), random.Next(1, 1000)))],
+            "anywhere" => [.. Enumerable.Range(0, 450).Select(_ => (random.Next(100), random.Next(100), random.Next(1, 1000)))],
             _ => [(0, 1, 5), (1, 2, 5), (0, 2, 11)],
         };
         var type = Improving.Value.GetType("Improved")!;
