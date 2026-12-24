@@ -39,6 +39,36 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Whether a fact is no longer made, because everyone who reads it computes it.</summary>
 [Fact(Combine.Only)] public readonly partial record struct IsDissolved(Ref<Declared> Fact, bool Is);
 
+/// <summary>What the value of a fact is put together from. A step of it is there under its number and <see cref="GatheredPart.Step"/>.</summary>
+public enum GatheredPart
+{
+    /// <summary>There is no such part.</summary>
+    Nothing,
+
+    /// <summary>The condition under which a rule makes the fact, and the value that it gives then.</summary>
+    Exists, Value,
+
+    /// <summary>What the rules before it make of it together.</summary>
+    Before,
+
+    Step = 16,
+}
+
+/// <summary>The type of what a step gives.</summary>
+public enum GatheredType { Truth, Value, Optional, Long }
+
+/// <summary>How a step puts something together. If its kind is absent, there is no such step.</summary>
+public readonly record struct Recipe(NodeKind Kind, GatheredType Type, int Number, GatheredPart A, GatheredPart B, GatheredPart C);
+
+/// <summary>What a rule has for the value of its fact.</summary>
+[Fact(Combine.Only)] public readonly partial record struct GatheredIs(Ref<Law> Law, GatheredPart What, Ref<Term> Term);
+
+/// <summary>The parts of a step, which may have to be made and may become simpler.</summary>
+[Fact(Combine.Any)] public readonly partial record struct GatheredParts(Ref<Law> Law, int Step, NodeKind Kind, Ref<Typed> Type, Ref<Name>? Name, int Number, Ref<Term> A, Ref<Term> B, Ref<Term> C);
+
+/// <summary>What reading a fact gives, by its rules.</summary>
+[Fact(Combine.Only)] public readonly partial record struct ValueSays(Ref<Declared> Fact, Ref<Term> Term);
+
 /// <summary>That it matters how much a term is.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsWeighed(Ref<Term> Term);
 
@@ -95,7 +125,7 @@ public enum Simpler
 [Stage(
     Reads = [
         typeof(Formula), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Law), typeof(Route), typeof(Removable), typeof(Placeholder), typeof(Meant), typeof(MeantA), typeof(MeantB),
-        typeof(MeantC), typeof(MeantBy), typeof(ReadHow), typeof(IsNeeded), typeof(IsReadElsewhere), typeof(ValueMeant), typeof(AsRemovable), typeof(StandsFor), typeof(HoldsPlaceOf)],
+        typeof(MeantC), typeof(MeantBy), typeof(ReadHow), typeof(IsNeeded), typeof(IsReadElsewhere), typeof(CanBeSaid), typeof(MakerPlace), typeof(FirstLaw), typeof(LastLaw), typeof(ValueStep), typeof(AsRemovable), typeof(StandsFor), typeof(HoldsPlaceOf)],
     Rules = [typeof(Simplifying)])]
 public static class TermMaking
 {
@@ -191,6 +221,63 @@ public static class TermMaking
         _ => b,
     };
 
+    // What reading a fact gives. Each of its rules adds to what those before it give: a flag that is true for one of them, a flag that all
+    // agree on, a total, or a value that may not be there.
+
+    static Recipe Of(NodeKind kind, GatheredType type, int number, GatheredPart a, GatheredPart b, GatheredPart c) => new(kind, type, number, a, b, c);
+
+    static Recipe Join(BinaryKind kind, GatheredType type, GatheredPart a, GatheredPart b) => Of(NodeKind.Binary, type, (int)kind, a, b, GatheredPart.Nothing);
+
+    static Recipe One(NodeKind kind, GatheredType type, GatheredPart a) => Of(kind, type, 0, a, GatheredPart.Nothing, GatheredPart.Nothing);
+
+    static GatheredPart At(int step) => GatheredPart.Step + step;
+
+    static Recipe None() => One(NodeKind.Absent, GatheredType.Truth, GatheredPart.Nothing);
+
+    internal static Recipe RecipeOf(Combining combine, bool isFirst, int step) => combine switch
+    {
+        Combining.Any => step == 0 ? Join(BinaryKind.And, GatheredType.Truth, GatheredPart.Exists, GatheredPart.Value) : step == 1 && !isFirst ? Join(BinaryKind.Or, GatheredType.Truth, GatheredPart.Before, At(0)) : None(),
+        Combining.All => step switch
+        {
+            0 => Of(NodeKind.Unary, GatheredType.Truth, (int)UnaryKind.Not, GatheredPart.Exists, GatheredPart.Nothing, GatheredPart.Nothing),
+            1 => Join(BinaryKind.Or, GatheredType.Truth, At(0), GatheredPart.Value),
+            2 when !isFirst => Join(BinaryKind.And, GatheredType.Truth, GatheredPart.Before, At(1)),
+            _ => None(),
+        },
+        Combining.Sum => step switch
+        {
+            0 => One(NodeKind.Convert, GatheredType.Long, GatheredPart.Value),
+            1 => Of(NodeKind.Const, GatheredType.Long, 3, GatheredPart.Nothing, GatheredPart.Nothing, GatheredPart.Nothing),
+            2 => Of(NodeKind.Choose, GatheredType.Long, 0, GatheredPart.Exists, At(0), At(1)),
+            3 when !isFirst => Join(BinaryKind.Add, GatheredType.Long, GatheredPart.Before, At(2)),
+            4 => One(NodeKind.Convert, GatheredType.Value, isFirst ? At(2) : At(3)),
+            _ => None(),
+        },
+        _ => step switch
+        {
+            0 => One(NodeKind.Some, GatheredType.Optional, GatheredPart.Value),
+            1 => One(NodeKind.None, GatheredType.Optional, GatheredPart.Nothing),
+            2 => Of(NodeKind.Choose, GatheredType.Optional, 0, GatheredPart.Exists, At(0), At(1)),
+            3 when !isFirst => One(NodeKind.HasValue, GatheredType.Truth, GatheredPart.Before),
+            4 when !isFirst => One(NodeKind.HasValue, GatheredType.Truth, At(2)),
+            5 when !isFirst => One(NodeKind.ValueOf, GatheredType.Value, GatheredPart.Before),
+            6 when !isFirst => One(NodeKind.ValueOf, GatheredType.Value, At(2)),
+            7 when !isFirst => Join(combine == Combining.Min ? BinaryKind.Min : BinaryKind.Max, GatheredType.Value, At(5), At(6)),
+            8 when !isFirst => One(NodeKind.Some, GatheredType.Optional, At(7)),
+            9 when !isFirst => Of(NodeKind.Choose, GatheredType.Optional, 0, At(4), At(8), GatheredPart.Before),
+            10 when !isFirst => Of(NodeKind.Choose, GatheredType.Optional, 0, At(3), At(9), At(2)),
+            _ => None(),
+        },
+    };
+
+    /// <summary>The step that has what a rule and those before it give together.</summary>
+    internal static GatheredPart SumOf(Combining combine, bool isFirst) => At(combine switch { Combining.Any => isFirst ? 0 : 1, Combining.All => isFirst ? 1 : 2, Combining.Sum => isFirst ? 2 : 3, _ => isFirst ? 2 : 10 });
+
+    /// <summary>The step that has what reading the fact gives, for its last rule.</summary>
+    internal static GatheredPart ResultOf(Combining combine, bool isFirst) => combine == Combining.Sum ? At(4) : SumOf(combine, isFirst);
+
+    internal static Ref<Typed> TypeOf(Ref<Removable> fact, GatheredType type) => type switch { GatheredType.Truth => fact.Truth, GatheredType.Value => fact.Value, GatheredType.Optional => fact.Optional, _ => fact.Long };
+
     /// <summary>The part, or part of a part, that says the same.</summary>
     internal static Ref<Term>? Part(Simpler way, Ref<Term> a, Ref<Term> b, Ref<Term> c) => way switch { Simpler.A => a, Simpler.B => b, Simpler.C => c, Simpler.FirstOfA => a.A, _ => null };
 }
@@ -233,11 +320,72 @@ static class Simplifying
 
     [Rule] static Facts<Says> ByMeaning(Table<Meant> all) => from one in all.Rows from value in one.MeantBy from term in value.Says select new Says(one, term);
 
+    // What reading a fact gives.
+
+    [Rule]
+    static Facts<GatheredIs> Conditions(Table<Meant> all) =>
+        from one in all.Rows
+        from place in one.Formula.HoldsPlaceOf
+        from fact in place.Of.Fact
+        where fact.CanBeSaid && Weighing.IsOfValue(place, fact)
+        from term in one.Says
+        select new GatheredIs(place.Of, place.Place == Weighing.OfCondition ? GatheredPart.Exists : GatheredPart.Value, term);
+
+    /// <summary>A fact without a value is one that is so.</summary>
+    [Rule]
+    static Facts<GatheredIs> Truths(Table<Law> laws, Table<Term> terms) =>
+        from law in laws.Rows
+        from fact in law.Fact
+        where fact.CanBeSaid && fact.Keys == fact.Columns.Count
+        join truth in terms.Rows on new { Kind = NodeKind.Const, Number = 1 } equals new { truth.Kind, truth.Number }
+        select new GatheredIs(law, GatheredPart.Value, truth);
+
+    [Rule]
+    static Facts<GatheredIs> Nothings(Table<Law> laws, Table<Term> terms) =>
+        from law in laws.Rows from fact in law.Fact where fact.CanBeSaid join nothing in terms.Rows on NodeKind.Absent equals nothing.Kind select new GatheredIs(law, GatheredPart.Nothing, nothing);
+
+    [Rule]
+    static Facts<GatheredIs> Befores(Table<Law> laws, Table<MakerPlace> places, Table<GatheredIs> all) =>
+        from law in laws.Rows
+        from fact in law.Fact
+        where fact.CanBeSaid && fact.FirstLaw != law
+        from place in law.MakerPlace
+        join before in places on place - 1 equals before.Place
+        join one in all on new { before.Law, What = TermMaking.SumOf(fact.Combine, before.Law == fact.FirstLaw) } equals new { one.Law, one.What }
+        select new GatheredIs(law, GatheredPart.Before, one.Term);
+
+    [Rule]
+    static Facts<GatheredParts> Steps(Table<Law> laws, Table<GatheredIs> firsts, Table<GatheredIs> seconds, Table<GatheredIs> thirds) =>
+        from law in laws.Rows
+        from fact in law.Fact
+        where fact.CanBeSaid
+        from known in fact.AsRemovable
+        from step in known.Steps.Rows
+        let recipe = TermMaking.RecipeOf(fact.Combine, law == fact.FirstLaw, step.Number)
+        where recipe.Kind != NodeKind.Absent
+        join a in firsts on new { Law = law, What = recipe.A } equals new { a.Law, a.What }
+        join b in seconds on new { Law = law, What = recipe.B } equals new { b.Law, b.What }
+        join c in thirds on new { Law = law, What = recipe.C } equals new { c.Law, c.What }
+        select new GatheredParts(law, step.Number, recipe.Kind, TermMaking.TypeOf(known, recipe.Type), recipe.Kind == NodeKind.Const ? known.Zero : null, recipe.Number, a.Term, b.Term, c.Term);
+
+    [Rule] static Facts<Term> StepMade(Table<GatheredParts> all) => from one in all select new Term(one.Kind, one.Type, null, one.Name, one.Number, one.A, one.B, one.C);
+
+    [Rule]
+    static Facts<GatheredIs> StepDone(Table<GatheredParts> all, Table<Term> terms) =>
+        from one in all
+        join t in terms.Rows on new { one.Kind, Type = (Ref<Typed>?)one.Type, Table = (Ref<Declared>?)null, one.Name, one.Number, A = (Ref<Term>?)one.A, B = (Ref<Term>?)one.B, C = (Ref<Term>?)one.C } equals new { t.Kind, t.Type, t.Table, t.Name, t.Number, t.A, t.B, t.C }
+        from simple in t.Simplest
+        select new GatheredIs(one.Law, GatheredPart.Step + one.Step, simple);
+
+    [Rule]
+    static Facts<ValueSays> Results(Table<GatheredIs> all) =>
+        from one in all from fact in one.Law.Fact where fact.LastLaw == one.Law && one.What == TermMaking.ResultOf(fact.Combine, fact.FirstLaw == one.Law) select new ValueSays(fact, one.Term);
+
     // Facts that are replaced by what they are made from.
 
     [Rule]
     static Facts<Says> OfOwnRow(Table<ReadHow> all) =>
-        from one in all where one.How == WayToFact.IsOwn from fact in one.Read.Formula.Table from value in fact.ValueMeant from term in value.Says select new Says(one.Read, term);
+        from one in all where one.How == WayToFact.IsOwn from fact in one.Read.Formula.Table from term in fact.ValueSays select new Says(one.Read, term);
 
     [Rule] static Facts<IsDissolved> Stays(Table<Removable> all) => from one in all where one.Fact.IsNeeded select new IsDissolved(one.Fact, false);
 
@@ -247,7 +395,7 @@ static class Simplifying
     static Facts<IsDissolved> GoesIfSmall(Table<Removable> all) =>
         from one in all
         where !one.Fact.IsNeeded && one.Fact.IsReadElsewhere
-        from value in one.Fact.ValueMeant from term in value.Says from weight in term.WeightOf
+        from term in one.Fact.ValueSays from weight in term.WeightOf
         select new IsDissolved(one.Fact, TermMaking.IsSmall(weight));
 
     [Rule]
@@ -261,7 +409,7 @@ static class Simplifying
         from fact in one.Read.Formula.Table from isGone in fact.IsDissolved
         where isGone
         from known in fact.AsRemovable from variable in known.Row
-        from value in fact.ValueMeant from term in value.Says from part in one.Read.MeantA from row in part.Says
+        from term in fact.ValueSays from part in one.Read.MeantA from row in part.Says
         select new IsPut(term, variable.Number, row);
 
     [Rule]
@@ -271,7 +419,7 @@ static class Simplifying
         from fact in one.Read.Formula.Table from isGone in fact.IsDissolved
         where isGone
         from known in fact.AsRemovable from variable in known.Row
-        from value in fact.ValueMeant from term in value.Says from part in one.Read.MeantA from row in part.Says
+        from term in fact.ValueSays from part in one.Read.MeantA from row in part.Says
         join made in put on new { Term = term, Variable = variable.Number, Value = row } equals new { made.Term, made.Variable, made.Value }
         select new Says(one.Read, made.Is);
 
@@ -279,7 +427,7 @@ static class Simplifying
 
     [Rule]
     static Facts<IsWeighed> Weighed(Table<ReadHow> all) =>
-        from one in all where one.How != WayToFact.Reads from fact in one.Read.Formula.Table from value in fact.ValueMeant from term in value.Says select new IsWeighed(term);
+        from one in all where one.How != WayToFact.Reads from fact in one.Read.Formula.Table from term in fact.ValueSays select new IsWeighed(term);
 
     [Rule] static Facts<IsWeighed> WeighedA(Table<IsWeighed> all) => from one in all from part in one.Term.A select new IsWeighed(part);
 
@@ -471,7 +619,7 @@ static class Simplifying
 [Stage(
     Reads = [
         typeof(Formula), typeof(Merged), typeof(Making), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Term), typeof(Says), typeof(Law), typeof(Route), typeof(Meant), typeof(GoesThrough),
-        typeof(AsksForFact), typeof(ReadHow), typeof(IsDissolved), typeof(ValueMeant), typeof(ReadsSecond)],
+        typeof(AsksForFact), typeof(ReadHow), typeof(IsDissolved), typeof(ValueSays), typeof(ReadsSecond)],
     Rules = [typeof(Using), typeof(Opening), typeof(Asking), typeof(MakingDirectly)])]
 public static class Sharing
 {
@@ -509,7 +657,7 @@ public static class Sharing
         where one.How != WayToFact.Reads
         from reader in one.Read.In from fact in one.Read.Formula.Table from isGone in fact.IsDissolved
         where one.How == WayToFact.IsOwn || isGone
-        from value in fact.ValueMeant from term in value.Says from second in term.ReadsSecond
+        from term in fact.ValueSays from second in term.ReadsSecond
         where second.Kind != NodeKind.Absent
         select new ComputesOften(reader, fact);
 
@@ -628,7 +776,7 @@ static class MakingDirectly
 /// <summary>Puts the rules of each pass together, with what they share once, or lets rules compute the facts that they read.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable),
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable), typeof(ValueStep),
         typeof(Keeping), typeof(Making), typeof(byte)],
     Stages = [typeof(Weighing), typeof(TermMaking), typeof(Sharing)],
     Outputs = [typeof(Term), typeof(ConditionIs), typeof(OutputIs), typeof(IsUsed), typeof(IsNamed), typeof(IsIn), typeof(Along), typeof(IsDissolved), typeof(ComputesOften)])]

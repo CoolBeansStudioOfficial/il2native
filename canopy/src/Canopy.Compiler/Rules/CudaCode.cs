@@ -71,7 +71,10 @@ static class CudaCode
 
     static Write Number(int number) => number < 0 ? Write.Text("-") + Texts.Decimal(-number) : Texts.Decimal(number);
 
-    static Write Column(Ref<Instruction> line) => Write.Text("c") + Number(line.A);
+    /// <summary>The number that a line has for its column. A part of rules that stands for several is told columns, which have names of their own.</summary>
+    static int NumberOf(Ref<Instruction> line) => line.CalledInstead ?? line.A;
+
+    static Write Column(Ref<Instruction> line) => Write.Text("c") + Number(NumberOf(line));
 
     static Write Row(Ref<Instruction> line, int operand) => Column(line) + Write.Text("[") + Of(line, operand) + Write.Text("]");
 
@@ -135,7 +138,7 @@ static class CudaCode
         Act.Binary => Binary(line, (BinaryKind)line.A, KindOf(line, 0)),
         Act.Convert => Convert(line, KindOf(line, 0)),
         Act.Word => OrderedWord(line, KindOf(line, 0)),
-        Act.HasBit => Write.Text("((uint)") + Of(line, 0) + Write.Text(" / 32u < n") + Number(line.A) + Write.Text(" ? ((") + Column(line) + Write.Text("[(uint)") + Of(line, 0) + Write.Text(" >> 5] >> ((uint)") + Of(line, 0)
+        Act.HasBit => Write.Text("((uint)") + Of(line, 0) + Write.Text(" / 32u < n") + Number(NumberOf(line)) + Write.Text(" ? ((") + Column(line) + Write.Text("[(uint)") + Of(line, 0) + Write.Text(" >> 5] >> ((uint)") + Of(line, 0)
             + Write.Text(" & 31u)) & 1u) != 0u : false)"),
         Act.TakeOne => Write.Text("(int)atomicAdd(&") + Row(line, 0) + Write.Text(", none)"),
         Act.IsSampled => Write.Text("is_sampled(") + Of(line, 0) + Write.Text(")"),
@@ -156,7 +159,7 @@ static class CudaCode
 
     static Write Entry(Ref<Instruction> line) =>
         line.B == 0 ? Row(line, 0)
-        : Write.Text("((uint)") + Of(line, 0) + Write.Text(" < n") + Number(line.A) + Write.Text(" ? ") + Row(line, 0) + (line.From == Primitive.I64 ? Write.Text(" : 0ul)") : Write.Text(" : 0u)"));
+        : Write.Text("((uint)") + Of(line, 0) + Write.Text(" < n") + Number(NumberOf(line)) + Write.Text(" ? ") + Row(line, 0) + (line.From == Primitive.I64 ? Write.Text(" : 0ul)") : Write.Text(" : 0u)"));
 
     static Write Unary(Ref<Instruction> line, UnaryKind kind) => kind switch
     {
