@@ -701,6 +701,80 @@ public class RoundTests
         }
     }
 
+    static readonly Lazy<System.Reflection.Assembly> Improving = new(() => Build.Load("""
+        using Canopy;
+        using System;
+        using System.Linq;
+        [Table] public readonly partial record struct Place(int Of);
+        [Table] public readonly partial record struct Way(Ref<Place> From, Ref<Place> To, int Cost);
+
+        [Fact(Combine.Min)] public readonly partial record struct Least(int From, int To, int Cost);
+        [Fact(Combine.Max)] public readonly partial record struct Widest(Ref<Place> To, long Width);
+        [Fact(Combine.Min)] public readonly partial record struct First(Ref<Place> From, Ref<Place> Reached);
+        [Fact(Combine.Max)] public readonly partial record struct Steps(int Of, uint Number);
+        [Fact(Combine.Any)] public readonly partial record struct Near(Ref<Place> Of);
+
+        // One fact is found by both of its keys and the others by rows, some rules read two of them, and one is only looked at at the end.
+        [Repeat(BoundedBy = "costs that only add up, and widths that are least of others")]
+        static class Going
+        {
+            [Rule] static Facts<Least> Begin(Table<Way> ways) => from way in ways select new Least(way.From.Of, way.To.Of, way.Cost);
+            [Rule] static Facts<Least> Double(Table<Least> all) => from a in all join b in all on a.To equals b.From select new Least(a.From, b.To, Arithmetic.AddSaturating(a.Cost, b.Cost));
+            [Rule] static Facts<Widest> Start(Table<Place> places) => from place in places.Rows where place.Of == 0 select new Widest(place, 1L << 40);
+            [Rule] static Facts<Widest> Pass(Table<Widest> all, Table<Way> ways) => from one in all join way in ways on one.To equals way.From select new Widest(way.To, Math.Min(one.Width, way.Cost * 5_000_000_000L));
+            [Rule] static Facts<First> Own(Table<Place> places) => from place in places.Rows select new First(place, place);
+            [Rule] static Facts<First> Back(Table<First> all, Table<Way> ways) => from one in all join way in ways on one.From equals way.To select new First(way.From, one.Reached);
+            [Rule] static Facts<Near> Close(Table<Least> all, Table<Place> places) => from place in places.Rows join one in all on place.Of equals one.To where one.Cost < 30 select new Near(place);
+            [Rule] static Facts<Steps> Count(Table<Near> near, Table<Widest> all) => from place in near join one in all on place.Of equals one.To select new Steps(place.Of.Of % 7, (uint)place.Of.Of);
+        }
+        [Stage(Reads = [typeof(Place), typeof(Way)], Rules = [typeof(Going)])] public static class S;
+        [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(S)], Outputs = [typeof(Least), typeof(Widest), typeof(First), typeof(Steps), typeof(Near)])] public static partial class Improved;
+        public static class Host
+        {
+            public static object Fill((int From, int To, int Cost)[] ways, int size)
+            {
+                var input = new Improved.Input();
+                var places = input.Place.Reserve(size);
+                for (var i = 0; i < size; i++) input.Place[places[i]] = new(i);
+                foreach (var (from, to, cost) in ways) input.Way.Add(new(places[from], places[to], cost));
+                return input;
+            }
+        }
+        """));
+
+    /// <summary>Facts whose values improve many times before they are final, because the cheap ways are the long ones.</summary>
+    [Theory]
+    [InlineData("a long way with short cuts")]
+    [InlineData("a circle")]
+    [InlineData("anywhere")]
+    [InlineData("a few")]
+    public void Values_that_improve_agree(string shape)
+    {
+        var random = new Random(3);
+        (int From, int To, int Cost)[] ways = shape switch
+        {
+            "a long way with short cuts" => [.. Enumerable.Range(0, 119).Select(i => (i, i + 1, 1)), .. Enumerable.Range(0, 60).Select(i => (i, 119 - i, 500 - i)), .. Enumerable.Range(0, 100).Select(i => (i, i + 20, 60))],
+            "a circle" => [.. Enumerable.Range(0, 100).Select(i => (i, (i + 1) % 100, 1 + i % 5)), .. Enumerable.Range(0, 100).Select(i => ((i + 7) % 100, i, 900 + i))],
+            "anywhere" => [.. Enumerable.Range(0, 700).Select(_ => (random.Next(150), random.Next(150), random.Next(1, 1000)))],
+            _ => [(0, 1, 5), (1, 2, 5), (0, 2, 11)],
+        };
+        var type = Improving.Value.GetType("Improved")!;
+        var input = Improving.Value.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [ways, ways.Max(w => Math.Max(w.From, w.To)) + 1])!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel)
+        {
+            var card = device as Canopy.Cuda.CudaDevice;
+            var usual = card?.LongestKernel ?? 0;
+            foreach (var longest in card is null ? (ulong[])[0] : [usual, usual, 100_000, 30_000])
+            {
+                if (card is not null) card.LongestKernel = longest;
+                Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}, {longest} ns");
+            }
+
+            if (card is not null) card.LongestKernel = usual;
+        }
+    }
+
     /// <summary>
     /// A rule in which many rows meet many others several times, through lists. Each row that a thread looks at leads to two more things to do, the next
     /// row of its list and the first of another one, so there is much more to do at the same time than anyone has room for.

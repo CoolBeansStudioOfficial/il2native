@@ -75,6 +75,9 @@ public enum Role
     /// <summary>A fact that rows are added to, what finds these, and the words that tell facts apart or must be the same then.</summary>
     Grown, Index, Word, Other,
 
+    /// <summary>The value of a fact that grows, if a better one takes its place.</summary>
+    Better,
+
     /// <summary>Where rows come from, a part of a rule, a row met before the one that it is for, and which rows the next part is told.</summary>
     Source, Task, Found, Passed,
 
@@ -134,6 +137,9 @@ public enum Traits
 
     /// <summary>For a fact that grows: how a row is found by what it says, whether that is two numbers, whether rows are in lists, and whether they are nested.</summary>
     Keyed = 16, Hashed = 32, Placed = 64, Paired = 128, Listed = 256, Nested = 512,
+
+    /// <summary>For a repeat without rounds: some of its facts have values that improve.</summary>
+    Improves = 128,
 
     /// <summary>For a source: it has a number of rows from the beginning.</summary>
     Stated = 8,
