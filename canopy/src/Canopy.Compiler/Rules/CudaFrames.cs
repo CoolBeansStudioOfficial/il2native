@@ -724,8 +724,8 @@ static class CudaFrames
     /// <summary>
     /// The general form in one pass over the rows. The lanes of a warp combine their maps in registers, each lane learns what the lanes before it do
     /// together and each warp what the warps before it do, and each tile waits for what is carried to it from the one before. Where a total decides the
-    /// places of results, they first have room for a part of the rows. If there are more, the pass says how many, and is made once more with
-    /// exactly that room.
+    /// places of results, they have whatever is free. If that is too little, the pass says how many there are, and is made once more with exactly
+    /// that room. So a result is stored only where its columns have room, and the last tile says the totals in any case.
     /// </summary>
     static string Finishing(StateForm form)
     {
