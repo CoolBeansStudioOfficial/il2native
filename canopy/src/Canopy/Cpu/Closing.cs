@@ -90,6 +90,32 @@ static class Closing
         return (result, numbers);
     }
 
+    /// <summary>
+    /// Whether links begin and lead to more places than that. It is found out without numbering them, and most graphs with few links for each
+    /// place are done with after the first of their links.
+    /// </summary>
+    static bool HasManyPlaces(int[] from, int[] to, int links, int most)
+    {
+        var (least, largest) = (int.MaxValue, int.MinValue);
+        for (var i = 0; i < links; i++) (least, largest) = (Math.Min(least, Math.Min(from[i], to[i])), Math.Max(largest, Math.Max(from[i], to[i])));
+        var range = (long)largest - least + 1;
+        if (range <= most || range > 1L << 26) return false;
+        var seen = new ulong[(range + 63) / 64];
+        var found = 0;
+        for (var i = 0; i < links; i++)
+        {
+            foreach (var place in (ReadOnlySpan<uint>)[(uint)(from[i] - least), (uint)(to[i] - least)])
+            {
+                var bit = 1UL << (int)place;
+                if ((seen[place >> 6] & bit) == 0) (seen[place >> 6], found) = (seen[place >> 6] | bit, found + 1);
+            }
+
+            if (found > most) return true;
+        }
+
+        return false;
+    }
+
     /// <summary>The nodes that each node needs.</summary>
     static (int[] Starts, int[] Members) Lists(int[] node, int[] needed, int count, int nodes)
     {
@@ -111,7 +137,7 @@ static class Closing
     public static (int[] First, int[] Second)? Find(
         bool isKeptFirst, int[] kept, int[] moved, int before, int[] from, int[] to, int links, int keptSign, int movedSign, long memory, Workers workers, Arrays arrays)
     {
-        if (links < FewestLinks || before == 0) return null;
+        if (links < FewestLinks || before == 0 || HasManyPlaces(from, to, links, links / LinksForPlace)) return null;
         var (starts, startNumbers) = Number([(kept, before)], keptSign, workers);
         var (places, numbers) = Number([(from, links), (to, links), (moved, before)], movedSign, workers);
         var (startCount, placeCount) = (starts.Length, places.Length);

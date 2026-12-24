@@ -918,7 +918,7 @@ class CpuRun
         var made = new CpuRows[2 * parts];
         var known = new int[parts];
         for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
-        CpuRows Rows(long[] carried, bool isEmpty = false) => new("")
+        CpuRows Some(long[] carried, bool isEmpty = false) => new("")
         {
             Carried = carried,
             IsShared = parts > 1,
@@ -928,13 +928,13 @@ class CpuRun
         if (along.Measure >= 0 && parts > 1)
             Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
             {
-                Run(kernel, from, to, made[2 * part + 1] = Rows(state));
+                Run(kernel, from, to, made[2 * part + 1] = Some(state));
                 known[part] = from;
             });
         workers.For(rows, (part, from, to) =>
         {
-            Run(kernel, from, known[part], made[2 * part] = Rows(starts[part] ?? []));
-            made[2 * part + 1] ??= Rows([], true);
+            Run(kernel, from, known[part], made[2 * part] = Some(starts[part] ?? []));
+            made[2 * part + 1] ??= Some([], true);
         });
         for (var i = 0; i < along.Results.Length; i++)
         {
