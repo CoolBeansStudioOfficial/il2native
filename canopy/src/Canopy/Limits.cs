@@ -42,9 +42,14 @@ static class Limits
     const string Constant = "1: no row waits for another. n/p on p cores";
     const string Total = "2 lg n up and down a tree of totals, then 1 to put each row. On p cores 2 n/p + p";
     const string Tiles = "n/4,096 tiles one after another, of 16 rows for each thread";
+    const string HalfTiles = "n/2,048 tiles one after another, of 8 rows for each thread";
+
+    const string OnePass = "Merrill and Garland, NVR-2016-002, for one pass over tiles that wait for each other, which was the fastest on graphics cards. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps";
     const string Waits = "c rounds, each a constant number of steps deep";
     const string Height = "h, the height of the tree";
     const string Doubling = "lg n rounds, because each doubles the distance";
+    const string TreeSteps = "Tree contraction needs lg n rounds in place of the height, at several times the work (Miller and Reif, FOCS 1985). Only cards use it";
+
     const string Passes = "a constant number of passes, one for each digit of the words. ";
 
     const string LocalSearch = ". Letting each thread go on for several steps is the fastest known in practice: Dong, Gu, Sun and Wang, arXiv 2404.17101";
@@ -54,8 +59,10 @@ static class Limits
     {
         return command switch
         {
-            Along => Proven("n on one core. On p cores a pass over n/p rows, p steps that carry over what the cores found, and a second pass over n/p rows", EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
-            Fold when on == Backend.Cuda => Proven("n/2,048 tiles one after another, of 8 rows for each thread", EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries, and the same again if so much memory is in use that its results find no room", "Merrill and Garland, NVR-2016-002"),
+            Along => Proven(
+                "n on one core. On p cores a pass over n/p rows, p steps that carry over what the cores found, and a second pass over n/p rows, or over the rows before the state is known where nothing is added up across rows",
+                EachRow, "one pass on one core. On several, each core first finds which states its rows end in for every state they may begin in, and these lead to the same one after a few rows. From there on results are made at once where nothing is added up across rows, and otherwise only the totals are found, and a second pass makes the results"),
+            Fold when on == Backend.Cuda => BestKnown(HalfTiles, EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries, and the same again if so much memory is in use that its results find no room. No method does less work", OnePass),
             Fold => Proven("2 passes of at most 4 rows for each thread, and between them n/262,144 steps, one for each 1,024 rows shared by 256 threads", EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
             Mark { Swept: >= 0 } when on != Backend.Cpu => BestKnown(
                 "a constant number for what is so from the start. Then at most 16 passes over the rows of all rules, one after another, before the lists are built",
@@ -72,25 +79,32 @@ static class Limits
                 + "Where they do not, many matches can give one result. The CPU then finds pairs as bits if a rule joins two sides, and otherwise a method that needs fewer steps in the worst case is proven but not used. "
                 + "It is proven for the worst case of a single circle too. For inputs with few results in it, better may be possible, and for several circles through each other this is not proven",
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles"),
+            Emplace when on == Backend.Cuda => BestKnown(Tiles, "read each row and write each result once", "a total of how many each row makes, in one pass over tiles that wait for each other, and then every one in its place. The rows themselves are gone over twice", OnePass),
             Emplace => Proven(Total, "read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
-            Compact => Proven(Tiles, "read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
+            Compact => BestKnown(Tiles, "read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends. No method does less work", OnePass),
             Update => Proven("32 steps of a climb on average over lists whose rows are in random order in memory (Helman and JaJa), and at most c", EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
-            Keep when on == Backend.WebGpu => Proven(
+            Keep when on == Backend.WebGpu => BestKnown(
                 Tiles,
                 "read each row and write each result once",
                 "one pass over the rows where the device has subgroups of at least 8, in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
-                + "Elsewhere a total of the flags, and then every row in its place", "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025"),
-            Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven(Total, "read each row and write each result once", "a total of the sizes, and then every row in its place"),
+                + "Elsewhere a total of the flags, and then every row in its place. No method does less work",
+                "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps"),
+            Take or Concat or Scatter or Pick => Proven(Constant, "read each row and write each result once", "every row is copied to its place, which is known without a total"),
+            Keep or Expand or Unpack when on == Backend.Cuda => BestKnown(Tiles + ". For Unpack four times as many tiles, of 4 words for each thread", "read each row and write each result once", "a total of the sizes, in one pass over tiles that wait for each other, and then every row in its place. No method does less work", OnePass),
+            Keep or Expand or Unpack => Proven(Total, "read each row and write each result once", "a total of the sizes, and then every row in its place"),
             WriteBytes when on == Backend.Cpu => Proven(Total, "read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
-            WriteBytes when on == Backend.Cuda => Proven(
-                "2 lg n for the sizes, lg(pieces + bytes) to find where a warp begins, and then its share of pieces and bytes",
-                "read each piece and write each byte once", "a total of the sizes, and then pieces and bytes are merged, so that every warp takes an equal share of both together, whatever the sizes are",
-                "Green, McColl and Bader, GPU Merge Path, 2012"),
+            WriteBytes when on == Backend.Cuda => BestKnown(
+                "n/4,096 tiles one after another for the sizes, lg(pieces + bytes) to find where a warp begins, and then its share of pieces and bytes",
+                "read each piece and write each byte once", "a total of the sizes, and then pieces and bytes are merged, so that every warp takes an equal share of both together, whatever the sizes are. No method does less work",
+                "Green, McColl and Bader, GPU Merge Path, 2012, for the shares. " + OnePass),
             WriteBytes => Proven(
                 "2 lg n for the sizes, one search of lg(pieces) steps for each 1,024 bytes, and then those bytes",
                 "read each piece and write each byte once",
                 "a total of the sizes, and then one search among all pieces for each 1,024 bytes. Each word is looked for only among the pieces between, which takes no more steps than there are words and pieces, up to a constant"),
             PickBest or GroupTotal => Proven("lg g to find the first group of a share, then n/p rows on p cores or threads. A group that spans shares adds one atomic step for each of them, one after another", EachRow, "one pass over the groups that were found already. Only what a group has of several cores' rows is put together in the end"),
+            Divide or RunningTotal when on == Backend.Cuda => BestKnown(HalfTiles, EachRow, "a total in one pass over tiles that wait for each other. No method does less work", OnePass),
+            RunningTotal when on == Backend.Cpu => Proven(Total, EachRow, "a total for each core's rows, and then each core writes its own from what came before them, a vector at a time and past the caches where the column is larger than these. "
+                + "Blocks that fit a core's cache, each waiting for the total before it (arXiv 2312.14874), were not faster: 100 M rows on 8 cores took 45 ms against 40 to 43, and 10 M rows several times as long while other programs ran"),
             Divide or RunningTotal => Proven(Total, EachRow, "a total, combined up a tree"),
             Compose => BestKnown(
                 "m/512, where m is the most that one row leads to, because its bits are put together 512 at a time and by one thread",
@@ -103,13 +117,26 @@ static class Limits
                 EachRow, "a count for each place, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves. Otherwise a hash gives the place, and the words of the key are kept with the row, "
                 + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together",
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
-            Gather when on == Backend.Cuda => Proven("the rows of the key that has most, which add to one count one after another, at most one for each 32 threads, then 2 lg(keys)", EachRow, "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once"),
+            Gather when on == Backend.Cuda => BestKnown(
+                "the rows of the key that has most, which add to one count one after another, at most one for each 32 threads, then one tile of 4,096 keys after another", EachRow,
+                "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once. No method does less work", OnePass),
             Gather => Proven("the rows of the key that has most, which add to one count one after another, then 2 lg(keys)", EachRow, "a count for each key, a total of the counts, and every row in its place"),
             Settle => Proven(Total, EachRow, "one look at each fact if they are in order. Otherwise each goes to the place of its row, and those places are gone over once"),
             Prefer => BestKnown(
                 "c parts, one after another, each the best of what waits",
                 "go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores",
                 "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+            Flow { Closure.Length: > 0 } when on == Backend.Cuda => BestKnown(
+                "as many rows of bits one after another as the longest chain of strong groups has. Without room for bits, c, without rounds",
+                "each fact once, and each link once for each fact it passes on",
+                "a closure along links with several links for each place and many places is found as rows of bits: places that lead to each other are one node, each row is computed once, after those it needs, and a link costs one operation for 32 facts at a time. Otherwise each fact is taken once, by whoever has nothing to do, and looked up",
+                "Fan and others, arXiv 1812.03975, for bits. Chen and others, Atos, ICPP 2022, for queues instead of rounds"),
+            Close => BestKnown(
+                "as many rows of bits one after another as the longest chain of strong groups has. On p cores, p shares of the words, each going through all of them",
+                "look at each link once for each fact it passes on",
+                "rows of bits before the rounds, if several links lead from each place and there are many places: places that lead to each other are one node, each row is computed once, after those it needs, and a link costs one operation for 64 facts at a time, or more with vectors. No core waits for another. "
+                + "If the numbers do not call for it, nothing is done and the rounds find the facts",
+                "Fan and others, arXiv 1812.03975, for rows of bits, which there were far faster than joins on dense graphs"),
             Flow => BestKnown(
                 "c, without rounds",
                 "go on with each fact once", "each fact is taken once, by whoever has nothing to do, and looked up in a constant number of steps on average. Blocks of threads share out whatever their facts lead to, and all blocks what a single one does if that is much. Nobody waits for others, so the time is that of the longest chain of facts or of all the work",
@@ -125,10 +152,10 @@ static class Limits
             Chain when on == Backend.Cpu => Proven(Constant, EachRow, "each row is put before the others with its hash"),
             Chain or Merge => BestKnown("a constant number on average over keys that a hash spreads as evenly as chance does (Pagh, Pagh and Ruzic). Rows of one key wait for each other", EachRow, "a look in a hash table for each row, which takes a constant number of steps on average if the hash spreads keys as evenly as chance does",
                 "Pagh, Pagh and Ruzic, arXiv cs/0612055, for how evenly is enough"),
-            Climb => Proven("at most c. Where a chain would keep one core too long it is divided at rows picked at random, one in 32, so pieces are 32 rows long on average", EachRow, "each row is solved once. A chain that would keep one core busy too long is divided at rows picked at random"),
-            Rise => Proven(Height, EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),
-            Ascend => Proven(Height, EachRow, "each row is solved once, after its children"),
-            Walk => Proven("c, the longest path that is walked", EachRow, "each row is marked once, by whichever core comes first"),
+            Climb => BestKnown("at most c. Where a chain would keep one core too long it is divided at rows picked at random, one in 32, so pieces are 32 rows long on average", EachRow, "each row is solved once, which is the least work. A chain that would keep one core busy too long is divided at rows picked at random", "Helman and JaJa, for lists. Ways with fewer steps need more work"),
+            Rise => BestKnown(Height, EachRow, "each row is solved once, and handed to its parent, which is the least work. Trying all states has shown that the order of children does not matter", TreeSteps),
+            Ascend => BestKnown(Height, EachRow, "each row is solved once, after its children, which is the least work", TreeSteps),
+            Walk => BestKnown("c, the longest path that is walked", EachRow, "each row is marked once, by whichever core comes first, which is the least work", "Fewer steps are possible by jumping over links that double, at more work. " + FewerRounds),
             Collapse { IsEitherWay: true } => BestKnown(
                 "O(lg n) for each link with high probability over the order of the rows, however long the chains are (Jayanti and Tarjan)",
                 "look at each row and each link once",
@@ -180,7 +207,7 @@ static class Limits
                 "look at each row once for each fact it waits for, and wait no longer than the longest of the shortest chains",
                 "exactly that, one step after another. If only long chains are left, each row picks one it waits for and follows it over doubling distances, and rows that wait for each other do so as one. That begins once waiting has cost about as much, so both together take at most about twice as long as the better one",
                 "Karlin, Manasse, Rudolph and Sleator 1988 for when to begin, and Hirschberg 1976 for doubling. " + FewerRounds),
-            Push => Proven(Waits, "look at each row once for each fact it waits for", "exactly that, over all rounds together"),
+            Push => BestKnown(Waits, "look at each row once for each fact it waits for", "exactly that, over all rounds together, which is the least work", "How few rounds do with that work is not known. " + FewerRounds),
             Loop { Rounds: not Rounds.Waits } => Proven(Doubling, EachRow, "each round doubles the distance for one row of 32 picked at random, so all rounds together take less than one step for each row"),
             Loop => BestKnown("c rounds, each a constant number of steps deep, fewer where threads go on for several steps", "as many rounds as facts must wait for each other", "rounds in which each thread goes on with what it finds for several steps, up to as many as leave no other waiting long", FewerRounds + LocalSearch),
             _ => null,

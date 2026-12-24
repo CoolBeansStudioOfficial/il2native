@@ -294,6 +294,7 @@ class CpuRun
             case Expand expand:
                 Expand(columns.Narrow(expand.Start), columns.Narrow(expand.Count), counts[expand.Rows], expand.Expanded, expand.Owner, expand.Row);
                 break;
+            case Close close: Execute(close); break;
             case Sort sort:
                 if (!ByTable(sort)) Execute(sort);
                 break;
@@ -902,8 +903,6 @@ class CpuRun
         var parts = workers.PartsOf(rows);
         var starts = new long[parts][];
         starts[0] = new long[along.States[0].Length + along.Totals];
-        if (along.Measure >= 0 && parts > 1) Measure(along, rows, starts);
-        var made = new CpuRows[parts];
         var kernel = program.Cpu[along.Kernel];
         foreach (var result in along.Results.Where(r => r.Every >= 0))
         {
@@ -911,13 +910,29 @@ class CpuRun
             foreach (var column in result.Columns) New(column, counts[result.Every]);
         }
 
-        workers.For(rows, (part, from, to) => Run(kernel, from, to, made[part] = new("")
+        // What a part makes before the state is known whatever came before it, and what it makes from there on. Without totals nothing of
+        // the second depends on the parts before, so it is made as soon as the state is known, and no row is gone over twice from there on.
+        var made = new CpuRows[2 * parts];
+        var known = new int[parts];
+        for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
+        CpuRows Rows(long[] carried, bool isEmpty = false) => new("")
         {
-            Carried = starts[part] ?? [],
+            Carried = carried,
             IsShared = parts > 1,
-            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, arrays.RoomFor(kernel, i, rows) / parts) : null!)],
+            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
-        }));
+        };
+        if (along.Measure >= 0 && parts > 1)
+            Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
+            {
+                Run(kernel, from, to, made[2 * part + 1] = Rows(state));
+                known[part] = from;
+            });
+        workers.For(rows, (part, from, to) =>
+        {
+            Run(kernel, from, known[part], made[2 * part] = Rows(starts[part] ?? []));
+            made[2 * part + 1] ??= Rows([], true);
+        });
         for (var i = 0; i < along.Results.Length; i++)
         {
             var (result, at) = (along.Results[i], i);
@@ -947,7 +962,7 @@ class CpuRun
     /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to
     /// the same one, and from then on there is only one to follow.
     /// </summary>
-    void Measure(Along along, int rows, long[][] starts)
+    void Measure(Along along, int rows, long[][] starts, Action<int, int, int, long[]>? finish)
     {
         var kernel = program.Cpu[along.Measure];
         var size = along.States[0].Length;
@@ -955,7 +970,7 @@ class CpuRun
         workers.For(rows, (part, from, to) =>
         {
             // The first part begins with the start itself, and nothing follows the last.
-            if (part == starts.Length - 1) return;
+            if (part == starts.Length - 1 && finish is null) return;
             var all = part == 0 ? [starts[0].ToArray()] : along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToArray();
             for (var step = 256; from < to; step *= 2)
             {
@@ -965,7 +980,8 @@ class CpuRun
                 {
                     // Everything that differs from here on is how much there was before.
                     var one = (long[])[.. all[0].Take(size), .. new long[along.Totals]];
-                    kernel(columns, from, to, new("") { Carried = one });
+                    if (finish is null) kernel(columns, from, to, new("") { Carried = one });
+                    else finish(part, from, to, one);
                     foreach (var carried in all)
                     {
                         one.AsSpan(0, size).CopyTo(carried);
@@ -1649,6 +1665,22 @@ class CpuRun
                     return best.Last ? (uint)word[row] > (uint)word[than] : (uint)word[row] < (uint)word[than];
             return best.Last ? row > than : row < than;
         }
+    }
+
+    /// <summary>A closure as rows of bits, if the numbers of rows call for that. Then what was found before counts as nothing.</summary>
+    void Execute(Close close)
+    {
+        var of = close.Closure;
+        var (before, links) = (counts[close.BeforeRows], counts[of[4]]);
+        var found = Closing.Find(
+            of[0] == 0, columns.Narrow(of[2]), columns.Narrow(of[3]), before, columns.Narrow(of[5]), columns.Narrow(of[6]), links, of[7], of[8],
+            (options.Memory ?? long.MaxValue) - used, workers, arrays);
+        var rows = counts[of[9]] = found?.First.Length ?? 0;
+        var (first, second) = (NewNarrow(of[10], rows), NewNarrow(of[11], rows));
+        if (found is not var (ones, others)) return;
+        ones.CopyTo(first, 0);
+        others.CopyTo(second, 0);
+        counts[close.BeforeRows] = 0;
     }
 
     void Execute(Divide divide)
