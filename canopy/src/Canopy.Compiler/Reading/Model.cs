@@ -149,7 +149,8 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
             Seq<Column> Columns() => symbolTables.ColumnsOf(at).Select(c => new Column(c.Name, judged[c.Type].Type!)).ToSeq();
             if (standings[at] == TypeUse.Row)
             {
-                if (bad.Contains(at) || tables.ContainsKey(name)) continue;
+                // A table that was looked at before is here already, or something is wrong with it, which was said then.
+                if (bad.Contains(at) || symbolTables.WasSeen(at) || tables.ContainsKey(name)) continue;
                 var facts = symbolTables.FactOf(at);
                 tables[name] = facts is { } fact ? new FactTable(name, Columns(), keys[at], fact.Combine, fact.Limit, fact.Nesting) : new InputTable(name, Columns());
             }

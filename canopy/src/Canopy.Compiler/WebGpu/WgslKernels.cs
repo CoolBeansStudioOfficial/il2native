@@ -1,6 +1,7 @@
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
+using Fold = Canopy.Compiler.Rules.Fold;
 using Waiting = Canopy.Compiler.Division.Waiting;
 
 namespace Canopy.Compiler.WebGpu;
@@ -115,19 +116,6 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
 
     // The general form.
 
-    /// <summary>The most states among which one is picked by comparing with each.</summary>
-    const int MostPicked = 8;
-
-    /// <summary>The most memory a workgroup has on every device, in words.</summary>
-    const int WordsInGroup = 4096;
-
-    public override FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals)
-    {
-        var start = 1 + totals.Sum(isWide => isWide ? 2 : 1);
-        var threads = new[] { 256, 64 }.FirstOrDefault(t => t * (states * start + start) <= WordsInGroup);
-        return threads == 0 ? null : new(threads * WgslFrames.RowsInThread, states * start, start);
-    }
-
     /// <summary>Over rows, over workgroups, and over rows again to make the results.</summary>
     public override int KernelsInFold => 3;
 
@@ -136,18 +124,19 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish)
     {
-        var shape = ShapeOf(states, totals)!;
+        var (wide, narrow) = (totals.Count(isWide => isWide), totals.Count(isWide => !isWide));
+        var (groupRows, startWords) = (Fold.GroupRows(Target.WebGpu, states, wide, narrow), Fold.StartWords(Target.WebGpu, wide, narrow));
         var begin = recorder.Record(w => [start(w)]);
         var moving = recorder.Record(w => advance(w, w.Named("s", Primitive.I32)) is var (after, amounts) ? [after, .. amounts] : []);
         var making = recorder.Record(w =>
             finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]) is var (after, amounts) ? [after, .. amounts] : []);
-        Fill Pass(Role role) => new(role, rows, states, shape.GroupRows / WgslFrames.RowsInThread, shape.StartWords, shape.GroupRows)
+        Fill Pass(Role role) => new(role, rows, states, groupRows / Fold.WgslRowsInThread, startWords, groupRows)
         {
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
             Inner =
             [
                 .. role == Role.Carrying ? [Fill.Body(begin, Role.Start)] : role == Role.Folding ? [Fill.Body(moving, Role.Fold)] : (Fill[])[Fill.Body(moving, Role.Fold), Fill.Body(making)],
-                .. states <= MostPicked ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"_{k}", $"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["[i]", "i"] }],
+                .. Fold.IsWrittenOut(Target.WebGpu, states) ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"_{k}", $"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["[i]", "i"] }],
                 .. totals.Select((isWide, i) => new Fill(Role.Total, 1 + totals.Take(i).Sum(w => w ? 2 : 1)) { Kind = isWide ? Primitive.U64 : Primitive.U32, Texts = [moving.Lines.Given[1 + i], making.Lines.Given[1 + i]] }),
             ],
         };

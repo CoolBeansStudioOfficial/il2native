@@ -46,7 +46,7 @@ sealed partial class Divider
 
     /// <summary>Whether a fact has a value that spreads as one word for each row, of which the best is kept.</summary>
     static bool HasWord(FactTable fact, Layouts layouts) =>
-        fact.AtMostOnePerRow && fact.HasValue && fact.Nesting == 0 && fact.Combine is (Combining.Min or Combining.Max) && IsReducible(layouts, fact.Combine, fact.Columns[fact.Keys].Type);
+        fact.AtMostOnePerRow && fact.HasValue && fact.Nesting == 0 && fact.Combine is (Combining.Min or Combining.Max) && HasOneWord(layouts, fact.Columns[fact.Keys].Type);
 
     /// <summary>What a rule does to each row by itself, after something finished or a growing fact. Null if it does more than that.</summary>
     static (Relation From, IReadOnlyList<Relation> Steps)? StepsOf(Relation rows, Dictionary<string, Growing> growing)

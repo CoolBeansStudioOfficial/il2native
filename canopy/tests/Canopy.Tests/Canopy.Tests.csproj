@@ -14,8 +14,10 @@
     <ProjectReference Include="../../src/Canopy/Canopy.csproj" />
     <ProjectReference Include="../../src/Canopy.Compiler/Canopy.Compiler.csproj" />
     <ProjectReference Include="../Canopy.Examples/Canopy.Examples.csproj" />
-    <!-- Made by tools/dawn/get-dawn.ps1. -->
-    <AssemblyMetadata Include="WebGpu" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../.local/dawn/webgpu_dawn.dll'))" />
+    <!-- Made by tools/dawn/get-dawn.ps1, or get-dawn.sh on Linux. -->
+    <AssemblyMetadata Include="WebGpu" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../.local/dawn/webgpu_dawn.dll'))" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <AssemblyMetadata Include="WebGpu" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../../.local/dawn/libwebgpu_dawn.so'))" Condition="!$([MSBuild]::IsOSPlatform('Windows'))" />
+    <AssemblyMetadata Include="Browser" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../Canopy.Browser/Canopy.Browser.csproj'))" />
     <Using Include="Xunit" />
     <!-- Canopy has a [Fact] too. In the tests the attribute is xunit's. -->
     <Using Include="Xunit.FactAttribute" Alias="FactAttribute" />

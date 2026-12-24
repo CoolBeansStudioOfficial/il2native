@@ -190,6 +190,7 @@ sealed partial class Divider
                 Reckoned.Wide => w.As(Primitive.I64, Of(one.A)),
                 Reckoned.Narrow => w.As(Primitive.I32, Of(one.A)),
                 Reckoned.Rows => w.RowCount(NumberOf(partition, one.Column)),
+                Reckoned.Here => w.Here,
                 Reckoned.Operation => w.Op((BinaryKind)one.Number, Of(one.A), Of(one.B)),
                 Reckoned.Word => w.As(Primitive.I32, WordsOf(w, WantedBy(StepAt(one), 0))[one.Number]),
                 Reckoned.Bucket => w.BucketIn(NumberOf(partition, one.Column), WordsOf(w, WantedBy(StepAt(one), one.Number)), Of(one.A)),

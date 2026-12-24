@@ -112,9 +112,9 @@ public class FailureTests
             Assert.Equal(1, device.Submissions);
 
             // Every rule has its own costs only as long as rules are not solved.
-            var unsolved = Flat.Run(Input(60), device, new() { Unsolved = true });
+            var unsolved = Flat.Run(Input(60), device, new() { Unsolved = true, TimeRules = true });
             Assert.Equal(1, device.Submissions);
-            Assert.Equal(Flat.Run(Input(60), Device.Scalar).Costs.Select(c => (c.Rule, c.Rows)), unsolved.Costs.Select(c => (c.Rule, c.Rows)));
+            Assert.Equal(Flat.Run(Input(60), Device.Scalar).Costs.Select(c => (c.Rule, c.Rows)), unsolved.Costs.Where(c => !c.Rule.Contains(' ')).Select(c => (c.Rule, c.Rows)));
             Assert.Contains(unsolved.Costs, c => c.Time > TimeSpan.Zero);
         }
     }

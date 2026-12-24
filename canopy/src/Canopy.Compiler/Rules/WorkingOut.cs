@@ -12,7 +12,8 @@ namespace Canopy.Compiler.Rules;
 /// <param name="SoFar">The number of the variable for the state so far.</param>
 /// <param name="Child">The number of the one for a child's.</param>
 /// <param name="Leaves">How many numbers a state is.</param>
-[Table] public readonly partial record struct WorkedTree(Ref<Owner> Start, Ref<Owner> Combined, int SoFar, int Child, int Leaves);
+/// <param name="States">How many values a state can have.</param>
+[Table] public readonly partial record struct WorkedTree(Ref<Owner> Start, Ref<Owner> Combined, int SoFar, int Child, int Leaves, int States);
 
 /// <summary>One of the numbers of a value that a state can have. A bool is 0 or 1.</summary>
 /// <param name="Number">Which value.</param>
@@ -98,7 +99,8 @@ public static class WorkingOut
 
     [Rule] static Facts<LoopsAs> Loops(Table<LoopNumbers> all) => from one in all.Rows select new LoopsAs(one.Loop, one);
 
-    [Rule] static Facts<WorkedCase> Starts(Table<WorkedTree> trees) => from tree in trees.Rows select new WorkedCase(tree, -1, -1);
+    // What children are together is only worked out where a state has few values, so that all pairs can be.
+    [Rule] static Facts<WorkedCase> Starts(Table<WorkedTree> trees) => from tree in trees.Rows where tree.States <= Tree.Few select new WorkedCase(tree, -1, -1);
 
     [Rule]
     static Facts<WorkedCase> Pairs(Table<StateValue> values, Table<StateValue> others) =>

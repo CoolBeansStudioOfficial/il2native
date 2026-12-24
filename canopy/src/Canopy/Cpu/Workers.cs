@@ -18,6 +18,8 @@ sealed record Workers(int Count, int Grain)
     {
         var parts = PartsOf(rows);
         if (parts == 1) body(0, 0, rows);
+        else if (Count == 1)
+            for (var part = 0; part < parts; part++) body(part, FirstOf(part, parts, rows), FirstOf(part + 1, parts, rows));
         else System.Threading.Tasks.Parallel.For(0, parts, new ParallelOptions { MaxDegreeOfParallelism = Count }, part => body(part, FirstOf(part, parts, rows), FirstOf(part + 1, parts, rows)));
     }
 

@@ -9,12 +9,6 @@ namespace Canopy.Compiler.Division;
 /// <summary>What the kernels of the general form do on graphics cards, by the numbers that <see cref="FoldDividing"/> gives them.</summary>
 sealed partial class Divider
 {
-    /// <summary>Whether every solved step has maps small enough for this device.</summary>
-    bool CanFold() => PlanDivision.StepsOf(plan).Where(s => s.Step is Solved).All(s =>
-        card.ShapeOf(StatesOf((Solved)s.Step, layouts), [
-            .. ((Solved)s.Step).Parts.OfType<CarriedTotal>().Select(_ => true),
-            .. divided.Folds.TryGetValue((divided.PartitionOf(plan, target), 2 * s.Number + 1), out var folded) ? folded.Results.Where(r => r.IsCounted).Select(_ => false) : []]) is not null);
-
     /// <summary>How many values all that is carried can have together.</summary>
     public static int StatesOf(Solved solved, Layouts layouts) =>
         solved.Parts.OfType<CarriedState>().Aggregate(1, (all, s) => Math.Min(all * new States(layouts, s.Before.Type).Count, 1 << 16));

@@ -477,10 +477,10 @@ public static class Routing
     Stages = [
         typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(Guarding), typeof(SpreadDividing), typeof(Uniting), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
-        typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(Untelling), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling)],
+        typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(Untelling), typeof(NestingOfBodies), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
-        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks), typeof(FactRead), typeof(ReferenceList),
+        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(HasTooManyStates), typeof(CutAt), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks), typeof(FactRead), typeof(ReferenceList),
         typeof(MadeTable), typeof(HandedTo), typeof(SameSide), typeof(IsQuickAlong), typeof(SpreadsFrom), typeof(WaitsOn), typeof(LaidColumn),
         typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold)])]
 public static partial class RuleDividing;

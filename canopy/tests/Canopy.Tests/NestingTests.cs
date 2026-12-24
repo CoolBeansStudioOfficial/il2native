@@ -6,25 +6,15 @@ namespace CanopyTests;
 /// <summary>Rows that refer to rows the same repeat makes.</summary>
 public class NestingTests
 {
-    static Nested.Input Shapes(int seed)
-    {
-        var random = new Random(seed);
-        var input = new Nested.Input();
-        var count = random.Next(1, 9);
-        var shapes = input.Shape.AddRange([.. Enumerable.Range(0, count).Select(_ => new Shape(random.Next(3)))]);
-        for (var i = 0; i < 2 * count; i++) input.Use.Add(new(shapes[random.Next(count)], shapes[random.Next(count)]));
-        return input;
-    }
-
     [Fact]
     public void Nested_rows_mean_the_same_in_the_plan()
     {
         var (deepest, most) = (0, 0);
         for (var seed = 0; seed < 50; seed++)
         {
-            var result = Agreement.Run(typeof(Nested), Shapes(seed), Device.Scalar);
+            var result = Agreement.Run(typeof(Nested), Inputs.Shapes(seed), Device.Scalar);
             Agreement.Check(typeof(Nested), result, seed);
-            foreach (var device in Devices.For(seed)) Agreement.Same(typeof(Nested), result, Agreement.Run(typeof(Nested), Shapes(seed), device), $"seed {seed}, {device.Name}");
+            foreach (var device in Devices.For(seed)) Agreement.Same(typeof(Nested), result, Agreement.Run(typeof(Nested), Inputs.Shapes(seed), device), $"seed {seed}, {device.Name}");
             var output = ((RunResult<Nested.Output>)result).Output!;
             deepest = Math.Max(deepest, output.Depth.Select(d => d.Nesting).DefaultIfEmpty().Max());
             most = Math.Max(most, output.Instance.Count);
@@ -73,6 +63,9 @@ public class NestingTests
                     var input = new P.Input();
                     foreach (var value in (int[])[41, 7, 30, 12, 3, 25]) input.N.Add(new(value));
                     var result = P.Run(input, device);
+
+                    // A device that records its rounds asks for more, and the host runs again (section 4.1).
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = P.Run(input, device);
                     return $"{result.Status} {result.Problem} {string.Join(" ", result.Output!.Seen)} {string.Join(" ", result.Output.Last)}";
                 }
             }
@@ -119,6 +112,9 @@ public class NestingTests
                     }
 
                     var result = P.Run(input, device);
+
+                    // A device that records its rounds asks for more, and the host runs again (section 4.1).
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = P.Run(input, device);
                     return $"{result.Status} {result.Problem} {result.Output!.Holds.Count} {string.Join(" ", result.Output!.Holds)} {string.Join(" ", result.Output!.HoldsToo)}";
                 }
             }
@@ -149,6 +145,9 @@ public class NestingTests
                     var input = new P.Input();
                     input.N.Add(new(deepest));
                     var result = P.Run(input, device);
+
+                    // A device that records its rounds asks for more, and the host runs again (section 4.1).
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = P.Run(input, device);
                     return $"{result.Status} {result.Output?.Box.Count} {result.Problem}";
                 }
             }
