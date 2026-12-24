@@ -296,7 +296,11 @@ public class ProgramTests
             Assert.DoesNotContain(assembly.GetReferencedAssemblies(), a => a.Name!.Contains("IL2Native", StringComparison.OrdinalIgnoreCase));
             var mutable = assembly.GetTypes().Where(t => !t.Name.Contains('<'))
                 .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                .Where(f => !f.IsInitOnly && !f.IsLiteral).Select(f => $"{f.DeclaringType}.{f.Name}");
+                .Where(f => !f.IsInitOnly && !f.IsLiteral)
+
+                // .NET's own generator keeps in such a field how a JavaScript function is called. It is the same for every call.
+                .Where(f => !(f.FieldType.FullName == "System.Runtime.InteropServices.JavaScript.JSFunctionBinding" && f.Name.StartsWith("__signature_", StringComparison.Ordinal)))
+                .Select(f => $"{f.DeclaringType}.{f.Name}");
             Assert.Empty(mutable);
         }
 
@@ -304,5 +308,80 @@ public class ProgramTests
         while (!File.Exists(Path.Combine(root, "Canopy.slnx"))) root = Path.GetDirectoryName(root)!;
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
             Assert.DoesNotContain("GetEnvironmentVariable", File.ReadAllText(file));
+    }
+
+    /// <summary>Section 3.1: a library is used without its source. Only the parallel back ends need its plan, and the test there is runs scalar.</summary>
+    [Fact]
+    public void A_library_without_its_source_runs_on_every_device()
+    {
+        var (library, errors) = Build.Compile("""
+            namespace Shared;
+            [Table] public readonly partial record struct Node(int Size);
+            [Table] public readonly partial record struct Edge(Ref<Node> From, Ref<Node> To);
+            [Fact(Combine.Any)] public readonly partial record struct Reached(Ref<Node> Node);
+            [Fact(Combine.Min)] public readonly partial record struct Far(Ref<Node> Node, int Steps);
+            [Fact(Combine.Any, Nesting = 3)] public readonly partial record struct Box(Ref<Node> Node, Ref<Box>? In);
+            [Repeat(BoundedBy = "the longest path")] static class Paths
+            {
+                [Rule] static Facts<Reached> Begin(Table<Node> nodes) => from n in nodes.Rows where Find.Twice(n.Size) == 0 select new Reached(n);
+                [Rule] static Facts<Reached> Go(Table<Edge> edges) => from e in edges where e.From.Reached select new Reached(e.To);
+                [Rule] static Facts<Far> First(Table<Node> nodes) => from n in nodes.Rows where n.Size == 0 select new Far(n, 0);
+                [Rule] static Facts<Far> Next(Table<Edge> edges) => from e in edges from f in e.From.Far select new Far(e.To, Arithmetic.AddSaturating(f, 1));
+            }
+            [Repeat(BoundedBy = "depth")] static class Boxes
+            {
+                [Rule] static Facts<Box> Plain(Table<Node> nodes) => from n in nodes.Rows where n.Size == 1 select new Box(n, null);
+                [Rule] static Facts<Box> Around(Table<Box> boxes, Table<Edge> edges) => from b in boxes.Rows join e in edges on b.Node equals e.From where b.Nesting < 3 select new Box(e.To, b);
+            }
+            [Stage(Reads = [typeof(Node), typeof(Edge)], Rules = [typeof(Paths), typeof(Boxes)])]
+            public static class Find
+            {
+                internal static int Twice(int size) => size * 2;
+                public static Write Entry(Ref<Node> node) => Write.Unsigned((ulong)(uint)Twice(node.Size)) + Write.Text("|");
+                [Rule] static Bytes Told(Table<Far> far) => (from f in far orderby f.Steps, f.Node select f).WriteBytes(f => Entry(f.Node) + Write.Signed(f.Steps));
+            }
+            """, "SharedRules");
+        Assert.Empty(errors);
+        var image = Build.Emit(library);
+        var (consumer, problems) = Build.Compile("""
+            using Shared;
+            [Fact(Combine.Sum)] public readonly partial record struct Count(int Steps, int Nodes);
+            [Fact(Combine.Any)] public readonly partial record struct Lost(Ref<Node> Node);
+            [Stage(Reads = [typeof(Node), typeof(Far), typeof(Reached)])]
+            public static class Tally
+            {
+                [Rule] static Facts<Count> Counts(Table<Far> far) => from f in far select new Count(f.Steps, 1);
+                [Rule] static Facts<Lost> Without(Table<Node> nodes) => from n in nodes.Rows where !n.Reached select new Lost(n);
+                [Rule] static Bytes Entries(Table<Node> nodes) => (from n in nodes.Rows orderby n select n).WriteBytes(n => Find.Entry(n));
+            }
+            [Pipeline(Inputs = [typeof(Node), typeof(Edge)], Stages = [typeof(Find), typeof(Tally)], Outputs = [typeof(Count), typeof(Lost), typeof(Far), typeof(Box)])]
+            public static partial class Whole;
+            public static class Host
+            {
+                public static string Run(Device device, bool isUnsolved)
+                {
+                    var random = new Random(4);
+                    var input = new Whole.Input();
+                    var nodes = input.Node.Reserve(60);
+                    for (var i = 0; i < 60; i++) input.Node[nodes[i]] = new(i % 7);
+                    for (var i = 0; i < 90; i++) input.Edge.Add(new(nodes[random.Next(60)], nodes[random.Next(60)]));
+                    RunResult<Whole.Output> result;
+                    do result = Whole.Run(input, device, new RunOptions { Unsolved = isUnsolved });
+                    while (result.Status == RunStatus.NeedsMoreRounds);
+                    if (result.Output is not { } output) return $"{result.Status} {result.Problem}";
+                    return $"{string.Join(" ", output.Count)} {string.Join(" ", output.Lost)} {string.Join(" ", output.Far)} {string.Join(" ", output.Box)} {Convert.ToHexString(output.Told.Span)} {Convert.ToHexString(output.Entries.Span)}";
+                }
+            }
+            """, "Consumer", MetadataReference.CreateFromImage(image));
+        Assert.Empty(problems);
+        var context = new AssemblyLoadContext("library", isCollectible: true);
+        var shared = context.LoadFromStream(new MemoryStream(image));
+        context.Resolving += (_, name) => name.Name == "SharedRules" ? shared : null;
+        var run = context.LoadFromStream(new MemoryStream(Build.Emit(consumer))).GetType("Host")!.GetMethod("Run")!;
+        var expected = (string)run.Invoke(null, [Device.Scalar, false])!;
+        Assert.Contains("Lost", expected);
+        foreach (var device in Devices.For(90))
+            foreach (var isUnsolved in (bool[])[false, true])
+                Assert.True(expected == (string)run.Invoke(null, [device, isUnsolved])!, $"{device.Name}, unsolved {isUnsolved}");
     }
 }

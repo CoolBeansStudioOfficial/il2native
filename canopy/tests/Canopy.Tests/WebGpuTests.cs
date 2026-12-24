@@ -2,6 +2,7 @@ using Canopy;
 using Canopy.Examples.Coverage;
 using Canopy.WebGpu;
 using CoverageRun = Canopy.Examples.Coverage.Everything;
+using Canopy.Cuda;
 
 namespace CanopyTests;
 
@@ -20,7 +21,7 @@ public class WebGpuTests
     public void Runs_with_more_memory_than_one_binding_agree()
     {
         using var library = WebGpuLibrary.Open(Devices.LibraryPath, isChecked: true);
-        var (coverage, graph) = (ExampleTests.Forest(1, 200), CollapseTests.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1));
+        var (coverage, graph) = (Inputs.Forest(1, 200), Inputs.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1));
         foreach (var device in library.Devices.Cast<GpuDevice>())
         {
             device.WindowBits = 18;
@@ -32,7 +33,7 @@ public class WebGpuTests
             }
 
             // Five windows are all there is.
-            var large = CollapseTests.Graph(10, Enumerable.Repeat((1, 2), 700_000), 1);
+            var large = Inputs.Graph(10, Enumerable.Repeat((1, 2), 700_000), 1);
             Assert.Equal(RunStatus.NeedsMoreRoom, Collapsed.Run(large, device, new() { Memory = 1L << 30 }).Status);
         }
     }
@@ -45,7 +46,7 @@ public class WebGpuTests
     [Trait("Needs", "Cards")]
     public void An_answer_can_come_after_waiting_for_it_has_failed()
     {
-        var input = CollapseTests.Graph(60, Enumerable.Range(0, 90).Select(i => (i * 7 % 60, i * i % 60)), 1);
+        var input = Inputs.Graph(60, Enumerable.Range(0, 90).Select(i => (i * 7 % 60, i * i % 60)), 1);
         var others = new List<System.Runtime.InteropServices.GCHandle>();
         for (var failing = 1; failing <= 6; failing++)
         {
@@ -84,7 +85,7 @@ public class WebGpuTests
         var folder = Path.Combine(Path.GetTempPath(), $"canopy-kernels-{Guid.NewGuid():N}");
         try
         {
-            var input = CollapseTests.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1);
+            var input = Inputs.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1);
             var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
             Run();
             var first = Directory.GetFiles(folder).ToDictionary(f => f, File.ReadAllBytes);
@@ -165,5 +166,39 @@ public class WebGpuTests
         {
             foreach (var device in Devices.On(library)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{tables} tables, {device.Name}");
         });
+    }
+
+    /// <summary>Section 7: "on an NVIDIA GPU through CUDA". Without such a card or driver every CUDA test passes by doing nothing.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void There_is_a_card_for_CUDA()
+    {
+        using var driver = CudaDriver.Open();
+        Assert.NotEmpty(driver.Devices);
+    }
+
+    /// <summary>Features beyond the core of WebGPU are used where the card has them, and never required.</summary>
+    [Theory]
+    [Trait("Needs", "Cards")]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(false, false, false, false)]
+    public void Cards_without_what_is_optional_agree(bool subgroups, bool timestamps, bool threads, bool timedWait)
+    {
+        using var library = timedWait ? WebGpuLibrary.Open(Devices.LibraryPath, isChecked: true) : WebGpuLibrary.OpenWithoutTimedWait(Devices.LibraryPath);
+        var (coverage, graph) = (Inputs.Forest(2, 700), Inputs.Graph(600, Enumerable.Range(0, 900).Select(i => (i * 7 % 600, i * i % 600)), 1));
+        library.Features = (subgroups, timestamps, threads);
+        foreach (var device in library.Devices.Cast<GpuDevice>())
+        {
+            (device.FirstRounds, device.DigitsFrom) = (6, 0);
+            foreach (var (pipeline, input) in new (Type, object)[] { (typeof(CoverageRun), coverage), (typeof(Collapsed), graph) })
+            {
+                var expected = Agreement.Run(pipeline, input, Device.Scalar);
+                Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), device.Name);
+                Agreement.SameSolved(pipeline, input, expected, device, device.Name);
+            }
+        }
     }
 }

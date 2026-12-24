@@ -16,6 +16,10 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
     /// <summary>The time from the first step to the last.</summary>
     public TimeSpan Computation { get; init; }
 
+    public TimeSpan Preparation { get; init; }
+
+    public int Submissions { get; init; } = 1;
+
     public IReadOnlyDictionary<string, byte[]> Written { get; init; } = new Dictionary<string, byte[]>();
 }
 
@@ -68,23 +72,58 @@ public static class PipelineRun
         Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<ParallelProgram>? solution,
         Func<Results, O> output) where O : class
     {
+        var started = Start(input, device, ref options, scalar, program, output, out var columns, out var start);
+        if (started is not null) return started;
+        // Looking at every table needs the form that has all of them.
+        var chosen = Chosen(device, options!, program, solution, columns!);
+        return Finish(input, device, options!, scalar, program, output, columns!, chosen, device.Run(chosen, columns!, options!), start);
+    }
+
+    /// <summary>The same without blocking.</summary>
+    public static async ValueTask<RunResult<O>> ExecuteAsync<O>(
+        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<ParallelProgram>? solution,
+        Func<Results, O> output) where O : class
+    {
+        var started = Start(input, device, ref options, scalar, program, output, out var columns, out var start);
+        if (started is not null) return started;
+        var chosen = Chosen(device, options!, program, solution, columns!);
+        return Finish(input, device, options!, scalar, program, output, columns!, chosen, await device.RunAsync(chosen, columns!, options!), start);
+    }
+
+    /// <summary>Scalar's whole run, or the columns that a device is given.</summary>
+    static RunResult<O>? Start<O>(
+        Input input, Device device, ref RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<Results, O> output, out InputColumns? columns, out long start) where O : class
+    {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(device);
         options ??= new();
-        var start = Stopwatch.GetTimestamp();
+        start = Stopwatch.GetTimestamp();
+        columns = null;
         if (device.IsScalar)
         {
             var plain = ScalarRun.Execute(input, options, scalar, output);
-            plain.Measurement = new(device.Name, Estimates.SizeOf(input.ToColumns(1)), Stopwatch.GetElapsedTime(start), plain.MemoryNeeded);
+            plain.Measurement = Measured(plain.Status, device, input.ToColumns(1), Stopwatch.GetElapsedTime(start), plain.MemoryNeeded);
+            plain.FindCosts = costs => Completed(costs, program().CpuSchedule);
             return plain;
         }
 
-        var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
-        // Looking at every table needs the form that has all of them.
-        var chosen = Chosen(device, options, program, solution, columns);
-        var result = device.Run(chosen, columns, options);
+        columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
+        return null;
+    }
+
+    static RunResult<O> Finish<O>(
+        Input input, Device device, RunOptions options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<Results, O> output, InputColumns columns, ParallelProgram chosen,
+        DeviceResult result, long start) where O : class
+    {
         if (result.Status != RunStatus.Done)
-            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);
+            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options)
+            {
+                // A run that did not finish counted nothing that is left to count.
+                FindCosts = costs => [.. costs.Select(c => c.Rows < 0 ? c with { Rows = 0 } : c)],
+                Measurement = Measured(result.Status, device, columns, default, result.Memory),
+                Preparation = result.Preparation,
+                Submissions = result.Submissions,
+            };
         var store = new Store(run =>
         {
             var tables = new FinishedTables(run, columns, result);
@@ -97,21 +136,86 @@ public static class PipelineRun
         var made = output(new(store, result.Written));
         return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
         {
-            Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start), result.Memory),
+            Measurement = Measured(result.Status, device, columns, Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
+            Submissions = result.Submissions,
+            Preparation = result.Preparation,
             Reasons = reasons,
             Computation = result.Computation,
+            FindCosts = costs => Counted(costs, program, columns, options),
             FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),
         };
     }
 
+    // What a run teaches estimates. One without room says how much memory is needed at least, but not how long a run takes.
+    static Measurement? Measured(RunStatus status, Device device, InputColumns input, TimeSpan time, long memory) => status switch
+    {
+        RunStatus.Done => new(device.Name, Estimates.SizeOf(input), time, memory),
+        RunStatus.NeedsMoreRoom => new(device.Name, Estimates.SizeOf(input), null, memory),
+        _ => null,
+    };
+
+    // Section 6 of CANOPY.md: rows of every rule. A solved program does not count what it has solved away or does at once, so whoever
+    // reads such a report has the rules run unsolved, and pays for that only then. Devices agree, so the processors' counts are those
+    // of any device, and they hold whatever the rules make one by one, also where a browser's card could not be waited for.
+    static IReadOnlyList<RuleCost> Counted(IReadOnlyList<RuleCost> costs, Func<ParallelProgram> program, InputColumns input, RunOptions options)
+    {
+        if (costs.All(c => c.Rows >= 0)) return costs;
+        var rules = Device.Cores.Run(program(), input, options with { Unsolved = true, TimeRules = false, Memory = null }).Costs.ToLookup(c => c.Rule);
+        return [.. costs.Select(c => c.Rows >= 0 ? c : c with { Rows = rules[c.Rule].Sum(r => r.Rows), Memory = rules[c.Rule].Sum(r => r.Memory) })];
+    }
+
+    // Scalar runs the rules as written. How wide their rows are and how many states they have is said by their division.
+    static List<RuleCost> Completed(IReadOnlyList<RuleCost> costs, Schedule schedule)
+    {
+        var places = schedule.Rules.DistinctBy(r => r.Name).ToDictionary(r => r.Name);
+        return [.. costs.Select(c => places.TryGetValue(c.Rule, out var place)
+            ? c with { States = place.States, Memory = place.Bytes >= 0 ? c.Memory : c.Rows * place.Width }
+            : c)];
+    }
+
     static ParallelProgram Chosen(Device device, RunOptions options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, InputColumns input) =>
         !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) && solved.Assumes.All(a => a.Holds(input)) ? solved : program();
+
+    public static TimeSpan Prepare(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
+    {
+        var chosen = Prepared(device, options, program, solution);
+        return chosen is null ? default : device.Prepare(chosen);
+    }
+
+    /// <summary>The same without blocking.</summary>
+    public static ValueTask<TimeSpan> PrepareAsync(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
+    {
+        var chosen = Prepared(device, options, program, solution);
+        return chosen is null ? default : device.PrepareAsync(chosen);
+    }
+
+    /// <summary>What a run with these options would be given, whatever its input, or nothing for scalar.</summary>
+    static ParallelProgram? Prepared(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        options ??= new();
+        if (device.IsScalar) return null;
+        return !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) ? solved : program();
+    }
+
+    /// <summary>Section 5.2 of CANOPY.md: the estimates of the devices that there are, the best first.</summary>
+    public static IReadOnlyList<(Device Device, Estimate Estimate)> Rank<O>(Input input, IEnumerable<Device> devices, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class
+    {
+        ArgumentNullException.ThrowIfNull(devices);
+        var earlier = past?.ToList();
+        return [.. devices
+            .Where(d => d.IsScalar || d.Has(program()) || (d.RunsSolutions && solution?.Invoke() is { } solved && d.Has(solved)))
+            .Select(d => (Device: d, Estimate: Estimate(input, d, options, program, solution, earlier)))
+            .OrderBy(e => e.Estimate.Time)];
+    }
 
     public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(device);
         var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
-        return Estimates.Of(device, device.ScheduleOf(Chosen(device, options ?? new(), program, solution, columns)), columns, (past ?? []).Select(p => p.Measurement).OfType<Measurement>());
+        var chosen = Chosen(device, options ?? new(), program, solution, columns);
+        var estimate = Estimates.Of(device, device.ScheduleOf(chosen), columns, (past ?? []).Select(p => p.Measurement).OfType<Measurement>());
+        return estimate with { Time = estimate.Time + device.ExpectedPreparation(chosen) };
     }
 }

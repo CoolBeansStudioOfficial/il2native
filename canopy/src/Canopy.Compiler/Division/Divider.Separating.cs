@@ -44,6 +44,7 @@ sealed partial class Divider
                 var columns = kept.Select((k, i) => new Column($"C{i}", k.Type)).ToSeq();
                 helpers.Add(name, new(name, columns, columns.Count, Combining.Any, 0, 0));
                 names.Add(name);
+                grows.Add(name);
                 waiting.Enqueue((new(rule.Name, cut, new Emit(name, kept.ToSeq()), rule.Reads), true));
                 rule = Nodes.Replace(rest, kept.Select((k, i) => (k, i)).Where(k => k.k is Local).ToDictionary(k => ((Local)k.k).Id, k => (Expr)new ColumnOf(k.k.Type, row, name, $"C{k.i}")));
             }
@@ -69,7 +70,7 @@ sealed partial class Divider
                     return inner;
             return rows switch
             {
-                Join join => IsUnsteady(join.Right, join.RightKeys) ? join.Right : ReadsAny(join.Right) && IsUnsteady(join.Left, join.LeftKeys) ? join.Left : null,
+                Join join => IsUnsteady(join.Right, join.RightKeys) ? join.Right : (ReadsAny(join.Right) || IsAskedThrough(join.Right)) && IsUnsteady(join.Left, join.LeftKeys) ? join.Left : null,
                 Filter filter when AsksLate(filter.Condition, filter.Input) => filter.Input,
                 Let let when AsksLate(let.Value, let.Input) => let.Input,
                 Present present when AsksLate(present.Optional, present.Input) => present.Input,
@@ -77,6 +78,15 @@ sealed partial class Divider
                 Members members when AsksLate(members.Set, members.Input) => members.Input,
                 _ => null,
             };
+        }
+
+        // Whether a growing fact is asked for of a row that one side of a join gives. What is new then begins there, and looks for rows of the other side.
+        bool IsAskedThrough(Relation side)
+        {
+            var given = Joins.GivenBy(side);
+            return Nodes.All(rule).OfType<FactOf>().Any(f => grows.Contains(f.Fact) && VariablesOf([f.Row]).Any(IsGiven));
+
+            bool IsGiven(int variable) => given.Contains(variable) || DefinitionOf(variable, rule.Rows) is { } value && VariablesOf([value]).Any(v => v != variable && IsGiven(v));
         }
 
         // Whether rows of a repeat do not simply come one after another, each with its keys.

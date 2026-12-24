@@ -8,12 +8,6 @@ public enum Target { Cpu, WebGpu, Cuda }
 /// <summary>What a kernel reads: columns and row counts.</summary>
 readonly record struct KernelReads(Reads Columns, Reads Counts);
 
-/// <summary>The sizes that a recording needs to know of a fold.</summary>
-/// <param name="GroupRows">How many rows a group of threads takes together.</param>
-/// <param name="MapWords">How many words a map has.</param>
-/// <param name="StartWords">How many words say what is carried to a row: the state, and each total.</param>
-sealed record FoldShape(int GroupRows, int MapWords, int StartWords);
-
 /// <summary>
 /// The kernels of a back end for graphics cards, each of which writes them in its own language and its own way. The divider
 /// says only what they have to do.
@@ -49,17 +43,11 @@ abstract class CardKernels
 
     /// <summary>Adds a kernel that lets what is new spread to the rows that wait for it.</summary>
     /// <param name="passing">How many lists of links there are that shortcuts can be found from. With any, the kernel goes along shortcuts too.</param>
-    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing);
-
-    /// <summary>Whether that kernel can go along shortcuts for these facts.</summary>
-    public abstract bool HasShortcuts(IReadOnlyList<Spreading> given);
+    /// <param name="inRounds">Whether it has to go in rounds, where a kernel has another form without them.</param>
+    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, bool inRounds);
 
     /// <summary>Adds a kernel that writes the links of some rows, for shortcuts.</summary>
     public abstract KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link);
-
-    /// <summary>The shape of a fold, or null if this device has no room for its maps.</summary>
-    /// <param name="totals">For each total whether it has 64 bits.</param>
-    public abstract FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals);
 
     /// <summary>How many kernels a fold has.</summary>
     public abstract int KernelsInFold { get; }

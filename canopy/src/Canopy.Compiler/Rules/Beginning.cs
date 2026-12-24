@@ -13,7 +13,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>A repeat of the plan that is divided by rules and not by C#.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
-[Table] public readonly partial record struct DividedRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Range<GrownFact> Grows);
+[Fact(Combine.Any)] public readonly partial record struct DividedRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Range<GrownFact> Grows);
 
 /// <summary>What grows in the table that a node of a repeat names.</summary>
 [Fact(Combine.Only)] public readonly partial record struct GrownOf(Ref<Node> Node, Ref<GrownFact> Fact);
@@ -68,6 +68,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The expression whose lists are used for one that refers to rows.</summary>
 [Fact(Combine.Only)] public readonly partial record struct ListedBy(Ref<Node> Reference, Ref<Node> By);
 
+/// <summary>That an expression, whatever it is called, is a set that still gets members.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsGrowingSet(Ref<Node> Node);
+
 /// <summary>That a set is read only to go through its members, so of a set that is there only its new members count.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOnlyGoneThrough(Ref<Node> Read);
 
@@ -91,7 +94,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(
     Reads = [typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name)],
-    Rules = [typeof(Depending), typeof(Leafing), typeof(Descending), typeof(SettlingRows), typeof(Coming)])]
+    Rules = [typeof(Depending), typeof(Leafing), typeof(Descending), typeof(SettlingRows), typeof(NamingSets), typeof(Coming)])]
 public static class Beginning
 {
     // What grows.
@@ -309,6 +312,21 @@ static class SettlingRows
         from one in variables from definition in DefinitionOf(one.Relation) where definition.IsUnsettled select new IsUnsettled(one.Variable);
 
     [Rule] static Facts<IsUnsettled> ByParts(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind <= NodeKind.SetIsUnknown && part.Part.IsUnsettled select new IsUnsettled(part.Of);
+}
+
+[Repeat(BoundedBy = "how deep expressions are nested and variables follow each other")]
+static class NamingSets
+{
+    [Rule]
+    static Facts<IsGrowingSet> Itself(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind == NodeKind.FactOf && node.GrownOf is not null from set in node.Declared where set.Combine == Combining.Union select new IsGrowingSet(node);
+
+    [Rule]
+    static Facts<IsGrowingSet> ByNames(Table<GivenBy> variables) => from one in variables from set in Computing.NamedBy(one.Relation) where set.IsGrowingSet select new IsGrowingSet(one.Variable);
+
+    [Rule]
+    static Facts<IsGrowingSet> ByParts(Table<Inside> parts) =>
+        from part in parts.Rows where part.Part.IsGrowingSet && (part.Of.Kind == NodeKind.Choose || (part.Of.Kind is NodeKind.Some or NodeKind.ValueOf && part.Role == 0)) select new IsGrowingSet(part.Of);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]

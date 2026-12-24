@@ -33,8 +33,20 @@ public enum LineRank { Value, Effect, Choice, Result }
 /// <summary>That a line has a step's value as an operand.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Wants(Ref<KernelLine> Line, int Place, Ref<Deed> Step);
 
-/// <summary>An operand of a line: the step it comes from, and the line that it has its name from, if it has one.</summary>
-[Fact(Combine.Any)] public readonly partial record struct LineOperand(Ref<KernelLine> Line, int Place, Ref<Deed>? Step, Ref<KernelLine>? Name);
+/// <summary>An operand of a line: the step it comes from, the line that it has its name from, if it has one, and how it is said.</summary>
+[Fact(Combine.Any)] public readonly partial record struct LineOperand(Ref<KernelLine> Line, int Place, Ref<Deed>? Step, Ref<KernelLine>? Name, OperandForm By, Primitive Kind, long Number);
+
+[Fact(Combine.Any)] public readonly partial record struct HasOperand(Ref<KernelLine> Line);
+
+[Fact(Combine.Only)] public readonly partial record struct FirstKind(Ref<KernelLine> Line, Primitive Is);
+
+/// <summary>What the text of a line needs to know besides its operands.</summary>
+/// <param name="IsNamed">Whether it has the name of the line.</param>
+/// <param name="Before">How the depth changes before it.</param>
+/// <param name="After">How it changes after it.</param>
+/// <param name="IsGiven">Whether it is no line: its operand is what the body gives.</param>
+/// <param name="Calls">1 if it calls the function with the number A, 2 if A is the number of the function it is in.</param>
+[Fact(Combine.Only)] public readonly partial record struct LineCode(Ref<KernelLine> Line, bool IsNamed, Primitive Kind, Primitive From, int A, int B, int Before, int After, bool IsGiven, int Calls);
 
 [Fact(Combine.Only)] public readonly partial record struct LineNumber(Ref<KernelLine> Line, int Number);
 
@@ -64,7 +76,7 @@ public enum LineRank { Value, Effect, Choice, Result }
 /// <summary>Puts what bodies do into lines.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(HasTurns), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given), typeof(Effort), typeof(Zone), typeof(ZoneOf), typeof(AllOf), typeof(FirstOf), typeof(SecondOf), typeof(Home), typeof(Outer), typeof(Above), typeof(IsWanted),
         typeof(Due), typeof(Site), typeof(IsCovered), typeof(IsSiteCovered), typeof(IsShared), typeof(Seen), typeof(SeenSite), typeof(IsRemembered), typeof(Memory), typeof(IsBranching), typeof(IsSingle)],
@@ -304,7 +316,8 @@ public static class Lining
         from effect in line.Effect
         from slot in effect.Block.Body.All.Slots.Part(0, 4).Rows
         join operand in given on new { Of = effect, Place = OperandOf(effect.Do, ListedByEffect(effect), line.Piece, slot.Number) } equals new { operand.Of, operand.Place }
-        select new Wants(line, slot.Number, operand.Is);
+        where line.Do != Act.VectorStore || slot.Number == 1
+        select new Wants(line, PlaceOfGiven(line.Do, slot.Number), operand.Is);
 
     [Rule]
     static Facts<Wants> ConditionsOfChoices(Table<KernelLine> lines, Table<Deed> steps, Table<Takes> operands) =>
@@ -323,8 +336,30 @@ public static class Lining
         join operand in operands on new { Of = step, Place = line.Area.Zone.Side == Side.First ? 1 : 2 } equals new { operand.Of, operand.Place }
         select new Wants(line, 1, operand.Is);
 
+    // How an operand is said.
+
+    static bool IsVectors(Ref<KernelLine> line) => line.Area.Zone.Side == Side.Vectors;
+
+    /// <summary>Where an operand of an effect goes. Several rows at once are stored without the row, and a loop over rows names its variable first.</summary>
+    static int PlaceOfGiven(Act act, int place) => act == Act.VectorStore ? place - 1 : act == Act.OverRows ? place + 1 : place;
+
+    /// <param name="isOwn">Whether the line that it has its name from is that of the step itself.</param>
+    static OperandForm FormOf(Ref<Deed> step, Ref<KernelLine> line, bool isOwn) => step.Is.Do switch
+    {
+        Act.Literal => step.Is.A == Lower.Nothing ? OperandForm.Written : OperandForm.Number,
+        Act.Named => OperandForm.Said,
+        Act.Row => IsVectors(line) ? OperandForm.Rows : OperandForm.Row,
+        Act.Member => OperandForm.Member,
+        Act.Item => isOwn ? OperandForm.Text : step.Is.B == 1 ? OperandForm.Part : OperandForm.Item,
+        _ => OperandForm.Text,
+    };
+
+    static long NumberOf(Ref<Deed> step) => step.Is.Do == Act.Literal ? step.Is.A == Lower.Nothing ? 0 : Lower.ValueOf(step.Is.A) : step.Is.Do == Act.Item ? step.Is.A : 0;
+
     // Those that need no line, such as constants, have no name either.
-    [Rule] static Facts<LineOperand> Inline(Table<Wants> asks) => from ask in asks where Lower.IsInline(ask.Step.Is.Do) select new LineOperand(ask.Line, ask.Place, ask.Step, null);
+    [Rule]
+    static Facts<LineOperand> Inline(Table<Wants> asks) =>
+        from ask in asks where Lower.IsInline(ask.Step.Is.Do) select new LineOperand(ask.Line, ask.Place, ask.Step, null, FormOf(ask.Step, ask.Line, false), ask.Step.Is.Kind, NumberOf(ask.Step));
 
     [Rule]
     static Facts<LineOperand> ByName(Table<Wants> asks, Table<Called> names) =>
@@ -332,7 +367,7 @@ public static class Lining
         where !Lower.IsInline(ask.Step.Is.Do)
         join name in names on (Ref<Deed>?)ask.Step equals name.Step
         where IsSeenFrom(ask.Line.Area, name.Area)
-        select new LineOperand(ask.Line, ask.Place, ask.Step, name.Line);
+        select new LineOperand(ask.Line, ask.Place, ask.Step, name.Line, FormOf(ask.Step, ask.Line, name.Line.Step == ask.Step), ask.Step.Is.Kind, NumberOf(ask.Step));
 
     [Rule]
     static Facts<LineOperand> ByNameOfWhole(Table<Wants> asks, Table<Called> names) =>
@@ -340,7 +375,7 @@ public static class Lining
         from whole in ask.Step.PartOfStep
         join name in names on (Ref<Deed>?)whole equals name.Step
         where IsSeenFrom(ask.Line.Area, name.Area)
-        select new LineOperand(ask.Line, ask.Place, ask.Step, name.Line);
+        select new LineOperand(ask.Line, ask.Place, ask.Step, name.Line, FormOf(ask.Step, ask.Line, name.Line.Step == ask.Step), ask.Step.Is.Kind, NumberOf(ask.Step));
 
     /// <summary>The variable that a line sets.</summary>
     [Rule]
@@ -350,7 +385,7 @@ public static class Lining
         from q in line.Of
         join name in names on new { Of = q, line.Step } equals new { name.Of, name.Step }
         where name.Line.Do is Act.Declare or Act.Vary && IsSeenFrom(line.Area, name.Area)
-        select new LineOperand(line, 0, null, name.Line);
+        select new LineOperand(line, 0, null, name.Line, OperandForm.Text, Primitive.Bool, 0);
 
     [Rule]
     static Facts<LineOperand> Remembered(Table<KernelLine> lines, Table<Called> names) =>
@@ -359,7 +394,109 @@ public static class Lining
         from step in line.Step
         join name in names on (Ref<Deed>?)(step.PartOfStep ?? step) equals name.Step
         where name.Area == line.Area
-        select new LineOperand(line, 1, step, name.Line);
+        select new LineOperand(line, 1, step, name.Line, FormOf(step, line, name.Line.Step == step), step.Is.Kind, NumberOf(step));
+
+    // Numbers that a line says itself, and names that it has as operands.
+
+    // Small constants are said by the step itself.
+    [Rule]
+    static Facts<LineOperand> OfConstants(Table<KernelLine> lines) =>
+        from line in lines.Rows
+        where line.Rank == LineRank.Value && line.Piece == 0 && line.Do is not (Act.Vary or Act.Declare)
+        from step in line.Step
+        where !Lower.TakesList(step.Is.Do)
+        from slot in step.Of.Body.All.Slots.Part(0, 3).Rows
+        where Lower.IsConstant(Lower.OperandAt(step.Is, slot.Number))
+        select new LineOperand(line, slot.Number, null, null, OperandForm.Number, step.Is.Do == Act.Choose ? step.Is.Kind : step.Is.From, Lower.ValueOf(Lower.OperandAt(step.Is, slot.Number)));
+
+    [Rule]
+    static Facts<LineOperand> AsVariableBegins(Table<KernelLine> lines) =>
+        from line in lines.Rows where line.Rank == LineRank.Value && line.Do == Act.Vary select new LineOperand(line, 0, null, null, OperandForm.Number, line.Step is { } step ? step.Is.Kind : Primitive.Bool, 0);
+
+    // Whether something is known.
+    [Rule]
+    static Facts<LineOperand> IsKnown(Table<KernelLine> lines) =>
+        from line in lines.Rows where line.Rank == LineRank.Result && line.Step is null select new LineOperand(line, 1, null, null, OperandForm.Number, Primitive.Bool, 1);
+
+    // A loop over rows names its variable first, and one over a count its limit after it.
+    [Rule]
+    static Facts<LineOperand> LoopVariables(Table<KernelLine> lines) =>
+        from line in lines.Rows
+        where line.Rank != LineRank.Value && line.Do is Act.OverRows or Act.OverCount
+        select new LineOperand(line, 0, null, line, OperandForm.Text, Primitive.Bool, 0);
+
+    [Rule]
+    static Facts<LineOperand> Limits(Table<KernelLine> lines) =>
+        from line in lines.Rows
+        where line.Rank != LineRank.Value && line.Do == Act.OverCount
+        from effect in line.Effect
+        select new LineOperand(line, 1, null, null, OperandForm.Number, Primitive.I32, effect.X);
+
+    [Rule]
+    static Facts<LineOperand> Words(Table<KernelLine> lines) =>
+        from line in lines.Rows
+        where line.Rank != LineRank.Value && line.Do is Act.SpreadLower or Act.SpreadRaise
+        from effect in line.Effect
+        select new LineOperand(line, 3, null, null, OperandForm.Number, Primitive.I32, effect.Z);
+
+    // The numbers of the rows themselves are called something where there are several, and a line at the start says what.
+    [Rule]
+    static Facts<KernelLine> RowsOfVectors(Table<Due> dues, Table<Takes> operands, Table<Area> areas) =>
+        from due in dues.Rows
+        where due.Step.Of.Body.MayBeVectors && !due.Step.Of.Body.IsSingle
+        join operand in operands on due.Step equals operand.Of
+        where operand.Is.Is.Do == Act.Row
+        join area in areas.Rows on new { due.Zone.Body, Side = Side.Vectors } equals new { area.Zone.Body, area.Zone.Side }
+        select new KernelLine(area, -1, LineRank.Value, 0, null, 0, 0, Act.VectorRows, null, null, null);
+
+    [Rule]
+    static Facts<KernelLine> RowsOfEffects(Table<IsWanted> wanted, Table<Given> given, Table<Area> areas) =>
+        from one in wanted
+        where one.Effect.Block.Body.MayBeVectors && !one.Effect.Block.Body.IsSingle
+        join operand in given on one.Effect equals operand.Of
+        where operand.Is.Is.Do == Act.Row && !(operand.Place == 0 && VectorFormOf(one.Effect.Do) == Act.VectorStore)
+        join area in areas.Rows on new { one.Effect.Block.Body, Side = Side.Vectors } equals new { area.Zone.Body, area.Zone.Side }
+        select new KernelLine(area, -1, LineRank.Value, 0, null, 0, 0, Act.VectorRows, null, null, null);
+
+    // What a line is besides.
+
+    [Rule] static Facts<HasOperand> Any(Table<LineOperand> all) => from one in all select new HasOperand(one.Line);
+
+    [Rule] static Facts<FirstKind> FirstOperandKind(Table<LineOperand> all) => from one in all where one.Place == 0 select new FirstKind(one.Line, one.Kind);
+
+    static int Outwards(Act act) => act is Act.End or Act.ElseBegin ? -1 : 0;
+
+    static int Inwards(Act act) => act is Act.Begin or Act.IfBegin or Act.UnlessBegin or Act.ElseBegin or Act.Forever or Act.OverCount ? 1 : 0;
+
+    static int CallsOf(Act act) => act is Act.Call or Act.WriteCall ? 1 : act == Act.ReturnAll ? 2 : 0;
+
+    // The line of a step. A variable has only its kind.
+    [Rule]
+    static Facts<LineCode> CodeOfSteps(Table<KernelLine> lines) =>
+        from line in lines.Rows
+        where line.Rank == LineRank.Value
+        from step in line.Step
+        select line.Do == Act.Vary || line.Do == Act.Declare
+            ? new LineCode(line, true, step.Is.Kind, Primitive.Bool, 0, 0, Outwards(line.Do), Inwards(line.Do), line.Do == Act.Give, CallsOf(line.Do))
+            : new LineCode(line, true, step.Is.Kind, step.Is.Do == Act.Load || !line.HasOperand ? step.Is.From : line.FirstKind ?? Primitive.Bool, step.Is.A, step.Is.B, Outwards(line.Do), Inwards(line.Do), line.Do == Act.Give, CallsOf(line.Do));
+
+    [Rule]
+    static Facts<LineCode> CodeWithoutSteps(Table<KernelLine> lines) =>
+        from line in lines.Rows where line.Rank == LineRank.Value && line.Step is null select new LineCode(line, line.Do == Act.Vary, Primitive.Bool, Primitive.Bool, 0, 0, Outwards(line.Do), Inwards(line.Do), line.Do == Act.Give, CallsOf(line.Do));
+
+    static int CalledBy(Ref<KernelLine> line, Ref<Effect> effect) =>
+        effect.Do == Act.ReturnAll && (line.Do == Act.ReturnField || line.Do == Act.EndOfLine) ? line.Do == Act.EndOfLine ? 1 : line.Piece - 1 : effect.X;
+
+    [Rule]
+    static Facts<LineCode> CodeOfEffects(Table<KernelLine> lines) =>
+        from line in lines.Rows
+        where line.Rank != LineRank.Value
+        from effect in line.Effect
+        select new LineCode(line, true, effect.Kind, effect.From, CalledBy(line, effect), effect.Y, Outwards(line.Do), Inwards(line.Do), line.Do == Act.Give, CallsOf(line.Do));
+
+    [Rule]
+    static Facts<LineCode> CodeOfChoices(Table<KernelLine> lines) =>
+        from line in lines.Rows where line.Rank != LineRank.Value && line.Effect is null select new LineCode(line, false, Primitive.Bool, Primitive.Bool, 0, 0, Outwards(line.Do), Inwards(line.Do), line.Do == Act.Give, CallsOf(line.Do));
 
     // Places.
 
@@ -393,9 +530,10 @@ public static class Lining
 
     [Rule] static Facts<AreaBegin> BeginInside(Table<Area> areas) => from area in areas.Rows from outer in area.AreaIn from place in outer.OpenedAt select new AreaBegin(area, place);
 
+    // What only opens an area is no line of the text.
     [Rule]
     static Facts<BodyLine> InBodies(Table<KernelLine> lines) =>
-        from line in lines.Rows from place in line.PlaceInArea select new BodyLine(line.Area.Zone.Body, line.Area.Zone.Side == Side.Vectors, line.Area.AreaBegin + place, line);
+        from line in lines.Rows where line.Do != Act.Enter from place in line.PlaceInArea select new BodyLine(line.Area.Zone.Body, line.Area.Zone.Side == Side.Vectors, line.Area.AreaBegin + place, line);
 }
 
 [Repeat(BoundedBy = "how deep zones are")]
@@ -437,5 +575,5 @@ static class AreasIn
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name),
         typeof(SaidSetting), typeof(SaidStanding), typeof(SaidDefinition), typeof(SaidRow), typeof(Placement), typeof(PlacedColumn), typeof(SaidPlacement), typeof(SaidCallee), typeof(SaidGrowing), typeof(TypeShape), typeof(FieldPlace)],
     Stages = [typeof(Questions), typeof(Quantities), typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
-    Outputs = [typeof(Quantity), typeof(Effect), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
+    Outputs = [typeof(Quantity), typeof(Effect), typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(LineCode), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
 public static partial class BodyLowering;

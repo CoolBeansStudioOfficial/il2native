@@ -30,6 +30,14 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Owner">The table whose rows it goes over, or whose ranges.</param>
 [Fact(Combine.Any)] public readonly partial record struct Folding(Ref<Partition> In, int Step, Ref<Node> Solved, Ref<Declared> Owner);
 
+/// <summary>Where a result is once the kernels have run.</summary>
+/// <param name="IsAppended">Whether its facts come after those that others made, in columns of their own.</param>
+/// <param name="Rows">How many there are, if so.</param>
+/// <param name="IsTaken">Whether only those that are there were taken from the rows.</param>
+/// <param name="Flags">Which rows have one, if <paramref name="IsFlagged"/>.</param>
+/// <param name="Skipped">How many columns of the fact are not stored, since the row says them.</param>
+[Fact(Combine.Any)] public readonly partial record struct FoldedInto(Ref<Folding> Of, int Number, bool IsAppended, Label Rows, bool IsTaken, bool IsFlagged, Label Flags, int Skipped);
+
 /// <summary>That something is carried, if only how many rows have a result.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasMaps(Ref<Folding> Folding);
 
@@ -43,6 +51,9 @@ namespace Canopy.Compiler.Rules;
     Ref<Folding> Of, int Number, Ref<Node> Result, Landing Goes, bool IsEvery, bool IsCounted, bool HasFlags, bool IsFinal, int Pieces, Ref<Declared>? Input);
 
 [Fact(Combine.Sum)] public readonly partial record struct CountedIn(Ref<Folding> Folding, long Number);
+
+/// <summary>That a graphics card has no room for the maps of some solution of a partition.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasTooManyStates(Ref<Partition> In);
 
 /// <summary>How many results before one are counted.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct CountedBefore(Ref<FoldedResult> Result, long Number);
@@ -84,6 +95,29 @@ static class Fold
     const int WordsInGroup = 4096;
 
     static bool FitsInGroup(int threads, int states, int wide, int narrow) => (long)threads * (states + 1) * StartWords(Target.WebGpu, wide, narrow) <= WordsInGroup;
+
+    /// <summary>The most words of a map of CUDA. Eight of them must fit in what a block shares.</summary>
+    const int MostInMap = 512;
+
+    /// <summary>What a map of CUDA's says about its states is one number for up to 8 of them, a number of 64 bits for up to 16, and one for each else.</summary>
+    public static StateForm FormOf(int states) => states <= 8 ? StateForm.Word : states <= 16 ? StateForm.Wide : StateForm.Each;
+
+    static int BytesOfStates(int states) => FormOf(states) switch { StateForm.Word => 4, StateForm.Wide => 8, _ => 4 * states };
+
+    /// <summary>The words that some bytes are. They are whole words of 64 bits where a number is that long.</summary>
+    static int WordsOf(int bytes, bool hasWide) => hasWide ? (bytes + 7) / 8 * 2 : bytes / 4;
+
+    /// <summary>Whether this device has room for the maps of so many states.</summary>
+    public static bool Fits(Target target, int states, int wide, int narrow) =>
+        target == Target.Cuda
+            ? WordsOf((8 * wide + 4 * narrow) * states + BytesOfStates(states), wide > 0 || FormOf(states) == StateForm.Wide) <= MostInMap
+            : GroupRows(target, states, wide, narrow) > 0;
+
+    /// <summary>
+    /// Whether each state has statements of its own, or one loop goes over them. WebGPU picks among few by comparing with each, and CUDA writes
+    /// more out.
+    /// </summary>
+    public static bool IsWrittenOut(Target target, int states) => states <= (target == Target.Cuda ? 16 : 8);
 
     public static int StartWords(Target target, int wide, int narrow) => target == Target.Cuda && wide > 0 ? (4 + 8 * wide + 4 * narrow + 7) / 8 * 2 : 1 + 2 * wide + narrow;
 
@@ -155,6 +189,10 @@ public static class FoldDividing
         from table in rows.Kind == NodeKind.Scan ? rows.Declared : rows.First is { } owner ? owner.Declared : null
         select new Folding(one.In, one.Step, one.Rule.Root, table);
 
+    [Rule]
+    static Facts<HasTooManyStates> TooMany(Table<Folding> all) =>
+        from one in all.Rows where !Fold.Fits(one.In.Target, one.Solved.StatesOf ?? 1, Wide(one), (int)one.CountedIn) select new HasTooManyStates(one.In);
+
     static bool IsOver(Ref<Folding> one) => one.Solved.First is { } rows && rows.Kind == NodeKind.Expand;
 
     /// <summary>Whether the rows are those of a table, which the ranges cover.</summary>
@@ -214,6 +252,17 @@ public static class FoldDividing
         select new FoldedResult(
             one, part.Place, part.Part, goes, isEvery, isCounted, goes != Landing.Place && !isEvery && !isCounted && !(goes == Landing.OwnPlace && IsReference(table)), isOnce && goes == Landing.Next && table.Combine != Combining.Union, 1, null);
 
+    static Label RowsInto(Ref<FoldedResult> one) =>
+        one.HasFlags ? Fold.Kept(one.Of.Solved.Number, one.Number) : one.IsCounted ? Fold.Counted(one.Of.Solved.Number, one.Number) : RowsOf(one.Of);
+
+    [Rule]
+    static Facts<FoldedInto> Into(Table<FoldedResult> results) =>
+        from one in results.Rows
+        where one.Goes != Landing.Bytes
+        select new FoldedInto(
+            one.Of, one.Number, one.Goes == Landing.Next, RowsInto(one), one.HasFlags, !one.IsEvery && one.HasFlags, Fold.Flags(one.Of.Solved.Number, one.Of.HasMaps, one.Number),
+            one.Goes == Landing.OwnPlace ? 1 : 0);
+
     [Rule] static Facts<CountedIn> CountsIn(Table<FoldedResult> results) => from one in results where one.IsCounted select new CountedIn(one.Of, 1);
 
     [Rule]
@@ -269,9 +318,9 @@ public static class FoldDividing
 
     // Arguments.
 
-    static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
+    internal static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
 
-    static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
+    internal static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
 
     /// <summary>The rows that a command goes over.</summary>
     static Label Over(Ref<FoldCommand> one) =>

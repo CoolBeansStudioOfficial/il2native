@@ -15,6 +15,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a repeat could share its rounds with others.</summary>
 [Fact(Combine.Any)] public readonly partial record struct MayShare(Ref<Equation> Repeat);
 
+/// <summary>
+/// The order of the steps once repeats share their rounds: by how many of those repeats end before, and then what reads only what is
+/// finished before what may still grow. Repeats that get the same number are one.
+/// </summary>
+[Fact(Combine.Only)] public readonly partial record struct PlaceAfterSharing(Ref<Equation> Step, int Place);
+
 /// <summary>How many repeats that may share must end one after another before a step can begin.</summary>
 [Fact(Combine.Max)] public readonly partial record struct RepeatsBefore(Ref<Equation> Step, int Number);
 
@@ -39,6 +45,10 @@ public static class RoundSharing
     [Rule] static Facts<MayShare> Earlier(Table<Pair> pairs) => from pair in pairs.Rows select new MayShare(pair.One);
 
     [Rule] static Facts<MayShare> Later(Table<Pair> pairs) => from pair in pairs.Rows select new MayShare(pair.Other);
+
+    [Rule]
+    static Facts<PlaceAfterSharing> Places(Table<Equation> steps) =>
+        from step in steps.Rows from before in step.RepeatsBefore select new PlaceAfterSharing(step, Arithmetic.AddSaturating(Arithmetic.AddSaturating(before, before), step.MayShare ? 1 : 0));
 }
 
 [Repeat(BoundedBy = "how many steps need each other in a row")]
@@ -59,5 +69,5 @@ static class Waiting
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Equation), typeof(Need), typeof(Pair), typeof(byte)],
     Stages = [typeof(Growing), typeof(RoundSharing)],
-    Outputs = [typeof(RepeatsBefore)])]
+    Outputs = [typeof(PlaceAfterSharing)])]
 public static partial class RepeatSharing;

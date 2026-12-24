@@ -63,7 +63,8 @@ public sealed record TablePlace(string Name, bool IsOutput, int Rows, int[] Colu
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Schedule.One, int Width = 0, int States = 1, string Operation = "")
 {
-    internal RuleCost Cost(long made, int rounds, TimeSpan time) => new(Name, Bytes >= 0 ? 0 : made, rounds, time)
+    // What is no rule by itself has a space in its name, and makes no rows of its own.
+    internal RuleCost Cost(long made, int rounds, TimeSpan time) => new(Name, Bytes >= 0 || Name.Contains(' ') ? 0 : made, rounds, time)
     {
         States = States,
         Memory = Bytes >= 0 ? made : Math.Max(made, 0) * Width,
@@ -75,7 +76,10 @@ public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Sc
 [EditorBrowsable(EditorBrowsableState.Never)]
 public abstract record Command
 {
-    /// <summary>The rule this belongs to, by position, or -1 for the work of combining facts.</summary>
+    /// <summary>
+    /// The rule this belongs to, by position. Work that is for no rule, such as combining a fact's rows, has an entry of its own among
+    /// the rules, with the name of its repeat or fact.
+    /// </summary>
     public int Rule { get; init; } = -1;
 }
 
@@ -378,7 +382,12 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 /// <param name="Tasks">How many tasks a block of threads has at most.</param>
 /// <param name="TaskWords">How many words each of them has.</param>
 /// <param name="Made">Where to put how many rows each of some rules has made.</param>
-public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made) : Command;
+/// <param name="Closure">
+/// If the only fact has two numbers and all that rules do is go on from one of them along links: which column stays the same and is the start, and which is the place, the
+/// columns of starts and places that were found before, how many links there are, where they begin and lead, and whether starts and places are numbers with a
+/// sign, 1 or 0. Then where all facts go if they are found as bits: how many, and their columns. They are in order, and there are none in the table then. Otherwise nothing.
+/// </param>
+public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made, int[] Closure) : Command;
 
 /// <summary>The table of a fact that a <see cref="Flow"/> or an <see cref="Advance"/> makes, and what finds its rows.</summary>
 /// <param name="Rows">Where the number of rows goes.</param>

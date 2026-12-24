@@ -46,7 +46,7 @@ namespace Canopy.Compiler.Rules;
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRepeat), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
-        typeof(TableColumn), typeof(Slot), typeof(MeetsSome), typeof(MeetsSomeOfFirst), typeof(Seek), typeof(WordsOfSide), typeof(IsLookedFor), typeof(IsStored), typeof(IsInForeign), typeof(IsOnlyGoneThrough), typeof(DeepestIn), typeof(RoundRepeat), typeof(IsWithoutLoop), typeof(FlowRepeat),
+        typeof(TableColumn), typeof(Slot), typeof(MeetsSome), typeof(MeetsSomeOfFirst), typeof(Seek), typeof(WordsOfSide), typeof(IsLookedFor), typeof(IsStored), typeof(IsInForeign), typeof(IsOnlyGoneThrough), typeof(IsGrowingSet), typeof(DeepestIn), typeof(RoundRepeat), typeof(IsWithoutLoop), typeof(FlowRepeat),
         typeof(RouteOf), typeof(RouteFrom), typeof(GrownOf), typeof(StillGrows), typeof(BeginsAnew), typeof(BeginsAt), typeof(ReferenceList), typeof(DriveOf), typeof(ComesFrom), typeof(ComesFromSecond), typeof(OverBefore), typeof(NeedsFacts)])]
 public static class Repeating
 {
@@ -499,7 +499,7 @@ public static class Repeating
     /// <summary>Whether the rows that a step goes over are found one after another, because they still come.</summary>
     internal static bool Walks(Ref<Node> step, Ref<Driving> drive) =>
         step == drive.Leaf ? step.StillGrows
-        : step.Kind == NodeKind.Members ? step.Second is { } set && set.StillGrows
+        : step.Kind == NodeKind.Members ? step.Second is { } set && set.IsGrowingSet
         : step.Kind == NodeKind.Join && (IsTurned(step, drive.Leaf) ? step.First : step.Second) is { } other && other.StillGrows;
 
     // On a processor one kernel does all of it. On a graphics card one ends at each step that goes over others, and that may be the rows that are

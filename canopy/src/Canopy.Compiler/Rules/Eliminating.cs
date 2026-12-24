@@ -163,6 +163,9 @@ public enum WayToFact
     Rules = [typeof(NamingRows), typeof(Totaling), typeof(InState), typeof(AskingForFacts), typeof(DirectParts), typeof(ChoosingRows), typeof(Meaningful)])]
 public static class Weighing
 {
+    /// <summary>In how many steps, one after another, the value of a fact is put together.</summary>
+    internal const int ValueSteps = 11;
+
     /// <summary>The place of a rule's condition among its columns.</summary>
     internal const int OfCondition = -1;
 
