@@ -350,7 +350,6 @@ static class CudaCommands
     public static readonly string Scatter = CudaLibrary.ForEach("""
         var place = arg(1u) != 0u ? words(1u)[row] : row;
         if (arg(4u) == 8u) { wides(3u)[place] = wides(2u)[row]; }
-        else if (arg(4u) == 1u) { bytes(3u)[place] = bytes(2u)[row]; }
         else { words(3u)[place] = arg(2u) != 0u ? words(2u)[row] : row; }
         """);
 

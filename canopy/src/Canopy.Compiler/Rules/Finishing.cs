@@ -768,7 +768,9 @@ public static class Completing
     {
         0 => Hand.Column(column.IsKey ? Labels.RowNumber() : ColumnOf(column.Of, Labels.PartOf(0, 0))),
         1 => Hand.Column(column.IsKey ? Labels.RowNumber() : ColumnOf(column.Of, column.Part)),
-        2 or 3 => Hand.Count(KeyRows(column.Of)),
+        // The part has one row for each, but it is its own columns that are read, so its own count says how many there are.
+        2 => Hand.Count(column.IsKey ? KeyRows(column.Of) : RowsOf(column.Of)),
+        3 => Hand.Count(KeyRows(column.Of)),
         4 => Hand.NewColumn(column.As),
         6 => Hand.Flag(true),
         _ => Hand.Nothing(),

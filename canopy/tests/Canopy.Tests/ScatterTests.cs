@@ -14,6 +14,7 @@ public class ScatterTests
         [Table] public readonly partial record struct R(int Key, long Wide, bool Flag, int Tag);
 
         [Fact(Combine.Only)] public readonly partial record struct All(Ref<R> Row, long Wide);
+        [Fact(Combine.Only)] public readonly partial record struct Flags(Ref<R> Row, bool Is);
         [Fact(Combine.Only)] public readonly partial record struct Falling(Ref<R> Row, int Position);
         [Fact(Combine.Only)] public readonly partial record struct Some(Ref<R> Row, int Position);
         [Fact(Combine.Min)] public readonly partial record struct Least(Ref<R> Row, int Position);
@@ -28,6 +29,8 @@ public class ScatterTests
         public static class Rules
         {
             [Rule] static Facts<All> Every(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key, r select r).Number() select new All(p.Row, p.Row.Wide * 3 + p.Position);
+            // A value that the input keeps in a byte is read in the order of the sort.
+            [Rule] static Facts<Flags> Bytes(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key, r select r).Number() select new Flags(p.Row, p.Row.Flag);
             [Rule] static Facts<Falling> Downwards(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key descending, r descending select r).Number() select new Falling(p.Row, p.Position);
             [Rule] static Facts<Some> Flagged(Table<R> rs) => from p in (from r in rs.Rows where r.Flag orderby r.Key, r select r).Number() select new Some(p.Row, p.Position);
             [Rule] static Facts<Least> Smallest(Table<R> rs) => from p in (from r in rs.Rows orderby r.Wide, r select r).Number() select new Least(p.Row, p.Position);
@@ -51,7 +54,7 @@ public class ScatterTests
             [Rule] static Facts<Seen> Look(Table<R> rs) => from p in (from r in rs.Rows orderby r.Key, r select r).Number() where p.Position % 3 == 0 select new Seen(p.Row);
         }
 
-        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Falling), typeof(Some), typeof(Least), typeof(Added), typeof(Halves), typeof(Seen), typeof(InOrder), typeof(Again), typeof(Looked)])]
+        [Pipeline(Inputs = [typeof(R)], Stages = [typeof(Rules)], Outputs = [typeof(All), typeof(Flags), typeof(Falling), typeof(Some), typeof(Least), typeof(Added), typeof(Halves), typeof(Seen), typeof(InOrder), typeof(Again), typeof(Looked)])]
         public static partial class P;
 
         public static class Fill
