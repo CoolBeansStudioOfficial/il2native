@@ -35,7 +35,7 @@ sealed class CardText(Func<string, string>? adapt = null)
         return this;
     }
 
-    public CardText Do(Act act, int a = 0, int b = 0, Primitive kind = default, int depth = 0, params Leaf[] operands)
+    public CardText Do(Act act, int a = 0, int b = 0, Primitive kind = default, int depth = 0, params Spelled[] operands)
     {
         lines.Add(new(act, depth, "", operands, kind, default, a, b));
         return this;

@@ -10,4 +10,4 @@ namespace Canopy.Compiler.Division;
 /// <param name="Kind">What kind of value it computes or stores.</param>
 /// <param name="From">What kind its first operand is.</param>
 /// <param name="A">A number that says more, such as a column. What it is depends on the operation.</param>
-sealed record CodeLine(Act Do, int Depth, string Result, IReadOnlyList<Leaf> Operands, Primitive Kind = default, Primitive From = default, int A = 0, int B = 0);
+sealed record CodeLine(Act Do, int Depth, string Result, IReadOnlyList<Spelled> Operands, Primitive Kind = default, Primitive From = default, int A = 0, int B = 0);

@@ -209,7 +209,7 @@ sealed partial class Divider
                     if (staysInPlace)
                     {
                         IReadOnlyList<Leaf> leaves = [.. ((Emit)result.Output).Columns.Skip(1).SelectMany(c => w.Parts(w.Evaluate(c)))];
-                        w.StoreAt(where.Columns, where.Flags >= 0 || condition.Text == "true" ? leaves : [w.If(condition, leaves[0], w.Int(-1))], place);
+                        w.StoreAt(where.Columns, where.Flags >= 0 || condition == w.Bool(true) ? leaves : [w.If(condition, leaves[0], w.Int(-1))], place);
                         return;
                     }
 

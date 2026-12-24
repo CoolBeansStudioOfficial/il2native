@@ -6,8 +6,8 @@ namespace Canopy.Compiler.Cuda;
 /// <summary>
 /// The CUDA back end's kernels for the general form. A row is a map: from each state to the next one, with what it adds to each
 /// total. The lanes of a warp combine theirs in registers, and each tile waits for what is carried to it from the one before.
-/// So one pass over the rows is all there is. Where a total decides the places of results, they first have room for a part of the rows. If there are more, the pass says how many,
-/// and is made once more with exactly that room.
+/// So one pass over the rows is all there is. Where a total decides the places of results, they first have room for a part of the rows. If
+/// there are more, the pass says how many, and is made once more with exactly that room.
 /// </summary>
 sealed partial class CudaKernels
 {
@@ -54,8 +54,17 @@ sealed partial class CudaKernels
         string ForStates(Func<string, string> text) => states <= MostWrittenOut
             ? string.Concat(Enumerable.Range(0, states).Select(k => $"{{ {text($"{k}u")} }}\n        "))
             : $"for (uint k = 0u; k < {states}u; k++) {{ {text("k")} }}";
-        var state = new Leaf("s", Primitive.I32);
-        var writers = new List<KernelWriter>();
+
+        // Results whose places a total decides may have less room than there are.
+        var bounded = counted.Any(c => c >= 0) ? new HashSet<int>() : null;
+        var begin = recorder.Record(w => [start(w)]);
+        var moving = recorder.Record(w => advance(w, w.Named("s", Primitive.I32)) is var (after, amounts) ? [after, .. amounts] : []);
+        var making = recorder.Record(w =>
+        {
+            w.Bounded = bounded;
+            var (after, amounts) = finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
+            return [after, .. amounts];
+        });
 
         // A map and what is carried, and how they combine. Doing one after another is associative.
         var common = $$"""
@@ -163,63 +172,50 @@ sealed partial class CudaKernels
                     }
             """;
 
-        string Advancing()
-        {
-            var begin = new CudaWriter(layouts, this);
-            var first = start(begin);
-            var moving = new CudaWriter(layouts, this);
-            var next = advance(moving, state);
-            writers.AddRange([begin, moving]);
-            return $$"""
-                uint first_state() {
-                    int i = 0;
-                {{Lines(begin)}}    return (uint){{first.Text}};
+        string Advancing() => $$"""
+            uint first_state() {
+                int i = 0;
+            {{Lines(begin)}}    return (uint){{begin.Lines.Given[0].Text}};
+            }
+            Carried advance(uint row, uint state_) {
+                var i = (int)row;
+                var s = (int)state_;
+            {{Lines(moving)}}    Carried result_;
+                {{Returned(moving.Lines.Given)}}
+                return result_;
+            }
+            Map rows_of(uint first, uint rows) {
+                var result = nothing();
+                for (uint row = first; row < min(first + {{RowsInFold}}u, rows); row++) {
+                    {{(isPacked ? $"{word} next_ = 0{(word == "uint" ? "u" : "ul")};" : "")}}
+                    {{ForStates(k => $"var step = advance(row, {Next("result", k)}); {Keep(k, "step.s")} {Totals(i => $"result.a{i}[{k}] += step.a{i}; ")}")}}
+                    {{(isPacked ? "result.s = next_;" : "")}}
                 }
-                Carried advance(uint row, uint state_) {
-                    var i = (int)row;
-                    var s = (int)state_;
-                {{Lines(moving)}}    Carried result_;
-                    {{Returned(next)}}
-                    return result_;
-                }
-                Map rows_of(uint first, uint rows) {
-                    var result = nothing();
-                    for (uint row = first; row < min(first + {{RowsInFold}}u, rows); row++) {
-                        {{(isPacked ? $"{word} next_ = 0{(word == "uint" ? "u" : "ul")};" : "")}}
-                        {{ForStates(k => $"var step = advance(row, {Next("result", k)}); {Keep(k, "step.s")} {Totals(i => $"result.a{i}[{k}] += step.a{i}; ")}")}}
-                        {{(isPacked ? "result.s = next_;" : "")}}
-                    }
-                    return result;
-                }
+                return result;
+            }
 
-                """;
-        }
+            """;
 
         string Finishing()
         {
-            var making = new CudaWriter(layouts, this) { ChecksRoom = counted.Any(c => c >= 0) };
-            var made = finish(making, state, [.. totals.Select((isWide, i) => new Leaf($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
-            writers.Add(making);
             pointers.UnionWith(writes);
+            sizes.UnionWith(bounded ?? []);
             return $$"""
                 Carried finish(uint row, Carried before) {
                     var i = (int)row;
                     var s = (int)before.s;
                     {{Totals(i => $"var sum{i} = ({(totals[i] ? "long" : "int")})before.a{i}; ")}}
                 {{Lines(making)}}    Carried result_;
-                    {{Returned(made)}}
+                    {{Returned(making.Lines.Given)}}
                     return result_;
                 }
 
                 """;
         }
 
-        string Returned((Leaf State, IReadOnlyList<Leaf> Amounts) result) =>
-            $"result_.s = (uint){result.State.Text}; " + Totals(i => $"result_.a{i} = ({TypeOf(i)}){result.Amounts[i].Text}; ");
+        string Returned(IReadOnlyList<Spelled> result) =>
+            $"result_.s = (uint){result[0].Text}; " + Totals(i => $"result_.a{i} = ({TypeOf(i)}){result[1 + i].Text}; ");
 
-        Begin();
-        var maps = Advancing();
-        Finish("", common + maps + Finishing() + arrive + Main(combine + "\n        " + Mine, store));
-        return ReadsOf(writers, rows);
+        return Later(() => Finish("", common + Advancing() + Finishing() + arrive + Main(combine + "\n        " + Mine, store)), [begin, moving, making], rows);
     }
 }
