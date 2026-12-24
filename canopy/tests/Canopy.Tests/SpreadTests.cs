@@ -109,6 +109,11 @@ public class SpreadTests
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Distances)])] static class FarStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Widths)])] static class WideStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Turns)])] static class TurnStage;
+
+        // Two of them in one stage.
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Distances), typeof(Widths)])] static class BothStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(BothStage)], Outputs = [typeof(Far), typeof(Wide), typeof(Low)])] public static partial class BothRun;
+
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(FarStage)], Outputs = [typeof(Far)])] public static partial class FarRun;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(WideStage)], Outputs = [typeof(Wide), typeof(Low)])] public static partial class WideRun;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(TurnStage)], Outputs = [typeof(High), typeof(Is), typeof(After)])] public static partial class TurnRun;
@@ -212,7 +217,7 @@ public class SpreadTests
     [MemberData(nameof(Shapes))]
     public void Values_spread_alike_along_every_shape(string shape)
     {
-        foreach (var pipeline in new[] { "FarRun", "WideRun", "TurnRun", "GroupRun", "ReachRun", "GetRun" })
+        foreach (var pipeline in new[] { "FarRun", "WideRun", "BothRun", "TurnRun", "GroupRun", "ReachRun", "GetRun" })
         {
             var type = Program.Value.GetType(pipeline)!;
             foreach (var (size, others, most, starts) in new[] { (2, 0, 9, 1), (5, 2, 100, 1), (60, 3, 1 << 30, 2), (700, 0, 100, 1), (9000, 0, 1 << 20, 1), (9000, 12, 100, 3) })

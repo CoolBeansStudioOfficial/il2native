@@ -112,10 +112,10 @@ public enum Form
     /// <summary>A switch over A. Its list are sections, the one without a condition last.</summary>
     Choose,
 
-    /// <summary>The statements in its list, where one of the clauses that begin with A holds.</summary>
+    /// <summary>The statements in its list, where one of the clauses that end with A holds.</summary>
     Section,
 
-    /// <summary>Whether the case A holds or one of the next clauses does.</summary>
+    /// <summary>Whether the case A holds or one of the clauses before does.</summary>
     Clause,
 
     /// <summary>A loop with a variable that begins with A, while B, with C after each time. D is what it does.</summary>

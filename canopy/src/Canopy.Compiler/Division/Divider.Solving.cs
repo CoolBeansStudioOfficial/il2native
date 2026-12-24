@@ -117,7 +117,7 @@ sealed partial class Divider
         public KernelReads AddRise(IReadOnlyList<int> writes)
         {
             var up = (SolveUp)tree;
-            var known = Together(divider.layouts, up)!.Value;
+            var known = divider.divided.Together[up];
             var (before, after) = (Value(0), Value(1));
             return divider.cpu.AddRise(Link, Of(new(Parameter.RiseWords, Times.Of(n, Tree.Once), 0)), writes, known.States, known.All, known.Start, (w, state) =>
             {

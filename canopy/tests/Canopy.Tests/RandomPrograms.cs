@@ -35,7 +35,9 @@ public abstract class RandomPrograms
     }
 
     /// <summary>Runs smaller programs, without trees, on every parallel device, and on larger tables.</summary>
-    static void RunFlat(int first, int count = 6)
+    static void RunFlat(int first) => RunSomeFlat(first, 6);
+
+    static void RunSomeFlat(int first, int count)
     {
         for (var seed = first; seed < first + count; seed++)
         {
@@ -68,7 +70,7 @@ public abstract class RandomPrograms
     public class FlatH { [Fact] public void Agree() => RunFlat(1700); }
 
     /// <summary>A rule of a repeat looks in several tables that grow. Once kernels on CUDA read the places of such a table as numbers of 32 bits, and never found an empty one.</summary>
-    public class LookingInTables { [Fact] public void Agree() => RunFlat(220000, 1); }
+    public class LookingInTables { [Fact] public void Agree() => RunSomeFlat(220000, 1); }
 
     public class A { [Fact] public void Agree() => Run(0); }
     public class B { [Fact] public void Agree() => Run(100); }
