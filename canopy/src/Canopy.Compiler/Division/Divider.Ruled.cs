@@ -30,6 +30,8 @@ sealed partial class Divider
         label.As == Parameter.TableRows && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var table) ? table.Rows
         : label.As == Parameter.TableIndex && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var indexed) && indexed.Index >= 0 ? indexed.Index
         : label.As == Parameter.TableColumn && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var held) ? held.Columns[(label.Part - 1) / 64][(label.Part - 1) % 64]
+        : label.As == Parameter.TableNew ? news[divided.Tables[label.Of]].New
+        : label.As == Parameter.TableChanged ? news[divided.Tables[label.Of]].Changed
         : divided[partition, label] is { } other ? NumberOf(partition, other) : label.As switch
     {
         Parameter.One => One,
