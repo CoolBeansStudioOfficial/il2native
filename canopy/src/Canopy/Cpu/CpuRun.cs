@@ -70,7 +70,7 @@ class CpuRun
     }
 
     /// <summary>Runs commands in order. The answer is false if one of them ended the loop they are in.</summary>
-    bool Execute(IReadOnlyList<Command> commands, Liveness ends, CpuRound? round = null)
+    protected bool Execute(IReadOnlyList<Command> commands, Liveness ends, CpuRound? round = null)
     {
         for (var i = 0; i < commands.Count; i++)
         {
