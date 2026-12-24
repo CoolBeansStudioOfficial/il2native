@@ -306,15 +306,18 @@ static class Splitting
 [Repeat(BoundedBy = "how many circles a rule may have")]
 static class CircleWays
 {
+    /// <summary>How many rules one may become: each circle doubles them.</summary>
+    const int MostWays = 1 << Splitting.Most;
+
     [Rule] static Facts<WayUpTo> None(Table<CircleCount> all) => from one in all select new WayUpTo(one.Walk, 0, 0);
 
     [Rule]
     static Facts<WayUpTo> Early(Table<WayUpTo> all, Table<CircleCount> counts) =>
-        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
 
     [Rule]
     static Facts<WayUpTo> Late(Table<WayUpTo> all, Table<CircleCount> counts) =>
-        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
 
     [Rule]
     static Facts<WayTake> Takes(Table<WayUpTo> all, Table<CircleCount> counts, Table<Circle> circles) =>
