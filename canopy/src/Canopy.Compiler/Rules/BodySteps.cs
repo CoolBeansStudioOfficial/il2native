@@ -327,10 +327,10 @@ public static class Untelling
     static bool IsTold(Ref<BodyTask> one) => one.Do switch
     {
         Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide => true,
+        Task.GiveKeys => !IsInRounds(one.Node),
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join or NodeKind.FactOf),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
-        Task.GiveKeys => !IsInRounds(one.Node),
         Task.GiveWordsOfKeys => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
         _ => false,

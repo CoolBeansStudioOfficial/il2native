@@ -11,19 +11,16 @@ sealed partial class Divider
 {
     const string MostWord = "4294967295";
 
-    /// <summary>A link for each row of a rule that waits for only one fact, or null if what it does to a value is of another kind.</summary>
-    Func<KernelWriter, IReadOnlyList<Leaf>>? LinkOf(Rule step, Wait wait, Frame frame, Dictionary<string, Growing> growing, Func<KernelWriter, bool, Leaf> walk)
+    /// <summary>A link for each row of a rule that waits for only one fact. That what it does to a value is of the kind that a link can say, rules have found.</summary>
+    Func<KernelWriter, IReadOnlyList<Leaf>> LinkOf(Rule step, Wait wait, Frame frame, Dictionary<string, Growing> growing, Func<KernelWriter, bool, Leaf> walk)
     {
         var (emit, from, isFlag) = ((Emit)step.Output, growing[wait.Fact], growing[wait.Fact].IsFlag);
         var to = growing[emit.Fact];
-        var steps = StepsOf(step.Rows, growing)!.Value.Steps;
+        var steps = StepsOf(step.Rows, growing).Steps;
         var open = OpenVariables(steps, growing);
-        if (!isFlag && steps.Any(s => s is Filter filter && IsOpen(filter.Condition, open, growing))) return null;
-        if (!isFlag && steps.OfType<Present>().Any(p => IsOpen(p.Optional, open, growing) && !p.Optional.Equals(wait.Read))) return null;
         var definitions = steps.OfType<Let>().ToDictionary(l => l.Variable.Id, l => l.Value);
         foreach (var present in steps.OfType<Present>()) definitions[present.Value.Id] = new ValueOf(present.Value.Type, present.Optional);
-        Func<KernelWriter, Leaf[]?>? change = to.IsFlag ? w => Constant(w, w.Constant(Primitive.U32, "0")) : ChangeOf(emit.Columns[to.Fact.Keys]);
-        if (change is null) return null;
+        Func<KernelWriter, Leaf[]?> change = to.IsFlag ? w => Constant(w, w.Constant(Primitive.U32, "0")) : ChangeOf(emit.Columns[to.Fact.Keys]);
         return w =>
         {
             w.Bind(frame.Variables);
@@ -40,7 +37,7 @@ sealed partial class Divider
         };
 
         // What an expression does to the value that is waited for. The function gives null if that is nothing.
-        Func<KernelWriter, Leaf[]?>? ChangeOf(Expr value)
+        Func<KernelWriter, Leaf[]?> ChangeOf(Expr value)
         {
             if (!IsOpen(value, open, growing)) return w => Constant(w, w.Words(w.Evaluate(value))[0]);
             switch (value)
@@ -53,15 +50,13 @@ sealed partial class Divider
                 case Binary { Kind: BinaryKind.Min or BinaryKind.Max or BinaryKind.AddSaturating or BinaryKind.SubtractSaturating } both:
                     var isLeft = IsOpen(both.Left, open, growing);
                     var (inner, other) = isLeft ? (ChangeOf(both.Left), both.Right) : (ChangeOf(both.Right), both.Left);
-                    if (inner is null || IsOpen(other, open, growing) || (!isLeft && both.Kind == BinaryKind.SubtractSaturating)) return null;
-                    if (both.Kind is not (BinaryKind.Min or BinaryKind.Max) && both.Type is not PrimitiveType { Kind: Primitive.I32 or Primitive.U32 }) return null;
                     return w =>
                     {
                         var before = inner(w);
                         var after = ChangeBy(w, both.Kind, w.Evaluate(other), other);
                         return before is null ? after : Together(w, before, after);
                     };
-                default: return null;
+                default: throw new NotSupportedException($"A value that {value.GetType().Name} makes of the one that is waited for.");
             }
         }
 

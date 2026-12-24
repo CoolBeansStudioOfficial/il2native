@@ -1,6 +1,5 @@
 using Canopy.Compiler.Plan;
 using Parameter = Canopy.Compiler.Rules.Parameter;
-using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
@@ -19,20 +18,6 @@ sealed partial class Divider
     }
 
     public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
-
-    /// <summary>Makes a place for each value of each row, and one that says whether the row has any.</summary>
-    (int IsThere, IReadOnlyList<Reduced> Values) Places(int rows, IReadOnlyList<(Combining Combine, PlanType? Type)> values)
-    {
-        var isThere = Column();
-        var places = values.Select(v => new Reduced(v.Combine, v.Type!, v.Type is null ? -1 : Column(v.Combine == Combining.Sum ? 'w' : 'n'))).ToList();
-        Apply(new(rows, NoVariables), [isThere, .. places.Select(p => p.Column).Where(c => c >= 0)], w =>
-        {
-            w.Store(isThere, w.Int(0));
-            foreach (var place in places.Where(p => p.Column >= 0))
-                w.Store(place.Column, Beginning(w, place.Combine));
-        });
-        return (isThere, places);
-    }
 
     /// <summary>What a place has before anything is given to it.</summary>
     static Leaf Beginning(KernelWriter w, Combining combine) => combine == Combining.Sum ? w.Constant(Primitive.I64, "0") : w.Int(combine is Combining.Min or Combining.All ? -1 : 0);

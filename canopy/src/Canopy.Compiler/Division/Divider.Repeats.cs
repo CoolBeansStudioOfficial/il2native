@@ -23,8 +23,8 @@ sealed partial class Divider
         else Take(made);
     }
 
-    /// <summary>What a rule does to each row by itself, after something finished or a growing fact. Null if it does more than that.</summary>
-    static (Relation From, IReadOnlyList<Relation> Steps)? StepsOf(Relation rows, Dictionary<string, Growing> growing)
+    /// <summary>What a rule of a repeat that spreads does to each row by itself, after something finished or a growing fact.</summary>
+    static (Relation From, IReadOnlyList<Relation> Steps) StepsOf(Relation rows, Dictionary<string, Growing> growing)
     {
         var steps = new List<Relation>();
         while (rows is not Unit && Reads(rows, growing) && rows is not Scan)
@@ -35,7 +35,7 @@ sealed partial class Divider
                 case Filter filter: rows = filter.Input; break;
                 case Let let: rows = let.Input; break;
                 case Present present: rows = present.Input; break;
-                default: return null;
+                default: throw new NotSupportedException(rows.GetType().Name);
             }
         }
 
