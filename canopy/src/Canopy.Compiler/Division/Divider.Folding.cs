@@ -9,10 +9,6 @@ namespace Canopy.Compiler.Division;
 /// <summary>What the kernels of the general form do on graphics cards, by the numbers that <see cref="FoldDividing"/> gives them.</summary>
 sealed partial class Divider
 {
-    /// <summary>How many values all that is carried can have together.</summary>
-    public static int StatesOf(Solved solved, Layouts layouts) =>
-        solved.Parts.OfType<CarriedState>().Aggregate(1, (all, s) => Math.Min(all * new States(layouts, s.Before.Type).Count, 1 << 16));
-
     /// <summary>Adds the commands of a fold, and remembers where its results are.</summary>
     void Take(PlanDivision.Step step, Solved solved, PlanDivision.Folded folded)
     {
@@ -48,7 +44,7 @@ sealed partial class Divider
         var types = solved.Parts.OfType<CarriedTotal>().Select(t => t.Before.Type).ToList();
         Value Number(Leaf leaf) => new(new PrimitiveType(Primitive.I32), [leaf]);
         return card.AddFold(
-            rows, StatesOf(solved, layouts), [.. types.Select(_ => true), .. stored.Where(r => r.IsCounted).Select(_ => false)], writes,
+            rows, divided.StatesIn[solved], [.. types.Select(_ => true), .. stored.Where(r => r.IsCounted).Select(_ => false)], writes,
             [.. stored.Select(r => r.IsCounted ? types.Count + stored.Count(o => o.IsCounted && o.Number < r.Number) : -1)], w => Tell(w, partition, told, 0)[0],
             (w, state) => Apart(Tell(w, partition, told, 1, Number(state))),
             (w, state, before) => Apart(Tell(w, partition, told, 2, [Number(state), .. before.Select((leaf, i) => i < types.Count ? new Value(types[i], [leaf]) : Number(leaf))])));

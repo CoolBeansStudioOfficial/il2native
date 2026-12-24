@@ -282,44 +282,43 @@ sealed partial class Divider
     }
 
     /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
-    internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
-    {
-        public bool HasRange => Piece is RangePiece or TextPiece || IfTrue?.HasRange == true || IfFalse?.HasRange == true;
-    }
+    internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null);
 
-    /// <summary>
-    /// The places for the pieces that a row writes, at least one. Pieces that exclude each other share one, so there are as many as the
-    /// longest row needs.
-    /// </summary>
-    internal static IReadOnlyList<Slot> PiecesOf(Layouts layouts, WriteBytes write)
+    /// <summary>A list of pieces with what each called description writes in place of the call.</summary>
+    internal static IEnumerable<Piece> Expanded(Layouts layouts, Seq<Piece> pieces) => pieces.SelectMany(piece =>
     {
-        var all = Of(write.Pieces);
-        return all.Count > 0 ? all : [new(null)];
+        if (piece is not CallPiece call) return [piece];
+        var called = layouts.Description(call.Description);
+        return Expanded(layouts, Nodes.Replace(called.Pieces, called.Parameters.Select((p, i) => (p.Id, Value: call.Arguments[i])).ToDictionary(p => p.Id, p => p.Value)));
+    });
 
-        List<Slot> Of(Seq<Piece> pieces)
+    /// <summary>The places for pieces, as rules have put them there.</summary>
+    /// <param name="listed">Each piece with the choice that it is a part of and which of its lists, in the order of their numbers.</param>
+    internal static IReadOnlyList<Slot> PiecesOf(IReadOnlyList<(Piece Piece, int Choice, int Branch)> listed, Func<int, int> at, Func<int, int> width)
+    {
+        var inside = listed.Index().ToLookup(p => (p.Item.Choice, p.Item.Branch), p => p.Index);
+        var all = Of(-1, 0);
+        return all.Length > 0 ? all : [new(null)];
+
+        Slot?[] Places(int choice, int branch, int count)
         {
-            var slots = new List<Slot>();
-            foreach (var piece in pieces)
+            var places = new Slot?[count];
+            foreach (var number in inside[(choice, branch)])
             {
-                if (piece is CallPiece call)
+                if (listed[number].Piece is not ChoosePiece choose)
                 {
-                    var called = layouts.Description(call.Description);
-                    slots.AddRange(Of(Nodes.Replace(called.Pieces, called.Parameters.Select((p, i) => (p.Id, Value: call.Arguments[i])).ToDictionary(p => p.Id, p => p.Value))));
+                    places[at(number)] = new(listed[number].Piece);
                     continue;
                 }
 
-                if (piece is not ChoosePiece choose)
-                {
-                    slots.Add(new(piece));
-                    continue;
-                }
-
-                var (first, second) = (Of(choose.IfTrue), Of(choose.IfFalse));
-                for (var i = 0; i < Math.Max(first.Count, second.Count); i++) slots.Add(new(null, choose.Condition, first.ElementAtOrDefault(i), second.ElementAtOrDefault(i)));
+                var (first, second) = (Places(number, 0, width(number)), Places(number, 1, width(number)));
+                for (var i = 0; i < width(number); i++) places[at(number) + i] = new(null, choose.Condition, first[i], second[i]);
             }
 
-            return slots;
+            return places;
         }
+
+        Slot[] Of(int choice, int branch) => [.. Places(choice, branch, inside[(choice, branch)].Select(n => at(n) + width(n)).DefaultIfEmpty(0).Max())!];
     }
 
     /// <summary>A piece's length and its three words. One that is not written has no length, and its words do not matter.</summary>

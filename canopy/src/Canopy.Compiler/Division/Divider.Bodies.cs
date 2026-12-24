@@ -87,7 +87,7 @@ sealed partial class Divider
                     break;
                 case Happening.Claim:
                     var (isThere, places) = ReducedOf(Fact(divided.Tables[one.Column.Of]));
-                    Reduce(w, isThere, places, Of(one.A), [ValueOf(one)], isOnce: one.Number == 1);
+                    Reduce(w, isThere, places, Of(one.A), one.Field is null && one.Node is null ? [] : [ValueOf(one)], isOnce: one.Number == 1);
                     break;
                 case Happening.GiveAll: given.AddRange(Whole(one.A).Leaves); break;
                 case Happening.Put: w.StoreAt([NumberOf(partition, one.Column)], [Of(one.A)], Of(one.B)); break;
@@ -127,7 +127,7 @@ sealed partial class Divider
                     break;
                 case Happening.Write: w.Write(one.Number, ((WriteBytes)divided.Parts[one.Node!.Index]).Pieces); break;
                 case Happening.PutPieces:
-                    var pieces = PiecesOf(layouts, (WriteBytes)divided.Parts[one.Node!.Index]);
+                    var pieces = divided.Pieces[one.Node!.Index];
                     List<int> four = [.. Enumerable.Range(0, 4).Select(i => NumberOf(partition, one.Column with { Part = one.Column.Part + i }))];
                     for (var i = 0; i < pieces.Count; i++)
                     {
