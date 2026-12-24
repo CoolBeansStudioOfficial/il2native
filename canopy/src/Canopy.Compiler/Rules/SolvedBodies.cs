@@ -143,7 +143,7 @@ public static class CarryTelling
         from one in all.Rows
         from rows in one.Of.Solved.First
         from row in rows.Kind == NodeKind.Scan ? rows.First : rows.First is { } owner ? owner.First : null
-        select new Binding(one.Of.In, one.Body, new Moment(1, 0, 0), row, BoundAs.Row, null, Marks.Kernel());
+        select new Binding(one.Of.In, one.Body, new Moment(1, 0, 0), row, BoundAs.Row, null, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Reckoning> Ranges(Table<AlongBody> all) =>
@@ -170,7 +170,7 @@ public static class CarryTelling
         from rows in one.Of.Solved.First
         where rows.Kind == NodeKind.Expand
         from row in rows.Third
-        select new Binding(one.Of.In, one.Body, new Moment(1, SolvedMarks.Inside, 0), row, BoundAs.Row, null, SolvedMarks.Of(one.Of.Solved, SolvedMarks.Row));
+        select new Binding(one.Of.In, one.Body, new Moment(1, SolvedMarks.Inside, 0), row, BoundAs.Row, null, SolvedMarks.Of(one.Of.Solved, SolvedMarks.Row), new Label(Parameter.RowNumber, 0, 0));
 
     /// <summary>What a row finds in columns, as what trees gave it.</summary>
     [Rule]
@@ -179,7 +179,7 @@ public static class CarryTelling
         join value in held.Rows on new { one.In, Solution = one.Solved } equals new { value.In, value.Solution }
         where value.As == Located.Columns
         select new Binding(
-            one.In, one.Body, new Moment(one.Part, SolvedMarks.Inside, 1), value.Variable, BoundAs.Held, one.Solved, one.IsAlong && IsOver(one.Solved) ? SolvedMarks.Of(one.Solved, SolvedMarks.Row) : Marks.Kernel());
+            one.In, one.Body, new Moment(one.Part, SolvedMarks.Inside, 1), value.Variable, BoundAs.Held, one.Solved, one.IsAlong && IsOver(one.Solved) ? SolvedMarks.Of(one.Solved, SolvedMarks.Row) : Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Binding> HeldRows(Table<RowPart> all, Table<HeldFor> held) =>
@@ -187,7 +187,7 @@ public static class CarryTelling
         where !one.IsAlong
         join value in held.Rows on new { one.In, Solution = one.Solved } equals new { value.In, value.Solution }
         where value.As == Located.Row
-        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Inside, 1), value.Variable, BoundAs.Row, null, Marks.Kernel());
+        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Inside, 1), value.Variable, BoundAs.Row, null, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Binding> Names(Table<RowPart> all, Table<Inside> parts) =>
@@ -195,7 +195,7 @@ public static class CarryTelling
         join part in parts.Rows on one.Solved equals part.Of
         where part.Part.Kind == NodeKind.Named
         from variable in part.Part.First
-        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Inside, 2), variable, BoundAs.Value, part.Part.Second, Marks.Kernel());
+        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Inside, 2), variable, BoundAs.Value, part.Part.Second, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
 
     // What is carried on the CPU: a variable that rows change. What is carried to a row is what it was before the row changed anything. So the
     // changes may come in any order.
@@ -247,7 +247,7 @@ public static class CarryTelling
         join part in parts.Rows on one.Solved equals part.Of
         where IsCarried(part.Part)
         from variable in part.Part.First
-        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Known, 0), variable, BoundAs.Marked, null, SolvedMarks.Of(part.Part, SolvedMarks.Before));
+        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Known, 0), variable, BoundAs.Marked, null, SolvedMarks.Of(part.Part, SolvedMarks.Before), new Label(Parameter.RowNumber, 0, 0));
 
     // On cards: totals are given, and states are the digits of a number.
 
@@ -258,7 +258,7 @@ public static class CarryTelling
         join part in parts.Rows on one.Solved equals part.Of
         where part.Part.Kind == NodeKind.CarriedState
         from variable in part.Part.First
-        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Known, 0), variable, BoundAs.Marked, null, SolvedMarks.Of(part.Part, SolvedMarks.Before));
+        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Known, 0), variable, BoundAs.Marked, null, SolvedMarks.Of(part.Part, SolvedMarks.Before), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Binding> StatesAfter(Table<RowPart> all, Table<Inside> parts) =>
@@ -268,7 +268,7 @@ public static class CarryTelling
         where part.Part.Kind == NodeKind.CarriedState
         from variable in part.Part.Second
         join next in parts.Rows on new { Of = part.Part, Role = 3 } equals new { next.Of, next.Role }
-        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Known, 1), variable, BoundAs.Value, next.Part, Marks.Kernel());
+        select new Binding(one.In, one.Body, new Moment(one.Part, SolvedMarks.Known, 1), variable, BoundAs.Value, next.Part, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
 
     /// <summary>How something is computed for a state on a card.</summary>
     static Reckoned WordOf(int role, bool isOnly, bool restarts) => role switch
@@ -436,7 +436,7 @@ public static class ResultTelling
         where step.Node.Kind == NodeKind.CarriedState
         from variable in step.Node.Second
         select new Binding(
-            one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Marked, null, SolvedMarks.Of(step.Node, step.Phase == AlongPhase.Keep ? SolvedMarks.Before : SolvedMarks.After));
+            one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Marked, null, SolvedMarks.Of(step.Node, step.Phase == AlongPhase.Keep ? SolvedMarks.Before : SolvedMarks.After), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Reckoning> Totals(Table<AlongBody> all, Table<AlongStep> steps) =>
@@ -669,7 +669,7 @@ public static class GivingTelling
         from rows in one.Of.Of.Solved.First
         from owner in rows.First
         from row in owner.First
-        select new Binding(one.Of.Of.In, one.Body, new Moment(0, 0, 0), row, BoundAs.Row, null, Marks.Kernel());
+        select new Binding(one.Of.Of.In, one.Body, new Moment(0, 0, 0), row, BoundAs.Row, null, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Reckoning> Ranges(Table<FoldBody> all) =>
