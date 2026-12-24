@@ -54,7 +54,8 @@ static class Roles
         Role.Renamed => ("number name, number like", "", ""),
         Role.Branch => ("number label, number next, column after, number below", "", "shared, follows, leads, opens, turns, closes, alone"),
         Role.Better => ("column value, number given, column pending, sized list", "type", "awaited, least"),
-        Role.Wait => ("column ready, number below, column pending, column list", "", "opens, turns, closes, alone, listed"),
+        Role.Step => ("number label, number next, column after, number met", "", "begins, lists, goes"),
+        Role.Wait or Role.Table => ("column ready, number below, column pending, column list", "", "opens, turns, closes, alone, listed"),
         Role.Told => ("number name, column column, sized length", "", "checked"),
         _ => ("", "", ""),
     };
