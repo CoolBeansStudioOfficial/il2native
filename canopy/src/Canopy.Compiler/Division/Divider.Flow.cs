@@ -69,7 +69,7 @@ sealed partial class Divider
                 Owners = columns[0][0],
                 Next = Of(FlowTables.Columns, FlowTables.NextAt),
                 Slots = Of(FlowTables.Slots),
-                Held = WordsHeld(),
+                Held = given[FlowTables.IsKeyed].Single().Value.Is == Giving.True ? [] : WordsHeld(),
                 Nesting = Of(FlowTables.Columns, FlowTables.DepthAt),
             });
         }
