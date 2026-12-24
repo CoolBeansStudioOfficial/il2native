@@ -7,12 +7,12 @@ namespace Canopy.WebGpu;
 /// Runs of a program on one device: recordings of programs, and what was learned of how much memory and how many rounds they
 /// need.
 /// </summary>
-sealed unsafe partial class GpuSession
+sealed partial class GpuSession
 {
     readonly int firstRounds;
 
     /// <summary>The fewest and the most words of outputs that come back with the submission itself.</summary>
-    const uint FewestResults = 1 << 14, MostResults = 1 << 20;
+    const uint FewestResults = 1 << 14;
 
     /// <summary>What every browser provides, in bytes.</summary>
     const long UsualRoom = 128 << 20;
@@ -33,8 +33,11 @@ sealed unsafe partial class GpuSession
 
     long uses;
 
-    /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs if they came along.</summary>
-    delegate DeviceResult? Finish(ReadOnlySpan<uint> state, IReadOnlyList<int> passes, ReadOnlySpan<ulong> times, byte* outputs);
+    /// <summary>
+    /// What an attempt came to: a result, or none if it has to be made again, and, of a finished one whose outputs did not come
+    /// along, the state that says where they are.
+    /// </summary>
+    sealed record Attempt(DeviceResult? Result, uint[]? Fetch = null);
 
     readonly Dictionary<(ParallelProgram, bool, string, int, int, uint, int, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
@@ -50,7 +53,16 @@ sealed unsafe partial class GpuSession
 
     public int Submissions { get; private set; }
 
-    Prepared Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
+    /// <summary>The bytes that the last attempt asked the card for.</summary>
+    public ulong Asked { get; private set; }
+
+    /// <summary>For tests: what the card has, as if it had no more.</summary>
+    public ulong MostBytes { get; set; } = ulong.MaxValue;
+
+    /// <summary>Whether the run that is going on takes the time of each rule.</summary>
+    bool isTimedByRule;
+
+    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
     {
         var (recorded, most) = (rounds.GetValueOrDefault(program, []), granted.GetValueOrDefault(program, firstRounds));
 
@@ -67,6 +79,7 @@ sealed unsafe partial class GpuSession
             return known;
         }
 
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
@@ -84,12 +97,24 @@ sealed unsafe partial class GpuSession
             learned.Remove(other);
         }
 
-        return programs[key] = new(recording, Make(program, recording, windows), given) { LastUse = uses };
+        var made = programs[key] = new(recording, await Make(program, recording, windows), given) { LastUse = uses };
+        Preparing += System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        return made;
     }
 
-    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
+    public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
     {
-        Submissions = 0;
+        (Submissions, isTimedByRule) = (0, options.TimeRules);
+
+        // Again while only a guess of the memory or the rounds was too small, and not what the host allows. Such an attempt leaves
+        // nothing behind.
+        while (true)
+            if (await Try(program, input, options, digitsFrom, afterSubmit) is { } result)
+                return result;
+    }
+
+    async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
+    {
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
         var words = WordsOf(schedule, input);
@@ -98,7 +123,7 @@ sealed unsafe partial class GpuSession
             allowed,
             Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess))));
         if (words > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.", words * 4, []);
-        var prepared = Prepare(program, options.Capture, longest, room, digitsFrom);
+        var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom);
         var recording = prepared.Recording;
 
         var initial = new uint[recording.StateSize];
@@ -106,52 +131,67 @@ sealed unsafe partial class GpuSession
         initial[GpuState.Room] = (uint)room;
         initial[recording.Allowed] = (uint)allowed;
 
-        var finished = Execute(prepared, schedule, input, initial, room, afterSubmit, (final, passes, times, outputs) =>
-        {
-            var costs = Costs(schedule, final, passes, times);
-            if (final[GpuState.Failure] == GpuState.NoRoom)
-            {
-                // The next run begins with what this one lacked, and more, because it stopped before it knew everything.
-                var needed = (long)final[GpuState.Detail];
-                learned[program] = needed * 2.0 / Math.Max(words, 1);
-                if (room < allowed) return null;
-                return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed * 4} bytes, and had {room * 4}.", needed * 4, costs);
-            }
-
-            var most = (long)final[GpuState.Most];
-            if (final[GpuState.Failure] == GpuState.Broken)
-                return new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs);
-            if (final[GpuState.Failure] == GpuState.NoRounds)
-            {
-                // Loops may take more rounds than the last time without asking the host, up to what it has allowed.
-                var had = granted.GetValueOrDefault(program, firstRounds);
-                if (rounds.Remove(program, out var learnedRounds) && learnedRounds.Any(r => r < had)) return null;
-                granted[program] = had * 2;
-                return new(RunStatus.NeedsMoreRounds, $"A repeat was not finished after {had} rounds. The next run has {had * 2}.", most * 4, costs);
-            }
-
-            learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
-            var enough = new int[recording.LoopRounds.Count];
-            for (var i = 0; i < enough.Length; i++) enough[i] = Math.Min(RoundsFor((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), granted.GetValueOrDefault(program, firstRounds));
-            rounds[program] = enough;
-            var size = 0L;
-            foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
-            results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, MostResults);
-            var columns = outputs != null && final[GpuState.Published] != 0
-                ? Outputs(schedule, recording, final, outputs)
-                : Fetch(schedule, recording, final);
-            return new(RunStatus.Done, null, most * 4, costs)
-            {
-                Computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default,
-                Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? f.Columns.Select(c => columns[c]).ToArray() : null)],
-                Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? f.Unknown.Select(c => columns[c]).ToArray() : null)],
-                Written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]),
-            };
-        });
-
-        // Only a guess of the memory or the rounds was too small, and not what the host allows. The attempt left nothing behind.
-        return finished ?? Run(program, input, options, digitsFrom, afterSubmit);
+        var attempt = await Execute(prepared, schedule, input, initial, room, afterSubmit,
+            (answers, passes) => Finish(program, options, prepared, initial.Length, words, room, allowed, answers, passes));
+        if (attempt.Fetch is not { } final) return attempt.Result;
+        return Given(schedule, options, attempt.Result!, await Fetch(schedule, recording, final));
     }
+
+    /// <summary>Takes what a run left behind: the state, when passes began and ended, and the outputs if they came along.</summary>
+    unsafe Attempt Finish(ParallelProgram program, RunOptions options, Prepared prepared, int stateWords, long words, long room, long allowed, nint answers, IReadOnlyList<int> passes)
+    {
+        var (schedule, recording) = (program.WebGpuSchedule, prepared.Recording);
+        var bytes = (byte*)answers;
+        var stateBytes = StateBytes(stateWords);
+        var final = new ReadOnlySpan<uint>(bytes, stateWords);
+        var times = new ReadOnlySpan<ulong>(bytes + stateBytes, passes.Count * 2);
+        var outputs = bytes + stateBytes + MostPasses * 16;
+        var costs = Costs(schedule, final, passes, times);
+        if (final[GpuState.Failure] == GpuState.NoRoom)
+        {
+            // The next run begins with what this one lacked, and more, because it stopped before it knew everything.
+            var needed = (long)final[GpuState.Detail];
+            learned[program] = needed * 2.0 / Math.Max(words, 1);
+            if (room < allowed) return new(null);
+            return new(new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed * 4} bytes, and had {room * 4}.", needed * 4, costs));
+        }
+
+        var most = (long)final[GpuState.Most];
+        if (final[GpuState.Failure] == GpuState.Broken)
+            return new(new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs));
+        if (final[GpuState.Failure] == GpuState.NoRounds)
+        {
+            // Loops may take more rounds than the last time without asking the host, up to what it has allowed.
+            var had = granted.GetValueOrDefault(program, firstRounds);
+            if (rounds.Remove(program, out var learnedRounds) && learnedRounds.Any(r => r < had)) return new(null);
+            granted[program] = had * 2;
+            return new(new(RunStatus.NeedsMoreRounds, $"A repeat was not finished after {had} rounds. The next run has {had * 2}.", most * 4, costs));
+        }
+
+        learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
+        var enough = new int[recording.LoopRounds.Count];
+        for (var i = 0; i < enough.Length; i++) enough[i] = Math.Min(RoundsFor((int)final[recording.LoopRounds[i].Count] * recording.LoopRounds[i].Times), granted.GetValueOrDefault(program, firstRounds));
+        rounds[program] = enough;
+        var size = 0L;
+        foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
+
+        // The next run has room for outputs like these to come back with it, as far as one binding shows them.
+        var largest = Math.Max(FewestResults, Math.Min((ulong)allowed, Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4));
+        results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, largest);
+        var done = new DeviceResult(RunStatus.Done, null, most * 4, costs)
+        {
+            Computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default,
+        };
+        return final[GpuState.Published] != 0 ? new(Given(schedule, options, done, Outputs(schedule, recording, final, (nint)outputs))) : new(done, final.ToArray());
+    }
+
+    /// <summary>A finished result with the columns that were asked for.</summary>
+    static DeviceResult Given(Schedule schedule, RunOptions options, DeviceResult done, Dictionary<int, Array> columns) => done with
+    {
+        Facts = [.. schedule.Facts.Select(f => f.IsOutput || options.Capture ? f.Columns.Select(c => columns[c]).ToArray() : null)],
+        Unknown = [.. schedule.Facts.Select(f => f.UnknownRows != 0 && (f.IsOutput || options.Capture) ? f.Unknown.Select(c => columns[c]).ToArray() : null)],
+        Written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Name, r => (byte[])columns[r.Bytes]),
+    };
 
     /// <summary>
     /// How many rounds to record when the last run took so many. Rounds without work still take a little time each. There are
@@ -197,8 +237,9 @@ sealed unsafe partial class GpuSession
         input.Tables.Sum(t => Enumerable.Range(0, t.Count).Sum(i => t[i] is long[] ? 2L * t.Rows : t[i] is byte[] ? (t.Rows + 3L) / 4 : t.Rows)) + (schedule.BytesWithTexts(input.Bytes?.Length ?? 0) + 3L) / 4;
 
     /// <summary>The columns of the outputs, which follow one another.</summary>
-    static Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, byte* bytes)
+    static unsafe Dictionary<int, Array> Outputs(Schedule schedule, GpuRecording recording, ReadOnlySpan<uint> state, nint start)
     {
+        var bytes = (byte*)start;
         var sizes = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes, r => GpuRecording.Rows(r.Rows));
         var columns = new Dictionary<int, Array>();
         var at = 0L;
@@ -215,12 +256,12 @@ sealed unsafe partial class GpuSession
     }
 
     /// <summary>An array of what the card gave. Fresh memory costs the most, so several cores share a large one.</summary>
-    static T[] Copied<T>(byte* from, int length) where T : unmanaged
+    static unsafe T[] Copied<T>(byte* from, int length) where T : unmanaged
     {
         const int Part = 1 << 20;
         var array = GC.AllocateUninitializedArray<T>(length);
         var parts = (int)(((long)length * sizeof(T) + Part - 1) / Part);
-        if (parts <= 2)
+        if (parts <= 2 || Environment.ProcessorCount == 1)
         {
             new ReadOnlySpan<T>(from, length).CopyTo(array);
             return array;

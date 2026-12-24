@@ -10,6 +10,20 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Item">Its place among those of the repeat, by which kernels name it.</param>
 [Fact(Combine.Any)] public readonly partial record struct FlowFactOf(Ref<Partition> In, int Step, Ref<GrownFact> Fact, int Item);
 
+/// <summary>What the kernels of such a repeat are written with for one of its facts.</summary>
+/// <param name="Item">Its place among those of the repeat.</param>
+/// <param name="IsBetter">Whether a card keeps the best of two of its values in one step. <paramref name="Best"/> is what the number then is.</param>
+/// <param name="Held">How many words the record has places for that say which fact it is.</param>
+[Fact(Combine.Any)] public readonly partial record struct FlowShape(Ref<Partition> In, int Step, int Item, bool IsBetter, bool IsLeast, Primitive Best, long Held);
+
+/// <summary>For CUDA: how many tasks a block keeps as usual and has room for, and how many words each has.</summary>
+[Fact(Combine.Any)] public readonly partial record struct FlowTasks(Ref<Partition> In, int Step, int Usual, int Room, int Words);
+
+/// <summary>How many words say all of a fact, and how many tell it apart.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct WordsOfAll(Ref<FlowFactOf> Of, long Number);
+
+[Fact(Combine.Sum)] public readonly partial record struct WordsOfIdentity(Ref<FlowFactOf> Of, long Number);
+
 /// <summary>How many ways rules begin with a new one of it.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct FlowUsesOf(Ref<FlowFactOf> Of, long Number);
 
@@ -344,14 +358,54 @@ public static class FlowTables
     static Facts<FlowRoom> OfFirst(Table<FlowRepeat> repeats, Table<FlowFirst> all) =>
         from repeat in repeats.Rows join one in all on new { repeat.In, repeat.Step } equals new { one.In, one.Step } select new FlowRoom(repeat, 2);
 
+    // What kernels are written with.
+
+    [Rule]
+    static Facts<WordsOfAll> CountAll(Table<FlowFactOf> facts, Table<TableColumn> columns) =>
+        from fact in facts.Rows join column in columns.Rows on fact.Fact.Fact equals column.Table select new WordsOfAll(fact, Repeating.WordsIn(column));
+
+    [Rule]
+    static Facts<WordsOfIdentity> CountIdentity(Table<FlowFactOf> facts, Table<TableColumn> columns) =>
+        from fact in facts.Rows
+        join column in columns.Rows on fact.Fact.Fact equals column.Table
+        where IsIdentity(fact, column)
+        select new WordsOfIdentity(fact, Repeating.WordsIn(column));
+
+    static bool IsBetter(Ref<FlowFactOf> fact) => IsCuda(fact.In) && Flowing.Improves(fact.Fact.Fact);
+
+    /// <summary>A value that improves is a number, and a reference is one of 32 bits with a sign.</summary>
+    static Primitive BestOf(Ref<FlowFactOf> fact) =>
+        fact.Fact.Fact.Columns.At(fact.Fact.Fact.Keys) is { } value && value.Type.Form is TypeForm.Primitive or TypeForm.Named ? value.Type.Primitive : Primitive.I32;
+
+    // Where rows are found by their columns there are no words, and of a value that improves only those that tell the fact apart are kept.
+    [Rule]
+    static Facts<FlowShape> Shapes(Table<FlowFactOf> facts) =>
+        from fact in facts.Rows
+        select new FlowShape(
+            fact.In, fact.Step, fact.Item, IsBetter(fact), fact.Fact.Fact.Combine == Combining.Min, IsBetter(fact) ? BestOf(fact) : default,
+            fact.IsFoundByColumns ? 0 : IsBetter(fact) ? fact.WordsOfIdentity : fact.WordsOfAll);
+
+    // A block has 512 tasks and one more for each use and source, and room beyond them for twice the parts of the longest rule.
+
+    static int Usual(Ref<FlowRepeat> repeat) => 512 + (int)repeat.FlowRoom;
+
+    static int Room(Ref<FlowRepeat> repeat) => Usual(repeat) + 2 * (repeat.MostParts ?? 0);
+
+    // A task has four words, and the rows that were met before the last two parts.
+    static int TaskWords(Ref<FlowRepeat> repeat) => 4 + Math.Max((repeat.MostParts ?? 0) - 2, 0);
+
+    [Rule]
+    static Facts<FlowTasks> Tasks(Table<FlowRepeat> repeats) =>
+        from repeat in repeats.Rows where IsCuda(repeat.In) select new FlowTasks(repeat.In, repeat.Step, Usual(repeat), Room(repeat), TaskWords(repeat));
+
     static Handed OfRepeat(Ref<FlowRepeat> repeat, int number) => number switch
     {
         0 => Hand.Kernel(KernelForm.AtOnce, new Label(Of(repeat.In, 0), Repeating.Loop(repeat.Step), 0)),
         1 => Hand.ColumnsRead(),
         2 => Hand.CountsRead(),
         4 => IsCuda(repeat.In) ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
-        5 => IsCuda(repeat.In) ? Hand.Number(512 + (int)repeat.FlowRoom + 2 * (repeat.MostParts ?? 0)) : Hand.Nothing(),
-        6 => Hand.Number(IsCuda(repeat.In) ? 4 + Math.Max((repeat.MostParts ?? 0) - 2, 0) : (int)(repeat.MostWords ?? 0)),
+        5 => IsCuda(repeat.In) ? Hand.Number(Room(repeat)) : Hand.Nothing(),
+        6 => Hand.Number(IsCuda(repeat.In) ? TaskWords(repeat) : (int)(repeat.MostWords ?? 0)),
         _ => Hand.Nothing(),
     };
 

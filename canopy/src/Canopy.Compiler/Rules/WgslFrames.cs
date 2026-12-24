@@ -8,6 +8,14 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 static class WgslFrames
 {
+    /// <summary>What a kernel's variants can be.</summary>
+    public static IEnumerable<int> VariantsOf(Role kernel) => kernel switch
+    {
+        Role.None => [],
+        Role.Stage or Role.Push or Role.Advance => [0, 1],
+        _ => [0],
+    };
+
     /// <param name="variant">Which of several a kernel needs. What it says depends on the kernel.</param>
     public static string Of(Role kernel, int variant)
     {
@@ -419,12 +427,6 @@ static class WgslFrames
     // every thread takes a few rows, a workgroup combines its threads, and one more kernel combines the workgroups. Then every thread knows what
     // is carried to its rows, and makes the results.
 
-    /// <summary>
-    /// How many rows one thread takes. All threads of a workgroup read at once, and what they read must fit in the first
-    /// cache. On an AMD Radeon 890M, 16 rows took eleven times as long as 4.
-    /// </summary>
-    public const int RowsInThread = 4;
-
     /// <summary>Does something for each state, or for the one that a loop is at.</summary>
     static string ForStates(string text) => "§for case§§if many§for (var i = 0u; i < §states§u; i++) §end§{ " + text + "} §end§";
 
@@ -501,7 +503,7 @@ static class WgslFrames
         }
         fn rows_of(first: u32, rows: u32) -> Map {
             var map = nothing();
-            for (var row = first; row < min(first + {{RowsInThread}}u, rows); row++) {
+            for (var row = first; row < min(first + {{Fold.WgslRowsInThread}}u, rows); row++) {
                 {{ForStates($"let step = advance(bitcast<i32>(row), map.s§at§); map.s§at§ = step.s; §for total§map.a§total§§at§ = {Sum("map.a§total§§at§", "step.a§total§")}; §end§")}}
             }
             return map;
@@ -515,7 +517,7 @@ static class WgslFrames
     /// <summary>Over rows: the map of each workgroup.</summary>
     static readonly string Folding = Maps + Advancing + Entry + $$"""
             let group = id.y * 32768u + id.x;
-            maps[member] = rows_of((group * §threads§u + member) * {{RowsInThread}}u, §rows§);
+            maps[member] = rows_of((group * §threads§u + member) * {{Fold.WgslRowsInThread}}u, §rows§);
             workgroupBarrier();
             for (var step = 1u; step < §threads§u; step *= 2u) {
                 if (member % (2u * step) == 0u) { maps[member] = both(maps[member], maps[member + step]); }
@@ -585,7 +587,7 @@ static class WgslFrames
         {{Entry}}
             let group = id.y * 32768u + id.x;
             let rows = §rows§;
-            let first = (group * §threads§u + member) * {{RowsInThread}}u;
+            let first = (group * §threads§u + member) * {{Fold.WgslRowsInThread}}u;
             maps[member] = rows_of(first, rows);
             workgroupBarrier();
             if (member == 0u) {
@@ -593,14 +595,14 @@ static class WgslFrames
                 var carried: Carried;
                 carried.s = heap[place];
                 §for total§carried.a§total§ = {{Load.Replace("AT", "place")}}; §end§
-                for (var i = 0u; i < min((rows - min(rows, first) + {{RowsInThread - 1}}u) / {{RowsInThread}}u, §threads§u); i++) {
+                for (var i = 0u; i < min((rows - min(rows, first) + {{Fold.WgslRowsInThread - 1}}u) / {{Fold.WgslRowsInThread}}u, §threads§u); i++) {
                     starts[i] = carried;
                     carried = after(carried, maps[i]);
                 }
             }
             workgroupBarrier();
             var carried = starts[member];
-            for (var row = first; row < min(first + {{RowsInThread}}u, rows); row++) {
+            for (var row = first; row < min(first + {{Fold.WgslRowsInThread}}u, rows); row++) {
                 let step = finish(bitcast<i32>(row), carried.s, §for total§carried.a§total§, §end§);
                 carried.s = step.s;
                 §for total§carried.a§total§ = {{Sum("carried.a§total§", "step.a§total§")}}; §end§

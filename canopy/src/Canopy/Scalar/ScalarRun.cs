@@ -13,7 +13,9 @@ public sealed class ScalarRun
     string rule = "";
     bool changed;
 
-    ScalarRun(Store store) => this.store = store;
+    readonly bool isTimed;
+
+    ScalarRun(Store store, bool isTimed) => (this.store, this.isTimed) = (store, isTimed);
 
     /// <summary>Runs a schedule from an input to its outputs.</summary>
     public static RunResult<O> Execute<O>(
@@ -21,7 +23,7 @@ public sealed class ScalarRun
     {
         options ??= new();
         var store = new Store { Allowance = options.Memory ?? long.MaxValue, Reads = options.Why ? [] : null };
-        var run = new ScalarRun(store);
+        var run = new ScalarRun(store, options.TimeRules);
         try
         {
             input.CopyTo(store);
@@ -50,9 +52,9 @@ public sealed class ScalarRun
         rule = name;
         var cost = costs.GetValueOrDefault(name) ?? new(name, 0, 0, default) { Operation = name };
         costs[name] = cost with { Rounds = cost.Rounds + 1 };
-        var start = Stopwatch.GetTimestamp();
+        var start = isTimed ? Stopwatch.GetTimestamp() : 0;
         body(this);
-        costs[name] = costs[name] with { Time = cost.Time + Stopwatch.GetElapsedTime(start) };
+        if (isTimed) costs[name] = costs[name] with { Time = cost.Time + Stopwatch.GetElapsedTime(start) };
     }
 
     /// <summary>Runs rules until none of them adds anything.</summary>
@@ -77,7 +79,12 @@ public sealed class ScalarRun
     }
 
     /// <summary>Takes the bytes a rule wrote.</summary>
-    public void Emit(Bytes bytes) => written.Add(rule, bytes.ToArray(store.Charge));
+    public void Emit(Bytes bytes)
+    {
+        var made = bytes.ToArray(store.Charge);
+        written.Add(rule, made);
+        costs[rule] = costs[rule] with { Memory = made.Length };
+    }
 
     /// <summary>For generated code: the rows of a fact, to be given to <see cref="Settle"/>.</summary>
     public object Rows<T>() where T : struct, ITable<T> => store.Facts<T>();

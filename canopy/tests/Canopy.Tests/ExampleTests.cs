@@ -149,27 +149,6 @@ public class ExampleTests
         Assert.Throws<ArgumentException>(() => Specification.Run(unfilled, Device.Scalar));
     }
 
-    internal static CoverageRun.Input Forest(int seed, int size)
-    {
-        var random = new Random(seed);
-        var input = new CoverageRun.Input();
-        var nodes = input.Node.Reserve(size);
-        var names = random.GetItems("aeiouXYZAE"u8, size * 4);
-        for (var i = 0; i < size; i++)
-        {
-            var name = input.Bytes.AddRange(names.AsSpan(i * 4, random.Next(5)));
-            input.Node[nodes[i]] = new(
-                random.Next(4) == 0 ? null : nodes.At(random.Next(-1, i)), (Kind)random.Next(3), random.Next(-5, 16), name);
-        }
-
-        for (var i = 0; i < size * 2; i++)
-            input.Edge.Add(new(nodes[random.Next(size)], nodes[random.Next(size)], random.Next(-1, 9)));
-        var steps = input.Step.Reserve(size);
-        for (var i = 0; i < size; i++)
-            input.Step[steps[i]] = new(steps.At(i + random.Next(1, 4)), random.Next(6) == 0);
-        return input;
-    }
-
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -181,7 +160,7 @@ public class ExampleTests
     {
         for (var seed = 0; seed < 8; seed++)
         {
-            var result = CoverageRun.Run(size == 0 ? new() : Forest(seed, size), Device.Scalar, Everything);
+            var result = CoverageRun.Run(size == 0 ? new() : Inputs.Forest(seed, size), Device.Scalar, Everything);
             Assert.True(result.Status == RunStatus.Done, result.Problem);
             Agreement.Check(typeof(CoverageRun), result, seed);
         }
@@ -197,7 +176,7 @@ public class ExampleTests
     {
         for (var seed = 0; seed < 2; seed++)
         {
-            var input = size == 0 ? new() : Forest(seed, size);
+            var input = size == 0 ? new() : Inputs.Forest(seed, size);
             var expected = Agreement.Run(typeof(CoverageRun), input, Device.Scalar);
             foreach (var device in Devices.For(10 * size))
                 {
@@ -216,15 +195,7 @@ public class ExampleTests
     {
         for (var seed = 0; seed < 4; seed++)
         {
-            var input = new Flat.Input();
-            var nodes = input.Node.Reserve(size);
-            var letters = input.Bytes.AddRange([.. Enumerable.Range(0, 256).Select(i => (byte)i)]);
-            var random = new Random(seed);
-            for (var i = 0; i < size; i++)
-                input.Node[nodes[i]] = new(
-                    nodes.At(random.Next(-1, size)), (Kind)random.Next(3), random.Next(-5, 16),
-                    random.Next(3) > 0 ? input.Bytes.AddRange("canopy"u8[random.Next(6)..]) : letters);
-            for (var i = 0; i < size * 2; i++) input.Edge.Add(new(nodes[random.Next(size)], nodes[random.Next(size)], random.Next(-1, 9)));
+            var input = Inputs.Rows(seed, size);
             var expected = Agreement.Run(typeof(Flat), input, Device.Scalar);
             if (size <= 7) Agreement.Check(typeof(Flat), expected, seed);
             foreach (var device in Devices.For(size))
