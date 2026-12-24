@@ -42,12 +42,24 @@ sealed class PlanDivision
     /// <summary>The number of the relation that a node takes rows of.</summary>
     public int InputOf(int node) => inputs[node];
 
+    /// <summary>The number of a table.</summary>
+    public int NumberOf(string table) => numbers[table];
+
+    readonly Dictionary<string, int> numbers = [];
+
     public int PartitionOf(Pipeline plan, Target target) => partitions[plan][target];
 
     public static bool IsTree(object node) => node is SolveDown or SolveUp or Follow or Plan.Collapse or Visit or SolveSequence;
 
     /// <summary>What each body of a partition does, one after another.</summary>
     public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
+
+    /// <summary>The facts that are finished after a step, with the numbers of their tables.</summary>
+    public ILookup<(int Partition, int Step), (FactTable Fact, int Number, Finishing How)> Finished { get; } = Array.Empty<(FactTable, int, Finishing)>().ToLookup(_ => default((int, int)));
+
+    /// <summary>What was made after a step, or before the first one.</summary>
+    /// <param name="time">As in <see cref="Time.Step"/>.</param>
+    public Step? After(int partition, int time) => steps.GetValueOrDefault((partition, time));
 
     /// <summary>What a name in a partition stands for, and what names stand for in all of them.</summary>
     readonly Dictionary<(int Partition, Label Name), Label> names = [];
@@ -92,7 +104,6 @@ sealed class PlanDivision
 
         // Trees do not depend on what goes over their rows. So rules divide them even where the rest of a step is not divided by rules yet.
         var others = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is not Solved && !CanDivide(p.Plan, s.Step, p.IsSolved, isMerged)).SelectMany(s => Reading.Model.RulesOf(s.Step)).Where(r => Nodes.All(r.Rows).Any(IsTree)).Select(r => (Plan: i, Rule: r))).ToList();
-        if (divided.Count + others.Count == 0) return;
         var input = new RuleDividing.Input();
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
         foreach (var (plan, _) in plans)
@@ -104,6 +115,7 @@ sealed class PlanDivision
         tableOf.TryAdd(Reading.Model.Bytes.Name, Reading.Model.Bytes);
         var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         tables.LearnTable(Reading.Model.Bytes.Name);
+        foreach (var fact in plans.SelectMany(p => p.Plan.Contents.Tables.OfType<FactTable>())) tables.LearnTable(fact.Name);
         var flat = new Flat(tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. divided.Select(d => d.Step).OfType<RunRule>().Select(s => s.Rule), .. others.Select(o => o.Rule)], false)], [.. divided.Select(d => d.Step).OfType<Solved>()], null, out var places);
         var ruled = divided.Count(d => d.Step is RunRule);
         List<Ref<Owner>> owners = [.. divided.Select((_, at) => places[at < ruled ? at : at + others.Count])];
@@ -155,12 +167,18 @@ sealed class PlanDivision
                     rules.Add((place.Index, 2 * number + 1), owners[at].Index);
                 }
 
+                foreach (var fact in plans[i].Plan.Contents.Tables.OfType<FactTable>())
+                {
+                    var (first, last, grown, isInOrder) = uses.StepsOf(fact);
+                    input.FactIn.Add(new(
+                        place, tables.TableOf(fact.Name), uses.IsDirect(fact), uses.GoesToPlaces(fact), uses.IsOnlyRule(fact.Name), first, last, grown, isInOrder, uses.WayOf(fact, isMerged), uses.IsRead(fact),
+                        !uses.StaysInPlace(fact)));
+                }
+
                 input.LoneTree.AddRange([.. lone.Where(t => t.Plan == i).Select(t => new LoneTree(place, -1 - t.Tree.Index, t.Tree))]);
                 if (!divided.Any(d => d.Plan == i && d.Step is Solved)) continue;
                 input.ClimbedBy.AddRange([.. climbed.Where(c => c.Plan == i).Select(c => new ClimbedBy(place, c.Step, c.Part, c.Tree))]);
                 var known = tables.Tables.Select(t => t.Name).ToHashSet();
-                foreach (var fact in plans[i].Plan.Contents.Tables.OfType<FactTable>().Where(f => known.Contains(f.Name)))
-                    input.FactIn.Add(new(place, tables.TableOf(fact.Name), uses.IsDirect(fact), uses.GoesToPlaces(fact), uses.IsOnlyRule(fact.Name)));
                 foreach (var tiling in plans[i].Plan.Assumes.Where(t => known.Contains(t.Owner) && known.Contains(t.Table)))
                     input.CoveredBy.Add(new(place, tables.TableOf(tiling.Owner), tables.NameOf(tiling.Column), tables.TableOf(tiling.Table)));
             }
@@ -180,7 +198,10 @@ sealed class PlanDivision
         var result = RuleDividing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Tables) = (flat.Parts, [.. tables.Tables.Select(t => t.Name)]);
-        Bodies = output.Doing.ToLookup(d => (d.In.Index, d.Body), d => new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number));
+        foreach (var (number, name) in Tables.Index()) numbers.Add(name, number);
+        Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number)))
+            .Concat(output.TableDoing.Select(d => (d.In, d.Body, Does: new Does(d.Do, tables.Tables[d.Fact.Index], d.Fact.Index, d.Number)))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
+        Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
         foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);
         Kept = output.Keeps.ToLookup(k => k.Relation.Index, k => ((Local)Parts[k.Variable.Index], k.As));

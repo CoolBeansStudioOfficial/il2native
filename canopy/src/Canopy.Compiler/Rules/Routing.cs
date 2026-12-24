@@ -135,7 +135,7 @@ public static class Routing
     static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, CommandKind.Update => KernelForm.SharedChange, _ => KernelForm.Storing };
 
     /// <summary>The parameter that has the first kernel of a command.</summary>
-    static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
+    internal static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
 
     internal static Label BodyAt(int place) => new(Parameter.ApplyKernel, place, 0);
 
@@ -273,7 +273,7 @@ public static class Routing
         where value.Is != Giving.Nothing
         select new Argument(run.In, run.At, KernelOf(run.Do) + slot.Number, 0, 0, 0, value, null);
 
-    static Parameter WritesOf(CommandKind kind) => kind switch
+    internal static Parameter WritesOf(CommandKind kind) => kind switch
     {
         CommandKind.Apply => Parameter.ApplyWrites,
         CommandKind.Produce => Parameter.ProduceWrites,
@@ -431,8 +431,8 @@ public static class Routing
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(TypeColumn),
         typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn), typeof(PiecesIn),
         typeof(LoneTree), typeof(byte)],
-    Stages = [typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Routing), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces)],
+    Stages = [typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Routing), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
-        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps)])]
+        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing)])]
 public static partial class RuleDividing;

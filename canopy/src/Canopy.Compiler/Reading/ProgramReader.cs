@@ -1,5 +1,5 @@
-using Canopy.Compiler.Checks;
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 using Microsoft.CodeAnalysis;
 
 namespace Canopy.Compiler.Reading;
@@ -11,9 +11,6 @@ sealed record PipelineSource(INamedTypeSymbol Symbol, Pipeline Plan);
 sealed class ProgramReader
 {
     readonly Model model;
-    readonly Dictionary<IMethodSymbol, Rule?> rules = new(SymbolEqualityComparer.Default);
-    readonly Dictionary<INamedTypeSymbol, IReadOnlyList<PlanStep>?> steps = new(SymbolEqualityComparer.Default);
-    readonly Dictionary<string, IMethodSymbol> methods = [];
 
     ProgramReader(Model model) => this.model = model;
 
@@ -46,225 +43,208 @@ sealed class ProgramReader
     {
         var reader = ReadTables(compilation, cancel);
         var types = Model.TypesIn(compilation.Assembly.GlobalNamespace).ToList();
-        foreach (var type in types) reader.ReadRules(type);
-        reader.Check();
-        foreach (var type in types) reader.StepsOf(type);
-        reader.Rules = [.. reader.rules.Where(r => r.Value is not null).Select(r => (r.Key, r.Value!))];
-
-        var stages = types.Where(t => t.Attribute("StageAttribute") is not null)
-            .Select(t => reader.model.Try(() => reader.ReadStage(t))).ToList();
-        var known = stages.OfType<Stage>().ToDictionary(s => s.Name);
-        if (known.Count > 0) reader.Library = reader.model.Contents([.. known.Values], [], isLibrary: true);
-        reader.Pipelines = [.. types.Where(t => t.Attribute("PipelineAttribute") is not null)
-            .Select(t => reader.model.Try(() => reader.ReadPipeline(t, known))!).Where(p => p is not null)];
+        if (types.Any(t => t.Attribute("StageAttribute") is not null || t.Attribute("PipelineAttribute") is not null || t.Attribute("RepeatAttribute") is not null || RulesIn(t).Any())) new ProgramTables(reader.model, types).Read(reader);
         return reader;
     }
 
-    /// <summary>The rules of each class that has some, in their order, and what each puts in an order.</summary>
-    readonly List<(INamedTypeSymbol Type, IMethodSymbol Method, List<(Number Order, Rejected Fault)> Orders)> read = [];
+    static IEnumerable<IMethodSymbol> RulesIn(INamedTypeSymbol type) => type.GetMembers().OfType<IMethodSymbol>().Where(m => m.Attribute("RuleAttribute") is not null);
 
-    /// <summary>What is wrong with rules of repeats.</summary>
-    IReadOnlyDictionary<Rule, string> faults = new Dictionary<Rule, string>();
-
-    /// <summary>Reads the rules a class holds itself.</summary>
-    void ReadRules(INamedTypeSymbol type)
+    /// <summary>
+    /// Puts the classes with rules, the stages and the pipelines of a project into the tables that Canopy's own rules read, and makes plans from what
+    /// they find. What is wrong with one, and in which order its steps go, is for the rules to say.
+    /// </summary>
+    sealed class ProgramTables
     {
-        foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(m => m.Attribute("RuleAttribute") is not null))
+        readonly Model model;
+        readonly ProgramCheck.Input input = new();
+        readonly FlatTables names;
+        readonly List<INamedTypeSymbol> holders;
+        readonly List<(IMethodSymbol Method, int Holder, Rule? Rule)> held = [];
+        readonly List<(int Rule, Number Order, Location Place)> orders = [];
+        readonly List<StageSource> stages = [];
+        readonly List<PipelineParts> pipelines = [];
+
+        /// <param name="Plan">The stage, if it is one of a library.</param>
+        /// <param name="Reads">The tables that it is given, or null if one of them could not be read.</param>
+        sealed record StageSource(INamedTypeSymbol Symbol, bool IsStage, bool IsOwn, Stage? Plan, IReadOnlyList<string>? Reads);
+
+        sealed record PipelineParts(INamedTypeSymbol Symbol, AttributeData Attribute, IReadOnlyList<string>? Inputs, IReadOnlyList<int> Stages, IReadOnlyList<string>? Outputs);
+
+        public ProgramTables(Model model, IReadOnlyList<INamedTypeSymbol> types)
         {
-            var name = Names.Of(method, isRule: true);
+            this.model = model;
+            names = new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, model.Table, name => model.Declaration(new(name)));
+
+            var needed = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            foreach (var type in types.Where(t => t.Attribute("StageAttribute") is not null || t.Attribute("RepeatAttribute") is not null || RulesIn(t).Any()))
+                for (var outer = type; outer is not null; outer = outer.ContainingType) needed.Add(outer);
+            foreach (var type in types.SelectMany(t => t.Attribute("StageAttribute")?.Types("Rules") ?? [])) needed.Add(type);
+            holders = [.. types.Where(needed.Contains)];
+            var methods = holders.Index().SelectMany(h => RulesIn(h.Item).Select(method => (Method: method, Holder: h.Index))).ToList();
+            foreach (var ((method, holder), (rule, order)) in methods.Zip(ReadRules([.. methods.Select(m => m.Method)])))
+            {
+                if (rule is not null) orders.AddRange(order.Select(o => (held.Count, o.Order, o.Fault.Diagnostic.Location)));
+                held.Add((method, holder, rule));
+            }
+
+            foreach (var type in types.Where(t => t.Attribute("StageAttribute") is not null)) StageAt(type);
+            foreach (var type in types)
+                if (type.Attribute("PipelineAttribute") is { } attribute)
+                    pipelines.Add(new(type, attribute, TablesIn(attribute, "Inputs"), [.. attribute.Types("Stages").Select(StageAt)], TablesIn(attribute, "Outputs")));
+        }
+
+        /// <summary>For each rule what was read of it, or null if it is wrong, and what it puts in an order.</summary>
+        List<(Rule? Rule, List<(Number Order, Rejected Fault)> Orders)> ReadRules(IReadOnlyList<IMethodSymbol> methods) => [.. methods.Select(method =>
+        {
             var reader = new RuleReader(model, method);
-            rules[method] = model.Try(() => methods.ContainsKey(name)
-                ? throw new Rejected(Canopy.Compiler.Problems.Declaration, method.Place(), $"{type.Name} has two rules named {method.Name}.")
-                : reader.ReadRule());
-            methods[name] = method;
-            read.Add((type, method, reader.Orders));
-        }
-    }
+            return (model.Try(reader.ReadRule), reader.Orders);
+        })];
 
-    /// <summary>Has Canopy's own rules look at all rules together.</summary>
-    void Check()
-    {
-        var known = read.Where(r => rules[r.Method] is not null).ToList();
-        if (known.Count == 0) return;
-        bool IsRepeat(INamedTypeSymbol type) => type.Attribute("RepeatAttribute") is not null;
-        var groups = known.GroupBy(r => IsRepeat(r.Type) ? r.Type : null, SymbolEqualityComparer.Default)
-            .Select(g => ((IReadOnlyList<Rule>)[.. g.Select(r => rules[r.Method]!)], g.Key is not null)).ToList();
-        var orders = known.SelectMany(r => r.Orders.Select(o => (r.Method, o.Order, o.Fault))).ToList();
-        var found = Findings.Of(groups, [.. orders.Select(o => o.Order)], model.RowFunction, model.Table, name => model.Declaration(new(name)));
-        var faultOf = new Dictionary<Rule, string>();
-        foreach (var (_, method, _) in known)
+        /// <summary>The tables that an attribute names, or null if one of them could not be read.</summary>
+        IReadOnlyList<string>? TablesIn(AttributeData attribute, string name)
         {
-            var rule = rules[method]!;
-            var complete = rule with { Reads = found.Reads.TryGetValue(rule, out var tables) ? tables : Seq<string>.Empty };
-            if (found.Faults.TryGetValue(rule, out var fault)) faultOf.Add(complete, fault);
-            rules[method] = complete;
+            var found = attribute.Types(name).Select(t => model.Try(() => model.Table(t))?.Name).ToList();
+            return found.Contains(null) ? null : [.. found.OfType<string>()];
         }
 
-        faults = faultOf;
-        for (var i = 0; i < orders.Count; i++)
-            if (found.CanTie[i]) rules[orders[i].Method] = model.Try<Rule>(() => throw orders[i].Fault);
-    }
-
-    /// <summary>The rules a class holds itself, as one repeat or as separate steps. Null if any is wrong.</summary>
-    IReadOnlyList<PlanStep>? StepsOf(INamedTypeSymbol type)
-    {
-        if (steps.TryGetValue(type, out var known)) return known;
-        var own = read.Where(r => SymbolEqualityComparer.Default.Equals(r.Type, type)).Select(r => rules[r.Method]).ToList();
-        var complete = own.All(r => r is not null);
-        List<Rule> found = [.. own.OfType<Rule>()];
-        if (!complete) return steps[type] = null;
-        if (type.Attribute("RepeatAttribute") is not { } attribute) return steps[type] = [.. found.Select(r => new RunRule(r))];
-
-        var repeat = model.Try(() =>
+        int StageAt(INamedTypeSymbol type)
         {
-            var bound = attribute.Named("BoundedBy")?.Value as string;
-            if (string.IsNullOrWhiteSpace(bound))
-                throw new Rejected(Canopy.Compiler.Problems.Declaration, attribute.Location(), "A repeat names what bounds its rounds, such as \"call depth\".");
-            for (var outer = type.ContainingType; outer is not null; outer = outer.ContainingType)
-                if (outer.Attribute("RepeatAttribute") is not null)
-                    throw new Rejected(
-                        Canopy.Compiler.Problems.Declaration, attribute.Location(),
-                        $"A repeat inside another would run after it, not in each of its rounds. Put its rules into {outer.Name}, or declare it beside {outer.Name}.");
-            var grows = Produces(found);
-            return new Repeat(Names.Of(type), bound!, grows.ToSeq(), found.ToSeq());
-        });
-        if (repeat is null) return steps[type] = null;
-        foreach (var rule in found.Where(faults.ContainsKey))
-            complete &= model.Try<object>(() => throw new Rejected(Canopy.Compiler.Problems.Withdrawal, methods[rule.Name].Place(), faults[rule])) is not null;
-        return steps[type] = complete ? [repeat] : null;
-    }
-
-    static IEnumerable<string> Produces(IEnumerable<Rule> rules) =>
-        rules.Select(r => r.Output).OfType<Emit>().Select(e => e.Fact).Distinct().OrderBy(f => f, StringComparer.Ordinal);
-
-    Stage ReadStage(INamedTypeSymbol type)
-    {
-        var attribute = type.Attribute("StageAttribute")!;
-        var all = new List<PlanStep>();
-        foreach (var holder in attribute.Types("Rules").Concat([type]).SelectMany(WithNested).Distinct(SymbolEqualityComparer.Default))
-            all.AddRange(StepsOf((INamedTypeSymbol)holder!) ?? throw new NotCSharp());
-
-        var reads = attribute.Types("Reads").Select(t => model.Table(t).Name).ToList();
-        var produces = Produces(all.SelectMany(Model.RulesOf)).ToList();
-        foreach (var rule in all.SelectMany(Model.RulesOf))
-            if (rule.Reads.FirstOrDefault(r => !reads.Contains(r) && !produces.Contains(r)) is { } missing)
-                throw new Rejected(
-                    Canopy.Compiler.Problems.NotGiven, methods[rule.Name].Place(),
-                    $"This reads {missing}, which the stage {type.Name} is not given. Add it to the stage's Reads if it should be.");
-        foreach (var fact in produces)
-            if (model.Table(fact) is FactTable { Nesting: > 0 } && all.Where(step => Produces(Model.RulesOf(step)).Contains(fact)).Skip(1).FirstOrDefault() is { } second)
-                throw new Rejected(
-                    Canopy.Compiler.Problems.Withdrawal, methods[Model.RulesOf(second).First(r => r.Output is Emit e && e.Fact == fact).Name].Place(),
-                    $"Rows refer to the rows of {LastName(fact)}, so one repeat makes all of them. Move this rule into it.");
-        return new(Names.Of(type), reads.ToSeq(), produces.ToSeq(), Schedule(all).ToSeq());
-    }
-
-    static IEnumerable<INamedTypeSymbol> WithNested(INamedTypeSymbol type) =>
-        type.GetTypeMembers().SelectMany(WithNested).Prepend(type);
-
-    /// <summary>Puts every step after those that produce what it reads.</summary>
-    List<PlanStep> Schedule(List<PlanStep> waiting)
-    {
-        waiting = [.. waiting];
-        var order = new List<PlanStep>();
-        while (waiting.Count > 0)
-        {
-            var next = waiting.FirstOrDefault(step => !waiting.Any(other => MustWait(step, other)));
-            if (next is null)
+            var known = stages.FindIndex(s => SymbolEqualityComparer.Default.Equals(s.Symbol, type));
+            if (known >= 0) return known;
+            if (SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, model.Compilation.Assembly))
+                stages.Add(type.Attribute("StageAttribute") is { } attribute ? new(type, true, true, null, TablesIn(attribute, "Reads")) : new(type, false, true, null, []));
+            else
             {
-                // Any step on the loop will do, but one that only waits for the loop would mislead.
-                var step = waiting[0];
-                for (var i = 0; i < waiting.Count; i++) step = waiting.First(other => MustWait(step, other));
-                var name = Model.RulesOf(step).First().Name;
-                throw new Rejected(
-                    Canopy.Compiler.Problems.Cycle, methods[name].Place(),
-                    $"{methods[name].Name} needs facts that depend on its own. Rules that depend on each other belong in one [Repeat] class.");
+                var plan = model.Library(type.ContainingAssembly)?.Stages.FirstOrDefault(s => s.Name == Names.Of(type));
+                if (plan is not null) model.Import(plan, type.ContainingAssembly);
+                stages.Add(new(type, plan is not null, false, plan, plan is null ? [] : [.. plan.Reads]));
             }
 
-            order.Add(next);
-            waiting.Remove(next);
+            return stages.Count - 1;
         }
 
-        return order;
-
-        static bool MustWait(PlanStep step, PlanStep other) =>
-            !(step is Repeat && ReferenceEquals(step, other))
-            && Produces(Model.RulesOf(other)).Any(fact => Model.RulesOf(step).Any(rule => rule.Reads.Contains(fact)));
-    }
-
-    PipelineSource ReadPipeline(INamedTypeSymbol type, Dictionary<string, Stage> known)
-    {
-        var attribute = type.Attribute("PipelineAttribute")!;
-        Rejected Bad(string message) => new(Canopy.Compiler.Problems.Declaration, attribute.Location(), message);
-        if (!type.IsStatic || type.ContainingType is not null || type.IsGenericType)
-            throw Bad($"{type.Name} must be a static partial class that is not inside another.");
-
-        var inputs = attribute.Types("Inputs").Select(t => model.Table(t)).ToList();
-        if (inputs.OfType<FactTable>().FirstOrDefault() is { } fact)
-            throw Bad($"{fact.Name} is a fact, which only rules produce. An input is a [Table].");
-        foreach (var input in inputs)
-            foreach (var column in input.Columns)
-                if (TableOf(column.Type) is { } needed && inputs.All(i => i.Name != needed))
-                    throw Bad($"{input.Name}.{column.Name} refers to {needed}, which is not among the inputs.");
-
-        var stages = new List<Stage>();
-        foreach (var symbol in attribute.Types("Stages"))
+        public void Read(ProgramReader reader)
         {
-            var name = Names.Of(symbol);
-            if (SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, model.Compilation.Assembly))
+            foreach (var name in holders.Concat(stages.Select(s => s.Symbol)).Concat(pipelines.Select(p => p.Symbol)).SelectMany(t => new[] { t.Name, Names.Of(t) })) names.Learn(name);
+            foreach (var (method, _, _) in held) names.Learn(method.Name);
+            foreach (var table in stages.SelectMany(s => (s.Reads ?? []).Concat(s.Plan is { } plan ? TablesOf(plan) : [])).Concat(pipelines.SelectMany(p => (p.Inputs ?? []).Concat(p.Outputs ?? []))))
             {
-                if (symbol.Attribute("StageAttribute") is null) throw Bad($"{symbol.Name} is not a stage. Mark it with [Stage].");
-                stages.Add(known.TryGetValue(name, out var own) ? own : throw new NotCSharp());
-                continue;
+                names.LearnTable(table);
+                names.Learn(LastName(table));
             }
 
-            var imported = model.Library(symbol.ContainingAssembly)?.Stages.FirstOrDefault(s => s.Name == name)
-                ?? throw Bad($"{symbol.Name} is not a stage of a Canopy library.");
-            model.Import(imported, symbol.ContainingAssembly);
-            stages.Add(imported);
+            foreach (var rule in stages.SelectMany(BytesOf)) names.Learn(LastName(rule.Name));
+
+            // The rules, with those of each repeat together.
+            var groups = held.Where(h => h.Rule is not null).GroupBy(h => holders[h.Holder].Attribute("RepeatAttribute") is not null ? h.Holder : -1).ToList();
+            var flat = new Flat(
+                names, (input.Node, input.Inside, input.Together, input.Owner), [.. groups.Select(g => ((IReadOnlyList<Rule>)[.. g.Select(h => h.Rule!)], g.Key >= 0))], [.. orders.Select(o => o.Order)], model.RowFunction,
+                out var owners);
+            var ownerOf = flat.Owners.Index().Where(o => o.Item is Rule).ToDictionary(o => o.Item, o => owners[o.Index], ReferenceEqualityComparer.Instance);
+
+            Fill(ownerOf, [.. flat.Owners.Index().Where(o => o.Item is Number).Select(o => owners[o.Index])]);
+            var result = ProgramCheck.Run(input, Device.SingleCore);
+            var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+            Report(output);
+
+            var reads = output.Reading.GroupBy(r => r.Owner.Index).ToDictionary(g => g.Key, g => g.Select(r => flat.Tables[r.Declared.Index].Name).ToSeq());
+            var rules = held.Select(h => h.Rule is { } rule ? rule with { Reads = reads.TryGetValue(ownerOf[rule].Index, out var tables) ? tables : Seq<string>.Empty } : null).ToList();
+            var unread = output.HasUnread.Select(h => h.Holder.Index).ToHashSet();
+            reader.Rules = [.. held.Index().Where(h => rules[h.Index] is not null && !unread.Contains(h.Item.Holder)).Select(h => (h.Item.Method, rules[h.Index]!))];
+            Assemble(reader, output, rules, flat.Tables);
         }
 
-        if (stages.GroupBy(s => s.Name).FirstOrDefault(g => g.Count() > 1) is { } twice) throw Bad($"The stage {twice.Key} is listed twice.");
-        var available = new HashSet<string>(inputs.Select(i => i.Name));
-        for (var i = 0; i < stages.Count; i++)
+        static IEnumerable<string> TablesOf(Stage stage) => stage.Reads.Concat(stage.Produces).Concat(Model.RulesOf(stage).SelectMany(r => r.Reads)).Distinct();
+
+        static IEnumerable<Rule> BytesOf(StageSource stage) => stage.Plan is { } plan ? Model.RulesOf(plan).Where(r => r.Output is WriteBytes) : [];
+
+        void Fill(Dictionary<object, Ref<Owner>> ownerOf, IReadOnlyList<Ref<Owner>> orderOf)
         {
-            foreach (var read in stages[i].Reads)
-                if (!available.Contains(read) && !stages[i].Produces.Contains(read))
-                    throw Bad($"The stage {stages[i].Name} reads {read}, which is neither an input nor produced by an earlier stage.");
-            foreach (var read in Model.RulesOf(stages[i]).SelectMany(r => r.Reads))
-                if (stages.Skip(i + 1).FirstOrDefault(s => s.Produces.Contains(read)) is { } later)
-                    throw Bad($"The stage {stages[i].Name} reads {read}, and the later stage {later.Name} still produces it.");
-            available.UnionWith(stages[i].Produces);
+            var holderAt = new Dictionary<INamedTypeSymbol, Ref<RuleHolder>>(SymbolEqualityComparer.Default);
+            foreach (var (i, type) in holders.Index())
+                holderAt[type] = input.RuleHolder.Add(new(
+                    i, names.NameOf(type.Name), type.ContainingType is { } outer && holderAt.TryGetValue(outer, out var known) ? known : null, type.Attribute("RepeatAttribute") is not null,
+                    !string.IsNullOrWhiteSpace(BoundOf(type))));
+            var rules = held.Index().Select(h => input.HeldRule.Add(new(h.Index, holderAt[holders[h.Item.Holder]], names.NameOf(h.Item.Method.Name), h.Item.Rule is { } rule ? ownerOf[rule] : null))).ToList();
+            foreach (var (i, order) in orders.Index()) input.HeldOrder.Add(new(i, rules[order.Rule], orderOf[i]));
+
+            var stageAt = new List<Ref<StageClass>>();
+            foreach (var stage in stages)
+            {
+                var at = input.StageClass.Add(new(names.NameOf(Names.Of(stage.Symbol)), names.NameOf(stage.Symbol.Name), stage.IsStage, stage.IsOwn, stage.Reads is not null));
+                stageAt.Add(at);
+                foreach (var table in stage.Reads ?? []) input.StageGiven.Add(new(at, names.TableOf(table)));
+                if (stage.Plan is { } plan)
+                {
+                    foreach (var fact in plan.Produces) input.LibraryUse.Add(new(at, names.TableOf(fact), true));
+                    foreach (var table in Model.RulesOf(plan).SelectMany(r => r.Reads).Distinct()) input.LibraryUse.Add(new(at, names.TableOf(table), false));
+                    foreach (var rule in BytesOf(stage)) input.LibraryBytes.Add(new(at, names.NameOf(LastName(rule.Name))));
+                }
+                else if (stage.IsStage)
+                    foreach (var (place, type) in stage.Symbol.Attribute("StageAttribute")!.Types("Rules").Append(stage.Symbol).Index())
+                        if (holderAt.TryGetValue(type, out var holder)) input.StageHolder.Add(new(at, holder, place));
+            }
+
+            foreach (var (i, pipeline) in pipelines.Index())
+            {
+                var type = pipeline.Symbol;
+                var at = input.PipelineClass.Add(new(
+                    i, names.NameOf(type.Name), type.IsStatic && type.ContainingType is null && !type.IsGenericType, pipeline.Inputs is not null && pipeline.Outputs is not null));
+                foreach (var (place, table) in (pipeline.Inputs ?? []).Index()) input.PipelineInput.Add(new(at, names.TableOf(table), names.NameOf(LastName(table)), place));
+                foreach (var (place, stage) in pipeline.Stages.Index()) input.PipelineStage.Add(new(at, stageAt[stage], place));
+                foreach (var (place, table) in (pipeline.Outputs ?? []).Index()) input.PipelineOutput.Add(new(at, names.TableOf(table), names.NameOf(LastName(table)), place));
+            }
         }
 
-        foreach (var produced in stages.SelectMany(s => s.Produces).GroupBy(f => f).Where(g => g.Count() > 1))
-            if (model.Table(produced.Key) is FactTable { Nesting: > 0 })
-                throw Bad($"Several stages produce {LastName(produced.Key)}. Rows refer to its rows, so one repeat makes all of them.");
+        static string? BoundOf(INamedTypeSymbol type) => type.Attribute("RepeatAttribute")?.Named("BoundedBy")?.Value as string;
 
-        var outputs = attribute.Types("Outputs").Select(t => model.Table(t).Name).ToList();
-        if (outputs.FirstOrDefault(o => !stages.Any(s => s.Produces.Contains(o))) is { } absent)
-            throw Bad($"No stage produces the output {absent}.");
-        var names = outputs.Concat(stages.SelectMany(Model.RulesOf).Where(r => r.Output is WriteBytes).Select(r => r.Name));
-        if (Repeated(names) is { } output) throw Bad($"Two outputs are named {output}.");
-        if (Repeated(inputs.Select(i => i.Name)) is { } inputName) throw Bad($"Two inputs are named {inputName}.");
+        void Report(ProgramCheck.Output output)
+        {
+            var at = 0;
+            foreach (var ((first, number), size) in output.FirstFault.Zip(output.FaultNumber).Zip(output.FaultSize))
+            {
+                var place = first.Site switch
+                {
+                    FaultSite.Rule => held[first.At].Method.Place(),
+                    FaultSite.Repeat => holders[first.At].Attribute("RepeatAttribute")!.Location(),
+                    FaultSite.Order => orders[first.At].Place,
+                    _ => pipelines[first.At].Attribute.Location(),
+                };
+                model.Problems.Add(Diagnostic.Create(Canopy.Compiler.Problems.All[number.Number - 1], place ?? Location.None, System.Text.Encoding.UTF8.GetString(output.Messages.Slice(at, size.Bytes).ToArray())));
+                at += size.Bytes;
+            }
+        }
 
-        var plan = new Pipeline(
-            Names.Of(type), inputs.Select(i => i.Name).ToSeq(), outputs.ToSeq(),
-            model.Contents(stages, inputs.Select(i => i.Name).Concat(outputs)), Seq<Tiling>.Empty);
-        return new(type, plan);
+        /// <summary>Makes the plans of the stages and pipelines that nothing is wrong with.</summary>
+        void Assemble(ProgramReader reader, ProgramCheck.Output output, IReadOnlyList<Rule?> rules, IReadOnlyList<TableDeclaration> tables)
+        {
+            var broken = output.IsBrokenStage.Select(s => s.Stage.Index).ToHashSet();
+            var after = output.StepAfter.ToDictionary(s => (s.Stage, s.Step), s => s.Steps);
+            var places = output.HoldsAt.ToDictionary(h => (h.Stage.Index, h.Holder.Index), h => h.Place);
+            var steps = output.RuleInStage.ToLookup(r => r.Stage.Index);
+            var made = output.MadeIn.ToLookup(m => m.Stage.Index, m => tables[m.Fact.Index].Name);
+            var plans = stages.Index().Select(s => !s.Item.IsStage || broken.Contains(s.Index) ? null : s.Item.Plan ?? new Stage(
+                Names.Of(s.Item.Symbol), s.Item.Reads!.ToSeq(), made[s.Index].OrderBy(f => f, StringComparer.Ordinal).ToSeq(),
+                steps[s.Index].GroupBy(r => r.Step).OrderBy(g => after.TryGetValue((g.First().Stage, g.Key), out var count) ? count : 0)
+                    .ThenBy(g => places[(s.Index, held[g.Key.Index].Holder)]).ThenBy(g => g.Key.Index).Select(StepOf).ToSeq())).ToList();
 
-        static string? Repeated(IEnumerable<string> names) =>
-            names.GroupBy(LastName).FirstOrDefault(g => g.Count() > 1)?.Key;
+            var own = plans.Where((plan, i) => plan is not null && stages[i].IsOwn).Select(p => p!).ToList();
+            if (own.Count > 0) reader.Library = model.Contents(own, [], isLibrary: true);
+
+            var silent = output.IsBrokenPipeline.Select(p => p.Pipeline.Index).Concat(output.FirstFault.Where(f => f.Site == FaultSite.Pipeline).Select(f => f.At)).ToHashSet();
+            reader.Pipelines = [.. pipelines.Index().Where(p => !silent.Contains(p.Index)).Select(p => p.Item).Select(p => new PipelineSource(p.Symbol, new(
+                Names.Of(p.Symbol), p.Inputs!.ToSeq(), p.Outputs!.ToSeq(), model.Contents([.. p.Stages.Select(s => plans[s]!)], p.Inputs!.Concat(p.Outputs!)), Seq<Tiling>.Empty)))];
+
+            PlanStep StepOf(IGrouping<Ref<HeldRule>, RuleInStage> step)
+            {
+                var type = holders[held[step.Key.Index].Holder];
+                if (BoundOf(type) is not { } bound) return new RunRule(rules[step.Key.Index]!);
+                var found = step.OrderBy(r => r.Rule.Index).Select(r => rules[r.Rule.Index]!).ToList();
+                return new Repeat(Names.Of(type), bound, found.Select(r => r.Output).OfType<Emit>().Select(e => e.Fact).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToSeq(), found.ToSeq());
+            }
+        }
     }
 
     /// <summary>A name without its namespace and containing types.</summary>
     public static string LastName(string name) => name.Substring(name.LastIndexOf('.') + 1);
-
-    static string? TableOf(PlanType type) => type switch
-    {
-        RefType row => row.Table,
-        RangeType range => range.Table,
-        OptionalType optional => TableOf(optional.Of),
-        _ => null,
-    };
 }
