@@ -22,11 +22,17 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A variable that stands for what a rule has in a column, or for its condition at <see cref="Weighing.OfCondition"/>.</summary>
 [Table] public readonly partial record struct Placeholder(Ref<Formula> Variable, Ref<Law> Of, int Place);
 
+/// <summary>A number of a step in which the value of a fact is put together.</summary>
+[Table] public readonly partial record struct ValueStep(int Number);
+
 /// <summary>A fact that only rules in the general form make.</summary>
-/// <param name="Value">What reading it of a row gives, by the placeholders of its rules, if that can be said.</param>
-/// <param name="Row">The variable that is the row in that.</param>
+/// <param name="Row">The variable that is the row in what reading it gives, if it is about one.</param>
 /// <param name="IsNeeded">Whether something needs it that is no formula: a rule that is not in the general form, or what rows a rule goes over.</param>
-[Table] public readonly partial record struct Removable(Ref<Declared> Fact, Ref<Formula>? Value, Ref<Formula>? Row, bool IsNeeded);
+/// <param name="Value">The type of its value, or a bool if it has none.</param>
+/// <param name="Optional">That of a value that may not be there.</param>
+/// <param name="Long">The type in which totals are made, whose zero is called <paramref name="Zero"/>.</param>
+[Table] public readonly partial record struct Removable(
+    Ref<Declared> Fact, Ref<Formula>? Row, bool IsNeeded, Ref<Typed> Truth, Ref<Typed> Value, Ref<Typed> Optional, Ref<Typed> Long, Ref<Name> Zero, Range<ValueStep> Steps);
 
 /// <summary>A fact that a rule reads although it could compute it itself.</summary>
 [Table] public readonly partial record struct Keeping(Ref<Law> Reader, Ref<Declared> Fact);
@@ -36,6 +42,15 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Only)] public readonly partial record struct HoldsPlaceOf(Ref<Formula> Variable, Ref<Placeholder> Place);
 
 [Fact(Combine.Only)] public readonly partial record struct AsRemovable(Ref<Declared> Fact, Ref<Removable> Row);
+
+/// <summary>That it can be said what reading a fact of a row gives, by the conditions and the values of the rules that make it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct CanBeSaid(Ref<Declared> Fact);
+
+/// <summary>That this may use a total of the rows before a row.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ValueMayHaveTotal(Ref<Declared> Fact);
+
+/// <summary>The place of a rule among all that make facts. Those that make the same fact follow each other.</summary>
+[Fact(Combine.Only)] public readonly partial record struct MakerPlace(Ref<Law> Law, int Place);
 
 /// <summary>The facts that a rule keeps reading.</summary>
 [Fact(Combine.Union)] public readonly partial record struct KeptBy(Ref<Law> Reader, Ref<Declared> Fact);
@@ -137,16 +152,13 @@ public enum WayToFact
 /// <summary>That a rule would have to compute a fact for another row than its own.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsReadElsewhere(Ref<Declared> Fact);
 
-/// <summary>What reading a fact gives, by its rules.</summary>
-[Fact(Combine.Only)] public readonly partial record struct ValueMeant(Ref<Declared> Fact, Ref<Meant> Value);
-
 /// <summary>
 /// Weighs which facts rules can compute themselves. A fact that no one needs any more is not made at all, and what it was made from is
 /// where it was read. Which rules can do that does not depend on what becomes of the others, except for how large a definition is.
 /// </summary>
 [Stage(
     Reads = [
-        typeof(Formula), typeof(Meaning), typeof(Making), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable), typeof(Keeping), typeof(Typed),
+        typeof(Formula), typeof(Meaning), typeof(Making), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable), typeof(ValueStep), typeof(Keeping), typeof(Typed),
         typeof(Declared), typeof(Name), typeof(Field)],
     Rules = [typeof(NamingRows), typeof(Totaling), typeof(InState), typeof(AskingForFacts), typeof(DirectParts), typeof(ChoosingRows), typeof(Meaningful)])]
 public static class Weighing
@@ -162,13 +174,31 @@ public static class Weighing
     internal static bool IsCarried(NodeKind kind) => IsState(kind) || kind == NodeKind.CarriedTotal;
 
     /// <summary>Whether something is a fact that can be computed where it is read.</summary>
-    internal static bool CanBeReplaced(Ref<Formula> formula) => formula.Kind == NodeKind.FactOf && formula.Table is { } fact && fact.AsRemovable is { } known && known.Value is not null;
+    internal static bool CanBeReplaced(Ref<Formula> formula) => formula.Kind == NodeKind.FactOf && formula.Table is { } fact && fact.CanBeSaid;
 
     [Rule] static Facts<StandsFor> Known(Table<Meaning> meanings) => from one in meanings select new StandsFor(one.Variable, one.Value);
 
     [Rule] static Facts<HoldsPlaceOf> Places(Table<Placeholder> all) => from one in all.Rows select new HoldsPlaceOf(one.Variable, one);
 
     [Rule] static Facts<AsRemovable> Removables(Table<Removable> all) => from one in all.Rows select new AsRemovable(one.Fact, one);
+
+    /// <summary>
+    /// Whether the values of several rules can be put together in an expression. If there must be only one, that is looked at when the program
+    /// runs, and there is no expression for the smaller of two references.
+    /// </summary>
+    static bool CanGather(Ref<Declared> fact) =>
+        fact.Combine is Combining.Any or Combining.All or Combining.Sum || (fact.Combine is Combining.Min or Combining.Max && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Primitive);
+
+    static bool IsAboutRow(Ref<Declared> fact) => fact.Combine != Combining.Union && fact.Keys == 1 && fact.Columns.At(0) is { } key && key.Type.Form == TypeForm.Ref;
+
+    [Rule] static Facts<CanBeSaid> Sayable(Table<Removable> all) => from one in all where IsAboutRow(one.Fact) && (one.Fact.FirstLaw == one.Fact.LastLaw || CanGather(one.Fact)) select new CanBeSaid(one.Fact);
+
+    [Rule]
+    static Facts<MakerPlace> MakerPlaces(Table<Law> laws) =>
+        from one in (from law in laws.Rows from fact in law.Fact orderby fact, law select law).Number() select new MakerPlace(one.Row, one.Position);
+
+    /// <summary>Whether a variable stands for what the value of a fact is made of: a condition of one of its rules, or what that has in the column of the value.</summary>
+    internal static bool IsOfValue(Ref<Placeholder> place, Ref<Declared> fact) => place.Place == OfCondition || (place.Place == fact.Keys && fact.Keys < fact.Columns.Count);
 
     [Rule] static Facts<KeptBy> Kept(Table<Keeping> all) => from one in all select new KeptBy(one.Reader, one.Fact);
 
@@ -271,18 +301,11 @@ public static class Weighing
         join part in parts.Rows on new { In = InFor(column.Of, value), IsCarried = false, Formula = value } equals new { part.In, part.IsCarried, part.Formula }
         select new MeantBy(one, part);
 
-    [Rule]
-    static Facts<ValueMeant> Values(Table<Removable> all, Table<Meant> parts) =>
-        from one in all.Rows
-        from value in one.Value
-        join part in parts.Rows on new { In = (Ref<Law>?)null, IsCarried = false, Formula = value } equals new { part.In, part.IsCarried, part.Formula }
-        select new ValueMeant(one.Fact, part);
-
     // What becomes of each fact that is read.
 
-    static WayToFact HowOf(Ref<Law> reader, Ref<Declared> fact, Ref<Removable> known, bool isCarried, Ref<Formula> row, Ref<Formula> plain)
+    static WayToFact HowOf(Ref<Law> reader, Ref<Declared> fact, bool isCarried, Ref<Formula> row, Ref<Formula> plain)
     {
-        if (fact.IsAboutOthers || reader.KeptBy.Contains(fact) || row.IsInState || (isCarried && known.Value is { } value && value.MayHaveTotal)) return WayToFact.Reads;
+        if (fact.IsAboutOthers || reader.KeptBy.Contains(fact) || row.IsInState || (isCarried && fact.ValueMayHaveTotal)) return WayToFact.Reads;
         return reader.Along is { } route && route.Row is { } own && own == plain && fact.FirstRoute == route && fact.LastRoute == route ? WayToFact.IsOwn : WayToFact.Elsewhere;
     }
 
@@ -292,10 +315,9 @@ public static class Weighing
         where CanBeReplaced(one.Formula)
         from reader in one.In
         from fact in one.Formula.Table
-        from known in fact.AsRemovable
         from row in one.Formula.A
         from plain in row.Plainly
-        select new ReadHow(one, HowOf(reader, fact, known, one.IsCarried, row, plain));
+        select new ReadHow(one, HowOf(reader, fact, one.IsCarried, row, plain));
 
     [Rule] static Facts<IsNeeded> FromOutside(Table<Removable> all) => from one in all where one.IsNeeded select new IsNeeded(one.Fact);
 
@@ -374,7 +396,11 @@ static class Totaling
 
     [Rule]
     static Facts<MayHaveTotal> ByFact(Table<Formula> formulas) =>
-        from f in formulas.Rows where f.Kind == NodeKind.FactOf from fact in f.Table from known in fact.AsRemovable from value in known.Value where value.MayHaveTotal select new MayHaveTotal(f);
+        from f in formulas.Rows where f.Kind == NodeKind.FactOf from fact in f.Table where fact.ValueMayHaveTotal select new MayHaveTotal(f);
+
+    [Rule]
+    static Facts<ValueMayHaveTotal> OfFacts(Table<Placeholder> places) =>
+        from one in places.Rows where one.Variable.MayHaveTotal from fact in one.Of.Fact where fact.CanBeSaid && Weighing.IsOfValue(one, fact) select new ValueMayHaveTotal(fact);
 
     [Rule]
     static Facts<MayHaveTotal> ByCondition(Table<Placeholder> places) =>
@@ -509,7 +535,9 @@ static class Meaningful
     [Rule]
     static Facts<Meant> Truths(Table<Formula> formulas) => from f in formulas.Rows where f.Kind == NodeKind.Const && f.Number is 1 or 2 select new Meant(null, false, f);
 
-    [Rule] static Facts<Meant> Values(Table<Removable> all) => from one in all.Rows from value in one.Value select new Meant(null, false, value);
+    [Rule]
+    static Facts<Meant> Values(Table<Placeholder> places) =>
+        from one in places.Rows from fact in one.Of.Fact where fact.CanBeSaid && Weighing.IsOfValue(one, fact) select new Meant(null, false, one.Variable);
 
     [Rule]
     static Facts<Meant> InA(Table<Meant> all) =>
