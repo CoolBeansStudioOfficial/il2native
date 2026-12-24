@@ -9,6 +9,7 @@ namespace Canopy.Compiler.Division;
 sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<KernelWriter> writers)
 {
     readonly KernelLine[] lines = [.. output.KernelLine];
+    readonly Quantity[] quantities = [.. output.Quantity];
     readonly Deed[] steps = [.. output.Deed];
     readonly LineOperand[] operands = [.. output.LineOperand];
 
@@ -64,6 +65,10 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         {
             case Act.Load or Act.HasBit: Column(line.A, isRead: true, line.Do == Act.HasBit || line.B == 1); break;
             case Act.Await or Act.TakeOne: Column(line.A, isRead: true); break;
+            case Act.HasKey or Act.RowOf:
+                Column(line.A, isRead: true);
+                Column(line.B, isRead: true);
+                break;
             case Act.OverChain:
                 Column(line.A, isRead: true, isChecked: true);
                 Column(line.B, isRead: true);
@@ -202,7 +207,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
 
     Spelled Named(Deed step, string? name, Target target, bool isVector)
     {
-        var (text, op) = (bodies[step.Of].Text, step.Is);
+        var (text, op) = (bodies.TextOf(quantities[step.Of.Index].Said), step.Is);
         return op.Do switch
         {
             Act.Literal when op.A == Lower.Nothing => new(isVector ? Literals.OfVector(op.Kind, text) : Literals.Of(target, op.Kind, text), op.Kind),

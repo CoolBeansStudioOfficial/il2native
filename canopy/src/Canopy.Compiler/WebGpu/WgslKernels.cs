@@ -482,7 +482,7 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
         return result.Append(text, at, text.Length - at).ToString();
     }
 
-    public override IReadOnlyList<string> Finish(int counts) => Generation.CardWriter.Write([.. kernels.Select(k => k()).Select(k => (k.Text.Lines, k.IsShared))], FirstCount + counts);
+    public override IReadOnlyList<string> Finish() => Generation.CardWriter.Write([.. kernels.Select(k => k()).Select(k => (k.Text.Lines, k.IsShared))], FirstCount + recorder.Counts);
 
     /// <summary>What the kernel being written calls. All its bodies have to be known.</summary>
     CardText Called()

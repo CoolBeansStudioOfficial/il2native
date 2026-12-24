@@ -20,7 +20,7 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     public Target Target => target;
 
-    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
+    /// <summary>The columns of starts whose places the runtime chooses.</summary>
     public HashSet<int> Indexes { get; } = [];
 
     /// <summary>The growing sets in which kernels look for something, by their numbers.</summary>
@@ -28,6 +28,9 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     /// <summary>The row functions in the order of their ranks.</summary>
     public IReadOnlyList<KernelWriter> Functions => finished;
+
+    /// <summary>How many row counts there are, once all is divided.</summary>
+    public int Counts { get; set; }
 
     /// <summary>What kind of number each column has.</summary>
     public IEnumerable<Primitive> Columns => storage.Select((_, i) => StoredAs(i));

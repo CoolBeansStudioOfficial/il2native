@@ -32,7 +32,7 @@ namespace Canopy.Compiler.Rules;
 /// <param name="A">The first of its operands. For those that take any number it is a list, and the only one.</param>
 [Table] public readonly partial record struct Effect(
     Ref<Block> Block, int Number, int Head, Act Do, Primitive Kind, Primitive From, int X, int Y, int Z, Ref<Block>? Opens,
-    Ref<Quantity>? A, Ref<Quantity>? B, Ref<Quantity>? C, Ref<Quantity>? D);
+    Ref<Recorded>? A, Ref<Recorded>? B, Ref<Recorded>? C, Ref<Recorded>? D);
 
 /// <summary>What a quantity is. Those that are expressions are called what they are in <see cref="Plan"/>.</summary>
 public enum QuantityKind
@@ -88,6 +88,15 @@ public enum QuantityKind
 
     /// <summary>The bucket of a list of words among so many. Number is the column of starts if there may be a better place, or -1.</summary>
     Bucket,
+
+    /// <summary>
+    /// Whether a row in the bucket of a key has that key, where buckets have the words of keys too. A is the place of the row and then the
+    /// words, Number the column of starts, and the only column that is kept is that of the rows.
+    /// </summary>
+    HasKey,
+
+    /// <summary>The row at the place that is A among those of all buckets. Number and what is kept are the same.</summary>
+    RowOf,
 
     /// <summary>The bytes of a number, as how many there are and three words. Number is 1 if it has a sign.</summary>
     Leb,
@@ -165,12 +174,21 @@ public enum Telling
 /// <param name="IsWhole">Whether the value of a row without a fact is what that means.</param>
 [Table] public readonly partial record struct FactPlace(Telling By, Combining Combine, int Column, Primitive Stored, int Rows, bool IsWhole, Ref<Kept>? Value);
 
-/// <summary>Something that is computed. Equal ones in the same body are one row, and those that one is made of come before it.</summary>
+/// <summary>What something is called, or which number it is.</summary>
+[Table] public readonly partial record struct Said(Range<byte> Text);
+
+/// <summary>Something that is computed, as C# said it. Those that one is made of come before it.</summary>
+/// <param name="Order">Its place among all.</param>
 /// <param name="Shape">What its leaves are. Something without one has a single leaf, or is a list.</param>
 /// <param name="Size">How many leaves it has.</param>
 /// <param name="Kind">The kind of its only leaf, or of every one of a list.</param>
-/// <param name="Text">A constant, or a name.</param>
+/// <param name="Said">A constant, or a name.</param>
 /// <param name="Pin">The effect that gives it.</param>
-[Table] public readonly partial record struct Quantity(
-    Ref<Body> Body, QuantityKind Form, Ref<Shape>? Shape, int Size, Primitive Kind, int Number, Ref<Kept>? Kept, Ref<FactPlace>? Place, Range<byte> Text, Ref<Effect>? Pin,
+[Table] public readonly partial record struct Recorded(
+    Ref<Body> Body, int Order, QuantityKind Form, Ref<Shape>? Shape, int Size, Primitive Kind, int Number, Ref<Kept>? Kept, Ref<FactPlace>? Place, Ref<Said>? Said, Ref<Effect>? Pin,
+    Ref<Recorded>? A, Ref<Recorded>? B, Ref<Recorded>? C);
+
+/// <summary>The same. Equal ones in a body are one row, wherever they come from.</summary>
+[Fact(Combine.Any, Nesting = 4000)] public readonly partial record struct Quantity(
+    Ref<Body> Body, QuantityKind Form, Ref<Shape>? Shape, int Size, Primitive Kind, int Number, Ref<Kept>? Kept, Ref<FactPlace>? Place, Ref<Said>? Said, Ref<Effect>? Pin,
     Ref<Quantity>? A, Ref<Quantity>? B, Ref<Quantity>? C);

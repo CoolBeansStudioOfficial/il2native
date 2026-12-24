@@ -100,6 +100,11 @@ sealed unsafe partial class CudaChecks : IDisposable
     readonly ulong* told;
     readonly ulong regions;
 
+    int runs;
+
+    /// <summary>What the bytes of the memory are before the next run: large numbers, small ones, negative ones, or none.</summary>
+    public byte NextRest() => (runs++ & 3) switch { 0 => 0x5a, 1 => 0xff, 2 => 0x01, _ => 0 };
+
     /// <summary>Needs the context that the kernels will run in.</summary>
     public CudaChecks()
     {

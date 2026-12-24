@@ -49,7 +49,7 @@ static class Components
             }
         });
         var starts = arrays.Rent<int>(rows + 1);
-        var graph = new Graph(rows, starts, null, Lists.Make(sources, targets, links, rows, starts, arrays.Rent<int>, workers, arrays), null);
+        var graph = new Graph(rows, starts, null, Lists.Make(new ByColumn(sources, targets), links, rows, starts, arrays.Rent<int>, workers, arrays), null);
         if (isDivided)
         {
             PeelAndTake(graph, sources, targets, links, group, workers, arrays);
@@ -160,7 +160,7 @@ static class Components
     static void PeelAndTake(Graph graph, int[] sources, int[] targets, int links, int[] group, Workers workers, Arrays arrays)
     {
         var (rows, firstOut, outs, firstIn) = (graph.Rows, graph.Starts, graph.To, arrays.Rent<int>(graph.Rows + 1));
-        var ins = Lists.Make(targets, sources, links, rows, firstIn, arrays.Rent<int>, workers, arrays);
+        var ins = Lists.Make(new ByColumn(targets, sources), links, rows, firstIn, arrays.Rent<int>, workers, arrays);
         var (outLeft, inLeft) = (arrays.Rent<int>(rows), arrays.Rent<int>(rows));
         workers.For(rows, (_, start, end) =>
         {

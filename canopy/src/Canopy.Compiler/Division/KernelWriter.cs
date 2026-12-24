@@ -5,7 +5,7 @@ using Canopy.Compiler.Rules;
 namespace Canopy.Compiler.Division;
 
 /// <summary>One number, bool or reference inside a kernel: a leaf of something that the kernel computes.</summary>
-readonly record struct Leaf(Ref<Quantity> Of, int Number, Primitive Kind);
+readonly record struct Leaf(Ref<Recorded> Of, int Number, Primitive Kind);
 
 /// <summary>
 /// Records what a kernel does. It decides nothing: by which operations something is computed, where and in what order is found by rules, for
@@ -20,7 +20,7 @@ sealed class KernelWriter
     readonly Layouts layouts;
     readonly HashSet<int> changes;
     readonly IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads;
-    readonly Dictionary<Known, Ref<Quantity>> quantities = [];
+    readonly Dictionary<Known, Ref<Recorded>> quantities = [];
     readonly Dictionary<int, Value> variables = [];
     readonly Dictionary<int, Expr> later = [];
 
@@ -30,9 +30,12 @@ sealed class KernelWriter
     IReadOnlyDictionary<int, Source> sources = new Dictionary<int, Source>();
 
     /// <summary>What changes while the kernel runs, and what each was when it was last looked at.</summary>
-    readonly HashSet<Ref<Quantity>> changing = [];
-    readonly Dictionary<Ref<Quantity>, Ref<Quantity>> looked = [];
+    readonly HashSet<Ref<Recorded>> changing = [];
+    readonly Dictionary<Ref<Recorded>, Ref<Recorded>> looked = [];
     readonly Stack<Ref<Block>> loops = new();
+
+    /// <summary>The conditions of what the kernel does now.</summary>
+    readonly Stack<Ref<Recorded>> holding = new();
 
     /// <summary>The blocks that end with what they are in.</summary>
     readonly HashSet<Ref<Block>> rests = [];
@@ -74,20 +77,20 @@ sealed class KernelWriter
 
     // Quantities.
 
-    Ref<Quantity> Add(
+    Ref<Recorded> Add(
         QuantityKind form, Primitive kind, int number = 0, Ref<Shape>? shape = null, int size = 1, Ref<Kept>? kept = null, Ref<FactPlace>? place = null, string text = "",
-        Ref<Quantity>? a = null, Ref<Quantity>? b = null, Ref<Quantity>? c = null)
+        Ref<Recorded>? a = null, Ref<Recorded>? b = null, Ref<Recorded>? c = null)
     {
         var key = new Known(form, shape?.Index ?? -1, size, kind, number, kept?.Index ?? -1, place?.Index ?? -1, text, a?.Index ?? -1, b?.Index ?? -1, c?.Index ?? -1);
         if (quantities.TryGetValue(key, out var known)) return known;
-        return quantities[key] = bodies.Add(new Quantity(Body, form, shape, size, kind, number, kept, place, Range<byte>.Empty, null, a, b, c), text);
+        return quantities[key] = bodies.Add(new Recorded(Body, 0, form, shape, size, kind, number, kept, place, null, null, a, b, c), text);
     }
 
-    Leaf Only(QuantityKind form, Primitive kind, int number = 0, Ref<Quantity>? a = null, Ref<Quantity>? b = null, Ref<Quantity>? c = null) => new(Add(form, kind, number, a: a, b: b, c: c), 0, kind);
+    Leaf Only(QuantityKind form, Primitive kind, int number = 0, Ref<Recorded>? a = null, Ref<Recorded>? b = null, Ref<Recorded>? c = null) => new(Add(form, kind, number, a: a, b: b, c: c), 0, kind);
 
-    static IReadOnlyList<Leaf> All(Ref<Quantity> of, IReadOnlyList<Primitive> kinds) => [.. kinds.Select((kind, i) => new Leaf(of, i, kind))];
+    static IReadOnlyList<Leaf> All(Ref<Recorded> of, IReadOnlyList<Primitive> kinds) => [.. kinds.Select((kind, i) => new Leaf(of, i, kind))];
 
-    Value Whole(PlanType type, Ref<Quantity> of, string? set = null) => new(type, All(of, layouts.Leaves(type)), set);
+    Value Whole(PlanType type, Ref<Recorded> of, string? set = null) => new(type, All(of, layouts.Leaves(type)), set);
 
     Ref<Shape>? ShapeOf(PlanType type)
     {
@@ -102,33 +105,33 @@ sealed class KernelWriter
     }
 
     /// <summary>A leaf as something of its own. One that changes is what it is now.</summary>
-    Ref<Quantity> Of(Leaf leaf)
+    Ref<Recorded> Of(Leaf leaf)
     {
         if (changing.Contains(leaf.Of)) return Now(leaf);
-        return bodies[leaf.Of].Quantity.Size == 1 ? leaf.Of : Add(QuantityKind.Part, leaf.Kind, leaf.Number, a: leaf.Of);
+        return bodies[leaf.Of].Size == 1 ? leaf.Of : Add(QuantityKind.Part, leaf.Kind, leaf.Number, a: leaf.Of);
     }
 
-    Ref<Quantity> Now(Leaf leaf) => looked.TryGetValue(leaf.Of, out var known) ? known : looked[leaf.Of] = Giving(Act.Copy, leaf.Kind, a: leaf.Of).Of;
+    Ref<Recorded> Now(Leaf leaf) => looked.TryGetValue(leaf.Of, out var known) ? known : looked[leaf.Of] = Giving(Act.Copy, leaf.Kind, a: leaf.Of).Of;
 
     /// <summary>Some leaves as a list, in which those that belong together are one part.</summary>
-    Ref<Quantity> List(IReadOnlyList<Leaf> leaves)
+    Ref<Recorded> List(IReadOnlyList<Leaf> leaves)
     {
-        var parts = new List<Ref<Quantity>>();
+        var parts = new List<Ref<Recorded>>();
         for (var i = 0; i < leaves.Count;)
         {
             var (first, count) = (leaves[i], 1);
             while (i + count < leaves.Count && leaves[i + count].Of == first.Of && leaves[i + count].Number == first.Number + count) count++;
             if (changing.Contains(first.Of)) parts.Add(Now(first));
-            else if (first.Number == 0 && count == bodies[first.Of].Quantity.Size) parts.Add(first.Of);
+            else if (first.Number == 0 && count == bodies[first.Of].Size) parts.Add(first.Of);
             else parts.Add(Add(QuantityKind.Part, first.Kind, first.Number, bodies.Shape(Grouped.Plain, [.. leaves.Skip(i).Take(count).Select(l => l.Kind)]), count, a: first.Of));
             i += count;
         }
 
         while (parts.Count > 1)
         {
-            var next = new List<Ref<Quantity>>();
+            var next = new List<Ref<Recorded>>();
             for (var i = 0; i < parts.Count; i += 2)
-                next.Add(i + 1 == parts.Count ? parts[i] : Add(QuantityKind.Both, default, size: bodies[parts[i]].Quantity.Size + bodies[parts[i + 1]].Quantity.Size, a: parts[i], b: parts[i + 1]));
+                next.Add(i + 1 == parts.Count ? parts[i] : Add(QuantityKind.Both, default, size: bodies[parts[i]].Size + bodies[parts[i + 1]].Size, a: parts[i], b: parts[i + 1]));
             parts = next;
         }
 
@@ -136,27 +139,27 @@ sealed class KernelWriter
     }
 
     /// <summary>A value as one thing with all its leaves.</summary>
-    Ref<Quantity> Of(Value value)
+    Ref<Recorded> Of(Value value)
     {
         var shape = ShapeOf(value.Type);
         if (shape is null) return Of(value.Only);
-        if (value.Leaves[0] is { Number: 0, Of: var whole } && bodies[whole].Quantity is var known && known.Shape == shape && value.Leaves.Select((l, i) => l.Of == whole && l.Number == i).All(isIt => isIt)) return whole;
+        if (value.Leaves[0] is { Number: 0, Of: var whole } && bodies[whole] is var known && known.Shape == shape && value.Leaves.Select((l, i) => l.Of == whole && l.Number == i).All(isIt => isIt)) return whole;
         return Add(QuantityKind.Make, value.Leaves[0].Kind, shape: shape, size: value.Leaves.Count, a: List(value.Leaves));
     }
 
     // Effects.
 
-    Ref<Effect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<Block>? opens = null, int head = -1, params Ref<Quantity>?[] operands)
+    Ref<Effect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<Block>? opens = null, int head = -1, params Ref<Recorded>?[] operands)
     {
         var number = effects++;
         return bodies.Add(new Effect(
             block, number, head < 0 ? number : head, act, kind, from, x, y, z, opens, operands.ElementAtOrDefault(0), operands.ElementAtOrDefault(1), operands.ElementAtOrDefault(2), operands.ElementAtOrDefault(3)));
     }
 
-    Leaf Giving(Act act, Primitive kind, Primitive from = default, int x = 0, int y = 0, Ref<Quantity>? a = null, Ref<Quantity>? b = null, Ref<Quantity>? c = null)
+    Leaf Giving(Act act, Primitive kind, Primitive from = default, int x = 0, int y = 0, Ref<Recorded>? a = null, Ref<Recorded>? b = null, Ref<Recorded>? c = null)
     {
         var effect = Do(act, kind, from, x, y, operands: [a, b, c]);
-        return new(bodies.Add(new Quantity(Body, QuantityKind.Result, null, 1, kind, 0, null, null, Range<byte>.Empty, effect, null, null, null)), 0, kind);
+        return new(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, kind, 0, null, null, null, effect, null, null, null)), 0, kind);
     }
 
     /// <summary>Adds a block after an effect that begins it.</summary>
@@ -323,6 +326,14 @@ sealed class KernelWriter
     /// <summary>The bucket of a key among those that some starts belong to.</summary>
     public Leaf BucketIn(int start, IReadOnlyList<Leaf> words, Leaf buckets) => recorder.Indexes.Contains(start) ? Only(QuantityKind.Bucket, Primitive.I32, start, List(words)) : Bucket(words, buckets);
 
+    /// <summary>Whether a row in the bucket of a key has that key, where buckets have the words of keys too.</summary>
+    /// <param name="at">Its place among the rows of all buckets.</param>
+    public Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words) => new(Add(QuantityKind.HasKey, Primitive.Bool, start, kept: KeptIn([members]), a: List([at, .. words])), 0, Primitive.Bool);
+
+    /// <summary>The row at a place among those of all buckets.</summary>
+    public Leaf RowOf(int start, int members, Leaf at) =>
+        recorder.Indexes.Contains(start) ? new(Add(QuantityKind.RowOf, Primitive.I32, start, kept: KeptIn([members]), a: Of(at)), 0, Primitive.I32) : ColumnAt(members, at);
+
     /// <summary>Whether two values of one type are equal.</summary>
     public Leaf AreEqual(Value left, Value right) => Only(QuantityKind.Binary, Primitive.Bool, (int)BinaryKind.Equal, Of(left), Of(right));
 
@@ -364,7 +375,7 @@ sealed class KernelWriter
                 ShapeOf(expr.Type), leaves.Count, a: PartOf(0), b: PartOf(1), c: PartOf(2)),
             expr is Choose ? parts[1].Set == parts[2].Set ? parts[1].Set : throw new NotSupportedException("A choice between sets of two facts.") : null);
 
-        Ref<Quantity>? PartOf(int place) => place < parts.Count ? Of(parts[place]) : null;
+        Ref<Recorded>? PartOf(int place) => place < parts.Count ? Of(parts[place]) : null;
     }
 
     int FirstLeaf(FieldOf field) => layouts.Structure(field.Value.Type)!.Fields.TakeWhile(f => f.Name != field.Name).Sum(f => layouts.Leaves(f.Type).Count);
@@ -526,10 +537,19 @@ sealed class KernelWriter
             return;
         }
 
+        // What is asked again inside is known.
         var asked = Of(condition);
+        if (holding.Contains(asked))
+        {
+            then();
+            return;
+        }
+
         var from = effects;
         Do(Act.If, operands: asked);
+        holding.Push(asked);
         Inside(then);
+        holding.Pop();
         if (otherwise is null) return;
         Do(Act.Else);
         Inside(otherwise);
@@ -553,7 +573,7 @@ sealed class KernelWriter
         return true;
     });
 
-    Leaf Open(Act act, int x, int y, params Ref<Quantity>?[] operands)
+    Leaf Open(Act act, int x, int y, params Ref<Recorded>?[] operands)
     {
         GoesOver = true;
         var from = effects;
@@ -732,13 +752,28 @@ sealed class KernelWriter
     /// <summary>Adds a row to one result, or to the only one if that is -1.</summary>
     public void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
     {
-        List<Ref<Quantity>> made = [.. values.Select(Of)];
+        List<Ref<Recorded>> made = [.. values.Select(Of)];
         var head = effects;
         Do(Act.Grow, x: result);
         for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, from: recorder.StoredAs(writes[i]), x: result, y: i, head: head);
         Do(Act.EndOfGrow, head: head);
         for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: made[i]);
         Do(Act.CountMade, x: result);
+    }
+
+    /// <summary>
+    /// The same if a condition holds. The row is stored in any case, and the next one over it if it does not, because whether it does cannot
+    /// be foreseen. Only for values that are quick to compute.
+    /// </summary>
+    public void MakeIf(Leaf condition, int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+    {
+        List<Ref<Recorded>> made = [.. values.Select(Of)];
+        var (kept, head) = (Of(condition), effects);
+        Do(Act.Grow, x: result);
+        for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, from: recorder.StoredAs(writes[i]), x: result, y: i, head: head);
+        Do(Act.EndOfGrow, head: head);
+        for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: [made[i], kept]);
+        Do(Act.CountMade, x: result, operands: kept);
     }
 
     /// <summary>Writes pieces of bytes to one result of the general form.</summary>
@@ -827,7 +862,7 @@ sealed class KernelWriter
                     var kind = layouts.Leaves(loop.Variable.Type)[0];
                     var inner = Inner(effects, isLoop: true);
                     var effect = Do(Act.OverCount, Primitive.I32, x: loop.Count, opens: inner);
-                    var counter = new Leaf(bodies.Add(new Quantity(Body, QuantityKind.Result, null, 1, Primitive.I32, 0, null, null, Range<byte>.Empty, effect, null, null, null)), 0, Primitive.I32);
+                    var counter = new Leaf(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, Primitive.I32, 0, null, null, null, effect, null, null, null)), 0, Primitive.I32);
                     block = inner;
                     looked.Clear();
                     variables[loop.Variable.Id] = new(loop.Variable.Type,

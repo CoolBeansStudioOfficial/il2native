@@ -306,16 +306,17 @@ sealed class PlanDivision
     /// <summary>The step whose buckets one uses, and which of its rows these are, if they are not its own.</summary>
     readonly Dictionary<(int User, int Number), (int User, int Number)> shared = [];
 
-    /// <summary>The step that has put the rows into buckets which another one looks for.</summary>
-    public (int User, int Number) BucketsOf(int user, int number) => shared.GetValueOrDefault((user, number), (user, number));
+    /// <summary>The step that has put the rows into buckets which another one looks for. A step that finds them in the order of their table has not.</summary>
+    public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) && !Sides[first].IsSearched ? first : (user, number);
 
     /// <summary>
     /// Finds the steps that look for the same rows by the same keys as others before them. Rules that were made from one have the same
-    /// relations. What such rows are must not depend on who needs them, so only those of a table count.
+    /// relations. What such rows are must not depend on who needs them, so only those of a table count. And they must be put into buckets for
+    /// both: rows that meet conditions are found in the order of their table by all but those who only ask whether there are any.
     /// </summary>
     void Share(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
-        var known = new Dictionary<(int Plan, Relation Relation), List<(Seq<Expr> Keys, Ref<Node> User, int Number)>>(new SameRelation());
+        var known = new Dictionary<(int Plan, Relation Relation), List<(Seq<Expr> Keys, bool NeedsBuckets, Ref<Node> User, int Number)>>(new SameRelation());
         for (var i = 0; i < planOf.Count; i++)
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
@@ -326,14 +327,15 @@ sealed class PlanDivision
                 {
                     if (!IsOfTable(relation)) continue;
                     if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
-                    if (all.FirstOrDefault(a => a.Keys.Equals(keys)) is { User: { } first } same)
+                    var needsBuckets = relation is not Scan && flat.Parts[node.Index] is Exists;
+                    if (all.FirstOrDefault(a => a.NeedsBuckets == needsBuckets && a.Keys.Equals(keys)) is { User: { } first } same)
                     {
                         input.SameSide.Add(new(node, number, first, same.Number));
                         shared.Add((node.Index, number), (first.Index, same.Number));
                     }
                     else
                     {
-                        all.Add((keys, node, number));
+                        all.Add((keys, needsBuckets, node, number));
                     }
                 }
             }

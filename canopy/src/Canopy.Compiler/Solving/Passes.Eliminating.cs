@@ -32,16 +32,17 @@ sealed partial class Passes
         // that is gone through.
         var (rowOf, outer) = (new Dictionary<string, Local>(), TermMaking.OuterVariables);
         Local RowOf(string table) => rowOf.TryGetValue(table, out var row) ? row : rowOf[table] = numbers.New(new RefType(table));
-        var routes = new List<(Relation Given, Relation Rows, IReadOnlyList<Local> Variables, Local? Whole)>();
+        var routes = new List<(Relation Rows, IReadOnlyList<Local> Variables, Local? Whole)>();
+        var relations = new Solver.RelationNumbers();
         int RouteOf(General law)
         {
-            var route = routes.FindIndex(r => Solver.AreSameRows(r.Given, law.Rows));
-            if (route >= 0) return route;
+            var route = relations[law.Rows];
+            if (route < routes.Count) return route;
             var (whole, variables) = (wholeOf(law.Rows), law.RowVariables);
             List<Local> own = [.. variables.Select((v, i) =>
                 whole is var (row, table) && row.Equals(v) ? RowOf(table) : i < variables.Count - 1 ? new Local(v.Type, outer++) : numbers.New(v.Type))];
-            routes.Add((law.Rows, Nodes.Replace(law.Rows, variables.Zip(own).ToDictionary(v => v.First.Id, v => (Expr)v.Second)), own, whole is var (_, name) ? RowOf(name) : null));
-            return routes.Count - 1;
+            routes.Add((Nodes.Replace(law.Rows, variables.Zip(own).ToDictionary(v => v.First.Id, v => (Expr)v.Second)), own, whole is var (_, name) ? RowOf(name) : null));
+            return route;
         }
 
         var over = laws.Select(RouteOf).ToList();
