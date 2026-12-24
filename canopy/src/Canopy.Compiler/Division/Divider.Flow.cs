@@ -45,6 +45,9 @@ sealed record FlowStage(Action<KernelWriter, IReadOnlyList<Leaf>> Body, int Next
 /// </summary>
 sealed partial class Divider
 {
+    /// <summary>What the command has to know if the repeat is a closure.</summary>
+    IReadOnlyList<int> closing = [];
+
     /// <summary>Whether the facts being made are new rows themselves, and not places in lists of what is new.</summary>
     bool isAtOnce;
 
@@ -105,11 +108,12 @@ sealed partial class Divider
             List<int> known = [.. layout.Columns.SelectMany(c => c)];
             var keys = isKeyed ? known : [];
             var words = identity.Sum(c => WordCount(c.Type));
-            var better = cuda is null || NumberOf(fact) is not { } type ? null : new FlowBetter(fact.Combine == Combining.Min, type, ColumnOf(FlowTables.Pending), ColumnOf(FlowTables.List));
-            var held = isKeyed ? [] : better is not null ? layout.Held.Take(words).ToList() : cuda is null ? Enumerable.Repeat(-1, fact.Columns.Sum(c => WordCount(c.Type))).ToList() : layout.Held;
+            var shape = step.Shapes[item];
+            var better = !shape.IsBetter ? null : new FlowBetter(shape.IsLeast, SpelledNumber(shape.Best), ColumnOf(FlowTables.Pending), ColumnOf(FlowTables.List));
+            List<int> held = [.. layout.Held.Take((int)shape.Held)];
             var part = new FlowFact(
                 layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], held, words, keys,
-                identity.Sum(c => layouts.Storage(c.Type).Length), cuda is null ? -1 : named[NameOf(given[(tables, item, FlowTables.Ready)].Single())], fact.Nesting, better, w => Made(w, fact, isKeyed, [.. sources.Select(w.Read)]), [], []);
+                identity.Sum(c => layouts.Storage(c.Type).Length), cuda is null ? -1 : named[NameOf(given[(tables, item, FlowTables.Ready)].Single())], fact.Nesting, better, w => Made(w, fact, isKeyed, better is not null, [.. sources.Select(w.Read)]), [], []);
             int ColumnOf(int field) => given[(tables, item, field)].Single() is { Value.Is: Giving.NewColumn } made ? named[NameOf(made)] : -1;
 
             // Rows are put into lists by their words as they come.
@@ -123,7 +127,7 @@ sealed partial class Divider
             }
 
             all.Add(part);
-            puts[fact.Name] = (puts.Count, (w, values) => Made(w, fact, isKeyed, values));
+            puts[fact.Name] = (puts.Count, (w, values) => Made(w, fact, isKeyed, better is not null, values));
         }
 
         foreach (var (rule, i) in step.Rules.Where(r => counted.Contains(costsOf[r.Owner])).Select((r, i) => (r, i))) countedAs[rule.Node] = i;
@@ -136,6 +140,8 @@ sealed partial class Divider
             else first.Add((FrameOf(partition, use.First().Read).Rows, stages));
         }
 
+        if (cuda is not null) closing = Closing(step, all);
+
         // What rules say of the tasks and the records must be what the kernels were written with.
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;
         if (cuda is null)
@@ -146,8 +152,7 @@ sealed partial class Divider
             return (kernels += parts.Count + 3) - parts.Count - 3;
         }
 
-        reads = cuda.AddFlow(all, first, counted.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], out _, out var tasksOfAll, out var taskWords);
-        if (tasksOfAll != Said(5) || taskWords != Said(6)) throw new InvalidOperationException($"There are {tasksOfAll} tasks of {taskWords} words, and not {Said(5)} of {Said(6)}.");
+        reads = cuda.AddFlow(all, first, counted.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Tasks!.Value, out _);
         return kernels++;
 
         FlowStage StageOf(PlanDivision.FlowUse use)
@@ -157,17 +162,12 @@ sealed partial class Divider
             return new((w, members) => run(w, tasks, [], members), before is { Range: null } ? before.Next : -1);
         }
 
-        (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, IReadOnlyList<Value> values) => (
-            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], isKeyed ? [] : [.. values.Take(cuda is null || NumberOf(fact) is null ? values.Count : fact.Keys).SelectMany(v => w.Words(v))]);
+        (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, bool isBetter, IReadOnlyList<Value> values) => (
+            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], isKeyed ? [] : [.. values.Take(isBetter ? fact.Keys : values.Count).SelectMany(v => w.Words(v))]);
     }
 
-    /// <summary>What a value that improves is in a kernel, if <see cref="Flowing.Improves"/> says that a card can keep the best of two in one step.</summary>
-    string? NumberOf(FactTable fact)
-    {
-        if (fact.Combine is not (Combining.Min or Combining.Max) || !fact.HasValue) return null;
-        return fact.Columns[fact.Keys].Type is RefType or OptionalType { Of: RefType } ? "int"
-            : layouts.Leaves(fact.Columns[fact.Keys].Type)[0] switch { Primitive.I32 => "int", Primitive.U32 => "uint", Primitive.I64 => "long", _ => "ulong" };
-    }
+    /// <summary>How a number is written in CUDA's C.</summary>
+    static string SpelledNumber(Primitive kind) => kind switch { Primitive.I32 => "int", Primitive.U32 => "uint", Primitive.I64 => "long", _ => "ulong" };
 
     /// <summary>Ends a part of a rule: says for which rows the next one is, or puts in a fact.</summary>
     void HandOn(KernelWriter w, Goes goes)

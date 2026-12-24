@@ -17,6 +17,11 @@ static class Problems
     public static readonly DiagnosticDescriptor NotGiven = New(10, "A stage reads what it was not given");
     public static readonly DiagnosticDescriptor Cycle = New(11, "Rules depend on each other outside a repeat");
 
+    public static readonly DiagnosticDescriptor Kernels = new("CANOPY012", "What a pipeline came to", "{0}: {1}", "Canopy", DiagnosticSeverity.Info, isEnabledByDefault: true);
+    public static readonly DiagnosticDescriptor OverBudget = new(
+        "CANOPY013", "A pipeline has more kernels than its budget", "{0}: {1}. Fewer rules or outputs make it smaller, or the project raises CanopyMostKernels or CanopyMostKernelSize.",
+        "Canopy", DiagnosticSeverity.Warning, isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor[] All =
         [Declaration, Type, Operation, SideEffect, Tie, Division, Unbounded, Withdrawal, States, NotGiven, Cycle];
 

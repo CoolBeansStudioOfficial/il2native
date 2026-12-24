@@ -16,6 +16,11 @@
     <CompilerVisibleProperty Include="CanopyCards" />
   </ItemGroup>
 
+  <!-- What its rules read of its frames, so that no compiler has to read them again. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Rules/Frames.bin" LogicalName="Canopy.Compiler.Rules.Frames.bin" Condition="Exists('$(MSBuildThisFileDirectory)Rules/Frames.bin')" />
+  </ItemGroup>
+
   <!-- Its own rules are Canopy, so it takes a Canopy to build it. tools/build-itself.ps1 has the one that comes out build it again. -->
   <PropertyGroup>
     <CanopyBuiltBy Condition="'$(CanopyBuiltBy)' == ''">$(MSBuildThisFileDirectory)../../seed</CanopyBuiltBy>

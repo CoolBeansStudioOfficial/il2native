@@ -181,6 +181,14 @@ public class RejectionTests
         """);
 
     [Fact]
+    public void A_state_may_be_found_out_from_any_value_of_an_enum() => Assert.Empty(Build.Compile(Tables + """
+        static class Fine
+        {
+            [Rule] static Facts<Hit> R(Table<N> ns) => from s in ns.SolveSequence(Kind.A, (N n, Kind k) => n.Kind == Kind.B ? Kind.B : k) select new Hit(s.Row);
+        }
+        """).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
+    [Fact]
     public void A_wrong_fact_that_rules_make()
     {
         // Rules that make it have the compiler look at it a second time, and the C# that uses it finds nothing made for it.

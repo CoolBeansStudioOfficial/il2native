@@ -207,4 +207,5 @@ public enum Act
     Act Do, Plan.Primitive Kind, Plan.Primitive From, int Depth, Range<byte> Result, Range<Operand> Operands, int A, int B);
 
 /// <param name="Text">What it is called, or what it is if it is a number.</param>
-[Table] public readonly partial record struct Operand(Range<byte> Text, Plan.Primitive Kind);
+/// <param name="By">Whether the text says it, or the number does.</param>
+[Table] public readonly partial record struct Operand(Range<byte> Text, Plan.Primitive Kind, OperandForm By, long Number);

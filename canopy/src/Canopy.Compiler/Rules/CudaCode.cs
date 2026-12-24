@@ -1,3 +1,4 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -48,7 +49,7 @@ static class CudaCode
         Filling.Slots => Number(place.Kernel.In.Slots),
         Filling.Pointer => Pointer(place),
         Filling.Kind => place.Of is { } of ? Type(of.Kind) : Write.Nothing,
-        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Write.Bytes(text.Text) : Write.Nothing,
+        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Constants.Of(text, Target.Cuda, false) : Write.Nothing,
         Filling.Declare => Declare(place),
         Filling.Find => Find(place),
         _ => Write.Nothing,
@@ -66,11 +67,14 @@ static class CudaCode
         : IsValue(line.Do) ? Texts.Indent(depth) + Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line) + Write.Text(";\n")
         : Texts.Indent(depth) + Other(line) + Write.Text("\n");
 
-    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Write.Bytes(operand.Text) : Write.Nothing;
+    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Constants.Of(operand, Target.Cuda, false) : Write.Nothing;
 
     static Write Number(int number) => number < 0 ? Write.Text("-") + Texts.Decimal(-number) : Texts.Decimal(number);
 
-    static Write Column(Ref<Instruction> line) => Write.Text("c") + Number(line.A);
+    /// <summary>The number that a line has for its column. A part of rules that stands for several is told columns, which have names of their own.</summary>
+    static int NumberOf(Ref<Instruction> line) => line.CalledInstead ?? line.A;
+
+    static Write Column(Ref<Instruction> line) => Write.Text("c") + Number(NumberOf(line));
 
     static Write Row(Ref<Instruction> line, int operand) => Column(line) + Write.Text("[") + Of(line, operand) + Write.Text("]");
 
@@ -123,7 +127,7 @@ static class CudaCode
 
     static Write Statement(Ref<Instruction> line) => line.Do == Act.OverCount
         ? Write.Text("for (int ") + Of(line, 0) + Write.Text(" = 0; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text("++) {")
-        : CpuCode.Statement(line);
+        : CpuCode.Statement(line, Target.Cuda);
 
     static Write Value(Ref<Instruction> line) => line.Do switch
     {
@@ -134,7 +138,7 @@ static class CudaCode
         Act.Binary => Binary(line, (BinaryKind)line.A, KindOf(line, 0)),
         Act.Convert => Convert(line, KindOf(line, 0)),
         Act.Word => OrderedWord(line, KindOf(line, 0)),
-        Act.HasBit => Write.Text("((uint)") + Of(line, 0) + Write.Text(" / 32u < n") + Number(line.A) + Write.Text(" ? ((") + Column(line) + Write.Text("[(uint)") + Of(line, 0) + Write.Text(" >> 5] >> ((uint)") + Of(line, 0)
+        Act.HasBit => Write.Text("((uint)") + Of(line, 0) + Write.Text(" / 32u < n") + Number(NumberOf(line)) + Write.Text(" ? ((") + Column(line) + Write.Text("[(uint)") + Of(line, 0) + Write.Text(" >> 5] >> ((uint)") + Of(line, 0)
             + Write.Text(" & 31u)) & 1u) != 0u : false)"),
         Act.TakeOne => Write.Text("(int)atomicAdd(&") + Row(line, 0) + Write.Text(", none)"),
         Act.IsSampled => Write.Text("is_sampled(") + Of(line, 0) + Write.Text(")"),
@@ -155,7 +159,7 @@ static class CudaCode
 
     static Write Entry(Ref<Instruction> line) =>
         line.B == 0 ? Row(line, 0)
-        : Write.Text("((uint)") + Of(line, 0) + Write.Text(" < n") + Number(line.A) + Write.Text(" ? ") + Row(line, 0) + (line.From == Primitive.I64 ? Write.Text(" : 0ul)") : Write.Text(" : 0u)"));
+        : Write.Text("((uint)") + Of(line, 0) + Write.Text(" < n") + Number(NumberOf(line)) + Write.Text(" ? ") + Row(line, 0) + (line.From == Primitive.I64 ? Write.Text(" : 0ul)") : Write.Text(" : 0u)"));
 
     static Write Unary(Ref<Instruction> line, UnaryKind kind) => kind switch
     {

@@ -89,6 +89,9 @@ public abstract class RandomPrograms
     public class G { [Fact] public void Agree() => Run(600); }
     public class H { [Fact] public void Agree() => Run(700); }
 
+    /// <summary>A program as an assembly, for tests that load it elsewhere.</summary>
+    public static byte[] Image(int seed, bool flat) => Build.Image(new Writer(new Random(seed), flat).Program());
+
     /// <summary>A program, for tests that run it in their own way.</summary>
     public static (Type Pipeline, Func<int, object> Input) Load(int seed, bool flat, bool isMerged = true)
     {

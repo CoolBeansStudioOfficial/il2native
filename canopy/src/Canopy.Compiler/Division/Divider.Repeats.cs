@@ -3,10 +3,7 @@ using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
-/// <summary>
-/// Which repeats there are: those whose facts are the same for all rows that are linked, those that spread as bits, and all others, whose facts are tables
-/// that get longer. Rules divide these.
-/// </summary>
+/// <summary>What is made of repeats.</summary>
 sealed partial class Divider
 {
     /// <summary>A fact while its repeat runs.</summary>
@@ -18,35 +15,13 @@ sealed partial class Divider
         public bool IsFlag => fact.AtMostOnePerRow && fact.Combine == Combining.Any && fact.Columns.Count == fact.Keys;
     }
 
-    void Run(Repeat repeat)
+    void RunRepeat()
     {
         var made = divided![plan, target, (now - 1) / 2]!;
-        var way = WayOf(plan, repeat, IsSolved, layouts);
-        if (way.Links is not null) TakeUnited(made);
-        else if (way.Spreads) TakeSpreading(made);
+        if (made.Way == RepeatWay.Unites) TakeUnited(made);
+        else if (made.Way == RepeatWay.Spreads) TakeSpreading(made);
         else Take(made);
     }
-
-    static Dictionary<string, Growing> GrowingOf(Pipeline plan, Repeat repeat) => repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
-
-    /// <summary>
-    /// How a repeat is divided. If its rules hand one fact on along the same links both ways, rows that are linked are put in groups. Facts that only
-    /// say that something is so spread as bits, and those with one word as that, if it is known beforehand what waits for each. All others are
-    /// tables that get longer in each round.
-    /// </summary>
-    public static (string? Links, bool Spreads) WayOf(Pipeline plan, Repeat repeat, bool isSolved, Layouts layouts)
-    {
-        var growing = GrowingOf(plan, repeat);
-        return (LinkedBothWays(repeat, growing, isSolved, layouts)?.Links, SpreadsBy(repeat, growing, layouts) is not null);
-    }
-
-    /// <summary>What each rule waits for if the facts can spread, or null.</summary>
-    static Dictionary<Rule, IReadOnlyList<Wait>>? SpreadsBy(Repeat repeat, Dictionary<string, Growing> growing, Layouts layouts) =>
-        growing.Values.All(f => f.IsFlag || HasWord(f.Fact, layouts)) && repeat.Rules.All(r => StepsOf(r.Rows, growing) is not null) ? WaitsOf(repeat, growing) : null;
-
-    /// <summary>Whether a fact has a value that spreads as one word for each row, of which the best is kept.</summary>
-    static bool HasWord(FactTable fact, Layouts layouts) =>
-        fact.AtMostOnePerRow && fact.HasValue && fact.Nesting == 0 && fact.Combine is (Combining.Min or Combining.Max) && IsReducible(layouts, fact.Combine, fact.Columns[fact.Keys].Type);
 
     /// <summary>What a rule does to each row by itself, after something finished or a growing fact. Null if it does more than that.</summary>
     static (Relation From, IReadOnlyList<Relation> Steps)? StepsOf(Relation rows, Dictionary<string, Growing> growing)
