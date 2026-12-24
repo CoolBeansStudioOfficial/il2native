@@ -340,7 +340,7 @@ static class HandingValuesOn
         typeof(HasOwnReads), typeof(FirstNode), typeof(PrefersLargest), typeof(PrefersSmallest), typeof(HasNoPreference)])]
 public static class SpreadDividing
 {
-    static int FirstOf(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact ? fact.Number : 0;
+    internal static int FirstOf(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact ? fact.Number : 0;
 
     static bool IsCpu(Ref<SpreadRepeat> repeat) => repeat.In.Target == Target.Cpu;
 

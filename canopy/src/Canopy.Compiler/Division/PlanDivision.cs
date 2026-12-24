@@ -181,6 +181,13 @@ sealed class PlanDivision
     /// <summary>The parts of bodies of such repeats that go over rows of their own. See <see cref="Rules.SpreadPart"/>.</summary>
     public ILookup<(int Partition, Label Body), (int Part, Label Rows, int Earlier)> SpreadParts { get; } = Array.Empty<int>().ToLookup(_ => (0, default(Label)), _ => (0, default(Label), 0));
 
+    /// <summary>The rows that wait for facts while they spread, by partition and step. See <see cref="Rules.SpreadUse"/>.</summary>
+    public ILookup<(int Partition, int Step), (int Fact, int Read, Label Start, Label Members, Label Target, bool IsOnlyWait)> SpreadUses { get; } =
+        Array.Empty<int>().ToLookup(_ => (0, 0), _ => (0, 0, default(Label), default(Label), default(Label), false));
+
+    /// <summary>The form of the kernel in which facts spread without rounds, by partition and step. See <see cref="Rules.SpreadVariant"/>.</summary>
+    public IReadOnlyDictionary<(int Partition, int Step), int> SpreadVariants { get; } = new Dictionary<(int, int), int>();
+
     public ILookup<int, int> LaidOut { get; } = Array.Empty<int>().ToLookup(_ => 0);
 
     /// <summary>The steps of a plan, by their numbers.</summary>
@@ -349,6 +356,8 @@ sealed class PlanDivision
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);
         SpreadsFrom = output.SpreadsFrom.ToDictionary(s => s.Rule.Index, s => s.From.Index);
         SpreadParts = output.SpreadPart.OrderBy(x => x.Part).ToLookup(x => (x.In.Index, x.Body), x => (x.Part, x.Rows, Earlier: x.Earlier is { } of ? of.Index : -1));
+        SpreadUses = output.SpreadUse.OrderBy(u => (u.Rule, u.Read.Index)).ToLookup(u => (u.In.Index, u.Step), u => (Fact: u.Fact.Index, Read: u.Read.Index, u.Start, u.Members, u.Target, u.IsOnlyWait));
+        SpreadVariants = output.SpreadVariant.ToDictionary(v => (v.In.Index, v.Step), v => v.Form);
         LaidOut = output.LaidColumn.OrderBy(c => c.Place).ToLookup(c => c.Rule.Index, c => c.Column.Index);
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));
