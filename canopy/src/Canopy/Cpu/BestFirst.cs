@@ -14,18 +14,24 @@ namespace Canopy.Cpu;
 /// <param name="facts">How many facts the repeat has.</param>
 /// <param name="valueOf">The word of a fact's value at a place.</param>
 /// <param name="isOrdered">Whether the best come first. Otherwise all that is new is next.</param>
-sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, bool isOrdered, Workers workers)
+/// <param name="few">
+/// The fewest places that are worth going on with together. Whoever takes more at once goes on with worse values among them,
+/// some of which get better and are gone on with again, and whoever takes fewer pays more often for what each time costs
+/// (Meyer and Sanders 2003, for the width of a bucket). A repeat whose kernels, table and choice are all run again each time
+/// pays much for that.
+/// </param>
+sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, bool isOrdered, Workers workers, int few = BestFirst.Few)
 {
     /// <summary>How many places say where buckets should end, and how many buckets one is divided into at a time.</summary>
     const int Samples = 1024, MostBuckets = 32;
 
-    /// <summary>The fewest and the most places that are worth going on with together.</summary>
+    /// <summary>The fewest places for a kernel that lets facts spread, which is all that runs for them.</summary>
     const int Few = 128;
 
     /// <summary>From how many places on other cores are worth waking.</summary>
     const int Together = 1024;
 
-    readonly int enough = workers.Count == 1 ? Few : 1024 * workers.Count;
+    readonly int enough = workers.Count == 1 ? few : 1024 * workers.Count;
 
     /// <summary>What waits, the best first.</summary>
     readonly List<Bucket> buckets = [];
@@ -56,13 +62,13 @@ sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, 
         {
             // Few places are not worth waking the other cores for. If the next bucket is, it comes along.
             var (now, next) = (near.Sum(n => n.Length), buckets[0]);
-            if (now > 0 && (now >= Few * workers.Count || next.Count < Together || workers.Count == 1)) break;
+            if (now > 0 && (now >= few * workers.Count || next.Count < Together || workers.Count == 1)) break;
             buckets.RemoveAt(0);
             var count = next.Count;
 
             // Dividing a bucket may leave a part of it empty.
             if (count == 0) continue;
-            if (count > 2 * Few && Limits(next, count) is { Count: > 1 } limits)
+            if (count > 2 * few && Limits(next, count) is { Count: > 1 } limits)
             {
                 buckets.InsertRange(0, limits.Select(NewBucket));
                 for (var f = 0; f < facts; f++)
@@ -128,7 +134,7 @@ sealed class BestFirst(int facts, Func<int, int, uint> valueOf, bool isLargest, 
             for (var i = 0L; i < bucket.Entries[f].Count; i += Math.Max(count / Samples, 1))
                 ranks.Add(RankOf(bucket.Entries[f][(int)i]));
         ranks.Sort();
-        var parts = Math.Clamp(count / Math.Clamp(count / 4, Few, enough), 2, MostBuckets);
+        var parts = Math.Clamp(count / Math.Clamp(count / 4, few, Math.Max(few, enough)), 2, MostBuckets);
         var limits = new List<uint>();
         for (var i = 1; i < parts; i++)
         {
