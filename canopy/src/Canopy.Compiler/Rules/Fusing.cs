@@ -75,6 +75,9 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>How many steps must be finished one after another before a step can begin. Steps over the same rows with the same number are one pass.</summary>
 [Fact(Combine.Max)] public readonly partial record struct Level(Ref<Equation> Step, int Number);
 
+/// <summary>The first step that is in one pass with a step: over the same rows, and as many steps are finished before both.</summary>
+[Fact(Combine.Min)] public readonly partial record struct PassWith(Ref<Equation> Step, Ref<Equation> First);
+
 /// <summary>That a fact which is computed again is not finished before the pass that does so, so that reading it would take one pass more.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsWorthIt(int Number);
 
@@ -99,6 +102,13 @@ public static class Fusing
     public static long ExactWithin(int steps) => (1 << 19) + 64L * steps * steps;
 
     // Sets of places.
+
+    [Rule]
+    static Facts<PassWith> SamePass(Table<Level> one, Table<Level> other) =>
+        from step in one
+        join with in other on new { step.Number, step.Step.Over } equals new { with.Number, with.Step.Over }
+        where step.Step.Over >= 0
+        select new PassWith(step.Step, with.Step);
 
     internal static PlaceSet None() => new(0, 0, 0, 0);
 
@@ -423,5 +433,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(IsWorthIt)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(IsWorthIt), typeof(PassWith)])]
 public static partial class PassPlacing;

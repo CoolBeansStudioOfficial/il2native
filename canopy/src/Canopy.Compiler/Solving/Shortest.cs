@@ -46,7 +46,10 @@ sealed class Shortest
     /// <param name="Kinds">How much of each rule clauses say.</param>
     /// <param name="Flagged">The rows of facts that are gone over as the rows that these are about.</param>
     /// <param name="Spreads">For a rule that finds groups the repeats that find something of the rows in them.</param>
-    sealed record Look(IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, HashSet<object> Flagged, ILookup<object, int> Spreads);
+    /// <param name="Items">For a rule of a tree or of groups what the clauses that say it are made of.</param>
+    sealed record Look(
+        IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, HashSet<object> Flagged, ILookup<object, int> Spreads,
+        ILookup<object, (ClauseKind Clause, ItemForm Form)> Items);
 
     /// <summary>Leaves out the steps that nobody needs, and looks at the others.</summary>
     Look LookAt()
@@ -70,7 +73,8 @@ sealed class Shortest
         var mentions = made.StepMentions.ToLookup(m => m.Step.Index, m => names.Tables[m.Table.Index].Name);
         return new(
             [.. used.Select(i => (IReadOnlyList<string>)[.. mentions[i]])], made.SaidAs.ToDictionary(k => flat.Owners[k.Rule.Index], k => k.Kind, ReferenceEqualityComparer.Instance),
-            new(made.IsOverRows.Select(o => flat.Parts[o.Scan.Index])), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance));
+            new(made.IsOverRows.Select(o => flat.Parts[o.Scan.Index])), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance),
+            made.SaidItem.OrderBy(i => i.Place).ToLookup(i => flat.Owners[i.Rule.Index], i => (i.Clause, i.Form), ReferenceEqualityComparer.Instance));
     }
 
     // Clauses.
@@ -181,34 +185,50 @@ sealed class Shortest
 
     static readonly Dictionary<Local, Expr> NoNames = [];
 
-    /// <summary>What is so of rows of a tree: from the start, and because it is so of a parent.</summary>
-    Said[] TreeOf(int step, Rule rule)
+    /// <summary>What is so of rows of a tree: from the start, and because it is so of a parent, as <see cref="Sayings"/> says.</summary>
+    Said[] TreeOf(int step, Rule rule, IEnumerable<(ClauseKind Clause, ItemForm Form)> items)
     {
         var (down, made) = ((SolveDown)((Filter)rule.Rows).Input, (Emit)rule.Output);
         var row = numbers.New(down.Row.Type);
         var parent = Nodes.Replace(down.Parent, new Dictionary<int, Expr> { [down.ParentRow.Id] = row });
         var becomes = Nodes.Replace(down.Step.Result, new Dictionary<int, Expr> { [down.Step.Row.Id] = row, [down.Step.State.Id] = new Local(Bool, Weighing.Here) });
-        (Expr, string?)[] items = [(row, down.Table), (becomes, null)];
-        var start = new Said(step, 0, ClauseKind.Start, made.Fact, new(made.Fact, Seq.Of<Expr>(row)), items, NoNames, down.Start, becomes);
-        return [start, start with { Kind = ClauseKind.Next, Items = [.. items, (new HasValue(Bool, parent), null), (new FactOf(Bool, new ValueOf(((OptionalType)parent.Type).Of, parent), made.Fact), null)] }];
+        return [.. items.GroupBy(i => i.Clause).OrderBy(c => c.Key).Select(clause => new Said(
+            step, 0, clause.Key, made.Fact, new(made.Fact, Seq.Of<Expr>(row)), [.. clause.Select(item => Item(item.Form))], NoNames, down.Start, becomes))];
+
+        (Expr, string?) Item(ItemForm form) => form switch
+        {
+            ItemForm.TreeRow => (row, down.Table),
+            ItemForm.TreeBecomes => (becomes, null),
+            ItemForm.HasParent => (new HasValue(Bool, parent), null),
+            _ => (new FactOf(Bool, new ValueOf(((OptionalType)parent.Type).Of, parent), made.Fact), null),
+        };
     }
 
     /// <summary>What it takes for a fact of groups to reach everyone in one: that it spreads along each link, or against each.</summary>
-    Said[] LinksOf(int step, Collapse collapse, string group, string spread)
+    Said[] LinksOf(int step, Collapse collapse, string group, string spread, IEnumerable<(ClauseKind Clause, ItemForm Form)> items)
     {
         var link = numbers.New(collapse.Link.Type);
         var row = new RefType(collapse.Table);
         var (from, to) = (End(collapse.From), End(collapse.To));
-        Expr[] ends = [new HasValue(Bool, from), new HasValue(Bool, to)];
-        return [Reaching(ClauseKind.Along, GroupOf(from), GroupOf(to)), Reaching(ClauseKind.Back, GroupOf(to), GroupOf(from))];
+        return [.. items.GroupBy(i => i.Clause).OrderBy(c => c.Key).Select(clause =>
+        {
+            var (giver, taker) = clause.Key == ClauseKind.Along ? (GroupOf(from), GroupOf(to)) : (GroupOf(to), GroupOf(from));
+            return new Said(step, 0, clause.Key, spread, new(spread, Seq.Of(taker)), [.. clause.Select(item => Item(item.Form, giver, taker))], NoNames);
+        })];
+
+        (Expr, string?) Item(ItemForm form, Expr giver, Expr taker) => form switch
+        {
+            ItemForm.LinkRow => (link, collapse.Links),
+            ItemForm.HasFrom => (new HasValue(Bool, from), null),
+            ItemForm.HasTo => (new HasValue(Bool, to), null),
+            ItemForm.GiverFact => (new FactOf(Bool, giver, spread), null),
+            ItemForm.Differ => (new Binary(Bool, BinaryKind.NotEqual, giver, taker), null),
+            _ => (new Binary(Bool, BinaryKind.NotEqual, taker, giver), null),
+        };
 
         Expr End(Expr end) => Nodes.Replace(end, new Dictionary<int, Expr> { [collapse.Link.Id] = link });
 
         Expr GroupOf(Expr end) => new ValueOf(row, new FactOf(new OptionalType(row), new ValueOf(row, end), group));
-
-        Said Reaching(ClauseKind kind, Expr giver, Expr taker) => new(
-            step, 0, kind, spread, new(spread, Seq.Of(taker)),
-            [(link, collapse.Links), .. ends.Append(new FactOf(Bool, giver, spread)).Append(new Binary(Bool, BinaryKind.NotEqual, giver, taker)).Append(new Binary(Bool, BinaryKind.NotEqual, taker, giver)).Select(t => (t, (string?)null))], NoNames);
     }
 
     // What is found.
@@ -225,13 +245,13 @@ sealed class Shortest
             {
                 var kind = look.Kinds.GetValueOrDefault(rule, SayingKind.More);
                 if (kind == SayingKind.Whole) said.Add(SaidOf(i, place, PartsOf(rule, look.Flagged)));
-                else if (kind == SayingKind.Tree) said.AddRange(TreeOf(i, rule));
+                else if (kind == SayingKind.Tree) said.AddRange(TreeOf(i, rule, look.Items[rule]));
                 else if (kind == SayingKind.Groups)
                     foreach (var repeat in look.Spreads[rule])
                     {
                         var collapse = (Collapse)rule.Rows;
                         links.Add((kinds.Count, repeat, collapse.Table, said.Count));
-                        said.AddRange(LinksOf(i, collapse, MadeBy(rule)!, ((Repeat)steps[repeat]).Grows[0]));
+                        said.AddRange(LinksOf(i, collapse, MadeBy(rule)!, ((Repeat)steps[repeat]).Grows[0], look.Items[rule]));
                     }
 
                 kinds.Add((i, MadeBy(rule), kind));

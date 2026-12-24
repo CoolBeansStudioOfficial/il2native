@@ -63,7 +63,8 @@ public sealed record TablePlace(string Name, bool IsOutput, int Rows, int[] Colu
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed record RulePlace(string Name, int Rows, int Bytes, int Rounds = Schedule.One, int Width = 0, int States = 1, string Operation = "")
 {
-    internal RuleCost Cost(long made, int rounds, TimeSpan time) => new(Name, Bytes >= 0 ? 0 : made, rounds, time)
+    // What is no rule by itself has a space in its name, and makes no rows of its own.
+    internal RuleCost Cost(long made, int rounds, TimeSpan time) => new(Name, Bytes >= 0 || Name.Contains(' ') ? 0 : made, rounds, time)
     {
         States = States,
         Memory = Bytes >= 0 ? made : Math.Max(made, 0) * Width,
