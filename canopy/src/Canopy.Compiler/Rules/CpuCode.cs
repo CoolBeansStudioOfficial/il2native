@@ -81,8 +81,13 @@ static class CpuCode
         Act.Choose => Write.Text("(") + Of(line, 0) + Write.Text(" ? ") + Of(line, 1) + Write.Text(" : ") + Of(line, 2) + Write.Text(")"),
         Act.Unary => Unary(line),
         Act.Binary => Binary(line),
-        Act.Convert => line.From == Primitive.Bool ? Cast(line.Kind) + Write.Text("(") + Of(line, 0) + Write.Text(" ? 1 : 0)")
-            : line.Kind == Primitive.Bool ? Of(line, 0) + Write.Text(" != 0") : Cast(line.Kind) + Of(line, 0),
+        Act.Convert => line.From switch
+        {
+            Primitive.Bool => Cast(line.Kind) + Write.Text("(") + Of(line, 0) + Write.Text(" ? 1 : 0)"),
+            Primitive.F32 or Primitive.F64 => FromFloating(line),
+            Primitive.I64 or Primitive.U64 => FromLong(line),
+            _ => line.Kind == Primitive.Bool ? Of(line, 0) + Write.Text(" != 0") : Cast(line.Kind) + Of(line, 0),
+        },
         Act.Word => Word(line),
         Act.HasBit => Write.Text("global::Canopy.Cpu.CpuColumns.HasBit(") + Column(line.A) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.IsSampled => Write.Text("global::Canopy.Cpu.CpuColumns.IsSampled(") + Of(line, 0) + Write.Text(")"),
@@ -91,6 +96,25 @@ static class CpuCode
         Act.RowOf => Write.Text("x") + Number(line.A) + Write.Text(".Row(") + Column(line.B) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
+    };
+
+    /// <summary>A number with a fraction, converted. To a whole one it goes through the runtime, which gives .NET's everywhere.</summary>
+    static Write FromFloating(Ref<Instruction> line) => line.Kind switch
+    {
+        Primitive.F32 or Primitive.F64 => Cast(line.Kind) + Of(line, 0),
+        Primitive.Bool => Of(line, 0) + Write.Text(" != 0"),
+        Primitive.U32 => Write.Text("global::Canopy.Cpu.Casts.ToUInt32(") + Of(line, 0) + Write.Text(")"),
+        Primitive.I64 => Write.Text("global::Canopy.Cpu.Casts.ToInt64(") + Of(line, 0) + Write.Text(")"),
+        Primitive.U64 => Write.Text("global::Canopy.Cpu.Casts.ToUInt64(") + Of(line, 0) + Write.Text(")"),
+        _ => Cast(line.Kind) + Write.Text("global::Canopy.Cpu.Casts.ToInt32(") + Of(line, 0) + Write.Text(")"),
+    };
+
+    /// <summary>A whole number of 64 bits, converted. To a <see cref="float"/> it goes through the runtime, like the other way.</summary>
+    static Write FromLong(Ref<Instruction> line) => line.Kind switch
+    {
+        Primitive.Bool => Of(line, 0) + Write.Text(" != 0"),
+        Primitive.F32 => Write.Text("global::Canopy.Cpu.Casts.ToSingle(") + Of(line, 0) + Write.Text(")"),
+        _ => Cast(line.Kind) + Of(line, 0),
     };
 
     /// <summary>A number that may be below zero.</summary>
