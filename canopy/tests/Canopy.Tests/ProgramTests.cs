@@ -176,6 +176,11 @@ public class ProgramTests
                 foreach (var (input, expected) in inputs)
                     Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
         });
+
+        // The reference has no table: it finds the states in its own way.
+        foreach (var device in Devices.References)
+            foreach (var (input, expected) in inputs)
+                Agreement.SameSolved(type, input, expected, device, device.Name);
     }
 
     /// <summary>

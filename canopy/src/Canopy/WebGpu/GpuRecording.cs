@@ -70,7 +70,7 @@ sealed class GpuRecording
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
-        var levels = Levels.Of(schedule.Commands);
+        var levels = Levels.Of(Grouping.FoundIn(schedule.Commands));
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
         foreach (var level in levels)
@@ -292,10 +292,12 @@ sealed class GpuRecording
     /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
     public const int UsualDigitsFrom = 20;
 
-    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order)
+    /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
     {
-        if (doublings >= digitsFrom) return SortByDigits(words, rows, order);
-        Merge(words, rows, order);
+        var slotsOfWords = areSlots ? words : [.. words.Select(Slot)];
+        if (doublings >= digitsFrom) return SortByDigits(slotsOfWords, rows, order);
+        Merge(slotsOfWords, rows, order);
         return [];
     }
 
@@ -303,7 +305,7 @@ sealed class GpuRecording
     {
         var spare = NewSlot();
         Place(spare, rows);
-        int[] list = [words.Count, .. words.Select(Slot)];
+        int[] list = [words.Count, .. words];
         Run(GpuCommands.SortRuns, rows, [rows, order, spare, .. list], group: GpuCommands.RowsInRun);
         for (var i = 0; i < merges; i++)
             Run(GpuCommands.SortMerge, rows, [rows, order, spare, i, .. list], group: GpuCommands.RowsInRun, above: GpuCommands.RowsInRun << i);
@@ -324,7 +326,7 @@ sealed class GpuRecording
         Place(spare, rows);
         Place(ranges, one, known);
         Place(difference, one);
-        int[] list = [words.Count, .. words.Select(Slot)];
+        int[] list = [words.Count, .. words];
         Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
         Add(Step.If, some, one, many);
         Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
@@ -1309,6 +1311,10 @@ sealed class GpuRecording
                 foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
                 break;
 
+            case Grouping grouping:
+                foreach (var pause in Record(grouping)) yield return pause;
+                break;
+
             case Divide divide:
             {
                 var rows = Rows(divide.Rows);
@@ -1609,6 +1615,126 @@ sealed class GpuRecording
                 freeSlots.Push(spare);
             }
         };
+    }
+
+    /// <summary>How many places there are is chosen on the card, so the rows are grouped both ways: one of the two has none.</summary>
+    static int CountOf(int place) => place - GpuState.FirstCount;
+
+    IEnumerable<Pause> Record(Grouping grouping)
+    {
+        var (sort, divide) = (grouping.Sort, grouping.Divide);
+        var (rows, words, one) = (Rows(sort.Rows), sort.Words, Rows(Schedule.One));
+        var (hashed, sorted, places, found) = (NewCount(), NewCount(), NewCount(), NewCount());
+        var (sample, chosen) = (NewSlot(), NewSlot());
+        var sampled = Scaled(one, GpuHashing.WordsOfSample);
+        Place(sample, sampled);
+        Place(chosen, one);
+        Run(GpuCommands.Fill, sampled, [sampled, sample, 0]);
+        Run(GpuHashing.Sample, one, [one, rows, sample, chosen, words.Length, .. words.Select(Slot)], group: 1);
+        yield return default;
+        Add(Step.Hear, places, chosen, 0);
+        Add(Step.If, hashed, rows, places);
+        var (slots_, placeOf, firsts, counted) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        var two = Scaled(one, 2);
+        Place(slots_, places);
+        Place(firsts, places);
+        Place(placeOf, hashed);
+        Place(counted, two);
+        Run(GpuCommands.Fill, places, [places, slots_, 0]);
+        Run(GpuCommands.Fill, places, [places, firsts, -1]);
+        Run(GpuCommands.Fill, two, [two, counted, 0]);
+        Run(GpuHashing.Find, hashed, [hashed, slots_, places, placeOf, firsts, counted, words.Length, .. words.Select(Slot)]);
+        yield return default;
+        finished.AddRange([sample, chosen]);
+
+        // Rows go by the table if there is one and it was not given up, and otherwise they are sorted.
+        var (over, used) = (NewCount(), NewCount());
+        Add(Step.Hear, over, counted, 1);
+        Add(Step.IfNot, found, hashed, over);
+        Add(Step.IfNot, sorted, rows, found);
+        Add(Step.If, used, places, found);
+
+        // What the table has for each group: where it is, which column it is for, its words, and what to take from them.
+        var given = new List<(int From, int Column, int Width, int Less)>();
+        foreach (var part in grouping.Body.Skip(2))
+        {
+            switch (part)
+            {
+                case Pick pick:
+                    given.Add((firsts, pick.Row, 1, 0));
+                    break;
+                case GroupTotal total:
+                {
+                    var (made, size) = (NewSlot(), Scaled(used, 2));
+                    Place(made, size);
+                    Run(GpuCommands.Fill, size, [size, made, 0]);
+                    Run(GpuHashing.Total, found, [found, placeOf, Slot(total.Value), made]);
+                    given.Add((made, total.Total, 2, 0));
+                    break;
+                }
+                case PickBest best:
+                {
+                    var made = NewSlot();
+                    Place(made, used);
+                    Run(GpuCommands.Fill, used, [used, made, 0]);
+                    Run(GpuHashing.Best, found, [found, placeOf, made, best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)]);
+                    given.Add((made, best.Row, 1, 1));
+                    break;
+                }
+            }
+        }
+
+        // Only the groups are put in order.
+        var (flags, listed, order, groups) = (NewSlot(), NewSlot(), NewSlot(), NewCount());
+        Place(flags, used);
+        Run(GpuHashing.Flags, used, [used, slots_, flags]);
+        var counts_ = PlacesOf(flags, used, out var blocks);
+        yield return default;
+        Add(Step.Read, groups, counts_, blocks);
+        Add(Step.If, groups, groups, found);
+        Place(listed, groups);
+        RunPlaced(GpuCommands.Keep, used, [used, flags, counts_, listed]);
+        int[] keys = [.. words.Select(_ => NewSlot())];
+        foreach (var key in keys) Place(key, groups);
+        Run(GpuHashing.Words, groups, [groups, listed, firsts, words.Length, .. words.Zip(keys, (w, k) => new[] { Slot(w), k }).SelectMany(p => p)]);
+        yield return default;
+        finished.AddRange([counts_, flags, placeOf, slots_, counted]);
+        Place(order, groups);
+        foreach (var pause in Sort(keys, groups, order, areSlots: true)) yield return pause;
+        yield return default;
+        finished.AddRange(keys);
+        var results = given.ConvertAll(g => (g.From, To: NewSlot(), g.Column, g.Width, g.Less));
+        foreach (var result in results)
+        {
+            var size = Scaled(groups, result.Width);
+            Place(result.To, size);
+            Run(GpuHashing.Give, groups, [groups, order, listed, result.From, result.To, result.Width, result.Less]);
+        }
+
+        yield return default;
+        finished.AddRange(results.Select(r => r.From).Concat([listed, order, firsts]).Distinct());
+
+        // The other way. Its commands are the same, but for the count of rows.
+        foreach (var command in grouping.Body)
+        {
+            var other = command switch
+            {
+                Sort c => c with { Rows = CountOf(sorted) },
+                Divide c => c with { Rows = CountOf(sorted) },
+                GroupTotal c => c with { Rows = CountOf(sorted) },
+                PickBest c => c with { Rows = CountOf(sorted) },
+                _ => command,
+            };
+            foreach (var pause in Record(other)) yield return pause;
+            yield return default;
+        }
+
+        Add(Step.If, Rows(divide.Groups), groups, found, Rows(divide.Groups));
+        foreach (var result in results)
+        {
+            Add(Step.Adopt, Slot(result.Column), result.To);
+            freeSlots.Push(result.To);
+        }
     }
 
     IEnumerable<Pause> Record(Merge merge)

@@ -55,7 +55,8 @@ sealed class PlanDivision
     /// <summary>The rows that a step looks for.</summary>
     /// <param name="From">The number of the relation that they begin with.</param>
     /// <param name="Steps">The numbers of what is done with a row that was found.</param>
-    public sealed record Sought(int From, bool IsSearched, IReadOnlyList<int> Steps);
+    /// <param name="How">For rows that are searched for in the order of their table.</param>
+    public sealed record Sought(int From, bool IsSearched, IReadOnlyList<int> Steps, Finding How);
 
     readonly Dictionary<(int Partition, int Step), Step> steps = [];
     readonly Dictionary<int, int> inputs = [];
@@ -134,6 +135,9 @@ sealed class PlanDivision
     public IReadOnlySet<int> Tabled { get; } = new HashSet<int>();
 
     /// <summary>The partitions in which a solution has more states than a graphics card has room for.</summary>
+    /// <summary>For each partition and fact the columns of its places, as <see cref="PlacePart"/> says them.</summary>
+    public ILookup<(int Partition, string Fact), (Parameter As, int Part)> Places { get; }
+
     public IReadOnlySet<int> TooManyStates { get; } = new HashSet<int>();
 
 
@@ -190,10 +194,13 @@ sealed class PlanDivision
     /// <summary>The steps of a plan, by their numbers.</summary>
     public static IEnumerable<(int Number, PlanStep Step)> StepsOf(Pipeline plan) => plan.Contents.Stages.SelectMany(s => s.Steps).Index();
 
-    readonly Dictionary<Pipeline, (FactUses Cpu, FactUses Cards)> factUses = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<Pipeline, IReadOnlyDictionary<Target, FactUses>> factUses = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>What a plan does with its facts.</summary>
-    public FactUses UsesOf(Pipeline plan, bool onCards) => onCards ? factUses[plan].Cards : factUses[plan].Cpu;
+    public FactUses UsesOf(Pipeline plan, Target target) => factUses[plan][target];
+
+    /// <summary>How all values and all columns are stored.</summary>
+    public ColumnsKept Columns { get; }
 
     /// <summary>What two states of children are together, for the trees for which that is known.</summary>
     public IReadOnlyDictionary<SolveUp, StatesTogether> Together { get; }
@@ -308,7 +315,7 @@ sealed class PlanDivision
             {
                 var place = input.Partition.Add(new(target, isMerged, plans[i].IsSolved, slots));
                 partitions[plans[i].Plan].Add(target, place.Index);
-                var uses = UsesOf(plans[i].Plan, target != Target.Cpu);
+                var uses = UsesOf(plans[i].Plan, target);
                 foreach (var (at, (_, number, step)) in divided.Index().Where(d => d.Item.Plan == i))
                 {
                     input.DividedRule.Add(new(place, 2 * number + 1, owners[at], step is RunRule { Rule.Output: Emit emit } && uses.GoesToPlaces((FactTable)tableOf[emit.Fact])));
@@ -337,12 +344,16 @@ sealed class PlanDivision
         }
 
         var layouts = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
+        // All that the plans have is asked for at once, each by the types that its plan knows.
+        Columns = new();
+        Columns.Learn(tables.Types.Keys.Select(layouts.KindOf).Concat(tables.Tables.SelectMany(t => Enumerable.Range(0, t.Columns.Count).Select(c => layouts.KindOf(t, c))))
+            .Concat(plans.Index().SelectMany(p => p.Item.Plan.Contents.Tables.SelectMany(t => Enumerable.Range(0, t.Columns.Count).Select(c => contents[p.Index].KindOf(t, c))))));
         foreach (var (table, number) in tables.Tables.Select((t, i) => (t, i)))
             for (var column = 0; column < table.Columns.Count; column++)
-                foreach (var (leaf, kind) in layouts.Storage(table, column).Index()) input.TableColumn.Add(new(tables.TableOf(table.Name), column, leaf, StoredAs(kind)));
+                foreach (var (leaf, kind) in Columns.Of(layouts.KindOf(table, column)).Index()) input.TableColumn.Add(new(tables.TableOf(table.Name), column, leaf, StoredAs(kind)));
         foreach (var (type, row) in tables.Types)
         {
-            foreach (var (leaf, kind) in layouts.Storage(type).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
+            foreach (var (leaf, kind) in Columns.Of(layouts.KindOf(type)).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
             if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
         }
 
@@ -381,14 +392,15 @@ sealed class PlanDivision
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         Tabled = output.TabledBy.Select(t => t.Solved.Index).ToHashSet();
-        shared = output.SameSide.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
+        shared = output.UsesBucketsOf.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
         foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);
         Kept = output.Keeps.ToLookup(k => k.Relation.Index, k => ((Local)Parts[k.Variable.Index], k.As));
         Held = output.HeldFor.ToLookup(k => (k.In.Index, k.Solution.Index), k => ((Local)Parts[k.Variable.Index], k));
         var steps = output.SideStep.ToLookup(s => (s.User.Index, s.Number), s => s.Step.Index);
-        Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]]));
+        var how = output.SearchedBy.ToDictionary(s => (s.User.Index, s.Number), s => s.How);
+        Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]], how.GetValueOrDefault((s.User.Index, s.Number))));
         var searched = output.SideRows.Where(s => s.IsSearched).ToLookup(s => s.Rule.Index, s => ((Scan)Parts[s.From.Index]).Table);
         var arguments = output.Argument.ToLookup(a => (a.In.Index, a.At.Step));
         var left = output.MadeTable.ToLookup(t => (t.In.Index, t.Step));
@@ -397,6 +409,7 @@ sealed class PlanDivision
         var folded = output.FoldedResult.ToLookup(r => r.Of.Index);
         var into = output.FoldedInto.ToLookup(r => r.Of.Index);
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)], into[f.Index].ToDictionary(r => r.Number)));
+        Places = output.PlacePart.ToLookup(p => (p.In.Index, tables.Tables[p.Fact.Index].Name), p => (p.As, p.Part));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
@@ -426,7 +439,7 @@ sealed class PlanDivision
     readonly Dictionary<(int User, int Number), (int User, int Number)> shared;
 
     /// <summary>The step that has put the rows into buckets which another one looks for. A step that finds them in the order of their table has not.</summary>
-    public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) && !Sides[first].IsSearched ? first : (user, number);
+    public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) ? first : (user, number);
 
     /// <summary>Gives rows that steps look for a number, the same for those of one relation by the same keys.</summary>
     static void Number(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)

@@ -59,7 +59,7 @@ sealed class Kernels
 
         // All frames are read together.
         var made = divisions.Where(d => d.Count > 0).ToDictionary(d => d, d => d.All().ToList());
-        Frames.Read(made.SelectMany(d => d.Value.Concat(d.Key.Recorder.Target == Target.Cpu ? [new(Role.Function), new(Role.Ending)] : []).Select(k => KeyOf(d.Key.Recorder.Target, k, k.Role == Role.Ending ? 0 : d.Key.Depth))));
+        var read = Frames.Read(made.SelectMany(d => d.Value.Concat(d.Key.Recorder.Target == Target.Cpu ? [new(Role.Function), new(Role.Ending)] : []).Select(k => KeyOf(d.Key.Recorder.Target, k, k.Role == Role.Ending ? 0 : d.Key.Depth))));
         foreach (var division in divisions.Where(d => d.Count > 0))
         {
             var recorder = division.Recorder;
@@ -100,7 +100,7 @@ sealed class Kernels
         void Add(Ref<Divided> whole, int number, Fill fill, Ref<Filler> place, int depth)
         {
             Put(whole, number, fill, place);
-            input.Kernel.Add(new(whole, number, FrameOf(Frames.Of(KeyOf(input.Divided[whole].Target, fill, depth))), place));
+            input.Kernel.Add(new(whole, number, FrameOf(read[KeyOf(input.Divided[whole].Target, fill, depth)]), place));
         }
 
         // The library's functions, by the names that the rules have for them.
