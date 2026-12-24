@@ -69,6 +69,12 @@ public class JoinTests
             body.Append($"    [Rule] static Facts<F{i}> Rule{i}(Table<P> tp, Table<Q> tq, Table<R> tr) => {query} select new F{i}({values});\n");
         }
 
+        return Wrap(facts, body, rules);
+    }
+
+    /// <summary>A program of some rules over the tables, with what fills them.</summary>
+    static string Wrap(StringBuilder facts, StringBuilder body, int rules)
+    {
         // A rule may be given only what it reads.
         foreach (var name in "PQR")
             body = new(string.Join("\n", body.ToString().Split('\n').Select(line => line.Contains($"in t{char.ToLowerInvariant(name)}") ? line : line.Replace($"Table<{name}> t{char.ToLowerInvariant(name)}, ", "").Replace($", Table<{name}> t{char.ToLowerInvariant(name)}", ""))));
@@ -92,15 +98,96 @@ public class JoinTests
             """.Replace("Enumerable", "System.Linq.Enumerable").Replace(".Select(i => new N(i))", ".ToArray()").Replace("[.. System.Linq.Enumerable.Range(0, 5).ToArray()]", "[new(0), new(1), new(2), new(3), new(4)]");
     }
 
+    /// <summary>
+    /// Rules whose tables are the links of a random pattern of up to five variables: circles of three to five, a diamond, cliques and whatever
+    /// else is in one piece. A link goes either way, and joins the rows before it on one variable or on both.
+    /// </summary>
+    static string Pattern(Random random, int rules)
+    {
+        var (facts, body) = (new StringBuilder(), new StringBuilder());
+        for (var i = 0; i < rules; i++)
+        {
+            (int, int)[] links = random.Next(4) switch
+            {
+                0 => Circle(random.Next(3, 6)),
+                1 => [(0, 1), (1, 2), (0, 2), (1, 3), (2, 3)],
+                2 => [(0, 1), (1, 2), (0, 2), (2, 3), (0, 3), (1, 3)],
+                _ => Connected(random.Next(3, 6), random.Next(3, 7)),
+            };
+            var bound = new Dictionary<int, string>();
+            var names = new List<string>();
+            var query = new StringBuilder();
+            foreach (var (one, two) in links)
+            {
+                var (from, to) = random.Next(2) == 0 && !bound.ContainsKey(one) && !bound.ContainsKey(two) ? (two, one) : (one, two);
+                // A link whose first end is new is read the other way round if that joins it by a variable that is there.
+                var table = "PQR"[random.Next(3)];
+                var t = $"t{names.Count}";
+                var (a, b) = random.Next(2) == 0 ? ("A", "B") : ("B", "A");
+                if (names.Count == 0) query.Append($"from {t} in t{char.ToLowerInvariant(table)}");
+                else if (bound.TryGetValue(from, out var x) && bound.TryGetValue(to, out var y))
+                    query.Append($" join {t} in t{char.ToLowerInvariant(table)} on new {{ X = {x}, Y = {y} }} equals new {{ X = {t}.{a}, Y = {t}.{b} }}");
+                else if (bound.TryGetValue(from, out x)) query.Append($" join {t} in t{char.ToLowerInvariant(table)} on {x} equals {t}.{a}");
+                else query.Append($" join {t} in t{char.ToLowerInvariant(table)} on {bound[to]} equals {t}.{b}");
+                bound.TryAdd(from, $"{t}.{a}");
+                bound.TryAdd(to, $"{t}.{b}");
+                names.Add(t);
+                if (random.Next(8) == 0) query.Append($" where {bound[from]} != {bound[to]}");
+            }
+
+            string Any() => bound.Values.ElementAt(random.Next(bound.Count));
+            var (combine, columns, values) = random.Next(5) switch
+            {
+                0 => ("Any", "int A", Any()),
+                1 => ("Any", "int A, int B, int C", $"{Any()}, {Any()}, {Any()}"),
+                2 => ("Max", "int A, int B", $"{Any()}, {Any()}"),
+                3 => ("Sum", "int A, long B", $"{Any()}, {Any()}"),
+                _ => ("Sum", "Ref<N> N, long B", $"{names[random.Next(names.Count)]}.N, 1"),
+            };
+            facts.Append($"[Fact(Combine.{combine})] public readonly partial record struct F{i}({columns});\n");
+            body.Append($"    [Rule] static Facts<F{i}> Rule{i}(Table<P> tp, Table<Q> tq, Table<R> tr) => {query} select new F{i}({values});\n");
+        }
+
+        return Wrap(facts, body, rules);
+
+        static (int, int)[] Circle(int length) => [.. Enumerable.Range(0, length).Select(v => (v, (v + 1) % length))];
+
+        // Each link after the first one meets a variable of those before it, and no two are between the same two.
+        (int, int)[] Connected(int variables, int count)
+        {
+            List<(int, int)> links = [(0, 1)];
+            var there = 2;
+            count = Math.Min(count, variables * (variables - 1) / 2);
+            while (links.Count < count)
+            {
+                var one = random.Next(there);
+                var other = random.Next(Math.Min(variables, there + 1));
+                if (one == other || links.Contains((one, other)) || links.Contains((other, one))) { if (there == 2 && variables == 2) break; continue; }
+                links.Add((one, other));
+                there = Math.Max(there, other + 1);
+            }
+
+            return [.. links];
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
-    public void Random_joins_agree(int part)
+    public void Random_joins_agree(int part) => Agree(Program, 10 * part);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Joins_of_patterns_agree(int part) => Agree(Pattern, 100 + 10 * part);
+
+    static void Agree(Func<Random, int, string> program, int first)
     {
-        for (var seed = 10 * part; seed < 10 * part + (Devices.Parallel.Count() > 2 ? 3 : 10); seed++)
+        for (var seed = first; seed < first + (Devices.Parallel.Count() > 2 ? 3 : 10); seed++)
         {
-            var source = Program(new Random(seed), 6);
+            var source = program(new Random(seed), 6);
             var assembly = Build.Load(source);
             var pipeline = assembly.GetType("Joined")!;
             var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
