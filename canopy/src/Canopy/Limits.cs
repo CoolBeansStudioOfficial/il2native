@@ -56,6 +56,10 @@ static class Limits
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
             Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
+            Keep when on == Backend.WebGpu => Proven(
+                "read each row and write each result once",
+                "one pass over the rows where the device has subgroups of at least 8, in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
+                + "Elsewhere a total of the flags, and then every row in its place", "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
             WriteBytes when on == Backend.Cpu => Proven("read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
             WriteBytes when on == Backend.Cuda => Proven(

@@ -1113,6 +1113,22 @@ sealed class GpuRecording
                 break;
             }
 
+            case Keep keep when ReferenceEquals(digits, GpuCommands.WideDigits):
+            {
+                var (said, words, blocks) = (NewSlot(), NewCount(), NewCount());
+                Add(Step.Divide, blocks, Rows(keep.Rows), GpuCommands.RowsAtOnce);
+                Add(Step.Scale, words, blocks, 2, 2);
+                Place(said, words);
+                Run(GpuCommands.Fill, words, [words, said, 0]);
+                yield return default;
+                PlaceColumn(keep.Index, Rows(keep.Rows));
+                Run(GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said, Slot(keep.Index)], group: GpuCommands.RowsAtOnce);
+                yield return default;
+                finished.Add(said);
+                Add(Step.Read, Rows(keep.Kept), said, Rows(Schedule.One));
+                break;
+            }
+
             case Keep keep:
             {
                 var places = PlacesOf(Slot(keep.Flags), Rows(keep.Rows), out var groups);
