@@ -12,7 +12,13 @@ public abstract class Device
     {
     }
 
-    /// <summary>One processor core, running the rules as the C# they are written in.</summary>
+    /// <summary>
+    /// One processor core, running the rules as the C# they are written in. In a browser that C# is run by Mono, whose
+    /// conversions from <see cref="float"/> and <see cref="double"/> to whole numbers give other results than .NET elsewhere when
+    /// the number is out of range or NaN, and to 8 and 16 bits also below zero, and from a <see cref="long"/> or
+    /// <see cref="ulong"/> to a <see cref="float"/> some large numbers are rounded the other way. So scalar gives other bytes
+    /// there for rules that convert such numbers. Every other device gives .NET's.
+    /// </summary>
     public static Device Scalar { get; } = new ScalarDevice();
 
     /// <summary>Every processor core, running generated C# over whole columns.</summary>
