@@ -57,7 +57,9 @@ public static class Shaping
 
     [Rule] static Facts<LeavesOut> Leaving(Table<Node> nodes) => from node in nodes.Rows from step in node.RouteOf where Tests(step.Kind) select new LeavesOut(node);
 
-    [Rule] static Facts<IsMerging> Merging(Table<DividedRule> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
+    [Rule] static Facts<OwnerIn> Owners(Table<DividedRule> rules) => from one in rules.Rows select new OwnerIn(one.In, one.Step, one.Rule);
+
+    [Rule] static Facts<IsMerging> Merging(Table<OwnerIn> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
 
     // Which groups are sorted.
 

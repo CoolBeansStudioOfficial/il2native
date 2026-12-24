@@ -27,6 +27,9 @@ namespace Canopy.Compiler.Rules;
 /// <param name="GoesToPlaces">Whether what it makes goes straight to the places that its fact has for each row that it could be about.</param>
 [Table] public readonly partial record struct DividedRule(Ref<Partition> In, int Step, Ref<Owner> Rule, bool GoesToPlaces);
 
+/// <summary>A rule in a step that is divided by rules, alone or with others. What does not depend on how it ends is said for these.</summary>
+[Fact(Combine.Any)] public readonly partial record struct OwnerIn(Ref<Partition> In, int Step, Ref<Owner> Rule);
+
 // What is asked for.
 
 /// <summary>A variable that an expression, or anything else in a rule, uses.</summary>
