@@ -142,7 +142,7 @@ sealed class Solver
     }
 
     Tiling? TilingOf(Expand along) =>
-        along is { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row) && tables[owner.Table] is InputTable && tables[rows] is InputTable
+        along is { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row)
             ? new(owner.Table, column.Name, rows)
             : null;
 
@@ -231,8 +231,8 @@ sealed class Solver
         input.Pair.AddRange([.. pairs.Select((p, i) => new Pair(all[p.One], all[p.Other], flat.Groups[i]))]);
         var result = RepeatSharing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var before = output.RepeatsBefore.ToDictionary(r => r.Step.Index, r => r.Number);
-        var groups = sharing.GroupBy(s => before[s.Index]).ToList();
+        var place = output.PlaceAfterSharing.ToDictionary(r => r.Step.Index, r => r.Place);
+        var groups = sharing.GroupBy(s => place[s.Index]).ToList();
         if (groups.Count == sharing.Count) return;
         foreach (var group in groups)
         {
@@ -244,7 +244,7 @@ sealed class Solver
 
         // What needs none of the repeats that end next comes before them.
         HashSet<Step> joined = [.. groups.SelectMany(g => g.Skip(1)).Select(s => s.Item)];
-        List<int> order = [.. steps.Index().OrderBy(s => before[s.Index]).ThenBy(s => s.Item.MayShare).Where(s => !joined.Contains(s.Item)).Select(s => s.Index)];
+        List<int> order = [.. steps.Index().OrderBy(s => place[s.Index]).Where(s => !joined.Contains(s.Item)).Select(s => s.Index)];
         var placeOf = order.Index().ToDictionary(o => o.Item, o => o.Index);
         foreach (var group in groups)
             foreach (var other in group.Skip(1)) placeOf.Add(other.Index, placeOf[group.First().Index]);

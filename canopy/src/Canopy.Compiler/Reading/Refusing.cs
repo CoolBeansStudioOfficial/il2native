@@ -329,11 +329,16 @@ static class Stateful
     static Facts<CanBe> Combined(Table<Operation> all) =>
         from op in all.Rows where Making.TreeOf(op) == NodeKind.SolveUp from combine in op.C from body in combine.A from value in body.Value select new CanBe(op, combine, value);
 
-    [Rule] static Facts<CanBe> Parts(Table<CanBe> all, Table<Holds> holds) => from one in all join part in holds on one.Made equals part.Of select new CanBe(one.Tree, one.At, part.Part);
+    /// <summary>Whether something is so or not so. No value of an enum comes out of it, whatever it was found out from.</summary>
+    static bool IsTruth(Ref<Made> made) => made.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool;
+
+    [Rule]
+    static Facts<CanBe> Parts(Table<CanBe> all, Table<Holds> holds) =>
+        from one in all where !IsTruth(one.Made) join part in holds on one.Made equals part.Of select new CanBe(one.Tree, one.At, part.Part);
 
     [Rule]
     static Facts<CanBe> InFunctions(Table<CanBe> all) =>
-        from one in all where one.Made.Kind == NodeKind.Call from target in one.Made.By.Target from body in target.Body from whole in body.Root.Value select new CanBe(one.Tree, one.At, whole);
+        from one in all where one.Made.Kind == NodeKind.Call && !IsTruth(one.Made) from target in one.Made.By.Target from body in target.Body from whole in body.Root.Value select new CanBe(one.Tree, one.At, whole);
 }
 
 /// <summary>Reads rules and row functions: from what the C# compiler understood of them to the parts of a plan, or to why there is none.</summary>

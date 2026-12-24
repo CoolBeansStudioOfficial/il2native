@@ -5,23 +5,16 @@ using Canopy.Cuda;
 
 namespace Canopy.Compiler.Cuda;
 
-/// <summary>How much of a repeat fits into one kernel without rounds. See <see cref="CudaFlowFrame"/>.</summary>
-static class CudaFlow
-{
-    /// <summary>The most facts that a repeat may have, and how often rules may read them. In each step, a thread looks for work for each fact, and there is room for a task for each use.</summary>
-    public const int MostFacts = 48, MostUses = 200;
-}
-
 sealed partial class CudaKernels
 {
     /// <param name="first">What to do with the rows of rules that wait for no fact.</param>
     /// <param name="rules">How many rules count what they make.</param>
     /// <param name="control">The column of counters that <see cref="CudaFlowing"/> describes.</param>
     /// <param name="given">The row counts of all there is to begin with.</param>
-    /// <param name="tasks">How many tasks a block can have, and how many words each has.</param>
+    /// <param name="sizes">How many tasks a block keeps and can have, and how many words each has.</param>
     public KernelReads AddFlow(
         IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first, int rules, int control,
-        out IReadOnlyList<int> given, out int tasks, out int taskWords)
+        FlowTasks sizes, out IReadOnlyList<int> given)
     {
         // A thread makes one fact at a time, so all have the same registers.
         var narrow = facts.Max(f => f.Known.Count(c => !recorder.IsWide(c)) + f.Held.Count);
@@ -49,8 +42,6 @@ sealed partial class CudaKernels
         given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];
         var uses = sources.SelectMany(s => s.Uses).ToList();
         var most = Math.Max(uses.Max(u => u.Count) - 2, 0);
-        var usual = 512 + uses.Count + sources.Count;
-        var (room, taskSize) = (tasks, taskWords) = (usual + (2 * uses.Max(u => u.Count)), 4 + most);
         var parts = new List<(FlowStage Stage, int Number, int Next)>();
         var others = uses.Count;
         foreach (var use in uses)
@@ -86,7 +77,7 @@ sealed partial class CudaKernels
             return new(Role.Flow, control, facts.Count, sources.Count, uses.Count, begun, rules)
             {
                 Traits = If(rules > 0, Traits.Counts) | If(begun > 0, Traits.Awaits) | If(facts.Any(IsListed), Traits.Improves),
-                Texts = [Text(room), Text(taskSize), Text(CudaFlowing.NumbersAt(sources.Count)), Text(usual)],
+                Texts = [Text(sizes.Room), Text(sizes.Words), Text(CudaFlowing.NumbersAt(sources.Count)), Text(sizes.Usual)],
                 Inner =
                 [
                     .. live.Order().Select(c => new Fill(Role.Live, c)), .. arrays.Select(a => new Fill(Role.Array) { Texts = [a] }), .. Enumerable.Range(0, most).Select(_ => new Fill(Role.Met)),
@@ -101,7 +92,7 @@ sealed partial class CudaKernels
     static Spelled Text(int number) => number.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Whether its rows are taken from a list, because rules read a value that can improve.</summary>
-    static bool IsListed(FlowFact fact) => fact.Better is not null && fact.Uses.Count > 0;
+    static bool IsListed(FlowFact fact) => fact.Better is { Pending: >= 0 };
 
     static Fill TableOf(FlowFact fact) => IsListed(fact)
         ? new(Role.Table, fact.Ready, 0, fact.Better!.Pending, fact.Better.List) { Traits = Traits.Alone | Traits.Listed }

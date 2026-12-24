@@ -71,21 +71,8 @@ sealed class FactUses
 
     public FactUse Of(string fact) => uses[fact];
 
-    /// <summary>Whether values of a type can be combined in place, because one word orders them.</summary>
-    public bool IsReducible(Combining combine, PlanType? type) => IsReducible(layouts, combine, type);
-
-    public static bool IsReducible(Layouts layouts, Combining combine, PlanType? type) => combine switch
-    {
-        Combining.Sum => true,
-        Combining.Any when type is null => true,
-        Combining.Any or Combining.All or Combining.Min or Combining.Max => type is not null && HasOneWord(layouts, type),
-        _ => false,
-    };
-
     /// <summary>Whether one word orders the values of a type, which are one number.</summary>
     public static bool HasOneWord(Layouts layouts, PlanType type) => type is not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)];
-
-    public bool IsReducible(FactTable fact) => fact.AtMostOnePerRow && fact.Nesting == 0 && IsReducible(fact.Combine, fact.HasValue ? fact.Columns[fact.Keys].Type : null);
 
     public bool IsDirect(FactTable fact) => uses.TryGetValue(fact.Name, out var use) && use.IsDirect;
 

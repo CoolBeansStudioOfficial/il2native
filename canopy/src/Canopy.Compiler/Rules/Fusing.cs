@@ -91,6 +91,13 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 [Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
 public static class Fusing
 {
+    /// <summary>
+    /// How much memory the search for the best order may take, before a good one is looked for instead: enough for all that steps need, and
+    /// for some thousand states. IL2Native's front end has 17. Only steps that wait for each other in many ways at once take more, and no
+    /// search could go through all of those.
+    /// </summary>
+    public static long ExactWithin(int steps) => (1 << 19) + 64L * steps * steps;
+
     // Sets of places.
 
     internal static PlaceSet None() => new(0, 0, 0, 0);

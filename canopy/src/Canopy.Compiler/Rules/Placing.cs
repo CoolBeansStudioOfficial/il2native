@@ -128,13 +128,19 @@ public enum Side
 /// <summary>That a body has something that cannot be done for several rows at a time.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSingle(Ref<Body> Body);
 
+/// <summary>
+/// That an effect has something, or a part of it. A list of arguments can be left of a call that nothing has: its parts are needed
+/// nowhere because of it.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct IsHeld(Ref<Quantity> Of);
+
 /// <summary>Finds where steps are done.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(Body), typeof(Block), typeof(Effect), typeof(Holds), typeof(Listing), typeof(HasTurns), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(SaidSetting), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given)],
-    Rules = [typeof(Weighting), typeof(HavingZones), typeof(BlocksIn), typeof(MaybeBeingIn), typeof(NotBeingIn), typeof(Deepening), typeof(Rising), typeof(Turning), typeof(BeingDue), typeof(Seeing)])]
+    Rules = [typeof(Weighting), typeof(BeingHeld), typeof(HavingZones), typeof(BlocksIn), typeof(MaybeBeingIn), typeof(NotBeingIn), typeof(Deepening), typeof(Rising), typeof(Turning), typeof(BeingDue), typeof(Seeing)])]
 public static class Placing
 {
     /// <summary>Whether something is worth remembering rather than computing it again.</summary>
@@ -177,7 +183,7 @@ public static class Placing
     [Rule]
     static Facts<Use> ByQuantities(Table<Quantity> all) =>
         from q in all.Rows
-        where q.HasZones
+        where q.HasZones && q.IsHeld
         from slot in q.Body.All.Slots.Part(0, 3).Rows
         from part in PartOf(q, slot.Number)
         where part.HasZones
@@ -398,6 +404,18 @@ static class Weighting
         select new Effort(q, Own(q) + x + y + z);
 
     [Rule] static Facts<Effort> OfCounts(Table<Quantity> all) => from q in all.Rows where q.Form == QuantityKind.RowCount select new Effort(q, 1);
+}
+
+[Repeat(BoundedBy = "how deep expressions are")]
+static class BeingHeld
+{
+    [Rule] static Facts<IsHeld> ByEffects(Table<Holds> all) => from one in all select new IsHeld(one.Is);
+
+    [Rule] static Facts<IsHeld> First(Table<Quantity> all) => from q in all.Rows where q.IsHeld from part in q.A select new IsHeld(part);
+
+    [Rule] static Facts<IsHeld> Second(Table<Quantity> all) => from q in all.Rows where q.IsHeld from part in q.B select new IsHeld(part);
+
+    [Rule] static Facts<IsHeld> Third(Table<Quantity> all) => from q in all.Rows where q.IsHeld from part in q.C select new IsHeld(part);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]

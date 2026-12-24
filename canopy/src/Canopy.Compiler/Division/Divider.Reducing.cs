@@ -18,8 +18,6 @@ sealed partial class Divider
         public IReadOnlyList<int> Columns => Stored ?? (Column < 0 ? [] : [Column]);
     }
 
-    static bool IsReducible(Layouts layouts, Combining combine, PlanType? type) => FactUses.IsReducible(layouts, combine, type);
-
     public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
 
     /// <summary>Makes a place for each value of each row, and one that says whether the row has any.</summary>

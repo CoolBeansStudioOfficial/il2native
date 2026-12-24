@@ -69,7 +69,7 @@ public enum Parameter
     MustEqualExpected = 32 * (int)CommandKind.MustEqual, MustEqualActual, MustEqualProblem,
     WriteBytesRows = 32 * (int)CommandKind.WriteBytes, WriteBytesPieces, WriteBytesLength, WriteBytesFirst, WriteBytesSecond, WriteBytesThird, WriteBytesInput,
     WriteBytesSize, WriteBytesOutput,
-    FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade,
+    FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade, FlowClosure,
     AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade,
     LookupLeft = 32 * (int)CommandKind.Lookup, LookupWords, LookupRows, LookupStart, LookupMembers,
     ComposeFromWords = 32 * (int)CommandKind.Compose, ComposeFrom, ComposeFromRows, ComposeToWords, ComposeTo, ComposeToRows, ComposeMade, ComposeWrites,
@@ -94,6 +94,9 @@ public enum Parameter
 
     /// <summary>The same for those that come in lists: where the facts about the row begin, and how many there are, or -1 for a set that is unknown.</summary>
     TableFirst, TableCount,
+
+    /// <summary>For a fact of a repeat: the rows that are new, and the rows that new or changed facts are about.</summary>
+    TableNew, TableChanged,
 
     /// <summary>For facts that state a nesting: how deep each is nested.</summary>
     TableNesting,

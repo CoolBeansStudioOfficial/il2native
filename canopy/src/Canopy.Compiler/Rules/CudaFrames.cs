@@ -8,13 +8,23 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 static class CudaFrames
 {
+    /// <summary>What a kernel's variants can be.</summary>
+    public static IEnumerable<int> VariantsOf(Role kernel) => kernel switch
+    {
+        Role.None => [],
+        Role.Compact => [1, 2, 4, 8],
+        Role.Spread => Enumerable.Range(0, 2 * (int)SpreadForm.Passing),
+        Role.Finishing => Enum.GetValues<StateForm>().Select(form => (int)form),
+        _ => [0],
+    };
+
     /// <param name="variant">Which of several a kernel needs. What it says depends on the kernel.</param>
     public static string Of(Role kernel, int variant) => (kernel switch
     {
         Role.Apply => Apply,
         Role.Sizes => Sizes,
         Role.Emplace => Emplace,
-        Role.Compact => Compact(variant),
+        Role.Compact => Compact(RowsAtOnce(variant)),
         Role.Chain => Chain,
         Role.Links => Links,
         Role.Count => Count,
@@ -106,6 +116,9 @@ static class CudaFrames
     /// computed once.
     /// </summary>
     /// <param name="each">How many rows each lane has of a tile.</param>
+    /// <summary>How many rows a lane of the kernel that compacts takes at once: fewer, the more words each of them keeps.</summary>
+    static int RowsAtOnce(int words) => words <= 2 ? 8 : words <= 6 ? 4 : words <= 12 ? 2 : 1;
+
     static string Compact(int each) => Columns + """
         own uint made;
         §for kept§
@@ -594,9 +607,6 @@ static class CudaFrames
     // The general form. A row is a map: from each state to the next one, with what it adds to each total. A few states have statements of their
     // own. For more there is one filler, which is the one that a loop is at.
 
-    /// <summary>How many rows one lane takes.</summary>
-    public const int RowsInFold = 8;
-
     /// <summary>Does something for each state.</summary>
     static string ForStates(string text) => "§for case§§if many§for (uint k = 0u; k < §states§u; k++) §end§{ " + text + " }§end§";
 
@@ -666,7 +676,7 @@ static class CudaFrames
             }
             Map rows_of(uint first, uint rows) {
                 var result = nothing();
-                for (uint row = first; row < min(first + {{RowsInFold}}u, rows); row++) {
+                for (uint row = first; row < min(first + {{Fold.CudaRowsInLane}}u, rows); row++) {
                     {{Begin}}
                     {{ForStates($"var step = advance(row, {Next("result", "§at§")}); {Keep("§at§", "step.s")} §for total§result.a§total§[§at§] += step.a§total§; §end§")}}
                     {{End}}
@@ -743,10 +753,10 @@ static class CudaFrames
                 var rows = (uint)§rows§;
                 find_columns();
                 while (true) {
-                    var tile = next_tile(rows, {{256 * RowsInFold}}u);
+                    var tile = next_tile(rows, {{256 * Fold.CudaRowsInLane}}u);
                     if (tile == none) { break; }
-                    var first = tile * {{256 * RowsInFold}}u;
-                    var row = first + tid * {{RowsInFold}}u;
+                    var first = tile * {{256 * Fold.CudaRowsInLane}}u;
+                    var row = first + tid * {{Fold.CudaRowsInLane}}u;
                     var map = rows_of(row, rows);
                     for (uint far = 1u; far < 32u; far = far * 2u) {
                         var left = shuffle(map, lane - far);
@@ -759,13 +769,13 @@ static class CudaFrames
                     if (tid == 0u) {
                         var all_ = maps[0];
                         for (uint i = 1u; i < 8u; i++) { all_ = both(all_, maps[i]); }
-                        carried_in = arrive(tile, all_, first + {{256 * RowsInFold}}u >= rows);
+                        carried_in = arrive(tile, all_, first + {{256 * Fold.CudaRowsInLane}}u >= rows);
                     }
                     sync();
                     var carried = carried_in;
                     for (uint i = 0u; i < warp; i++) { carried = after(carried, maps[i]); }
                     carried = after(carried, before);
-                    for (uint i = row; i < min(row + {{RowsInFold}}u, rows); i++) {
+                    for (uint i = row; i < min(row + {{Fold.CudaRowsInLane}}u, rows); i++) {
                         var step = finish(i, carried);
                         carried.s = step.s;
                         §for total§carried.a§total§ += step.a§total§; §end§

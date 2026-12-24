@@ -9,7 +9,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>A repeat of the plan whose facts spread.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
-[Table] public readonly partial record struct SpreadRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Range<GrownFact> Grows);
+[Fact(Combine.Any)] public readonly partial record struct SpreadRepeat(Ref<Partition> In, int Step, Ref<Together> Rules, Range<GrownFact> Grows);
 
 /// <summary>That rules before the repeat have made some of a fact.</summary>
 [Table] public readonly partial record struct MadeEarlier(Ref<GrownFact> Fact);
@@ -194,7 +194,9 @@ public static class WaitFinding
 
     [Rule] static Facts<FirstNode> First(Table<Owner> owners) => from rule in owners.Rows where rule.Kind == OwnerKind.Rule && rule.In.IsRepeat select new FirstNode(rule.In, rule.Root);
 
-    [Rule] static Facts<PlaceInRepeat> Places(Table<RuleIn> all) => from one in all select new PlaceInRepeat(one.Rule, one.Number);
+    [Rule]
+    static Facts<PlaceInRepeat> Places(Table<RuleIn> all, Table<SpreadRepeat> repeats) =>
+        from one in all.Rows join repeat in repeats.Rows on one.Rule.In equals repeat.Rules select new PlaceInRepeat(one.Rule, one.Number);
 
     [Rule] static Facts<SpreadsFrom> From(Table<GoesBack> all) => from one in all.Rows where !IsStep(one.Relation) select new SpreadsFrom(one.Rule, one.Relation);
 

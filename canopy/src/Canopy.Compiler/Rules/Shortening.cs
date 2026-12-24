@@ -18,12 +18,18 @@ namespace Canopy.Compiler.Rules;
 [Stage(
     Reads = [
         typeof(Formula), typeof(Meaning), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Turn), typeof(Saying), typeof(Clause), typeof(Item), typeof(Grouping), typeof(Mention),
-        typeof(IsOutput)],
+        typeof(IsOutput), typeof(AllOfIt)],
     Rules = [typeof(Speaking), typeof(Helping), typeof(CountingWays), typeof(Wanting), typeof(Seating), typeof(Resting), typeof(Gathering), typeof(Proving), typeof(Costing)])]
 public static class Shortening
 {
     /// <summary>How many cases a clause may have, how many ways to choose its rows are tried, and how many rows it may have for that.</summary>
     internal const int MostCases = 16, MostWays = 256, MostRows = 16;
+
+    // A rule that a repeat does not need is only taken out once no repeat can go from row to row, which leaves out more.
+
+    [Rule] static Facts<GoesByRowsSomewhere> Somewhere(Table<GoesByRows> all) => from way in all select new GoesByRowsSomewhere(way.Of.Repeat.All);
+
+    [Rule] static Facts<SpareNow> Spares(Table<FirstSpare> all) => from spare in all where !spare.Step.All.GoesByRowsSomewhere select new SpareNow(spare.Step, spare.Clause);
 
     /// <summary>Whether a fact only says that something is so of a row.</summary>
     internal static bool IsFlag(Ref<Declared> fact) => fact.IsFact && fact.Combine == Combining.Any && Bypassing.IsFlag(fact);
@@ -1061,7 +1067,7 @@ static class Costing
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Turn), typeof(Saying), typeof(Clause), typeof(Item), typeof(Grouping), typeof(Mention), typeof(IsOutput),
-        typeof(byte)],
+        typeof(AllOfIt), typeof(byte)],
     Stages = [typeof(Shortening)],
-    Outputs = [typeof(Term), typeof(At), typeof(Basis), typeof(IsSaidAs), typeof(FirstSpare), typeof(GoesByRows), typeof(NewRule), typeof(NewTest)])]
+    Outputs = [typeof(Term), typeof(At), typeof(Basis), typeof(IsSaidAs), typeof(SpareNow), typeof(GoesByRows), typeof(NewRule), typeof(NewTest)])]
 public static partial class DetourFinding;

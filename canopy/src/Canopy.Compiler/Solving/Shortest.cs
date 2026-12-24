@@ -28,7 +28,10 @@ sealed class Shortest
     public static IReadOnlyList<PlanStep> Of(Library contents, IReadOnlyList<string> outputs)
     {
         var shortest = new Shortest(contents, outputs);
-        do shortest.LeaveUnneeded(); while (shortest.Shorten());
+        while (shortest.steps.Count > 0 && shortest.Shorten(shortest.LookAt()))
+        {
+        }
+
         return shortest.steps;
     }
 
@@ -36,35 +39,38 @@ sealed class Shortest
 
     static string? MadeBy(Rule rule) => (rule.Output as Emit)?.Fact;
 
-    readonly Dictionary<Rule, HashSet<string>> mentions = new(ReferenceEqualityComparer.Instance);
+    // What there is to say.
 
-    /// <summary>The tables that a rule has to do with in any way but making them.</summary>
-    HashSet<string> MentionsOf(Rule rule)
+    /// <summary>What rules find of the steps before anything is said of them. See <see cref="Sayings"/>.</summary>
+    /// <param name="Mentions">For each step the tables that it has to do with in any way but making them.</param>
+    /// <param name="Kinds">How much of each rule clauses say.</param>
+    /// <param name="Flagged">The rows of facts that are gone over as the rows that these are about.</param>
+    /// <param name="Spreads">For a rule that finds groups the repeats that find something of the rows in them.</param>
+    sealed record Look(IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, HashSet<object> Flagged, ILookup<object, int> Spreads);
+
+    /// <summary>Leaves out the steps that nobody needs, and looks at the others.</summary>
+    Look LookAt()
     {
-        if (mentions.TryGetValue(rule, out var known)) return known;
-        var all = rule.Reads.ToHashSet();
-        foreach (var expr in Nodes.All(rule).OfType<Expr>())
-            if ((expr.Type is OptionalType optional ? optional.Of : expr.Type) is RefType row) all.Add(row.Table);
-        return mentions[rule] = all;
-    }
-
-    // Steps whose facts nobody needs.
-
-    void LeaveUnneeded()
-    {
-        if (steps.Count == 0) return;
-        var input = new UseFinding.Input();
+        var types = contents.Types.ToDictionary(t => t.Name);
+        var functions = contents.Functions.Concat<RowFunction>(contents.Descriptions).ToDictionary(f => f.Name);
+        var input = new SayingFinding.Input();
+        var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
+        foreach (var output in outputs) names.LearnTable(output);
+        var flat = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [.. steps.Select(s => (RulesOf(s), s is Repeat))], [], name => functions[name], out var owners);
         var all = input.Equation.AddRange([.. steps.Select((_, i) => new Equation(i, -1))]);
-        var makers = steps.SelectMany((s, i) => RulesOf(s).Select(r => (Fact: MadeBy(r), Step: i))).Distinct().ToLookup(m => m.Fact ?? "", m => m.Step);
-        for (var i = 0; i < steps.Count; i++)
-        {
-            input.Need.AddRange([.. RulesOf(steps[i]).SelectMany(MentionsOf).Distinct().SelectMany(f => makers[f]).Distinct().Where(m => m != i).Select(m => new Need(all[i], all[m]))]);
-            if (RulesOf(steps[i]).Any(r => MadeBy(r) is not { } fact || outputs.Contains(fact))) input.Final.Add(new(all[i]));
-        }
+        var stepOf = steps.SelectMany((s, i) => RulesOf(s).Select(_ => i));
+        input.HeldByStep.AddRange([.. flat.Owners.Index().Where(o => o.Item is Rule).Zip(stepOf, (owner, step) => new HeldByStep(owners[owner.Index], all[step]))]);
+        input.GivenOut.AddRange([.. outputs.Select(o => new GivenOut(names.TableOf(o)))]);
+        var result = SayingFinding.Run(input, Device.SingleCore);
+        var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
 
-        var result = UseFinding.Run(input, Device.SingleCore);
-        var used = (result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}")).IsOfUse.Select(s => s.Step.Index).ToHashSet();
-        steps = [.. steps.Where((_, i) => used.Contains(i))];
+        List<int> used = [.. made.IsOfUse.Select(s => s.Step.Index).Order()];
+        steps = [.. used.Select(i => steps[i])];
+        var placeOf = used.Index().ToDictionary(u => u.Item, u => u.Index);
+        var mentions = made.StepMentions.ToLookup(m => m.Step.Index, m => names.Tables[m.Table.Index].Name);
+        return new(
+            [.. used.Select(i => (IReadOnlyList<string>)[.. mentions[i]])], made.SaidAs.ToDictionary(k => flat.Owners[k.Rule.Index], k => k.Kind, ReferenceEqualityComparer.Instance),
+            new(made.IsOverRows.Select(o => flat.Parts[o.Scan.Index])), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance));
     }
 
     // Clauses.
@@ -95,67 +101,74 @@ sealed class Shortest
         }
     }
 
-    /// <summary>The fact of a rule that only says that something is so of rows.</summary>
-    bool IsFlag(string fact) => tables[fact] is FactTable { HasValue: false, Combine: Combining.Any, Keys: 1, Nesting: 0, Columns: [{ Type: RefType }] };
-
-    /// <summary>A rule as rows and tests, or null if it does more than bring rows together and look at them.</summary>
-    Parts? PartsOf(Rule given)
+    /// <summary>A rule that brings rows together and looks at them, as rows and tests.</summary>
+    Parts PartsOf(Rule given, HashSet<object> overRows)
     {
-        if (given.Output is not Emit) return null;
         var rule = Nodes.Replace(given, Nodes.All(given).OfType<Local>().Distinct().ToDictionary(l => l.Id, l => (Expr)numbers.New(l.Type)));
 
         // Going over a fact that something is so of rows is going over these rows.
         var flagged = new Dictionary<Local, Local>();
-        foreach (var scan in Nodes.All(rule.Rows).OfType<Scan>())
-            if (tables[scan.Table] is FactTable && IsFlag(scan.Table) && !Nodes.All(rule).Any(n => n is not (ColumnOf or Scan) && Nodes.Children(n).Any(c => c.Equals(scan.Row)))) flagged.Add(scan.Row, numbers.New(tables[scan.Table].Columns[0].Type));
+        foreach (var (scan, own) in Nodes.All(given.Rows).OfType<Scan>().Zip(Nodes.All(rule.Rows).OfType<Scan>()))
+            if (overRows.Contains(scan)) flagged.TryAdd(own.Row, numbers.New(tables[own.Table].Columns[0].Type));
         if (flagged.Count > 0) rule = Nodes.Rewrite(rule, node => node is ColumnOf { Row: Local row } && flagged.TryGetValue(row, out var known) ? known : node);
         var parts = new Parts([], [], [], (Emit)rule.Output);
-        return Take(rule.Rows) ? parts : null;
+        Take(rule.Rows);
+        return parts;
 
-        bool Take(Relation rows)
+        void Take(Relation rows)
         {
             switch (rows)
             {
-                case Unit: return true;
+                case Unit: break;
 
                 case Scan scan when flagged.TryGetValue(scan.Row, out var row):
                     parts.Rows.Add((row, ((RefType)row.Type).Table));
                     parts.Tests.Add(new FactOf(Bool, row, scan.Table));
-                    return true;
+                    break;
 
-                case Scan scan:
-                    parts.Rows.Add((scan.Row, scan.Table));
-                    return true;
+                case Scan scan: parts.Rows.Add((scan.Row, scan.Table)); break;
 
-                case Filter filter when Take(filter.Input):
+                case Filter filter:
+                    Take(filter.Input);
                     parts.Require(filter.Condition);
-                    return true;
+                    break;
 
-                case Let let when Take(let.Input):
+                case Let let:
+                    Take(let.Input);
                     parts.Named.Add(let.Variable, let.Value);
-                    return true;
+                    break;
 
-                case Present present when Take(present.Input):
+                case Present present:
+                    Take(present.Input);
                     parts.Require(new HasValue(Bool, present.Optional));
                     parts.Named.Add(present.Value, new ValueOf(present.Value.Type, present.Optional));
-                    return true;
+                    break;
 
-                case Join join when Take(join.Left) && Take(join.Right): return AreEqual(join.LeftKeys, join.RightKeys);
-                case Exists exists when Take(exists.Input) && Take(exists.Other): return AreEqual(exists.Keys, exists.OtherKeys);
+                case Join join:
+                    Take(join.Left);
+                    Take(join.Right);
+                    AreEqual(join.LeftKeys, join.RightKeys);
+                    break;
 
-                case Expand expand when Take(expand.Input):
+                case Exists exists:
+                    Take(exists.Input);
+                    Take(exists.Other);
+                    AreEqual(exists.Keys, exists.OtherKeys);
+                    break;
+
+                case Expand expand:
+                    Take(expand.Input);
                     parts.Rows.Add((expand.Row, ((RefType)expand.Row.Type).Table));
                     parts.Tests.Add(new RangeContains(Bool, expand.Range, expand.Row));
-                    return true;
+                    break;
 
-                default: return false;
+                default: throw new NotSupportedException(rows.GetType().Name);
             }
         }
 
-        bool AreEqual(Seq<Expr> ones, Seq<Expr> others)
+        void AreEqual(Seq<Expr> ones, Seq<Expr> others)
         {
             foreach (var (one, other) in ones.Zip(others)) parts.Tests.Add(new Binary(Bool, BinaryKind.Equal, one, other));
-            return true;
         }
     }
 
@@ -168,11 +181,10 @@ sealed class Shortest
 
     static readonly Dictionary<Local, Expr> NoNames = [];
 
-    /// <summary>What is so of rows of a tree: from the start, and because it is so of a parent. Null if a rule is something else.</summary>
-    Said[]? TreeOf(int step, Rule rule)
+    /// <summary>What is so of rows of a tree: from the start, and because it is so of a parent.</summary>
+    Said[] TreeOf(int step, Rule rule)
     {
-        if (rule.Rows is not Filter { Input: SolveDown down } only || !only.Condition.Equals(down.After) || rule.Output is not Emit { Columns: [var about] } made || !about.Equals(down.Row)
-            || !down.After.Type.Equals(Bool) || !IsFlag(made.Fact)) return null;
+        var (down, made) = ((SolveDown)((Filter)rule.Rows).Input, (Emit)rule.Output);
         var row = numbers.New(down.Row.Type);
         var parent = Nodes.Replace(down.Parent, new Dictionary<int, Expr> { [down.ParentRow.Id] = row });
         var becomes = Nodes.Replace(down.Step.Result, new Dictionary<int, Expr> { [down.Step.Row.Id] = row, [down.Step.State.Id] = new Local(Bool, Weighing.Here) });
@@ -199,54 +211,27 @@ sealed class Shortest
             [(link, collapse.Links), .. ends.Append(new FactOf(Bool, giver, spread)).Append(new Binary(Bool, BinaryKind.NotEqual, giver, taker)).Append(new Binary(Bool, BinaryKind.NotEqual, taker, giver)).Select(t => (t, (string?)null))], NoNames);
     }
 
-    /// <summary>The steps that something said of the facts of repeats can depend on, or be needed for.</summary>
-    HashSet<int> StepsToSay(IReadOnlyList<int> repeats)
-    {
-        var makers = steps.SelectMany((s, i) => RulesOf(s).Select(r => (Fact: MadeBy(r), Step: i))).Distinct().ToLookup(m => m.Fact ?? "", m => m.Step);
-        var grown = repeats.SelectMany(r => ((Repeat)steps[r]).Grows).ToHashSet();
-        var waiting = new Stack<int>(repeats.Concat(steps.Index().Where(s => s.Item is RunRule run && MentionsOf(run.Rule).Overlaps(grown)).Select(s => s.Index)));
-        var all = new HashSet<int>();
-        while (waiting.TryPop(out var step))
-            if (all.Add(step))
-                foreach (var maker in RulesOf(steps[step]).SelectMany(MentionsOf).Distinct().SelectMany(f => makers[f])) waiting.Push(maker);
-        return all;
-    }
-
     // What is found.
 
     /// <summary>Leaves out what the steps are found not to need, and says whether that was anything.</summary>
-    bool Shorten()
+    bool Shorten(Look look)
     {
-        var repeats = steps.Index().Where(s => s.Item is Repeat repeat && repeat.Grows.Any(IsFlag)).Select(s => s.Index).ToList();
-        if (repeats.Count == 0) return false;
-        var toSay = StepsToSay(repeats);
+        if (look.Kinds.Count == 0) return false;
         var said = new List<Said>();
         var kinds = new List<(int Step, string? Makes, SayingKind Kind)>();
         var links = new List<(int Saying, int Repeat, string Table, int First)>();
         for (var i = 0; i < steps.Count; i++)
             foreach (var (place, rule) in RulesOf(steps[i]).Index())
             {
-                var kind = SayingKind.More;
-                if (toSay.Contains(i))
-                    if (PartsOf(rule) is { } parts)
+                var kind = look.Kinds.GetValueOrDefault(rule, SayingKind.More);
+                if (kind == SayingKind.Whole) said.Add(SaidOf(i, place, PartsOf(rule, look.Flagged)));
+                else if (kind == SayingKind.Tree) said.AddRange(TreeOf(i, rule));
+                else if (kind == SayingKind.Groups)
+                    foreach (var repeat in look.Spreads[rule])
                     {
-                        said.Add(SaidOf(i, place, parts));
-                        kind = SayingKind.Whole;
-                    }
-                    else if (steps[i] is RunRule && TreeOf(i, rule) is { } tree)
-                    {
-                        said.AddRange(tree);
-                        kind = SayingKind.Tree;
-                    }
-                    else if (rule is { Rows: Collapse collapse, Output: Emit { Fact: var group, Columns: [var member, var first] } } && member.Equals(collapse.Row) && first.Equals(collapse.Group))
-                    {
-                        kind = SayingKind.Groups;
-                        foreach (var repeat in repeats)
-                            if (steps[repeat] is Repeat { Grows: [var spread] } && tables[spread].Columns is [{ Type: RefType { Table: var about } }] && about == collapse.Table)
-                            {
-                                links.Add((kinds.Count, repeat, collapse.Table, said.Count));
-                                said.AddRange(LinksOf(i, collapse, group, spread));
-                            }
+                        var collapse = (Collapse)rule.Rows;
+                        links.Add((kinds.Count, repeat, collapse.Table, said.Count));
+                        said.AddRange(LinksOf(i, collapse, MadeBy(rule)!, ((Repeat)steps[repeat]).Grows[0]));
                     }
 
                 kinds.Add((i, MadeBy(rule), kind));
@@ -255,10 +240,11 @@ sealed class Shortest
         var types = contents.Types.ToDictionary(t => t.Name);
         var input = new DetourFinding.Input();
         var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
-        foreach (var fact in kinds.Select(k => k.Makes).Concat(outputs).Concat(steps.SelectMany(RulesOf).SelectMany(MentionsOf))) if (fact is not null) names.LearnTable(fact);
+        foreach (var fact in kinds.Select(k => k.Makes).Concat(outputs).Concat(look.Mentions.SelectMany(m => m))) if (fact is not null) names.LearnTable(fact);
         var formulas = new Formulas(names, input.Formula, said.SelectMany(s => s.Items.Select(i => i.Is).Concat(s.Named.Keys).Concat(s.Named.Values).Concat<object?>([s.Made, s.Begins]).OfType<object>()));
 
-        var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count))]);
+        var whole = input.AllOfIt.Add(new(0));
+        var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count, whole))]);
         var sayings = input.Saying.AddRange([.. kinds.Select(k => new Saying(turns[k.Step], k.Makes is null ? null : names.TableOf(k.Makes), k.Kind))]);
         var sayingOf = kinds.Select((k, i) => (k.Step, i)).GroupBy(k => k.Step).ToDictionary(g => g.Key, g => g.First().i);
         var makers = new Dictionary<string, int>();
@@ -275,11 +261,11 @@ sealed class Shortest
         }
 
         input.Grouping.AddRange([.. links.Select(l => new Grouping(sayings[l.Saying], turns[l.Repeat], names.TableOf(l.Table), clauses[l.First], clauses[l.First + 1]))]);
-        for (var i = 0; i < steps.Count; i++) input.Mention.AddRange([.. RulesOf(steps[i]).SelectMany(MentionsOf).Distinct().Select(t => new Mention(turns[i], names.TableOf(t)))]);
+        for (var i = 0; i < steps.Count; i++) input.Mention.AddRange([.. look.Mentions[i].Select(t => new Mention(turns[i], names.TableOf(t)))]);
         input.IsOutput.AddRange([.. outputs.Select(o => new IsOutput(names.TableOf(o)))]);
         var result = DetourFinding.Run(input, Device.SingleCore);
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        if (made.GoesByRows.Count == 0 && made.FirstSpare.Count == 0) return false;
+        if (made.GoesByRows.Count == 0 && made.SpareNow.Count == 0) return false;
 
         var writing = new Writing(made, formulas, numbers);
         var gone = new HashSet<int>();
@@ -291,13 +277,12 @@ sealed class Shortest
             gone.Add(reader.Step);
         }
 
-        if (gone.Count == 0)
-            foreach (var spare in made.FirstSpare)
-            {
-                var (at, clause) = (spare.Step.Index, said[spare.Clause.Index]);
-                var repeat = (Repeat)steps[at];
-                steps[at] = repeat with { Rules = repeat.Rules.Where((_, i) => i != clause.Rule).Concat(writing.RulesFor(spare.Clause.Index, repeat.Rules[clause.Rule].Name, clause.Makes)).ToSeq() };
-            }
+        foreach (var spare in made.SpareNow)
+        {
+            var (at, clause) = (spare.Step.Index, said[spare.Clause.Index]);
+            var repeat = (Repeat)steps[at];
+            steps[at] = repeat with { Rules = repeat.Rules.Where((_, i) => i != clause.Rule).Concat(writing.RulesFor(spare.Clause.Index, repeat.Rules[clause.Rule].Name, clause.Makes)).ToSeq() };
+        }
 
         steps = [.. steps.Where((_, i) => !gone.Contains(i))];
         return true;

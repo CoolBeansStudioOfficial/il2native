@@ -1,3 +1,4 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -8,7 +9,7 @@ static class CpuCode
 {
     static bool IsStatement(Act act) => act is >= Act.Forever and <= Act.Continue;
 
-    static bool IsValue(Act act) => act is Act.Copy or >= Act.Load and <= Act.LoadArray;
+    static bool IsValue(Act act) => act is Act.Copy or Act.Vary or >= Act.Load and <= Act.LoadArray;
 
     static bool IsVector(Act act) => act is >= Act.VectorCopy and <= Act.VectorMade;
 
@@ -22,14 +23,14 @@ static class CpuCode
         // Arrays and sums are made before the first row.
         Filling.Lines => line.Do == Act.NewArray ? Write.Nothing : Code(line, place.Spot.Depth + line.Depth),
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
-            : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Of(line, 0) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
+            : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
             : Write.Nothing,
-        Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Of(line, 0) + Write.Text(".Finish();\n") : Write.Nothing,
+        Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n") : Write.Nothing,
         _ => Write.Bytes(place.Spot.Text) + Fill(place),
     };
 
     static Write Code(Ref<Instruction> line, int depth) =>
-        IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line) + Write.Text("\n")
+        IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line, Target.Cpu) + Write.Text("\n")
         : IsValue(line.Do) ? Let(line, depth) + Value(line) + Write.Text(";\n")
         : IsVector(line.Do) ? Vector(line, depth)
         : IsPiece(line.Do) ? Piece(line, depth)
@@ -45,28 +46,30 @@ static class CpuCode
     };
 
     /// <summary>What an operand is called.</summary>
-    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Write.Bytes(operand.Text) : Write.Nothing;
+    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Constants.Of(operand, Target.Cpu, IsVector(line.Do)) : Write.Nothing;
+
+    static Write Of(Ref<Instruction> line, int number, Target target) => line.Operands.At(number) is { } operand ? Constants.Of(operand, target, false) : Write.Nothing;
 
     static Write Name(Ref<Instruction> line) => Write.Bytes(line.Result);
 
     static Write Let(Ref<Instruction> line, int depth) => Texts.Indent(depth) + Texts.Keyword(line.Kind) + Write.Text(" ") + Name(line) + Write.Text(" = ");
 
-    internal static Write Statement(Ref<Instruction> line) => line.Do switch
+    internal static Write Statement(Ref<Instruction> line, Target target) => line.Do switch
     {
         Act.Forever => Write.Text("while (true) {"),
-        Act.BreakUnless => Write.Text("if (!(") + Of(line, 0) + Write.Text(")) { break; }"),
-        Act.SkipUnless => Write.Text("if (!(") + Of(line, 0) + (line.A == 1 ? Write.Text(")) { continue; }") : Write.Text(")) { return; }")),
-        Act.SetArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("] = ") + Of(line, 2) + Write.Text(";"),
-        Act.Set => Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text(";"),
-        Act.If => Write.Text("if (") + Of(line, 0) + Write.Text(")"),
+        Act.BreakUnless => Write.Text("if (!(") + Of(line, 0, target) + Write.Text(")) { break; }"),
+        Act.SkipUnless => Write.Text("if (!(") + Of(line, 0, target) + (line.A == 1 || target == Target.Cpu ? Write.Text(")) { continue; }") : Write.Text(")) { return; }")),
+        Act.SetArray => Of(line, 0, target) + Write.Text("[") + Of(line, 1, target) + Write.Text("] = ") + Of(line, 2, target) + Write.Text(";"),
+        Act.Set => Of(line, 0, target) + Write.Text(" = ") + Of(line, 1, target) + Write.Text(";"),
+        Act.If => Write.Text("if (") + Of(line, 0, target) + Write.Text(")"),
         Act.Else => Write.Text("else"),
         Act.Begin => Write.Text("{"),
         Act.End => Write.Text("}"),
-        Act.IfBegin => Write.Text("if (") + Of(line, 0) + Write.Text(") {"),
+        Act.IfBegin => Write.Text("if (") + Of(line, 0, target) + Write.Text(") {"),
         Act.ElseBegin => Write.Text("} else {"),
-        Act.UnlessBegin => Write.Text("if (!") + Of(line, 0) + Write.Text(") {"),
-        Act.OverRows => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 2) + Write.Text("; ") + Of(line, 0) + Write.Text("++)"),
-        Act.OverCount => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = 0; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text("++) {"),
+        Act.UnlessBegin => Write.Text("if (!") + Of(line, 0, target) + Write.Text(") {"),
+        Act.OverRows => Write.Text("for (var ") + Of(line, 0, target) + Write.Text(" = ") + Of(line, 1, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text(" < ") + Of(line, 2, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text("++)"),
+        Act.OverCount => Write.Text("for (var ") + Of(line, 0, target) + Write.Text(" = 0; ") + Of(line, 0, target) + Write.Text(" < ") + Of(line, 1, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text("++) {"),
         Act.Break => Write.Text("break;"),
         _ => Write.Text("continue;"),
     };
@@ -81,8 +84,13 @@ static class CpuCode
         Act.Choose => Write.Text("(") + Of(line, 0) + Write.Text(" ? ") + Of(line, 1) + Write.Text(" : ") + Of(line, 2) + Write.Text(")"),
         Act.Unary => Unary(line),
         Act.Binary => Binary(line),
-        Act.Convert => line.From == Primitive.Bool ? Cast(line.Kind) + Write.Text("(") + Of(line, 0) + Write.Text(" ? 1 : 0)")
-            : line.Kind == Primitive.Bool ? Of(line, 0) + Write.Text(" != 0") : Cast(line.Kind) + Of(line, 0),
+        Act.Convert => line.From switch
+        {
+            Primitive.Bool => Cast(line.Kind) + Write.Text("(") + Of(line, 0) + Write.Text(" ? 1 : 0)"),
+            Primitive.F32 or Primitive.F64 => FromFloating(line),
+            Primitive.I64 or Primitive.U64 => FromLong(line),
+            _ => line.Kind == Primitive.Bool ? Of(line, 0) + Write.Text(" != 0") : Cast(line.Kind) + Of(line, 0),
+        },
         Act.Word => Word(line),
         Act.HasBit => Write.Text("global::Canopy.Cpu.CpuColumns.HasBit(") + Column(line.A) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.IsSampled => Write.Text("global::Canopy.Cpu.CpuColumns.IsSampled(") + Of(line, 0) + Write.Text(")"),
@@ -91,6 +99,25 @@ static class CpuCode
         Act.RowOf => Write.Text("x") + Number(line.A) + Write.Text(".Row(") + Column(line.B) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
+    };
+
+    /// <summary>A number with a fraction, converted. To a whole one it goes through the runtime, which gives .NET's everywhere.</summary>
+    static Write FromFloating(Ref<Instruction> line) => line.Kind switch
+    {
+        Primitive.F32 or Primitive.F64 => Cast(line.Kind) + Of(line, 0),
+        Primitive.Bool => Of(line, 0) + Write.Text(" != 0"),
+        Primitive.U32 => Write.Text("global::Canopy.Cpu.Casts.ToUInt32(") + Of(line, 0) + Write.Text(")"),
+        Primitive.I64 => Write.Text("global::Canopy.Cpu.Casts.ToInt64(") + Of(line, 0) + Write.Text(")"),
+        Primitive.U64 => Write.Text("global::Canopy.Cpu.Casts.ToUInt64(") + Of(line, 0) + Write.Text(")"),
+        _ => Cast(line.Kind) + Write.Text("global::Canopy.Cpu.Casts.ToInt32(") + Of(line, 0) + Write.Text(")"),
+    };
+
+    /// <summary>A whole number of 64 bits, converted. To a <see cref="float"/> it goes through the runtime, like the other way.</summary>
+    static Write FromLong(Ref<Instruction> line) => line.Kind switch
+    {
+        Primitive.Bool => Of(line, 0) + Write.Text(" != 0"),
+        Primitive.F32 => Write.Text("global::Canopy.Cpu.Casts.ToSingle(") + Of(line, 0) + Write.Text(")"),
+        _ => Cast(line.Kind) + Of(line, 0),
     };
 
     /// <summary>A number that may be below zero.</summary>
@@ -273,9 +300,9 @@ static class CpuCode
         Act.Raise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 1) + Write.Text(" > (uint)") + Row(line) + Write.Text(") global::Canopy.Cpu.CpuColumns.Raise(ref ") + Row(line) + Write.Text(", ") + Of(line, 1)
             + Write.Text(", o.IsShared);\n"),
         Act.Reach => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Reach(") + Spread(line) + Write.Text(");\n"),
-        Act.SpreadLower => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Lower(") + Spread(line) + Write.Text(", c") + Of(line, 2) + Write.Text(", ") + Of(line, 3) + Write.Text(");\n"),
-        Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 2) + Write.Text(", ") + Of(line, 3) + Write.Text(");\n"),
-        Act.AddTo => Texts.Indent(depth) + Of(line, 0) + Write.Text(".Add(") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
+        Act.SpreadLower => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Lower(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
+        Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
+        Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
         Act.CountRow => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") number++;\n"),
         Act.Grow => Texts.Indent(depth) + Write.Text("if (made") + ResultNumber(line) + Write.Text(" == ") + ResultName(line) + Write.Text(".Size) { ") + ResultName(line) + Write.Text(".Grow(); ")
             + (line.A < 0 ? Write.Text("made = o.Count; ") : Write.Nothing),
@@ -401,7 +428,7 @@ static class CpuCode
         Filling.Rows => Write.Text("c.Rows(") + Number(place.Value) + Write.Text(")"),
         Filling.Stored => Storage(StoredAs(place)),
         Filling.Kind => place.Of is { } of ? Texts.Keyword(of.Kind) : Write.Nothing,
-        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Write.Bytes(text.Text) : Write.Nothing,
+        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Constants.Of(text, Target.Cpu, false) : Write.Nothing,
         Filling.Declare => Declare(place),
         _ => Write.Nothing,
     };

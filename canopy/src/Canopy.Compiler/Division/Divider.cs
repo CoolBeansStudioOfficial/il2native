@@ -106,9 +106,10 @@ sealed partial class Divider
         foreach (var (number, step) in steps.Index())
         {
             now = 2 * number + 1;
+            var (first, before) = (commands.Count, rules.Count);
             if (step is Repeat repeat)
             {
-                Run(repeat);
+                RunRepeat();
             }
             else if (step is Solved solved)
             {
@@ -123,6 +124,9 @@ sealed partial class Divider
                 rule = -1;
             }
 
+            // What no rule of the step has to itself is its own, unless the step is one rule.
+            var work = step is Repeat grows ? "repeat " + grows.Name : step is Solved pass ? "pass over " + pass.Name : "step";
+            Own(commands, first, work, step is not Repeat && rules.Count == before + 1 ? before : null, rules.Count > before ? rules[before].Rounds : One);
             now++;
             FinishAll(partition);
         }
@@ -162,13 +166,36 @@ sealed partial class Divider
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
         isLeftOut ? "kernels for this pipeline, because its project leaves them out"
-        : isGpu && !CanFold() ? "maps with so many states"
+        : isGpu && divided.TooManyStates.Contains(divided.PartitionOf(plan, target)) ? "maps with so many states"
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
     bool IsSolved => uses.IsSolved;
 
     // Columns and commands.
+
+    /// <summary>
+    /// Gives commands that are for no rule to one: to <paramref name="only"/> if the step is that rule, and else to an entry of their own, so
+    /// that the time they take is reported by name. Its name has a space, which the name of no rule has.
+    /// </summary>
+    void Own(List<MadeCommand> all, int first, string name, int? only, int rounds)
+    {
+        var owner = only;
+        for (var i = first; i < all.Count; i++)
+        {
+            var command = all[i];
+            if (command.Body is List<MadeCommand> body) Own(body, 0, name, only, rounds);
+            if (command.Rule >= 0) continue;
+            if (owner is null)
+            {
+                var known = rules.FindIndex(r => r.Name == name);
+                owner = known >= 0 ? known : rules.Count;
+                if (known < 0) rules.Add((name, -1, RowNumber, rounds));
+            }
+
+            all[i] = command with { Rule = owner.Value };
+        }
+    }
 
     int Count() => counts++;
 
