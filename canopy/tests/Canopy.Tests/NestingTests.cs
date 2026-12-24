@@ -73,6 +73,9 @@ public class NestingTests
                     var input = new P.Input();
                     foreach (var value in (int[])[41, 7, 30, 12, 3, 25]) input.N.Add(new(value));
                     var result = P.Run(input, device);
+
+                    // A device that records its rounds asks for more, and the host runs again (section 4.1).
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = P.Run(input, device);
                     return $"{result.Status} {result.Problem} {string.Join(" ", result.Output!.Seen)} {string.Join(" ", result.Output.Last)}";
                 }
             }
@@ -119,6 +122,9 @@ public class NestingTests
                     }
 
                     var result = P.Run(input, device);
+
+                    // A device that records its rounds asks for more, and the host runs again (section 4.1).
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = P.Run(input, device);
                     return $"{result.Status} {result.Problem} {result.Output!.Holds.Count} {string.Join(" ", result.Output!.Holds)} {string.Join(" ", result.Output!.HoldsToo)}";
                 }
             }
@@ -149,6 +155,9 @@ public class NestingTests
                     var input = new P.Input();
                     input.N.Add(new(deepest));
                     var result = P.Run(input, device);
+
+                    // A device that records its rounds asks for more, and the host runs again (section 4.1).
+                    while (result.Status == RunStatus.NeedsMoreRounds) result = P.Run(input, device);
                     return $"{result.Status} {result.Output?.Box.Count} {result.Problem}";
                 }
             }
