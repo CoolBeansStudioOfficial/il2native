@@ -146,7 +146,7 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
                 {
                     case Named named: row[named.Variable.Id] = Eval(named.Value, row); break;
                     case Climbed tree:
-                        var values = Canopy.Compiler.Solving.General.ValuesOf(tree.From);
+                        var values = ValuesOf(tree.From);
                         var isThere = climbed[tree].TryGetValue(row[last.Id]!, out var given);
                         if (tree.From is Visit) row[tree.Values[0].Id] = isThere;
                         for (var i = 0; i < values.Count; i++) row[tree.Values[i].Id] = given![values[i].Id];
@@ -741,4 +741,14 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
 
         return 0;
     }
+
+    /// <summary>What a tree or a graph gives each row.</summary>
+    static IReadOnlyList<Local> ValuesOf(Relation from) => from switch
+    {
+        SolveDown down => [down.Before, down.After],
+        SolveUp up => [up.Before, up.After],
+        Follow follow => [follow.End, follow.Steps],
+        Collapse collapse => [collapse.Group],
+        _ => [],
+    };
 }

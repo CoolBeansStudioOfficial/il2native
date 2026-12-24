@@ -289,7 +289,7 @@ public enum Task
     GiveDepth, GiveIsTooDeep,
 
     /// <summary>Whether a depth is a row count, what comes after a row count for each row, and the place of the row that a column refers to, from all places. These are handed to the body in that order.</summary>
-    GiveIsAtDepth, GiveNextPlace, GiveFinalPlace,
+    GiveIsAtDepth, GiveNextPlace, GiveFinalPlace, GiveIsLeft,
 
     /// <summary>In kernels that make all of a repeat: says for which rows the next part is that the node, a step or a read, gives the row at hand, and puts in the fact that the node emits.</summary>
     HandOn, PutIn,
