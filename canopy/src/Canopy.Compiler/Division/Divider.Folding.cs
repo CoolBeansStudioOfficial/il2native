@@ -11,10 +11,9 @@ namespace Canopy.Compiler.Division;
 sealed partial class Divider
 {
     /// <summary>Whether every solved step has maps small enough for this device.</summary>
-    bool CanFold() => PlanDivision.StepsOf(plan).Where(s => s.Step is Solved).All(s =>
-        card.ShapeOf(StatesOf((Solved)s.Step, layouts), [
-            .. ((Solved)s.Step).Parts.OfType<CarriedTotal>().Select(_ => true),
-            .. divided.Folds.TryGetValue((divided.PartitionOf(plan, target), 2 * s.Number + 1), out var folded) ? folded.Results.Where(r => r.IsCounted).Select(_ => false) : []]) is not null);
+    bool CanFold() => PlanDivision.StepsOf(plan).Where(s => s.Step is Solved).All(s => Fold.Fits(
+        target, StatesOf((Solved)s.Step, layouts), ((Solved)s.Step).Parts.OfType<CarriedTotal>().Count(),
+        divided.Folds.TryGetValue((divided.PartitionOf(plan, target), 2 * s.Number + 1), out var folded) ? folded.Results.Count(r => r.IsCounted) : 0));
 
     /// <summary>How many values all that is carried can have together.</summary>
     public static int StatesOf(Solved solved, Layouts layouts) =>
