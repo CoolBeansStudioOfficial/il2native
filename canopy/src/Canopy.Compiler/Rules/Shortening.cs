@@ -1068,6 +1068,6 @@ static class Costing
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Turn), typeof(Saying), typeof(Clause), typeof(Item), typeof(Grouping), typeof(Mention), typeof(IsOutput),
         typeof(AllOfIt), typeof(byte)],
-    Stages = [typeof(Shortening)],
-    Outputs = [typeof(Term), typeof(At), typeof(Basis), typeof(IsSaidAs), typeof(SpareNow), typeof(GoesByRows), typeof(NewRule), typeof(NewTest)])]
+    Stages = [typeof(Shortening), typeof(Rewriting)],
+    Outputs = [typeof(Term), typeof(At), typeof(Basis), typeof(IsSaidAs), typeof(SpareNow), typeof(GoesByRows), typeof(NewRule), typeof(NewCondition)])]
 public static partial class DetourFinding;
