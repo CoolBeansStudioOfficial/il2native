@@ -72,6 +72,9 @@ public static partial class RuleReading
         readonly Dictionary<int, long> states;
         readonly HashSet<OperationWalker.Code> refused;
         readonly Dictionary<OperationWalker.Code, bool> soundness = [];
+        readonly Dictionary<int, Holds> instead;
+        readonly HashSet<int> zeroFields, always;
+        readonly Dictionary<string, bool> isLarge = [];
         readonly Dictionary<OperationWalker.Code, int> roots = [];
         readonly ILookup<OperationWalker.Code, int> orders;
 
@@ -84,6 +87,10 @@ public static partial class RuleReading
             foreach (var part in output.Holds) (parts[part.Of.Index] ??= []).Add(part);
             courses = output.CourseOf.ToDictionary(c => c.Loop.Index, c => c.Course);
             states = output.StatesIn.ToDictionary(s => s.Tree.Index, s => s.Count);
+            var holds = output.Holds.ToList();
+            instead = output.WrittenInstead.ToDictionary(w => w.Node.Index, w => w.IsBare ? holds[w.Part.Index] with { As = null } : holds[w.Part.Index]);
+            zeroFields = [.. output.IsZeroField.Select(z => z.Node.Index)];
+            always = [.. output.IsAlways.Select(a => a.If.Index)];
             sameAs = output.FirstTotal.ToDictionary(f => f.Total.Index, f => f.First.Index);
             foreach (var code in refused) soundness[code] = false;
             for (var i = 0; i < made.Count; i++)
@@ -179,12 +186,15 @@ public static partial class RuleReading
 
         // What a switch does otherwise is there without a condition.
         Seq<Statement> Statements(int at, int role) => In(at, role)
-            .SelectMany(p => Build(p.Part.Index) is If { Condition: Const { Value: "true" } } always ? always.Then : (IEnumerable<Statement>)[(Statement)Build(p.Part.Index)]).ToSeq();
+            .SelectMany(p => always.Contains(p.Part.Index) ? ((If)Build(p.Part.Index)).Then : (IEnumerable<Statement>)[(Statement)Build(p.Part.Index)]).ToSeq();
 
         object Build(int at) => known[at] ??= Make(at);
 
         object Make(int at)
         {
+            // What says the same in fewer words is written in its place, as rules say.
+            if (instead.TryGetValue(at, out var part)) return One(part);
+            if (zeroFields.Contains(at)) return Constant(TypeOf(at), 0);
             var one = made[at];
             var number = one.Number;
             switch (one.Kind)
@@ -196,18 +206,18 @@ public static partial class RuleReading
                 case NodeKind.ColumnOf: return new ColumnOf(TypeOf(at), Value(at, 0), TableOf(at), NameOf(at)!);
                 case NodeKind.FactOf: return new FactOf(TypeOf(at), Value(at, 0), TableOf(at));
                 case NodeKind.NestingOf: return new NestingOf(TypeOf(at), Value(at, 0), TableOf(at));
-                case NodeKind.FieldOf: return FieldOf(TypeOf(at), Value(at, 0), NameOf(at)!);
+                case NodeKind.FieldOf: return new FieldOf(TypeOf(at), Value(at, 0), NameOf(at)!);
                 case NodeKind.Make: return new Make(TypeOf(at), List<Expr>(at, 0));
                 case NodeKind.Unary: return new Unary(TypeOf(at), (UnaryKind)number, Value(at, 0));
                 case NodeKind.Binary: return new Binary(TypeOf(at), (BinaryKind)number, Value(at, 0), Value(at, 1));
                 case NodeKind.SafeDivide: return new SafeDivide(TypeOf(at), number != 0, Value(at, 0), Value(at, 1), Value(at, 2));
-                case NodeKind.Convert: return Value(at, 0) is var value && value.Type.Equals(TypeOf(at)) ? value : new Plan.Convert(TypeOf(at), value);
+                case NodeKind.Convert: return new Plan.Convert(TypeOf(at), Value(at, 0));
                 case NodeKind.Choose: return new Choose(TypeOf(at), Value(at, 0), Value(at, 1), Value(at, 2));
                 case NodeKind.Call: return new Call(TypeOf(at), NameOf(at)!, List<Expr>(at, 0));
                 case NodeKind.None: return new None(TypeOf(at));
                 case NodeKind.Some: return new Some(TypeOf(at), Value(at, 0));
                 case NodeKind.HasValue: return new HasValue(TypeOf(at), Value(at, 0));
-                case NodeKind.ValueOf: return Value(at, 0) is var optional && optional is Some some ? some.Value : new ValueOf(TypeOf(at), optional);
+                case NodeKind.ValueOf: return new ValueOf(TypeOf(at), Value(at, 0));
                 case NodeKind.RangeCount: return new RangeCount(TypeOf(at), Value(at, 0));
                 case NodeKind.RangeAt: return new RangeAt(TypeOf(at), Value(at, 0), Value(at, 1));
                 case NodeKind.RangeContains: return new RangeContains(TypeOf(at), Value(at, 0), Value(at, 1));
@@ -261,7 +271,9 @@ public static partial class RuleReading
                 case NodeKind.LebPiece: return Seq.Of<Piece>(new LebPiece(Value(at, 0), number != 0));
                 case NodeKind.RangePiece: return Seq.Of<Piece>(new RangePiece(Value(at, 0)));
                 case NodeKind.TextPiece: return Seq.Of<Piece>(new TextPiece(NameOf(at)!));
-                case NodeKind.ChoosePiece: return Pieces(at, 1) is var first && Pieces(at, 2) is var second && first.Equals(second) ? first : Seq.Of<Piece>(new ChoosePiece(Value(at, 0), first, second));
+                case NodeKind.ChoosePiece:
+                    var (first, second) = (Pieces(at, 1), Pieces(at, 2));
+                    return Seq.Of<Piece>(new ChoosePiece(Value(at, 0), first, second));
                 case NodeKind.CallPiece: return Called(DescriptionOf(at), List<Expr>(at, 0));
 
                 case NodeKind.Rule: return new Rule(NameOf(at)!, Rows(at), (Plan.Output)Part(at, 1), Seq<string>.Empty);
@@ -306,15 +318,12 @@ public static partial class RuleReading
             _ => new Const(type, number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
         };
 
-        Expr FieldOf(PlanType type, Expr value, string name) =>
-            value is Make make && model.Declaration((NamedType)make.Type) is StructDeclaration structure ? make.Fields[structure.Fields.ToList().FindIndex(f => f.Name == name)] : new FieldOf(type, value, name);
-
-        /// <summary>How many nodes a description may have to be put where it is called, so that what it reads can be solved with the rest.</summary>
-        const int Small = 32;
-
-        static Seq<Piece> Called(Description description, Seq<Expr> arguments) =>
-            Nodes.All(description).Count() > Small
+        Seq<Piece> Called(Description description, Seq<Expr> arguments)
+        {
+            if (!isLarge.TryGetValue(description.Name, out var large)) isLarge[description.Name] = large = Sizing.IsLarge(description, model);
+            return large
                 ? Seq.Of<Piece>(new CallPiece(description.Name, arguments))
                 : Nodes.Replace(description.Pieces, description.Parameters.Select((p, i) => (p.Id, Value: arguments[i])).ToDictionary(p => p.Id, p => p.Value));
+        }
     }
 }
