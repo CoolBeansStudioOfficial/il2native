@@ -70,6 +70,12 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
     internal override bool Has(ParallelProgram program) => program.CudaSchedule.Commands is not [Unsupported];
 
+    /// <summary>For tests: the sum of what the last run noted as times of rules.</summary>
+    internal ulong Noted => session?.Noted ?? 0;
+
+    /// <summary>For tests: what the card has, as if it had no more.</summary>
+    internal ulong MostBytes { get; set; } = ulong.MaxValue;
+
     /// <summary>For tests: called while the card's kernels are being prepared.</summary>
     internal Action? WhilePreparing { get; set; }
 
@@ -109,16 +115,22 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                     opened = Stopwatch.GetElapsedTime(start);
                 }
                 session.Preparing = default;
+                (session.Attempts, session.MostBytes) = (0, MostBytes);
                 var result = session.Run(program, input, options, LongestKernel);
                 ready[program] = true;
-                return result with { Preparation = opened + session.Preparing };
+                return result with { Preparation = opened + session.Preparing, Submissions = session.Attempts };
             }
             catch (DeviceLostException lost)
             {
+                var asked = (long)(session?.Asked ?? 0);
                 session?.Dispose();
                 session = null;
                 ready.Clear();
-                return new(RunStatus.DeviceLost, lost.Message, 0, []);
+
+                // Section 4.1 of CANOPY.md: memory that ran out is a run that needs more room, whoever has the rest.
+                return lost.IsOutOfMemory
+                    ? new(RunStatus.NeedsMoreRoom, $"The card had no memory left for the {asked} bytes asked for.", asked, [])
+                    : new(RunStatus.DeviceLost, lost.Message, 0, []);
             }
         }
     }
