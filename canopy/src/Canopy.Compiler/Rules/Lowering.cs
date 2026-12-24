@@ -254,9 +254,9 @@ static class Lower
 
     // Whether two values are the same. Each leaf has eight numbers.
 
-    static bool IsOptional(Ref<Quantity> q) => q.Shape is { } shape && shape.As is Grouped.Reference or Grouped.Optional or Grouped.OptionalStruct;
+    static bool IsOptional(Ref<Quantity> q) => q.Shape is { } shape && shape.IsOptional;
 
-    static bool IsStruct(Ref<Quantity> q) => q.Shape is { } shape && shape.As is Grouped.Struct or Grouped.OptionalStruct;
+    static bool IsStruct(Ref<Quantity> q) => q.Shape is { } shape && shape.IsStruct;
 
     /// <summary>Records compare fields with Equals, for which NaN equals NaN.</summary>
     static bool HasNaN(Ref<Quantity> part, int leaf) => IsStruct(part) && IsFloat(KindOf(part, leaf));
@@ -339,7 +339,7 @@ static class Lower
         return 0;
     }
 
-    static bool IsReference(Ref<Quantity> part) => part.Shape is { } shape && shape.As == Grouped.Reference;
+    static bool IsReference(Ref<Quantity> part) => part.Shape is { } shape && shape.IsOptional && shape.IsOfReference;
 
     static Op Worded(Ref<Quantity> q, Ref<Quantity> part, int number)
     {

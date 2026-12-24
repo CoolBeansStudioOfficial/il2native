@@ -26,7 +26,7 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>Finds what is done along the rows of a solution, and whether all of it is quick.</summary>
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Partition), typeof(DividedRule), typeof(ResultAlong), typeof(TypeColumn), typeof(byte)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Partition), typeof(DividedRule), typeof(ResultAlong), typeof(TypeColumn), typeof(IsTabled), typeof(byte)],
     Rules = [typeof(Slowing)])]
 public static class AlongRows
 {
@@ -47,7 +47,7 @@ public static class AlongRows
     [Rule] static Facts<IsWideType> Fractions(Table<Typed> types) => from type in types.Rows where type.Form == TypeForm.Primitive && type.Primitive == Primitive.F32 select new IsWideType(type);
 
     [Rule] static Facts<HasSlowPart> ByCarrying(Table<DividedRule> rules, Table<Inside> parts) =>
-        from one in rules join part in parts.Rows on one.Rule.Root equals part.Of where part.Part.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState select new HasSlowPart(part.Of, one.In);
+        from one in rules join part in parts.Rows on one.Rule.Root equals part.Of where part.Part.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState && !part.Part.IsTabled select new HasSlowPart(part.Of, one.In);
 
     [Rule]
     static Facts<HasSlowPart> ByResult(Table<ResultAlong> results) =>
@@ -82,7 +82,7 @@ static class Slowing
         from node in nodes.Rows
         where node.Owner.Kind == OwnerKind.Solution && Ordering.IsExpression(node.Kind)
             && (!IsQuick(node.Kind) || (node.Type is { } type && type.IsWideType) || (node.Kind == NodeKind.ColumnOf && node.First != RowOf(node))
-                || (node.Kind == NodeKind.Local && node.DefinedAs is null && (Ref<Node>?)node != RowOf(node)))
+                || (node.Kind == NodeKind.Local && node.DefinedAs is null && (Ref<Node>?)node != RowOf(node) && !node.IsTabled))
         select new IsSlow(node);
 
     [Rule] static Facts<IsSlow> ByPart(Table<IsSlow> all, Table<Inside> parts) => from one in all join part in parts.Rows on one.Node equals part.Part where Ordering.IsExpression(part.Of.Kind) select new IsSlow(part.Of);

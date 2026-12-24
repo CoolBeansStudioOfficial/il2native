@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Canopy.Parallel;
 using Canopy.Scalar;
 
@@ -354,7 +355,7 @@ class CpuRun
                 break;
             case Prefer prefer when counts[prefer.Improving] == 0:
                 Grown[] growing = [.. prefer.Facts.Select(f => (Grown)columns.Grown[f])];
-                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
+                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers, few: 1024)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
                 for (var i = 0; i < growing.Length; i++) growing[i].GoOnWith(next[i]);
                 break;
             case Prefer: break;
@@ -946,7 +947,8 @@ class CpuRun
             Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
         };
-        if (along.Measure >= 0 && parts > 1)
+        if (along.Class >= 0) Tabulate(along, rows);
+        else if (along.Measure >= 0 && parts > 1)
             Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
             {
                 Run(kernel, from, to, made[2 * part + 1] = Some(state));
@@ -978,6 +980,62 @@ class CpuRun
                 place += part.Written[at].Count;
             }
         }
+    }
+
+    /// <summary>
+    /// Writes the state before each row into a column, for a state that a table finds. The table is filled by the kernel that finds what
+    /// rows do to what is carried, over a column that has every byte once. On several cores each part is gone over from every state at once,
+    /// and writes from where they have all met. What is left of it is written once the parts before it say where it begins.
+    /// </summary>
+    void Tabulate(Along along, int rows)
+    {
+        var kernel = program.Cpu[along.Measure];
+        var states = along.States.Length;
+        var size = along.States[0].Length;
+        var every = new byte[257];
+        for (var i = 0; i < 256; i++) every[i + 1] = (byte)i;
+        var held = columns[along.Class]!;
+        var table = new Vector128<byte>[256];
+        var values = Vector128<byte>.Zero;
+        var carried = new long[size + along.Totals];
+        columns[along.Class] = every;
+        for (var state = 0; state < states; state++)
+        {
+            values = values.WithElement(state, (byte)along.States[state][0]);
+            for (var one = 0; one < 256; one++)
+            {
+                along.States[state].CopyTo(carried, 0);
+                kernel(columns, one + 1, one + 2, new("") { Carried = carried });
+                table[one] = table[one].WithElement(state, (byte)Math.Max(Number(carried), 0));
+            }
+        }
+
+        // The kernel says what the first row is given.
+        kernel(columns, 0, 0, new("") { Carried = carried });
+        var start = Vector128.Create((byte)Number(carried));
+        columns[along.Class] = held;
+
+        var bytes = (byte[])held;
+        Charge(rows);
+        var before = arrays.Rent<byte>(rows);
+        Charge(before.Length - rows);
+        columns[along.Before] = before;
+        var parts = workers.PartsOf(rows);
+        var (ends, written) = (new Vector128<byte>[parts], new int[parts]);
+        workers.For(rows, (part, from, to) =>
+        {
+            // The identity: each place says what the state of its number becomes.
+            ends[part] = part == 0 ? start : Vector128<byte>.Indices;
+            written[part] = Machine.Run(bytes, table, values, states, before, from, to, ref ends[part]);
+        });
+        var starts = new byte[parts];
+        for (var part = 1; part < parts; part++) starts[part] = ends[part - 1].GetElement(part == 1 ? 0 : starts[part - 1]);
+        workers.For(rows, (part, from, _) =>
+        {
+            if (part > 0) Machine.Write(bytes, table, values, before, from, written[part], Vector128.Create(starts[part]));
+        });
+
+        int Number(long[] state) => Array.FindIndex(along.States, s => s.AsSpan().SequenceEqual(state.AsSpan(0, size)));
     }
 
     protected string Kinds(int[] of) => string.Create(of.Length, (of, schedule.Columns), static (kinds, from) =>
