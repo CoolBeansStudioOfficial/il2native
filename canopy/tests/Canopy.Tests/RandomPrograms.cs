@@ -17,6 +17,7 @@ public abstract class RandomPrograms
             var pipeline = assembly.GetType("P")!;
             Devices.WithOwn(library =>
             {
+                var varied = Devices.Varied(library, seed);
                 for (var run = 0; run < 6; run++)
                 {
                     var input = Input(pipeline, new Random(run), run * 4);
@@ -29,6 +30,11 @@ public abstract class RandomPrograms
                         Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
                         Agreement.SameSolved(pipeline, input, result, device, $"seed {seed}, run {run}, {device.Name}");
                     }
+
+                    // The same rows added in another order, which no output may show, on devices set as the seed chooses.
+                    var shuffled = Input(pipeline, new Random(run), run * 4, new Random(seed + run));
+                    foreach (var device in Devices.On(library).Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
+                        Agreement.SameSolved(pipeline, shuffled, result, device, $"seed {seed}, run {run}, shuffled, {device.Name}");
                 }
             });
         }
@@ -48,6 +54,7 @@ public abstract class RandomPrograms
             var pipeline = assembly.GetType("P")!;
             Devices.WithOwn(library =>
             {
+                var varied = Devices.Varied(library, seed);
                 for (var run = 0; run < 6; run++)
                 {
                     var input = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4);
@@ -58,6 +65,10 @@ public abstract class RandomPrograms
                         Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
                         Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}");
                     }
+
+                    var shuffled = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4, new Random(seed + run));
+                    foreach (var device in Devices.On(library).Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
+                        Agreement.SameSolved(pipeline, shuffled, expected, device, $"seed {seed}, run {run}, shuffled, {device.Name}");
                 }
             });
         }
@@ -100,10 +111,11 @@ public abstract class RandomPrograms
     }
 
     /// <summary>Fills the tables of <see cref="Writer.Tables"/>. The next node always comes later, so chains end.</summary>
-    static object Input(Type pipeline, Random random, int size)
+    /// <param name="order">Where given, links are added in an order that it chooses.</param>
+    static object Input(Type pipeline, Random random, int size, Random? order = null)
     {
         var input = Activator.CreateInstance(pipeline.GetNestedType("Input")!)!;
-        pipeline.Assembly.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, random, size]);
+        pipeline.Assembly.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, random, size, order]);
         return input;
     }
 
@@ -120,7 +132,7 @@ public abstract class RandomPrograms
 
             public static class Fill
             {
-                public static void Tables(P.Input input, Random random, int size)
+                public static void Tables(P.Input input, Random random, int size, Random? order)
                 {
                     long[] edge = [0, 1, -1, int.MaxValue, int.MinValue, long.MaxValue, long.MinValue, 255, 256];
                     long Any() => random.Next(3) == 0 ? edge[random.Next(edge.Length)] : random.Next(-6, 7);
@@ -136,8 +148,11 @@ public abstract class RandomPrograms
                         input.N[nodes[i]] = new(next, x, y, color, pair, items, d, floats[((uint)(x * 31 + (int)y) + (uint)i) % floats.Length]);
                     }
 
-                    for (var i = 0; i < size * 3 / 2; i++)
-                        input.L.Add(new(nodes[random.Next(size)], nodes[random.Next(size)], (int)Any()));
+                    var links = new L[size * 3 / 2];
+                    for (var i = 0; i < links.Length; i++)
+                        links[i] = new(nodes[random.Next(size)], nodes[random.Next(size)], (int)Any());
+                    order?.Shuffle(links);
+                    foreach (var link in links) input.L.Add(link);
                 }
             }
 
