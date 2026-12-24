@@ -84,7 +84,7 @@ public enum Purpose
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
         typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
-        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed)])]
+        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed), typeof(Ending)])]
 public static class Routing
 {
     // The numbers of the commands for one node. Those of the rows that a step looks for come first: two for each of up to two sides.

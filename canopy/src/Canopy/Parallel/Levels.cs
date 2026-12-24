@@ -66,7 +66,7 @@ static class Levels
         Scatter c => ([c.Rows, c.Places], []),
         Update c => ([c.Rows, .. c.Counts], []),
         Either c => ([c.Rows, c.Condition], [c.Result]),
-        Mark c => ([c.Rows, .. c.Counts], []),
+        Mark c => ([c.Rows, .. c.Counts, .. c.Swept >= 0 ? new[] { c.SweptRows } : []], c.Left >= 0 ? [c.Left] : []),
         Break c => (c.Counts, []),
         Carry c => (c.CountsFrom, c.CountsTo),
         Tally c => ([c.Rows], [c.Total]),

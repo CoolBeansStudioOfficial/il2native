@@ -537,8 +537,8 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     /// <summary>How many facts there are.</summary>
     public int Count => counts[merge.KnownRows];
 
-    /// <summary>The places of what the last round added or made better.</summary>
-    public int[] New => columns.Narrow(merge.New)[..counts[merge.NewRows]];
+    /// <summary>The places of what the last round added or made better. A round that added nothing may have made no list.</summary>
+    public int[] New => counts[merge.NewRows] == 0 ? [] : columns.Narrow(merge.New)[..counts[merge.NewRows]];
 
     /// <summary>The word that orders a fact's value, if that has one word.</summary>
     public uint ValueAt(int place) => (uint)words[merge.KeyWords][place];

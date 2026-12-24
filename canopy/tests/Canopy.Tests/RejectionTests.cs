@@ -164,6 +164,23 @@ public class RejectionTests
     public void A_repeat_whose_new_keys_are_bounded(string rules) =>
         Assert.Empty(Build.Compile(Tables + Repeated(rules)).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
 
+    const string Levels = "[Table] public readonly partial record struct Block(int Growth); [Table] public readonly partial record struct Edge(Ref<Block> From, Ref<Block> To); "
+        + "[Fact(Combine.Only)] public readonly partial record struct Depth(Ref<Block> At, int Values); [Fact(Combine.Only)] public readonly partial record struct Height(int At, int Values); "
+        + "[Fact(Combine.Any)] public readonly partial record struct Seen(int At); ";
+
+    static string Levelled(string rules) => Levels + "[Repeat(BoundedBy = \"a\")] static class Again { " + rules + " }";
+
+    /// <summary>There is only one value for each row of an input, so a value that grows along its links ends: a second one is a defect.</summary>
+    [Theory]
+    [InlineData("[Rule] static Facts<Depth> First(Table<Block> all) => from b in all.Rows where b.Growth == 0 select new Depth(b, 0); [Rule] static Facts<Depth> Next(Table<Edge> edges) => from edge in edges from depth in edge.From.Depth select new Depth(edge.To, depth + edge.From.Growth);")]
+    [InlineData("[Rule] static Facts<Depth> First(Table<Block> all) => from b in all.Rows where b.Growth == 0 select new Depth(b, 0); [Rule] static Facts<Seen> Told(Table<Depth> all) => from d in all select new Seen(d.Values); [Rule] static Facts<Depth> Next(Table<Edge> edges, Table<Seen> seen) => from edge in edges from depth in edge.From.Depth join one in seen on depth equals one.At select new Depth(edge.To, one.At + 1);")]
+    public void A_repeat_with_one_value_for_each_row_of_an_input_is_accepted(string rules) =>
+        Assert.Empty(Build.Compile(Tables + Levelled(rules)).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+
+    [Fact]
+    public void A_repeat_with_one_value_for_each_computed_key_is_rejected_if_it_makes_keys_without_end() => Rejects("CANOPY007", "Next", Levelled(
+        "[Rule] static Facts<Height> First(Table<Block> all) => from b in all.Rows select new Height(b.Growth, 0); [Rule] static Facts<Height> Next(Table<Height> all) => from h in all select new Height(h.Values + 1, h.Values + 1);"));
+
     [Fact]
     public void A_stage_that_reads_what_it_was_not_given() => Rejects(
         "CANOPY010", "R",

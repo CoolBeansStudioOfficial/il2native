@@ -168,6 +168,10 @@ static class WorkingThrough
     // The roles of what is inside statements.
     const int ThenRole = 1, ElseRole = 2, BodyRole = 1;
 
+    // The stated number of steps, of turns of a loop and of numbers in a value, which nothing that is worked out reaches.
+    const int MostTime = 1 << 30, MostLeaves = 1 << 20;
+    const long MostTurns = 1L << 40;
+
     [Rule] static Facts<Working> Cases(Table<WorkedCase> cases) => from one in cases.Rows select new Working(one, null, 0, null, one.One < 0 ? one.Tree.Start : one.Tree.Combined);
 
     [Rule] static Facts<WorkAsked> AskResult(Table<Working> all) => from one in all.Rows where one.Caller is null select new WorkAsked(one, 0, one.Of.Root);
@@ -209,7 +213,9 @@ static class WorkingThrough
         join part in parts.Rows on one.Node equals part.Of
         join start in starts on new { Struct = type, Field = part.Place } equals new { start.Struct, start.Field }
         join value in known on new { one.In, one.Time, Node = part.Part } equals new { value.In, value.Time, value.Node }
-        select new Amounts(one.In, one.Time, one.Node, start.Leaf + value.Leaf, value.Is);
+        let leaf = start.Leaf + value.Leaf
+        where leaf >= 0 && leaf < MostLeaves
+        select new Amounts(one.In, one.Time, one.Node, leaf, value.Is);
 
     [Rule]
     static Facts<Amounts> OfFields(Table<WorkAsked> all, Table<Amounts> known, Table<FieldStart> starts) =>
@@ -345,6 +351,7 @@ static class WorkingThrough
         from second in one.Node.Second
         join a in known on new { one.In, one.Time, Node = first, Leaf = one.Leaves } equals new { a.In, a.Time, a.Node, a.Leaf }
         join b in others on new { one.In, one.Time, Node = second, Leaf = one.Leaves } equals new { b.In, b.Time, b.Node, b.Leaf }
+        where one.Leaves < MostLeaves
         select new SameSoFar(one.In, one.Time, one.Node, one.Leaves + 1, a.Is == b.Is ? one.Are : 0);
 
     [Rule]
@@ -402,19 +409,19 @@ static class WorkingThrough
     static Facts<HoldsNumber> Same(Table<TimeGoesOn> all, Table<HoldsNumber> held) =>
         from one in all
         join variable in held on new { one.In, one.Time } equals new { variable.In, variable.Time }
-        where variable.Variable != one.Changes && (Ref<Node>?)variable.Variable != one.Also
+        where variable.Variable != one.Changes && (Ref<Node>?)variable.Variable != one.Also && one.Time < MostTime
         select new HoldsNumber(one.In, one.Time + 1, variable.Variable, variable.Leaf, variable.Is);
 
     [Rule] static Facts<WorkAsked> AskAssigned(Table<Begins> all) => from one in all where KindOf(one.Statement) == NodeKind.Assign from value in one.Statement.Place.Part.Second select new WorkAsked(one.In, one.Time, value);
 
     [Rule] static Facts<TimeGoesOn> Assigns(Table<Begins> all) => from one in all where KindOf(one.Statement) == NodeKind.Assign from variable in one.Statement.Place.Part.First select new TimeGoesOn(one.In, one.Time, variable, null);
 
-    [Rule] static Facts<Ends> Assigned(Table<Begins> all) => from one in all where KindOf(one.Statement) == NodeKind.Assign select new Ends(one.In, one.Time + 1, one.Statement);
+    [Rule] static Facts<Ends> Assigned(Table<Begins> all) => from one in all where KindOf(one.Statement) == NodeKind.Assign && one.Time < MostTime select new Ends(one.In, one.Time + 1, one.Statement);
 
     [Rule]
     static Facts<HoldsNumber> NewValue(Table<Begins> all, Table<Amounts> known) =>
         from one in all
-        where KindOf(one.Statement) == NodeKind.Assign
+        where KindOf(one.Statement) == NodeKind.Assign && one.Time < MostTime
         from variable in one.Statement.Place.Part.First
         from given in one.Statement.Place.Part.Second
         join value in known on new { one.In, one.Time, Node = given } equals new { value.In, value.Time, value.Node }
@@ -454,7 +461,7 @@ static class WorkingThrough
 
     [Rule]
     static Facts<LoopTurn> Again(Table<GoesRound> all, Table<HoldsNumber> held) =>
-        from one in all join turn in held on new { one.In, one.Time, Variable = one.Loop.Place.Part } equals new { turn.In, turn.Time, turn.Variable } select new LoopTurn(one.In, one.Time, one.Loop, turn.Is + 1);
+        from one in all join turn in held on new { one.In, one.Time, Variable = one.Loop.Place.Part } equals new { turn.In, turn.Time, turn.Variable } where turn.Is >= 0 && turn.Is < MostTurns select new LoopTurn(one.In, one.Time, one.Loop, turn.Is + 1);
 
     static bool GoesAgain(Ref<StatementAt> loop, long turn) => loop.Place.Part.LoopsAs is { } numbers && turn < numbers.Count && loop.HasInside.Contains(BodyRole);
 
@@ -462,19 +469,19 @@ static class WorkingThrough
 
     [Rule] static Facts<TimeGoesOn> Turns(Table<LoopTurn> all) => from one in all where GoesAgain(one.Loop, one.Turn) from variable in one.Loop.Place.Part.First select new TimeGoesOn(one.In, one.Time, variable, one.Loop.Place.Part);
 
-    [Rule] static Facts<HoldsNumber> CountsTurn(Table<LoopTurn> all) => from one in all where GoesAgain(one.Loop, one.Turn) select new HoldsNumber(one.In, one.Time + 1, one.Loop.Place.Part, 0, one.Turn);
+    [Rule] static Facts<HoldsNumber> CountsTurn(Table<LoopTurn> all) => from one in all where GoesAgain(one.Loop, one.Turn) && one.Time < MostTime select new HoldsNumber(one.In, one.Time + 1, one.Loop.Place.Part, 0, one.Turn);
 
     [Rule]
     static Facts<HoldsNumber> SetsVariable(Table<LoopTurn> all) =>
         from one in all
-        where GoesAgain(one.Loop, one.Turn)
+        where GoesAgain(one.Loop, one.Turn) && one.Time < MostTime
         from variable in one.Loop.Place.Part.First
         from numbers in one.Loop.Place.Part.LoopsAs
         select new HoldsNumber(one.In, one.Time + 1, variable, 0, numbers.Start + one.Turn * numbers.Step);
 
     [Rule]
     static Facts<Begins> Body(Table<LoopTurn> all, Table<FirstInside> firsts) =>
-        from one in all where GoesAgain(one.Loop, one.Turn) join first in firsts on new { Outer = one.Loop, Role = BodyRole } equals new { first.Outer, first.Role } select new Begins(one.In, one.Time + 1, first.First);
+        from one in all where GoesAgain(one.Loop, one.Turn) && one.Time < MostTime join first in firsts on new { Outer = one.Loop, Role = BodyRole } equals new { first.Outer, first.Role } select new Begins(one.In, one.Time + 1, first.First);
 
     [Rule] static Facts<Ends> Breaks(Table<Begins> all) => from one in all where KindOf(one.Statement) == NodeKind.Break from loop in one.Statement.LoopAround select new Ends(one.In, one.Time, loop);
 

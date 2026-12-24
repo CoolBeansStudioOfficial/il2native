@@ -126,8 +126,8 @@ public class SpreadTests
                 var input = System.Activator.CreateInstance(type)!;
                 var (nodes, table) = ((TableBuilder<N>)type.GetProperty("N")!.GetValue(input)!, (TableBuilder<L>)type.GetProperty("L")!.GetValue(input)!);
                 var all = nodes.Reserve(size);
-                var begins = Enumerable.Range(0, starts).Select(_ => random.Next(size)).ToHashSet();
-                for (var i = 0; i < size; i++) nodes[all[i]] = new(random.Next(1000), begins.Contains(i));
+                var begins = Enumerable.Range(0, System.Math.Max(starts, 0)).Select(_ => random.Next(size)).ToHashSet();
+                for (var i = 0; i < size; i++) nodes[all[i]] = new(random.Next(1000), starts < 0 ? i == 0 : begins.Contains(i));
                 foreach (var (from, to) in links) table.Add(new(all[from], all[to], random.Next(most), (uint)random.Next(most)));
                 return input;
             }
@@ -211,6 +211,36 @@ public class SpreadTests
         }
 
         static object? Get(object of, string name) => of.GetType().GetProperty(name)!.GetValue(of);
+    }
+
+    /// <summary>
+    /// Where rows of rules are many for each row of a fact, a graphics card may let it spread by going over them again and again instead of listing who
+    /// waits. It does so while that leads far, and builds the lists where it does not: here along a way whose links come last first, beside links that
+    /// are never reached.
+    /// </summary>
+    [Theory]
+    [InlineData("at random")]
+    [InlineData("a way against the order of its links")]
+    [InlineData("a start that leads nowhere")]
+    public void Facts_spread_alike_where_links_are_many(string shape)
+    {
+        const int Size = 9000, Way = 2000, Many = 200_000;
+        var random = new Random(7);
+        var links = shape switch
+        {
+            "at random" => Enumerable.Range(0, Many).Select(_ => (random.Next(Size), random.Next(Size))),
+            "a way against the order of its links" => Enumerable.Range(0, Way - 1).Reverse().Select(i => (i, i + 1))
+                .Concat(Enumerable.Range(0, Many).Select(_ => (random.Next(Size / 2, Size), random.Next(Size / 2, Size)))),
+            _ => Enumerable.Range(0, Many).Select(_ => (random.Next(1, Size), random.Next(Size))),
+        };
+        var all = links.ToArray();
+        foreach (var pipeline in new[] { "GetRun", "ReachRun" })
+        {
+            var type = Program.Value.GetType(pipeline)!;
+            var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, all, 5, 1 << 20, -1])!;
+            var expected = Agreement.Run(type, input, Device.SingleCore);
+            foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, $"{pipeline}, {shape}, {device.Name}");
+        }
     }
 
     [Theory]

@@ -67,6 +67,9 @@ public enum Reckoned
     /// <summary>The number itself, the same with 64 bits, how many rows there are, and the row that the kernel is at.</summary>
     Number, WideNumber, Rows, Here,
 
+    /// <summary>A row that was met before the body: the number says which.</summary>
+    Met,
+
     /// <summary>Whether the first operand is false, and that operand with 64 bits and with 32.</summary>
     Not, Wide, Narrow,
 
@@ -164,6 +167,12 @@ public enum Happening
     /// </summary>
     Chain,
 
+    /// <summary>The next part of the rule is for so many rows from the first on, or for the list that begins with what the node looks for.</summary>
+    Go, Follow,
+
+    /// <summary>The fact that the node emits is put in.</summary>
+    Insert,
+
     /// <summary>The row is left out unless some row in the bucket of what the node looks for has the same keys.</summary>
     RequireAny,
 
@@ -259,8 +268,17 @@ public enum Happening
 /// <summary>That the rows which a join or a read looks for still come in rounds, so that they are in lists that get longer with them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsChainJoin(Ref<Node> Join);
 
+/// <summary>That a task is in a body of a part of a rule that is at once.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsInFlow(Ref<Doing> Of);
+
+[Fact(Combine.Any)] public readonly partial record struct IsFlowTask(Ref<BodyTask> Of);
+
+/// <summary>How many rows were met before the one that a task of such a body is about.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct MetBefore(Ref<Doing> Of, long Count);
+
 [Stage(
     Reads = [
+        typeof(AtOnceBody),
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Seek), typeof(SideStep),
         typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact), typeof(IsLookedFor), typeof(StillGrows), typeof(FactRead)])]
 public static class Arrivals
@@ -274,6 +292,22 @@ public static class Arrivals
         join other in others.Rows on new { one.In, one.Body } equals new { other.In, other.Body }
         where HasCome(other.Do) && other.Place > one.Place
         select new NextCame(one, other.Place);
+
+    [Rule]
+    static Facts<IsInFlow> InFlow(Table<Doing> all, Table<AtOnceBody> bodies) =>
+        from one in all.Rows join body in bodies.Rows on new { one.In, one.Body } equals new { body.In, body.Body } select new IsInFlow(one);
+
+    [Rule]
+    static Facts<IsFlowTask> FlowTasks(Table<BodyTask> all, Table<AtOnceBody> bodies) =>
+        from one in all.Rows join body in bodies.Rows on new { one.In, one.Body } equals new { body.In, body.Body } select new IsFlowTask(one);
+
+    [Rule]
+    static Facts<MetBefore> CameBefore(Table<Doing> all, Table<Doing> others) =>
+        from one in all.Rows
+        where one.IsInFlow && HasCome(one.Do)
+        join other in others.Rows on new { one.In, one.Body } equals new { other.In, other.Body }
+        where HasCome(other.Do)
+        select new MetBefore(one, other.Place < one.Place ? 1L : 0L);
 
     [Rule] static Facts<BodyTask> Own(Table<Doing> all) => from one in all.Rows select new BodyTask(one.In, one.Body, one.Place, 0, one.Do, one.Node, one.Number);
 
@@ -329,7 +363,8 @@ public static class Untelling
         Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide => true,
         Task.GiveKeys => !IsInRounds(one.Node),
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
-        Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join or NodeKind.FactOf),
+        Task.PutIn => true,
+        Task.GoOver or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Number >= 0 && (one.Node.Kind is NodeKind.Expand or NodeKind.Join),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveWordsOfKeys or Task.Unite => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
@@ -378,7 +413,7 @@ public static class NestingOfBodies
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
-        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough)])]
+        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore)])]
 public static class BodyTelling
 {
     // The order of what is said for one step.
@@ -390,12 +425,12 @@ public static class BodyTelling
     static Mark Of(Ref<Node> node, int role) => new(node.Number, role);
 
     /// <summary>The row at hand before a step has given another one. After the last such step that is the row of the kernel.</summary>
-    static Mark HandOf(Ref<Doing> one) => one.NextCame is { } next ? new Mark(next, Marks.Owner) : Marks.Kernel();
+    static Mark HandOf(Ref<Doing> one) => one.IsInFlow ? Marks.Kernel() : one.NextCame is { } next ? new Mark(next, Marks.Owner) : Marks.Kernel();
 
     [Rule]
     static Facts<Reckoning> Came(Table<Doing> all) =>
         from one in all.Rows
-        where Arrivals.HasCome(one.Do)
+        where Arrivals.HasCome(one.Do) && !one.IsInFlow
         from slot in one.In.Slots.Part(Marks.Owner, 2).Rows
         select new Reckoning(
             one.In, one.Body, Of(one.Node, slot.Number), Reckoned.Column, 0, new Label(slot.Number == Marks.Owner ? Parameter.ExpandOwner : Parameter.ExpandRow, one.Number, 0), Nowhere(), null, HandOf(one),
@@ -457,7 +492,7 @@ public static class BodyTelling
     [Rule]
     static Facts<Reckoning> Ranges(Table<BodyTask> all) =>
         from one in all.Rows
-        where one.Do is Task.GoOver or Task.StoreRange && one.Node.Kind == NodeKind.Expand
+        where one.Do is Task.GoOver or Task.StoreRange or Task.HandOn && one.Node.Kind == NodeKind.Expand
         from range in one.Node.Second
         from slot in one.In.Slots.Part(0, 2).Rows
         select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Start + slot.Number), Reckoned.Leaf, slot.Number, Nowhere(), Nowhere(), range, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
@@ -483,7 +518,7 @@ public static class BodyTelling
 
     /// <summary>Whether a task has to know which rows there are. Whether there are any in a bucket is found one by one.</summary>
     static bool FindsRows(Ref<BodyTask> one, Ref<Seek> side) =>
-        one.Do is Task.GoOver or Task.StoreRange || (one.Do == Task.Run && (one.Node.Kind == NodeKind.Fewer || (one.Node.Kind == NodeKind.Exists && side.IsSearched)));
+        one.Do is Task.GoOver or Task.StoreRange or Task.HandOn || (one.Do == Task.Run && (one.Node.Kind == NodeKind.Fewer || (one.Node.Kind == NodeKind.Exists && side.IsSearched)));
 
     static Label StartOf(Ref<Partition> target, int place) => new(target.Target == Target.Cpu ? Parameter.LookupStart : Parameter.GatherStart, place + 1, 0);
 
@@ -1091,15 +1126,16 @@ public static class BodyTelling
     [Rule]
     static Facts<Reckoning> NewRows(Table<Doing> all) =>
         from one in all.Rows
-        where one.Do == Task.BindNew
+        where one.Do == Task.BindNew && (!one.IsInFlow || one.Node.Kind != NodeKind.Scan)
         from grown in one.Node.GrownOf
-        select new Reckoning(one.In, one.Body, Of(one.Node, New), Reckoned.Column, 0, ReadOf(one.Node, grown.Fact), Nowhere(), null, HandOf(one), Marks.Kernel(), Marks.Kernel());
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, New), Reckoned.Column, 0, one.IsInFlow ? RowsOf(grown.Fact) : ReadOf(one.Node, grown.Fact), Nowhere(), null, HandOf(one), Marks.Kernel(), Marks.Kernel());
 
     // A set's new member is at a place in the set, where the first column says whose it is.
     [Rule]
     static Facts<Reckoning> OwnersOfNew(Table<Doing> all) =>
         from one in all.Rows
-        where one.Do == Task.BindNew && one.Node.IsOnlyGoneThrough
+        where one.Do == Task.BindNew && one.Node.IsOnlyGoneThrough && !one.IsInFlow
         from grown in one.Node.GrownOf
         select new Reckoning(
             one.In, one.Body, Of(one.Node, Row), Reckoned.Column, 0, new Label(Parameter.TableColumn, grown.Fact.Number, Labels.PartOf(0, 0)), Nowhere(), null, Of(one.Node, New), Marks.Kernel(), Marks.Kernel());
@@ -1109,14 +1145,18 @@ public static class BodyTelling
         from one in all.Rows
         where one.Do == Task.BindNew
         from row in one.Node.First
-        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), row, BoundAs.Row, null, Of(one.Node, one.Node.IsOnlyGoneThrough ? Row : New), Nowhere());
+        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), row, BoundAs.Row, null, NewRowOf(one), Nowhere());
+
+    /// <summary>The row that something new is about. In a rule that is at once, a new row of a table is the row of the body itself.</summary>
+    static Mark NewRowOf(Ref<Doing> one) =>
+        one.IsInFlow ? (one.Node.Kind == NodeKind.Scan ? Marks.Kernel() : Of(one.Node, New)) : Of(one.Node, one.Node.IsOnlyGoneThrough ? Row : New);
 
     // A set's new member is the value of the column after the key, at the row that is new. It is read where the body begins.
 
     [Rule]
     static Facts<Reckoning> NewMembers(Table<Doing> all, Table<Doing> first) =>
         from one in all.Rows
-        where one.Do == Task.DefineMember
+        where one.Do == Task.DefineMember && !one.IsInFlow
         join begins in first.Rows on new { one.In, one.Body } equals new { begins.In, begins.Body }
         where begins.Place == -1
         from set in one.Node.Second
@@ -1131,7 +1171,7 @@ public static class BodyTelling
         from grown in set.GrownOf
         from member in one.Node.Third
         select new Binding(
-            one.In, one.Body, new Moment(one.Place, 0, Binds), member, BoundAs.Read, null, Of(one.Node, New), new Label(Parameter.TableColumn, grown.Fact.Number, Labels.PartOf(grown.Fact.Keys, 0)));
+            one.In, one.Body, new Moment(one.Place, 0, Binds), member, BoundAs.Read, null, one.IsInFlow ? Marks.Kernel() : Of(one.Node, New), new Label(Parameter.TableColumn, grown.Fact.Number, Labels.PartOf(grown.Fact.Keys, 0)));
 
     [Rule]
     static Facts<Reckoning> KeysOfNew(Table<BodyTask> all, Table<Inside> parts) =>
@@ -1170,27 +1210,31 @@ public static class BodyTelling
 
     static bool GoesToReferring(Task task) => task == Task.GoOver || Arrivals.HasCome(task);
 
-    static bool AsksWhereReferring(Task task) => task is Task.GoOver or Task.StoreRange;
+    static bool AsksWhereReferring(Task task) => task is Task.GoOver or Task.StoreRange or Task.HandOn;
 
     /// <summary>The row that a body began with, which is the one that the new fact is read at.</summary>
-    static Mark RootOf(Ref<BodyTask> one) => Arrivals.HasCome(one.Do) ? Of(one.Node, Marks.Owner) : Marks.Kernel();
+    static Mark RootOf(Ref<BodyTask> one) => Arrivals.HasCome(one.Do) && !one.IsFlowTask ? Of(one.Node, Marks.Owner) : Marks.Kernel();
 
-    static Mark ReferredRow(Ref<Node> read) => Of(read, read.IsOnlyGoneThrough ? RefOwn : RefNew);
+    static Mark ReferredRow(Ref<BodyTask> one) => Of(one.Node, one.Node.IsOnlyGoneThrough && !one.IsFlowTask ? RefOwn : RefNew);
+
+    /// <summary>The column of a fact's table that says which row each fact is about.</summary>
+    static Label RowsOf(Ref<Declared> fact) => new(Parameter.TableColumn, fact.Number, Labels.PartOf(0, 0));
 
     static Mark ReferringRow(Ref<Node> read) => Of(read, read.IsChainJoin ? Marks.Member : RefRow);
 
     [Rule]
     static Facts<Reckoning> Referred(Table<BodyTask> all, Table<FactRead> reads) =>
         from one in all.Rows
-        where GoesToReferring(one.Do) || one.Do == Task.StoreRange
+        where GoesToReferring(one.Do) || one.Do is Task.StoreRange or Task.HandOn
         join read in reads.Rows on one.Node equals read.Read
         from grown in one.Node.GrownOf
-        select new Reckoning(one.In, one.Body, Of(one.Node, RefNew), Reckoned.Column, 0, ReadOf(one.Node, grown.Fact), Nowhere(), null, RootOf(one), Marks.Kernel(), Marks.Kernel());
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, RefNew), Reckoned.Column, 0, one.IsFlowTask ? RowsOf(grown.Fact) : ReadOf(one.Node, grown.Fact), Nowhere(), null, RootOf(one), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
     static Facts<Reckoning> OwnersOfReferred(Table<BodyTask> all, Table<FactRead> reads) =>
         from one in all.Rows
-        where (GoesToReferring(one.Do) || one.Do == Task.StoreRange) && one.Node.IsOnlyGoneThrough
+        where (GoesToReferring(one.Do) || one.Do is Task.StoreRange or Task.HandOn) && one.Node.IsOnlyGoneThrough && !one.IsFlowTask
         join read in reads.Rows on one.Node equals read.Read
         from grown in one.Node.GrownOf
         select new Reckoning(
@@ -1206,7 +1250,7 @@ public static class BodyTelling
         select new Reckoning(
             one.In, one.Body, Of(one.Node, role == 0 ? Marks.Start : role == 1 ? After : role == 2 ? RefEnd : Marks.Count), role == 0 || role == 2 ? Reckoned.Column : Reckoned.Operation,
             role == 1 ? (int)BinaryKind.Add : role == 3 ? (int)BinaryKind.Subtract : 0, role == 0 || role == 2 ? GatheredAt(read.Lists, Parameter.GatherStart) : Nowhere(), Nowhere(), null,
-            role == 0 || role == 1 ? ReferredRow(one.Node) : role == 2 ? Of(one.Node, After) : Of(one.Node, RefEnd), role == 1 ? Of(one.Node, Marks.One) : role == 3 ? Of(one.Node, Marks.Start) : Marks.Kernel(),
+            role == 0 || role == 1 ? ReferredRow(one) : role == 2 ? Of(one.Node, After) : Of(one.Node, RefEnd), role == 1 ? Of(one.Node, Marks.One) : role == 3 ? Of(one.Node, Marks.Start) : Marks.Kernel(),
             Marks.Kernel());
 
     [Rule]
@@ -1223,7 +1267,7 @@ public static class BodyTelling
         where one.Do == Task.GoOver && one.Node.IsChainJoin
         join read in reads.Rows on one.Node equals read.Read
         select new Happens(
-            one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Chain, 0, ListAt(read.Lists, Parameter.ChainHeads, 0), ReferredRow(one.Node), Marks.Kernel(), Of(one.Node, Marks.Member), null, null,
+            one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Chain, 0, ListAt(read.Lists, Parameter.ChainHeads, 0), ReferredRow(one), Marks.Kernel(), Of(one.Node, Marks.Member), null, null,
             ListAt(read.Lists, Parameter.ChainNext, 0));
 
     // A list has the rows of all with the same hash.
@@ -1238,7 +1282,7 @@ public static class BodyTelling
         let isWord = slot.Number == 0
         select new Reckoning(
             one.In, one.Body, Of(one.Node, isWord ? Has : IsIts), isWord ? Reckoned.Column : Reckoned.Operation, isWord ? 0 : (int)BinaryKind.Equal, isWord ? ListAt(read.Lists, Parameter.ChainWords, 1) : Nowhere(),
-            Nowhere(), null, isWord ? Of(one.Node, Marks.Member) : Of(one.Node, Has), isWord ? Marks.Kernel() : ReferredRow(one.Node), Marks.Kernel());
+            Nowhere(), null, isWord ? Of(one.Node, Marks.Member) : Of(one.Node, Has), isWord ? Marks.Kernel() : ReferredRow(one), Marks.Kernel());
 
     [Rule]
     static Facts<Happens> RequiresReferring(Table<BodyTask> all, Table<FactRead> reads) =>
@@ -1264,4 +1308,44 @@ public static class BodyTelling
         where read.Leaf.Kind != NodeKind.Scan
         join variable in kept.Rows on read.Leaf equals variable.Relation
         select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), variable.Variable, BoundAs.Kept, read.Leaf, ReferringRow(one.Node), Nowhere());
+
+    // What a part of a rule that is at once ends with, and what it was given.
+
+    [Rule]
+    static Facts<Reckoning> CameAtOnce(Table<Doing> all) =>
+        from one in all.Rows
+        where one.IsInFlow && Arrivals.HasCome(one.Do)
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Member), Reckoned.Met, (int)one.MetBefore, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    static bool HandsRange(Ref<BodyTask> one) => one.Do == Task.HandOn && !one.Node.IsChainJoin;
+
+    [Rule]
+    static Facts<Happens> HandsOn(Table<BodyTask> all) =>
+        from one in all.Rows
+        where HandsRange(one)
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Go, 0, Nowhere(), Of(one.Node, Marks.Start), Of(one.Node, Marks.Count), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> HandsOnChains(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where one.Do == Task.HandOn
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        where Arrivals.IsChain(side)
+        from place in side.BucketsAt
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Follow, 0, new Label(Parameter.ChainHeads, place, 0), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), one.Node, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> HandsOnReferences(Table<BodyTask> all, Table<FactRead> reads) =>
+        from one in all.Rows
+        where one.Do == Task.HandOn && one.Node.IsChainJoin
+        join read in reads.Rows on one.Node equals read.Read
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Follow, 0, ListAt(read.Lists, Parameter.ChainHeads, 0), ReferredRow(one), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> PutsIn(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.PutIn
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Insert, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), one.Node, null, Nowhere());
 }
