@@ -57,6 +57,102 @@ public class NumberTests
     /// Products of numbers of which some bits are known. NVIDIA's driver took the lowest bits for zeros if both numbers had bits that are
     /// certainly ones.
     /// </summary>
+    /// <summary>C# lets a function change what it was given, which a kernel may have only as something that it cannot.</summary>
+    [Fact]
+    public void A_function_may_change_its_parameters()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(int X, long Y);
+            [Fact(Combine.Only)] public readonly partial record struct Changed(Ref<N> N, int V, long W);
+            static class Rules
+            {
+                static int Change(int x, long y)
+                {
+                    if (x > 2) x = x * 3 + 1;
+                    for (var i = 0; i < 5; i++)
+                    {
+                        x += i;
+                        y += x;
+                        if ((x & 1) == 0) y = y ^ 85;
+                    }
+
+                    return x + (int)y;
+                }
+
+                static long Turned(long y, int x)
+                {
+                    if (y > 1000000) x = 0;
+                    for (var i = 0; i < 3; i++) { y = y * 7 + x; x -= 1; }
+                    return y + x;
+                }
+
+                [Rule] static Facts<Changed> Both(Table<N> ns) => from n in ns.Rows select new Changed(n, Change(n.X, n.Y), Turned(n.Y, n.X));
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Changed)])] public static partial class P;
+            public static class Fill
+            {
+                public static void Tables(P.Input input, int size)
+                {
+                    for (var i = 0; i < size; i++) input.N.Add(new(i % 11 - 4, i * 1000000007L - 17));
+                }
+            }
+            """);
+        var pipeline = program.GetType("P")!;
+        foreach (var size in new[] { 1, 700 })
+        {
+            var input = Activator.CreateInstance(pipeline.GetNestedType("Input")!)!;
+            program.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, size]);
+            var expected = Agreement.Run(pipeline, input, Device.Scalar);
+            Agreement.Check(pipeline, expected, size);
+            foreach (var device in Devices.For(size))
+            {
+                Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"size {size}, {device.Name}");
+                Agreement.SameSolved(pipeline, input, expected, device, $"size {size}, {device.Name}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A kernel on CUDA that would be very long calls its long functions, and does not have them written at every place. One of them that calls
+    /// another gives it parameters of its own.
+    /// </summary>
+    [Fact]
+    public void A_long_function_may_call_another()
+    {
+        var steps = string.Concat(Enumerable.Range(1, 400).Select(i => $"x = (x ^ (x << {i % 7 + 1})) + y * {i}; "));
+        var program = Build.Load($$"""
+            [Table] public readonly partial record struct N(int X, int Y);
+            [Fact(Combine.Only)] public readonly partial record struct Made(Ref<N> N, int V);
+            static class Rules
+            {
+                static int Inner(int x, int y) { {{steps}}return x; }
+                static int Outer(int x, int y) { {{steps}}return x + {{string.Join(" + ", Enumerable.Range(0, 6).Select(i => $"Inner(x + {i}, y)"))}}; }
+                [Rule] static Facts<Made> Both(Table<N> ns) => from n in ns.Rows select new Made(n, {{string.Join(" + ", Enumerable.Range(0, 40).Select(i => $"Outer(n.X + {i}, n.Y ^ {i})"))}});
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Made)])] public static partial class P;
+            public static class Fill
+            {
+                public static void Tables(P.Input input, int size)
+                {
+                    for (var i = 0; i < size; i++) input.N.Add(new(i * 7 - 100, i % 13));
+                }
+            }
+            """);
+        var pipeline = program.GetType("P")!;
+        var input = Activator.CreateInstance(pipeline.GetNestedType("Input")!)!;
+        program.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, 100]);
+        // Both are called, and one by the other.
+        var flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+        Assert.Contains(
+            new[] { pipeline }.Concat(pipeline.GetNestedTypes(flags)).SelectMany(t => t.GetFields(flags)).Where(f => f.FieldType.Name == "ParallelProgram")
+                .SelectMany(f => (IReadOnlyList<string>)f.GetValue(null)!.GetType().GetProperty("Cuda")!.GetValue(f.GetValue(null))!),
+            text => System.Text.RegularExpressions.Regex.Count(text, "\\.func ") == 2);
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in Devices.For(100)) Agreement.SameSolved(pipeline, input, expected, device, device.Name);
+    }
+
     [Fact]
     public void Products_of_numbers_with_known_bits_agree()
     {
