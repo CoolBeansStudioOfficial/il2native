@@ -149,6 +149,7 @@ sealed class CommandTables
                 break;
             case IEnumerable<FoldResult> results: Records(results, r => [r.Rows, r.Columns, r.Counted, r.Flags, r.Scale]); break;
             case IEnumerable<AlongResult> results: Records(results, r => [r.Rows, r.Columns, r.Bytes, r.Every]); break;
+            case IEnumerable<object[]> records: Records(records, r => [.. r.Select(f => f is IEnumerable<int> list ? (int[])[.. list] : f)]); break;
             case IEnumerable<SpreadFact> facts: Records(facts, f => [f.Words, f.IsSmallest, f.Rows, f.Known, f.New, f.Later]); break;
             case IEnumerable<SpreadLink> links: Records(links, l => [l.From, l.Start, l.Members, l.To, l.Kernel, l.Rows]); break;
             case IEnumerable<AdvancePart> parts: Records(parts, p => [p.HasFacts, p.GoesOn, p.HasLists]); break;

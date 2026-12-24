@@ -37,7 +37,7 @@ sealed partial class Divider
     List<MadeCommand> commands = [];
     readonly List<(string Name, int Rows, int Bytes, int Rounds)> rules = [];
     readonly Dictionary<string, List<(int Rows, IReadOnlyList<int> Columns)>> produced = [];
-    readonly HashSet<string> readThroughRow, needsTable;
+    readonly KernelRecorder recorder;
     readonly CSharpKernels cpu;
     readonly Bodies bodies;
 
@@ -59,13 +59,12 @@ sealed partial class Divider
         (this.plan, this.target, isGpu, this.bodies, this.divided, this.isMerged, this.isLeftOut) = (plan, target, target != Target.Cpu, bodies, divided, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
-        var recorder = new KernelRecorder(bodies, layouts, storage, target);
+        recorder = new KernelRecorder(bodies, layouts, storage, target);
         cpu = new(recorder);
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
-        needsTable = NeedingTable(plan);
-        readThroughRow = [.. Nodes.All(plan.Contents).OfType<FactOf>().Select(f => f.Fact)];
+        uses = new(plan, layouts, isGpu);
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
@@ -85,18 +84,11 @@ sealed partial class Divider
         }
 
         var steps = plan.Contents.Stages.SelectMany(s => s.Steps).ToList();
-        var last = new Dictionary<string, PlanStep>();
-        foreach (var step in steps)
-            foreach (var rule in Reading.Model.RulesOf(step))
-                if (rule.Output is Emit emit)
-                    last[emit.Fact] = step;
         var facts = plan.Contents.Tables.OfType<FactTable>().ToList();
-        foreach (var fact in facts)
-        {
-            produced.Add(fact.Name, []);
-            if (!last.ContainsKey(fact.Name)) Finish(fact);
-        }
+        foreach (var fact in facts) produced.Add(fact.Name, []);
 
+        var partition = divided!.PartitionOf(plan, target);
+        FinishAll(partition);
         if (Missing(facts) is { } missing)
         {
             commands = [];
@@ -114,8 +106,9 @@ sealed partial class Divider
             }
             else if (step is Solved solved)
             {
-                if (isGpu) Fold(solved);
-                else Run(solved);
+                var made = divided![plan, target, number]!;
+                if (isGpu) Take(made, solved, divided.Folds[(made.Partition, now)]);
+                else Take(made, solved);
             }
             else
             {
@@ -124,18 +117,8 @@ sealed partial class Divider
                 rule = -1;
             }
 
-            // Rows in their final places may refer to each other, so all of those tables come first.
             now++;
-            var ended = facts.Where(f => last.TryGetValue(f.Name, out var end) && ReferenceEquals(end, step)).ToList();
-            var placed = ended.Where(f => finished.Contains(f.Name) && produced[f.Name].Count == 1).ToList();
-            foreach (var fact in placed)
-            {
-                var layout = Place(fact, produced[fact.Name][0].Rows, produced[fact.Name][0].Columns);
-                if (nestings.TryGetValue(fact.Name, out var depths)) layout.Nesting = depths;
-            }
-
-            foreach (var fact in placed) Find(layouts.Tables[fact.Name], produced[fact.Name][0].Columns[0]);
-            foreach (var fact in ended.Except(placed).Where(f => !layouts.Tables.ContainsKey(f.Name))) Finish(fact);
+            FinishAll(partition);
         }
 
         return () => new(
@@ -176,7 +159,7 @@ sealed partial class Divider
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
-    bool IsSolved => plan.Contents.Stages is [{ Name: Solving.Solver.StageName }];
+    bool IsSolved => uses.IsSolved;
 
     // Columns and commands.
 
@@ -208,6 +191,19 @@ sealed partial class Divider
         var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes);
         if (scales?.Any(s => s != scale) == true) Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes, scales);
         else Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes);
+    }
+
+    /// <summary>Adds a kernel that changes columns in place, and gives the parts of its command.</summary>
+    object[] AddUpdate(Frame rows, IReadOnlyList<int> changes, Action<KernelWriter> body, bool isShared = false)
+    {
+        void Bound(KernelWriter w)
+        {
+            w.Bind(rows.Variables);
+            body(w);
+        }
+
+        var (reads, looked) = isGpu ? card.AddStage(Bound, [], rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true);
+        return [kernels++, rows.Rows, reads, looked, changes];
     }
 
     static readonly Dictionary<int, Source> NoVariables = [];
@@ -301,8 +297,7 @@ sealed partial class Divider
             var made = divided?[plan, target, (now - 1) / 2];
             if (GoesToPlaces(fact))
             {
-                if (made is null) RunToPlaces(step, fact);
-                else rules.Add((step.Name, Take(made, step, fact).Rows, RowNumber, One));
+                rules.Add((step.Name, Take(made!, step, fact).Rows, RowNumber, One));
                 return;
             }
 
@@ -329,7 +324,7 @@ sealed partial class Divider
             return;
         }
 
-        var pieces = PiecesOf(write);
+        var pieces = PiecesOf(layouts, write);
         var parts = Enumerable.Range(0, 4).Select(_ => Column()).ToList();
         Apply(sorted, parts, w =>
         {
@@ -343,7 +338,7 @@ sealed partial class Divider
     }
 
     /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
-    sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
+    internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
     {
         public bool HasRange => Piece is RangePiece or TextPiece || IfTrue?.HasRange == true || IfFalse?.HasRange == true;
     }
@@ -352,7 +347,7 @@ sealed partial class Divider
     /// The places for the pieces that a row writes, at least one. Pieces that exclude each other share one, so there are as many as the
     /// longest row needs.
     /// </summary>
-    IReadOnlyList<Slot> PiecesOf(WriteBytes write)
+    internal static IReadOnlyList<Slot> PiecesOf(Layouts layouts, WriteBytes write)
     {
         var all = Of(write.Pieces);
         return all.Count > 0 ? all : [new(null)];
@@ -531,22 +526,7 @@ sealed partial class Divider
             }
 
             case Group group: return Divide(group, needed);
-            case SolveSequence sequence: return Divide(sequence, needed);
-            case SolveDown down: return Divide(down, needed);
-            case SolveUp up: return Divide(up, needed);
-            case Follow follow: return Divide(follow, needed);
-            case Collapse collapse:
-            {
-                var links = Table(collapse.Links, collapse.Link);
-                var (from, to, group) = (Links(links, collapse.From), Links(links, collapse.To), Column());
-                var rows = Table(collapse.Table, collapse.Row);
-                Command(CommandKind.Collapse, from, to, links.Rows, rows.Rows, group);
-                rows.Variables[collapse.Group.Id] = new(collapse.Group.Type, [group]);
-                return rows;
-            }
-
-            case Visit visit: return Divide(visit, needed);
-
+            case SolveDown or SolveUp or Follow or Collapse or Visit or SolveSequence: return TreeRows(relation);
             case Number number:
             {
                 var rows = InOrder(Rows(number.Input, With(needed, [.. number.Order])), number.Order, needed);
@@ -675,156 +655,5 @@ sealed partial class Divider
         return result;
     }
 
-    // Facts.
-
-    /// <summary>Combines everything the rules produced for one fact into its final, sorted table.</summary>
-    void Finish(FactTable fact)
-    {
-        if (IsReducible(fact) || IsDirect(fact))
-        {
-            FinishByPlace(fact);
-            return;
-        }
-
-        var parts = produced[fact.Name];
-        var columns = ColumnsFor(fact);
-        var flat = columns.SelectMany(c => c).ToList();
-        int rows;
-        if (parts.Count == 1)
-        {
-            rows = parts[0].Rows;
-            var next = 0;
-            columns = [.. columns.Select(c => (IReadOnlyList<int>)[.. c.Select(_ => parts[0].Columns[next++])])];
-            flat = [.. parts[0].Columns];
-        }
-        else
-        {
-            rows = Count();
-            Command(CommandKind.Concat, parts.Select(p => p.Rows), parts.Select(p => p.Columns), rows, flat);
-        }
-
-        if (isMerged && fact.AtMostOnePerRow && fact.Combine != Combining.Sum && fact.Nesting == 0)
-        {
-            FinishByRow(fact, rows, flat);
-            return;
-        }
-
-        // The words of the key come first.
-        var sources = columns.Select((c, i) => new Source(fact.Columns[i].Type, c)).ToList();
-        var ordered = fact.Combine == Combining.Sum ? sources.Take(fact.Keys).ToList() : sources;
-        var words = Words(new(rows, NoVariables), w => ordered.SelectMany(s => w.Words(w.Read(s))), ordered.Sum(s => WordCount(s.Type)));
-        var keyWords = words.Take(sources.Take(fact.Keys).Sum(s => WordCount(s.Type))).ToList();
-        if (fact.Nesting > 0)
-        {
-            // How deep a row is nested follows from its key, so it can lead.
-            var depth = Column();
-            Apply(new(rows, NoVariables), [depth], w => w.Store(depth, Nesting(w, fact, [.. sources.Select(w.Read)])));
-            (words, keyWords) = ([depth, .. words], [depth, .. keyWords]);
-            RequireNone(rows, w => w.Op(BinaryKind.Greater, w.Column(depth), w.Int(fact.Nesting)), TooDeep(fact));
-            flat.Add(depth);
-        }
-
-        var order = Sort(words, rows);
-
-        if (fact.Combine == Combining.Union)
-        {
-            FinishSet(fact, columns, words, keyWords, order, rows);
-            return;
-        }
-
-        var (groups, start) = Groups(keyWords, order, rows);
-        if (fact.Combine == Combining.Only)
-        {
-            var (distinct, _) = Groups(words, order, rows);
-            Command(CommandKind.MustEqual, groups, distinct, OnlyOne(fact));
-        }
-
-        var picked = Pick(order, start, groups, last: fact.Combine is Combining.Max or Combining.Any);
-        var kept = fact.Combine == Combining.Sum ? columns.Take(fact.Keys).SelectMany(c => c).ToList() : flat;
-        var final = Take(picked, groups, kept).ToList();
-        if (fact.Combine == Combining.Sum) final.Add(Total(columns[fact.Keys][0], order, rows, start, groups));
-        var deep = fact.Nesting > 0 ? final[final.Count - 1] : -1;
-        if (deep >= 0) final.RemoveAt(final.Count - 1);
-        var whole = Place(fact, groups, final);
-        whole.Nesting = deep;
-        Find(whole, final[0]);
-    }
-
-    /// <summary>Lets a finished table's facts be found by the row they are about, if a rule does that.</summary>
-    void Find(TableLayout layout, int key)
-    {
-        if (!readThroughRow.Contains(layout.Table.Name)) return;
-        layout.Index = Column();
-        Command(CommandKind.Scatter, key, RowNumber, layout.Rows, KeyRows((FactTable)layout.Table), layout.Index, -1);
-    }
-
     int KeyRows(FactTable fact) => layouts.Tables[((RefType)fact.Columns[0].Type).Table].Rows;
-
-    TableLayout Place(FactTable fact, int rows, IReadOnlyList<int> flat)
-    {
-        var next = 0;
-        var layout = new TableLayout(fact, rows, [.. fact.Columns.Select((_, i) => (IReadOnlyList<int>)[.. layouts.Storage(fact, i).Select(_ => flat[next++])])]);
-        layouts.Tables.Add(fact.Name, layout);
-        return layout;
-    }
-
-    void FinishSet(FactTable fact, IReadOnlyList<IReadOnlyList<int>> columns, IReadOnlyList<int> words, IReadOnlyList<int> keyWords, int order, int rows)
-    {
-        var flat = columns.SelectMany(c => c).ToList();
-        var (members, memberStart) = Groups(words, order, rows);
-        var member = Pick(order, memberStart, members, last: false);
-        var (sets, start) = Groups(Take(member, members, keyWords), RowNumber, members);
-        var isRead = readThroughRow.Contains(fact.Name);
-        var keyColumns = columns.Take(fact.Keys).SelectMany(c => c).ToList();
-
-        // For each set: its row's key, where its members are in the final table, and how many there are.
-        var (key, first, count) = isRead ? (Column(), Column(), Column()) : (RowNumber, RowNumber, RowNumber);
-        TableLayout layout;
-        if (fact.Limit == 0)
-        {
-            layout = Place(fact, members, Take(member, members, flat));
-            if (!isRead) return;
-            Apply(new(sets, NoVariables), [key, first, count], w =>
-            {
-                var begin = w.Column(start);
-                w.Store(key, w.ColumnAt(columns[0][0], w.ColumnAt(member, begin)));
-                w.Store(first, begin);
-                w.Store(count, w.Op(BinaryKind.Subtract, w.Column(start, after: 1), begin));
-            });
-        }
-        else
-        {
-            var (unknown, kept, amount) = (Column(), Column(), Column('w'));
-            Apply(new(sets, NoVariables), [unknown, kept, amount], w =>
-            {
-                var size = w.Op(BinaryKind.Subtract, w.Column(start, after: 1), w.Column(start));
-                var isUnknown = w.Op(BinaryKind.Greater, size, w.Int(fact.Limit));
-                var left = w.If(isUnknown, w.Int(0), size);
-                w.Store(unknown, isUnknown);
-                w.Store(kept, left);
-                w.Store(amount, w.As(Primitive.I64, left));
-            });
-            var (final, _, place) = Expand(start, kept, sets);
-            layout = Place(fact, final, Take(Take(place, final, [member])[0], final, flat));
-
-            var (unknownSets, which) = Keep(unknown, sets);
-            layout.UnknownRows = unknownSets;
-            var unknownMember = Take(Take(which, unknownSets, [start])[0], unknownSets, [member])[0];
-            layout.Unknown = Take(unknownMember, unknownSets, keyColumns);
-            if (!isRead) return;
-
-            var before = Column('w');
-            Command(CommandKind.RunningTotal, amount, sets, before);
-            Apply(new(sets, NoVariables), [key, first, count], w =>
-            {
-                w.Store(key, w.ColumnAt(columns[0][0], w.ColumnAt(member, w.Column(start))));
-                w.Store(first, w.As(Primitive.I32, w.Column(before, Primitive.I64)));
-                w.Store(count, w.If(w.Column(unknown, Primitive.Bool), w.Int(-1), w.Column(kept)));
-            });
-        }
-
-        (layout.First, layout.Count) = (Column(), Column());
-        Command(CommandKind.Scatter, key, first, sets, KeyRows(fact), layout.First, 0);
-        Command(CommandKind.Scatter, key, count, sets, KeyRows(fact), layout.Count, 0);
-    }
 }

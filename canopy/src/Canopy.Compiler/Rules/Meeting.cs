@@ -56,7 +56,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct SideStep(Ref<Node> User, int Number, Ref<Node> Step);
 
 [Stage(Reads = [
-    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SameSide), typeof(Slot),
+    typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SameSide), typeof(Slot),
     typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(ComesFrom), typeof(ComesFromSecond)])]
 public static class Meeting
 {
@@ -145,7 +145,7 @@ public static class Meeting
     // Buckets.
 
     [Rule]
-    static Facts<Bucketing> Buckets(Table<DividedRule> rules, Table<Seek> sides) =>
+    static Facts<Bucketing> Buckets(Table<OwnerIn> rules, Table<Seek> sides) =>
         from one in rules.Rows
         join side in sides.Rows on one.Rule equals side.User.Owner
         where !side.IsSearched && !side.IsSharedSide

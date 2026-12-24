@@ -29,6 +29,9 @@ public enum NodeKind
 
     // What is carried to a row: a state before and after it, and a total. Climbed is what a tree or a graph gives it.
     StateBefore, StateAfter, CarriedTotal, Climbed,
+
+    // The general form of several rules, and what is computed for each row there.
+    Solved, Named, CarriedState, Result,
 }
 
 public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
@@ -60,7 +63,7 @@ public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
 /// <param name="First">The first of the parts that it has exactly one of, such as the input of a relation.</param>
 /// <param name="Declared">The table it names.</param>
 /// <param name="Name">The column, field or function it names.</param>
-/// <param name="Operator">What it does, for an operation.</param>
+/// <param name="Operator">What it does, for an operation. For a constant 1 if it is true, and 2 if it is false.</param>
 /// <param name="Number">Its place among all. Its parts have lower ones.</param>
 [Table] public readonly partial record struct Node(
     NodeKind Kind, Ref<Owner> Owner, Ref<Typed>? Type, Ref<Node>? First, Ref<Node>? Second, Ref<Node>? Third, Ref<Declared>? Declared, Ref<Name>? Name, int Operator, int Number);
@@ -73,9 +76,12 @@ public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
 /// <summary>Rules that belong together: those of one repeat, or all that are in none.</summary>
 [Table] public readonly partial record struct Together(bool IsRepeat);
 
-/// <summary>What a tree of nodes is. An order is a <see cref="NodeKind.Number"/> over the rows that something puts in an order.</summary>
-public enum OwnerKind { Rule, Function, Order }
+/// <summary>
+/// What a tree of nodes is. An order is a <see cref="NodeKind.Number"/> over the rows that something puts in an order, and a solution is the
+/// general form of several rules.
+/// </summary>
+public enum OwnerKind { Rule, Function, Order, Solution }
 
-/// <summary>A rule, a row function or an order, and the node that is all of it.</summary>
+/// <summary>A rule, a row function, an order or a solution, and the node that is all of it.</summary>
 /// <param name="In">The rules it belongs to. A function is there once for each that call it.</param>
 [Table] public readonly partial record struct Owner(OwnerKind Kind, Ref<Name>? Name, Ref<Together> In, Range<Node> Nodes, Ref<Node> Root);

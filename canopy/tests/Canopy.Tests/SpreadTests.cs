@@ -166,7 +166,7 @@ public class SpreadTests
         foreach (var target in Enum.GetValues<Target>())
         {
             var bodies = new Bodies();
-            var divided = Divider.Divide(solved, target, bodies, null, isMerged: true);
+            var divided = Divider.Divide(solved, target, bodies, new PlanDivision([(solved, true)], isMerged: true, hasCards: true), isMerged: true);
             bodies.Lower();
             var commands = divided().Commands;
             List<CommandKind> all = [.. commands.Concat(commands.SelectMany(c => c.Body ?? [])).Select(c => c.Do)];

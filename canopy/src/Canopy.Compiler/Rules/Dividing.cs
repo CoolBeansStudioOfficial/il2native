@@ -22,10 +22,13 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Slots">All numbers there are, so that a rule can make as many of something as it needs.</param>
 [Table] public readonly partial record struct Partition(Target Target, bool IsMerged, bool IsSolved, Range<Slot> Slots);
 
-/// <summary>A step of the plan that is a rule, and is divided by rules and not by C#.</summary>
+/// <summary>A step of the plan that is a rule or the general form of several, and is divided by rules and not by C#.</summary>
 /// <param name="Step">Its number among the steps of the plan, as <see cref="Time.Step"/> has it.</param>
 /// <param name="GoesToPlaces">Whether what it makes goes straight to the places that its fact has for each row that it could be about.</param>
 [Table] public readonly partial record struct DividedRule(Ref<Partition> In, int Step, Ref<Owner> Rule, bool GoesToPlaces);
+
+/// <summary>A rule in a step that is divided by rules, alone or with others. What does not depend on how it ends is said for these.</summary>
+[Fact(Combine.Any)] public readonly partial record struct OwnerIn(Ref<Partition> In, int Step, Ref<Owner> Rule);
 
 // What is asked for.
 
@@ -112,6 +115,9 @@ public enum Giving
 
     /// <summary>What is said to whoever wrote the rules if something is wrong: that there are two values for a key of the table, that references between its rows form a loop, or that a row is nested too deep.</summary>
     TwoValues, FormsLoop, TooDeep,
+
+    /// <summary>Every value that what is carried by the command can have.</summary>
+    States,
 }
 
 /// <summary>What is given to a parameter, or is one of the items of what is given.</summary>
@@ -140,6 +146,8 @@ static class Hand
 
     public static Handed Kernel(KernelForm form, Label body) => new(Giving.Kernel, body, Stored.Narrow, (int)form);
 
+    public static Handed States() => new(Giving.States, Labels.One(), Stored.Narrow, 0);
+
     /// <summary>What the kernels of the command read.</summary>
     public static Handed ColumnsRead() => new(Giving.ColumnsRead, Labels.One(), Stored.Narrow, 0);
 
@@ -147,15 +155,15 @@ static class Hand
 
     public static Handed Number(int number) => new(Giving.Number, Labels.One(), Stored.Narrow, number);
 
-    /// <summary>Says that the command has its last argument, which is a list.</summary>
-    public static Handed LastList() => new(Giving.LastList, Labels.One(), Stored.Narrow, 0);
+    /// <summary>Begins one of several lists. What has the same item is in it.</summary>
+    public static Handed List() => new(Giving.List, Labels.One(), Stored.Narrow, 0);
 
     public static Handed Combine(Parallel.GrownCombine combine) => new(Giving.Combine, Labels.One(), Stored.Narrow, (int)combine);
 
-    public static Handed Rounds(Parallel.Rounds rounds) => new(Giving.Rounds, Labels.One(), Stored.Narrow, (int)rounds);
+    /// <summary>Says that the command has its last argument, which is a list.</summary>
+    public static Handed LastList() => new(Giving.LastList, Labels.One(), Stored.Narrow, 0);
 
-    /// <summary>Begins a list of its own, which what has the same item is in.</summary>
-    public static Handed List() => new(Giving.List, Labels.One(), Stored.Narrow, 0);
+    public static Handed Rounds(Parallel.Rounds rounds) => new(Giving.Rounds, Labels.One(), Stored.Narrow, (int)rounds);
 
     public static Handed Grown(int number) => new(Giving.Grown, Labels.One(), Stored.Narrow, number);
 
@@ -199,6 +207,15 @@ public enum KernelForm
 
     /// <summary>The numbers of rows that something is true of, for each part of the body.</summary>
     Count,
+
+    /// <summary>Goes along rows with what is carried to each, and makes the results of the general form, or only finds what is carried on.</summary>
+    Along, Measure,
+
+    /// <summary>The three kernels of a fold.</summary>
+    Fold,
+
+    /// <summary>Goes along chains, where what a row gets depends on others.</summary>
+    Tree,
 }
 
 /// <summary>One thing that a body does for its row.</summary>
@@ -228,6 +245,15 @@ public enum Task
 
     /// <summary>Gives the columns of the fact that the node emits.</summary>
     GiveFact,
+
+    /// <summary>Does what the solution that is the node does for a row, with what is carried to it.</summary>
+    Carry,
+
+    /// <summary>Does what the command with a number does for the solution that is the node, on a graphics card. See <see cref="FoldDividing"/>.</summary>
+    Fold,
+
+    /// <summary>Does what the command with a number does for the tree that is the node. See <see cref="Climbing"/>.</summary>
+    Solve,
 
     /// <summary>The variables are those of what is new in a round: the row of a scan, or the one that a new fact is about. The node is the scan, or what reads the fact.</summary>
     BindNew,
@@ -281,6 +307,16 @@ public enum Task
 
     /// <summary>Gives what the places of the node, a group, have before anything is given to them, and what is at the place of a row in the end.</summary>
     GiveStart, GiveTotals,
+
+    /// <summary>For a fact whose rows are put in an order: whether one is nested deeper than it states. How deep it is, is <see cref="GiveDepth"/>.</summary>
+    CountDeep,
+
+    /// <summary>For sets with a limit: whether each is unknown, how many members it keeps, and that with 64 bits.</summary>
+    GiveSizes,
+
+    /// <summary>For sets: the row that each is about, where its members begin, and how many there are, or -1 if it is unknown.</summary>
+    GiveLists,
+
 
     /// <summary>Gives the words of the keys that the node, a step, looks for rows by, and their bucket after them. The number says which rows.</summary>
     GiveKeys,

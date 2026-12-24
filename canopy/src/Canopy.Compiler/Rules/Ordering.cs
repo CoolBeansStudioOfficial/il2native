@@ -275,9 +275,13 @@ static class Settling
         select new IsDecided(one.Value);
 }
 
-/// <summary>Checks the rules of a whole project at once.</summary>
+/// <summary>Checks the rules of a whole project at once, and puts them into its stages.</summary>
 [Pipeline(
-    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte)],
-    Stages = [typeof(Growing), typeof(Numbering), typeof(Ordering)],
-    Outputs = [typeof(GrowthFault), typeof(NeededAll), typeof(ChangingColumn), typeof(Reading), typeof(CanTie)])]
+    Inputs = [
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(RuleHolder), typeof(HeldRule), typeof(HeldOrder), typeof(StageClass), typeof(StageGiven),
+        typeof(StageHolder), typeof(LibraryUse), typeof(LibraryBytes), typeof(PipelineClass), typeof(PipelineInput), typeof(PipelineStage), typeof(PipelineOutput), typeof(byte)],
+    Stages = [typeof(Growing), typeof(Numbering), typeof(Ordering), typeof(Assembling), typeof(Faults)],
+    Outputs = [
+        typeof(Reading), typeof(HasUnread), typeof(IsBrokenStage), typeof(IsBrokenPipeline), typeof(HoldsAt), typeof(RuleInStage), typeof(StepAfter), typeof(MadeIn), typeof(Fault), typeof(FirstFault), typeof(FaultNumber),
+        typeof(FaultSize)])]
 public static partial class ProgramCheck;

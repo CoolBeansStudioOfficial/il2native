@@ -54,9 +54,11 @@ public static class Shaping
 
     [Rule] static Facts<LeavesOut> Leaving(Table<Node> nodes) => from node in nodes.Rows from step in node.RouteOf where Tests(step.Kind) select new LeavesOut(node);
 
-    [Rule] static Facts<IsMerging> InRepeats(Table<Owner> rules) => from rule in rules.Rows where rule.In.IsRepeat select new IsMerging(rule);
+    [Rule] static Facts<OwnerIn> Owners(Table<DividedRule> rules) => from one in rules.Rows select new OwnerIn(one.In, one.Step, one.Rule);
 
-    [Rule] static Facts<IsMerging> Merging(Table<DividedRule> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
+    [Rule] static Facts<IsMerging> Merging(Table<OwnerIn> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
+
+    [Rule] static Facts<IsMerging> InRepeats(Table<Owner> rules) => from rule in rules.Rows where rule.In.IsRepeat select new IsMerging(rule);
 
     // Which groups are sorted.
 
@@ -130,6 +132,15 @@ static class Following
 
     [Rule] static Facts<Has> OwnVariable(Table<Inside> parts) => from part in parts.Rows where part.Role == RoleOfVariable(part.Of.Kind) select new Has(part.Of, part.Part);
 
+    [Rule] static Facts<RowIs> RowsOfTrees(Table<Inside> parts) => from part in parts.Rows where Climbing.IsSolved(part.Of.Kind) && part.Role == Ordering.RoleOfRow(part.Of.Kind) select new RowIs(part.Of, part.Part);
+
+    // A tree has its rows and what it gives each of them.
+    [Rule]
+    static Facts<Has> OfTree(Table<Inside> parts) =>
+        from part in parts.Rows
+        where Climbing.IsSolved(part.Of.Kind) && (part.Role == Ordering.RoleOfRow(part.Of.Kind) || Climbing.ValueAt(part.Of.Kind, part.Role) >= 0)
+        select new Has(part.Of, part.Part);
+
     [Rule]
     static Facts<Has> OfTotals(Table<Inside> parts) => from part in parts.Rows where part.Part.Kind == NodeKind.Total from result in part.Part.First select new Has(part.Of, result);
 
@@ -140,7 +151,7 @@ static class Following
     // A join has the variables of both sides.
     [Rule]
     static Facts<Has> OfInput(Table<Inside> parts) =>
-        from part in parts.Rows where (Shaping.IsStep(part.Of.Kind) || part.Of.Kind is NodeKind.Number or NodeKind.RunningTotal) && (part.Role == 0 || (part.Role == 1 && part.Of.Kind == NodeKind.Join)) from variable in part.Part.Has select new Has(part.Of, variable);
+        from part in parts.Rows where (Shaping.IsStep(part.Of.Kind) || part.Of.Kind is NodeKind.SolveSequence or NodeKind.Number or NodeKind.RunningTotal) && (part.Role == 0 || (part.Role == 1 && part.Of.Kind == NodeKind.Join)) from variable in part.Part.Has select new Has(part.Of, variable);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]
@@ -161,6 +172,16 @@ static class Holding
     static bool IsInOrder(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal;
 
     [Rule] static Facts<Keeps> Rows(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan from row in node.First select new Keeps(node, row, Located.Row);
+
+    // A tree goes over the rows of its table, and gives each what it finds.
+    static bool IsOfTable(NodeKind kind) => kind is not (NodeKind.Visit or NodeKind.SolveSequence);
+
+    [Rule]
+    static Facts<Keeps> Trees(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where Climbing.IsSolved(node.Kind)
+        from variable in node.Has
+        select new Keeps(node, variable, IsOfTable(node.Kind) && variable == node.RowIs ? Located.Row : Located.Columns);
 
     [Rule] static Facts<Keeps> Positions(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Number from position in node.Second select new Keeps(node, position, Located.Row);
 

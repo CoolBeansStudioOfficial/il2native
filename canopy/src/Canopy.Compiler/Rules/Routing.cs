@@ -79,7 +79,7 @@ public enum Purpose
 
 [Stage(
     Reads = [
-        typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
+        typeof(Partition), typeof(DividedRule), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
         typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
         typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup)])]
 public static class Routing
@@ -102,13 +102,13 @@ public static class Routing
         select new Ending(one.In, one.Step, 0, 0, one.GoesToPlaces ? Purpose.Places : Purpose.Fact, output, relation);
 
     [Rule]
-    static Facts<Ending> ByStored(Table<DividedRule> rules, Table<IsStored> stored) =>
+    static Facts<Ending> ByStored(Table<OwnerIn> rules, Table<IsStored> stored) =>
         from one in rules.Rows
         join rows in stored on one.Rule equals rows.Relation.Owner
         select new Ending(one.In, one.Step, 0, 0, Purpose.Variables, rows.Relation, rows.Relation);
 
     [Rule]
-    static Facts<Ending> ByPlaces(Table<DividedRule> rules, Table<PlacedGroup> groups) =>
+    static Facts<Ending> ByPlaces(Table<OwnerIn> rules, Table<PlacedGroup> groups) =>
         from one in rules.Rows
         join place in groups on one.Rule equals place.Group.Owner
         from input in place.Group.First
@@ -117,14 +117,14 @@ public static class Routing
     // What every back end does in the same way.
 
     [Rule]
-    static Facts<Running> Computing(Table<DividedRule> rules, Table<Computes> all) =>
+    static Facts<Running> Computing(Table<OwnerIn> rules, Table<Computes> all) =>
         from one in rules.Rows
         join computed in all on one.Rule equals computed.Of.Owner
         let place = Times.Of(computed.Of.Number, computed.Number)
         select new Running(one.In, new Time(one.Step, place, 0), 0, CommandKind.Apply, KernelForm.Each, BodyAt(place), computed.Rows, null, null, computed.Over, computed.Makes, computed.For, 0);
 
     [Rule]
-    static Facts<Running> Naming(Table<DividedRule> rules, Table<IsNaming> all) =>
+    static Facts<Running> Naming(Table<OwnerIn> rules, Table<IsNaming> all) =>
         from one in rules.Rows
         join names in all on one.Rule equals names.Relation.Owner
         from first in names.Relation.RouteFrom
@@ -132,13 +132,13 @@ public static class Routing
         select new Running(one.In, new Time(one.Step, place, 0), 0, CommandKind.Apply, KernelForm.Each, BodyAt(place), Labels.RowsOf(first), null, names.Relation, first, Purpose.Variables, names.Relation, 0);
 
     [Rule]
-    static Facts<Command> CommonCommands(Table<DividedRule> rules, Table<Always> all) =>
+    static Facts<Command> CommonCommands(Table<OwnerIn> rules, Table<Always> all) =>
         from one in rules.Rows
         join always in all on one.Rule equals always.Of.Owner
         select new Command(one.In, new Time(one.Step, Times.Of(always.Of.Number, always.Number), 0), always.Do, one.Rule);
 
     [Rule]
-    static Facts<Argument> CommonArguments(Table<DividedRule> rules, Table<AlwaysGiven> all) =>
+    static Facts<Argument> CommonArguments(Table<OwnerIn> rules, Table<AlwaysGiven> all) =>
         from one in rules.Rows
         join given in all on one.Rule equals given.Of.Owner
         select new Argument(one.In, new Time(one.Step, Times.Of(given.Of.Number, given.Number), 0), given.As, 0, 0, given.Place, given.Value, null);
@@ -153,7 +153,7 @@ public static class Routing
     internal static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, CommandKind.Update => KernelForm.SharedChange, _ => KernelForm.Storing };
 
     /// <summary>The parameter that has the first kernel of a command.</summary>
-    static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
+    internal static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
 
     internal static Label BodyAt(int place) => new(Parameter.ApplyKernel, place, 0);
 
@@ -468,8 +468,13 @@ public static class Routing
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact),
-        typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(byte)],
-    Stages = [typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing), typeof(Collecting)],
-    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep),
-        typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList), typeof(MadeTable), typeof(HandedTo), typeof(IsLeftToOthers)])]
+        typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn),
+        typeof(PiecesIn), typeof(LoneTree), typeof(byte)],
+    Stages = [
+        typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
+        typeof(Collecting), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing)],
+    Outputs = [
+        typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
+        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList),
+        typeof(MadeTable), typeof(HandedTo), typeof(IsLeftToOthers)])]
 public static partial class RuleDividing;

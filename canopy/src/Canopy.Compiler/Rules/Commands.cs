@@ -99,6 +99,12 @@ public enum Parameter
     /// <summary>For sets with a limit: how many are unknown, and the columns of their keys.</summary>
     TableUnknownRows, TableUnknown,
 
+    /// <summary>
+    /// What a rule or a repeat has made of a fact: how many rows, and their columns, whose part is <see cref="Labels.PartOf"/> the number of the
+    /// column. The number is 1024 times that of the table and which of all that makes the fact it is.
+    /// </summary>
+    PartRows, PartColumn,
+
     /// <summary>The count of the rows of a relation that are stored. The number is that of its node, and not of a table.</summary>
     RelationRows,
 
@@ -145,6 +151,9 @@ static class Labels
 
     /// <summary>The place in a list of a part of one of several things, such as a variable of some rows and one of the columns that its type needs.</summary>
     public static int PartOf(int number, int leaf) => number * 64 + leaf + 1;
+
+    /// <summary>The same for a field of one of several records, or for the place in a list that is such a field.</summary>
+    public static int InRecord(int item, int field, int place) => (item * 8 + field) * (1 << 14) + place;
 }
 
 /// <summary>When something happens in a run. What is less in the first of these that differs comes first.</summary>
@@ -180,10 +189,12 @@ static class Times
     /// <param name="number">Below 16.</param>
     public static int AfterNodes(int phase, int of, int number) => (1 << 30) + (1 << 29) + (phase << 24) + (of << 4) + number;
 
+    /// <summary>The place of one of the commands that a table needs before anything else in a step.</summary>
+    public static int BeforeNodes(int table, int number) => (1 << 25) + number * (1 << 18) + table;
+
     /// <summary>The place of one of the commands that finish a table. They come in the order of their numbers, for all tables of a step together.</summary>
     /// <param name="table">The number of the table.</param>
-    /// <param name="number">Below 512.</param>
-    public static int OfTable(int table, int number) => (1 << 30) + number * (1 << 20) + table;
+    public static int OfTable(int table, int number) => (1 << 30) + number * (1 << 19) + table;
 
     /// <summary>The place of something, or after it the end of the loop that it begins.</summary>
     public static long Turn(Time time) => ((long)time.At << 32) + time.Inside;
