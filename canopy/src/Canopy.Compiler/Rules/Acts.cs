@@ -66,6 +66,9 @@ public enum Act
     /// <summary>A is the column.</summary>
     HasBit, Await, TakeOne,
 
+    /// <summary>A is the column of starts that rows are found by, and B that of the members.</summary>
+    RowOf,
+
     IsSampled, LoadArray,
 
     /// <summary>The bytes of a number. A is 1 if it has a sign.</summary>
@@ -81,6 +84,9 @@ public enum Act
 
     /// <summary>A is the column of starts.</summary>
     Place,
+
+    /// <summary>Whether the row at the first operand has a key. A is the column of starts, and B that of the members.</summary>
+    HasKey,
 
     /// <summary>A is the function, and B the result that it writes to.</summary>
     WriteCall,
@@ -116,6 +122,20 @@ public enum Act
     // Values of several rows at once.
 
     VectorRows, VectorCopy, VectorLoad, VectorStore, VectorRowCount, VectorChoose, VectorUnary, VectorBinary, VectorConvert, VectorWord,
+
+    // Those that are kept of several rows, which are put next to each other.
+
+    /// <summary>Leaves out the rows for which the operand does not hold.</summary>
+    VectorKeep,
+
+    /// <summary>Begins to make room for as many rows as a vector has.</summary>
+    VectorGrow,
+
+    /// <summary>Puts the values of those that are kept next to each other. B is the column of the result.</summary>
+    VectorPut,
+
+    /// <summary>Counts those that are kept.</summary>
+    VectorMade,
 
     /// <summary>A is how many numbers it has.</summary>
     NewArray,

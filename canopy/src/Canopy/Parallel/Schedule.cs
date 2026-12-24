@@ -140,13 +140,18 @@ public sealed record Collapse(int From, int To, int Links, int Rows, int Group, 
 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
-/// <param name="Start">Where the rows of each key begin, and after the last key where they end. If there are no places, there is an empty one.</param>
-/// <param name="Words">
-/// On the CPU, the one or two numbers that rows are found by, or null. Then the key only says which rows count, and the
-/// command chooses the places: one for each number in their range if that is not much larger than the table, or else as many as
-/// there are rows.
-/// </param>
-public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, int[]? Words = null) : Command;
+/// <param name="Start">Where the rows of each key begin, and after the last key where they end.</param>
+public sealed record Gather(int Key, int Value, int Rows, int Places, int Start, int Members, int[]? Words = null) : Command; // Words: only for the code that the seed writes, until the next seed.
+
+/// <summary>
+/// On the CPU, puts rows with equal keys together, in their order, so that they can be found by the words of a key. The command chooses the
+/// places. One or two numbers are places themselves if there are not many more in their range than rows. Otherwise the hash of a key says
+/// its place, and its words are kept with each row.
+/// </summary>
+/// <param name="Left">A column that is below zero for each row that is left out, or -1 if none is.</param>
+/// <param name="Start">Where the rows of each place begin, and after the last where they end.</param>
+/// <param name="Members">The rows, with the words of their keys or without.</param>
+public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members) : Command;
 
 /// <summary>
 /// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.

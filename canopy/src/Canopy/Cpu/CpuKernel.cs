@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Canopy.Parallel;
 
@@ -83,7 +84,7 @@ public sealed class CpuRows
         var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Size)) - 1;
         Array.Fill(slots, -1, 0, mask + 1);
         var kept = 0;
-        for (var i = 0; i < Size; i++)
+        for (var i = 0; i < Count; i++)
         {
             var hash = 0u;
             foreach (var column in Columns) hash = column is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])column)[i]), (int)(((long[])column)[i] >> 32));
@@ -115,16 +116,19 @@ public sealed class CpuRows
     }
 
     /// <summary>Makes room for more rows after it is full, and keeps those there are. Afterwards <see cref="Count"/> says how many that is.</summary>
-    public void Grow()
+    public void Grow() => Grow(Size);
+
+    /// <summary>The same when it has only so many rows, but no room for as many as a kernel makes at once.</summary>
+    public void Grow(int made)
     {
-        Count = Size;
+        Count = made;
         if (IsSet && Size >= nextLook) LeaveOut();
         if (Count <= Size / 2) return;
         var larger = checked(2 * Size);
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];
-            Array.Copy(Columns[i], column, Size);
+            Array.Copy(Columns[i], column, Count);
             arrays?.Return(Columns[i]);
             Columns[i] = column;
         }
@@ -161,10 +165,10 @@ public sealed class CpuColumns
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Bucket(uint hash, int buckets) => (int)((hash ^ (hash >> 15)) % (uint)Math.Max(buckets, 1));
 
-    /// <summary>How the rows of each column of starts are found by a number.</summary>
-    internal Dictionary<int, NumberIndex> Indexes { get; } = [];
+    /// <summary>How the rows of each column of starts are found by a key.</summary>
+    internal Dictionary<int, KeyIndex> Indexes { get; } = [];
 
-    public NumberIndex Index(int start) => Indexes[start];
+    public KeyIndex Index(int start) => Indexes[start];
 
     /// <summary>As many numbers as a vector has, from bytes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -274,24 +278,73 @@ public sealed class CpuColumns
     public static T At<T>(T[] column, int row) where T : struct => (uint)row < (uint)column.Length ? column[row] : default;
 }
 
-/// <summary>Finds the place of a number, or of two together, among some.</summary>
-/// <param name="least">The smallest of them.</param>
-/// <param name="leastSecond">The smallest of the second ones.</param>
-/// <param name="seconds">How many second numbers there are from that to the largest.</param>
+/// <summary>Finds the rows with a key. The rows of each place are next to each other.</summary>
+/// <param name="least">The smallest first word of a key.</param>
+/// <param name="leastSecond">The smallest second one.</param>
+/// <param name="seconds">How many numbers there are from that to the largest.</param>
 /// <param name="places">How many places there are.</param>
-/// <param name="isHashed">Whether the numbers are too far apart for each to have a place of its own.</param>
+/// <param name="shift">
+/// How many numbers there are for each row, as a power of two. The last one is the row. If each key has a place of its own, there is no
+/// other. Otherwise keys are found by their hash, and the words of the row's key come first, so that other keys at the same place are
+/// passed over without looking anywhere else.
+/// </param>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public readonly struct NumberIndex(uint least, uint leastSecond, uint seconds, int places, bool isHashed)
+public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int places, int shift)
 {
-    /// <summary>The place, or the one after all, which has no rows.</summary>
+    /// <summary>The shift for keys of so many words that are found by their hash.</summary>
+    internal static int ShiftFor(int words) => 32 - BitOperations.LeadingZeroCount((uint)words);
+
+    /// <summary>The place of a hash.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => isHashed ? CpuColumns.Bucket(CpuColumns.Hash(0, word), places) : (int)Math.Min((uint)word - least, (uint)places);
+    internal int PlaceOf(uint hash) => (int)((ulong)hash * (uint)places >> 32);
+
+    /// <summary>The place of a key. If each has its own, one that no row has gets the place after all, which has no rows.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word) => shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word, int second)
     {
-        if (isHashed) return CpuColumns.Bucket(CpuColumns.Hash(CpuColumns.Hash(0, word), second), places);
+        if (shift > 0) return PlaceOf(CpuColumns.Hash(CpuColumns.Hash(0, word), second));
         var last = (uint)second - leastSecond;
         return last < seconds ? (int)Math.Min((ulong)((uint)word - least) * seconds + last, (ulong)places) : places;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Place(int word, int second, int third) => PlaceOf(CpuColumns.Hash(CpuColumns.Hash(CpuColumns.Hash(0, word), second), third));
+
+    public int Place(params ReadOnlySpan<int> words)
+    {
+        var hash = 0u;
+        foreach (var word in words) hash = CpuColumns.Hash(hash, word);
+        return PlaceOf(hash);
+    }
+
+    // Where a row is among the members comes from the starts, so it is always one of them.
+
+    /// <summary>The numbers of the row that is somewhere among the rows of all places.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    ref int At(int[] members, int at) => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(members), (nint)(uint)at << shift);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int Row(int[] members, int at) => Unsafe.Add(ref At(members, at), (1 << shift) - 1);
+
+    /// <summary>Two numbers that are next to each other, read at once.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Pair(ref int first) => Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<int, byte>(ref first));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Pair(int first, int second) => BitConverter.IsLittleEndian ? (uint)first | (ulong)(uint)second << 32 : (uint)second | (ulong)(uint)first << 32;
+
+    /// <summary>Whether the row there has a key, if it is at the place of that key.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int[] members, int at, int word) => shift == 0 || At(members, at) == word;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int[] members, int at, int word, int second) => shift == 0 || Pair(ref At(members, at)) == Pair(word, second);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Has(int[] members, int at, int word, int second, int third) => Pair(ref At(members, at)) == Pair(word, second) && Unsafe.Add(ref At(members, at), 2) == third;
+
+    public bool Has(int[] members, int at, params ReadOnlySpan<int> words) => members.AsSpan(at << shift, words.Length).SequenceEqual(words);
 }

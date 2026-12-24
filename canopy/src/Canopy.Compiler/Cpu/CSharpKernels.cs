@@ -11,7 +11,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
 {
     readonly DividedKernels kernels = recorder.Bodies.Kernels.Begin(recorder, depth);
 
-    /// <summary>The columns of starts that numbers may find their place in without a hash.</summary>
+    /// <summary>The columns of starts whose places the runtime chooses.</summary>
     public HashSet<int> Indexes => recorder.Indexes;
 
     /// <summary>The methods, named K0, K1 and so on.</summary>
@@ -22,6 +22,9 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
 
     static Traits If(bool holds, Traits trait) => Fill.If(holds, trait);
 
+    /// <summary>What a body does for several rows at a time, if it can.</summary>
+    static IEnumerable<Fill> VectorsOf(KernelWriter body) => body.Lines.Vectors is { } lines ? [new Fill(Role.Vectors) { Lines = lines }] : [];
+
     /// <summary>Adds a kernel, and returns the columns and the row counts it reads.</summary>
     /// <param name="isUpdate">Whether it changes columns that exist already, in any place.</param>
     public KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, bool isUpdate = false)
@@ -30,7 +33,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
         return kernels.Add(() => new(Role.Apply)
         {
             Traits = If(writer.CanStop, Traits.Stops) | Prepares(writer),
-            Inner = [Fill.Body(writer), .. writer.Lines.Vectors is { } lines ? [new Fill(Role.Vectors) { Lines = lines }] : (Fill[])[]],
+            Inner = [Fill.Body(writer), .. VectorsOf(writer)],
         }, [writer]);
     }
 
@@ -77,8 +80,8 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     /// </summary>
     public KernelReads AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
     {
-        var writer = recorder.Record(w => w.Make(-1, body(w), writes), changes);
-        return kernels.Add(() => new(Role.Stream) { Traits = Prepares(writer), Inner = [Fill.Body(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
+        var writer = recorder.Record(w => w.Make(-1, body(w), writes), changes, mayBeVectors: changes.Count == 0);
+        return kernels.Add(() => new(Role.Stream) { Traits = Prepares(writer), Inner = [Fill.Body(writer), .. VectorsOf(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
     }
 
     /// <summary>
@@ -88,17 +91,19 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     /// <param name="carried">The kinds of what is carried from outside, and how each begins at the very first row.</param>
     /// <param name="writes">The columns of each result, null for one that writes bytes, or none for one that stores its rows itself.</param>
     /// <param name="stored">The columns that results store themselves.</param>
+    /// <param name="mayBeVectors">Whether it may go over several rows at a time.</param>
     public KernelReads AddAlong(
-        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored)
+        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored,
+        bool mayBeVectors = false)
     {
         var starts = recorder.Record(begin);
-        var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored);
+        var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored, mayBeVectors);
         return kernels.Add(() => new(Role.Along)
         {
             Traits = Prepares(writer),
             Inner =
             [
-                Fill.Body(writer), .. carried.Select(kind => new Fill(Role.State) { Kind = kind }),
+                Fill.Body(writer), .. VectorsOf(writer), .. carried.Select(kind => new Fill(Role.State) { Kind = kind }),
                 .. writes.Select(columns => new Fill(Role.Result) { Traits = If(columns is null, Traits.Writes) | If(columns is { Count: > 0 }, Traits.Stacked), Inner = [.. (columns ?? []).Select(c => new Fill(Role.Write, c))] }),
                 .. starts.Lines.Given.Count > 0 ? [Fill.Body(starts, Role.Start) with { Inner = [.. starts.Lines.Given.Select(g => new Fill(Role.Given) { Texts = [g] })] }] : (Fill[])[],
             ],

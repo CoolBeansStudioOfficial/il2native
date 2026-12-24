@@ -136,6 +136,56 @@ public class ProgramTests
         Assert.Equal(Generated(), Generated());
     }
 
+    /// <summary>Rules that keep some rows because of what the rows themselves have, in columns of every size.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(17)]
+    [InlineData(300)]
+    [InlineData(50_000)]
+    public void Rows_are_kept_whatever_their_columns_are(int size)
+    {
+        var assembly = Build.Load("""
+            public enum Kind : byte { A, B, C, D }
+            [Table] public readonly partial record struct T(int A, short B, byte C, Kind D, bool E, uint F, long G, Ref<T>? H);
+            [Fact(Combine.Any)] public readonly partial record struct Below(Ref<T> T, short B, bool E, Kind D);
+            [Fact(Combine.Any)] public readonly partial record struct Most(int A, byte C);
+            [Fact(Combine.Any)] public readonly partial record struct Some(int A, uint F);
+            [Fact(Combine.Any)] public readonly partial record struct Wide(long G, int A);
+            [Fact(Combine.Max)] public readonly partial record struct Linked(Ref<T> T, int B);
+            static class Rules
+            {
+                [Rule] static Facts<Below> KeepsHalf(Table<T> ts) => from t in ts.Rows where t.A < 0 select new Below(t, (short)(t.B + 7), !t.E, t.D);
+                [Rule] static Facts<Most> KeepsMost(Table<T> ts) => from t in ts.Rows where t.C != 5 where t.D != Kind.C || t.E select new Most(t.A * 3, (byte)(t.C - 9));
+                [Rule] static Facts<Some> KeepsFew(Table<T> ts) => from t in ts.Rows where t.F > 4_200_000_000u && t.B <= 0 && Math.Max(t.A, 5) == 5 select new Some(t.A, t.F);
+                [Rule] static Facts<Wide> KeepsWide(Table<T> ts) => from t in ts.Rows where t.B > 3 select new Wide(t.G, t.A);
+                [Rule] static Facts<Linked> KeepsLinked(Table<T> ts) => from t in ts.Rows from h in t.H where h.E && t.C > 100 select new Linked(h, t.B);
+            }
+            [Stage(Reads = [typeof(T)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(T)], Stages = [typeof(S)], Outputs = [typeof(Below), typeof(Most), typeof(Some), typeof(Wide), typeof(Linked)])] public static partial class Keeps;
+            public static class Host
+            {
+                public static object Fill(int size)
+                {
+                    var random = new Random(size);
+                    var input = new Keeps.Input();
+                    Ref<T>? last = null;
+                    for (var i = 0; i < size; i++)
+                    {
+                        var row = input.T.Add(new(random.Next(int.MinValue, int.MaxValue), (short)random.Next(), (byte)random.Next(), (Kind)random.Next(4), random.Next(2) == 0, (uint)random.NextInt64(), random.NextInt64(), random.Next(3) == 0 ? null : last));
+                        if (random.Next(4) == 0) last = row;
+                    }
+
+                    return input;
+                }
+            }
+            """);
+        var pipeline = assembly.GetType("Keeps")!;
+        var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size])!;
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {device.Name}");
+    }
+
     [Fact]
     public void Two_values_for_one_key_are_a_defect_that_gives_no_output()
     {
