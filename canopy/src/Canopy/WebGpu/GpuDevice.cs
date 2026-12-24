@@ -53,6 +53,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     internal ulong MostBytes { get; set; } = ulong.MaxValue;
 
+    /// <summary>For tests: what a submission of a run is meant to take.</summary>
+    internal double SecondsPerSubmission { get; set; } = GpuSession.UsualSecondsPerSubmission;
+
     /// <summary>For tests: called while the card's kernels are being prepared.</summary>
     internal Action? WhilePreparing { get; set; }
 
@@ -162,7 +165,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
                 opened = Stopwatch.GetElapsedTime(start);
             }
 
-            (session.Preparing, session.MostBytes, session.FailsProbe) = (default, MostBytes, FailsProbe);
+            (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
             var result = await session.RunAsync(program, input, options, DigitsFrom, AtOnceFrom, AfterSubmit);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
@@ -415,11 +418,24 @@ sealed partial class GpuSession : IDisposable
         var isOpen = false;
         nint second = 0, pipeline = 0;
 
-        // With too many passes to time each, only the whole is timed.
-        var isTimed = isWanted && times != 0;
-        var isDivided = isTimed && Passes(recording.Steps) <= MostPasses;
+        // With too many passes to time each, only the whole is timed, and with too many submissions nothing is.
+        var cuts = (uint)(recording.Steps.Count / dispatchesEach);
+        var isTimed = isWanted && times != 0 && cuts < MostPasses;
+        var isDivided = isTimed && Passes(recording.Steps) + cuts <= MostPasses;
+        var dispatched = 0;
         foreach (var step in recording.Steps)
         {
+            // What has been recorded goes to the card before it takes longer than the driver allows. The next pass goes on from
+            // there, and only the last submission is waited for.
+            if (dispatched == dispatchesEach)
+            {
+                Record(GpuOp.EndPass);
+                SubmitRecorded();
+                recorded.Clear();
+                (isOpen, dispatched) = (false, 0);
+            }
+
+            dispatched++;
             if (!isOpen || (isDivided && passes[^1] != step.Rule))
             {
                 if (isOpen) Record(GpuOp.EndPass);

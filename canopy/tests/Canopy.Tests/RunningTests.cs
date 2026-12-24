@@ -39,6 +39,25 @@ public class RunningTests
             }
     });
 
+    /// <summary>A driver gives up on a submission that takes too long, so a long run is given to the card in several, and still waited for once.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void A_long_run_is_cut_into_submissions() => OnCards(devices =>
+    {
+        foreach (var device in devices.OfType<GpuDevice>())
+        {
+            var random = new Random(1);
+            const int Nodes = 5_000;
+            var input = Inputs.Graph(Nodes, Enumerable.Range(0, Nodes * 2).Select(_ => random.Next(Nodes)).Select(a => (a, Math.Min(a + random.Next(40), Nodes - 1))), 1);
+            var expected = Agreement.Run(typeof(Canopy.Examples.Coverage.Collapsed), input, Device.Scalar);
+            device.SecondsPerSubmission = 1e-9;
+            var result = Agreement.Run(typeof(Canopy.Examples.Coverage.Collapsed), input, device);
+            Agreement.Same(typeof(Canopy.Examples.Coverage.Collapsed), expected, result, device.Name);
+            var (submissions, waits) = Asked(device);
+            Assert.True(submissions > 1 && waits == 1, $"{device.Name}: {submissions} submissions, {waits} waits");
+        }
+    });
+
     /// <summary>Every row of one table with every row of another takes far more than a new program is guessed to take.</summary>
     const string Pairs = """
         [Table] public readonly partial record struct N(int X, int Same);
