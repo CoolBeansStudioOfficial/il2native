@@ -34,7 +34,7 @@ sealed class Formulas
     public Ref<Formula> Add(NodeKind kind, PlanType type, int number, Ref<Formula>? a = null, Ref<Formula>? b = null) =>
         Add(new(kind, TypeOf(type), null, null, number, a ?? absent, b ?? absent, absent));
 
-    Ref<Typed> TypeOf(PlanType type)
+    public Ref<Typed> TypeOf(PlanType type)
     {
         var place = tables.TypeOf(type);
         while (types.Count <= place.Index) types.Add(null!);
