@@ -64,7 +64,7 @@ sealed partial class Divider
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
-        uses = new(plan, layouts, isGpu);
+        uses = divided.UsesOf(plan, isGpu);
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
@@ -368,19 +368,11 @@ sealed partial class Divider
     (int Rows, IReadOnlyList<int> Columns) Emitted(Rule step, Emit emit)
     {
         var fact = Fact(emit.Fact);
-        // In a round, a rule goes over what is new alone, even if it only passes that on.
-        if (isMerged && (drive is not null || IsRoute(step.Rows)))
+        if (isMerged && IsRoute(step.Rows))
         {
             FindEnough(step, fact);
             var writes = ColumnsFor(fact).SelectMany(c => c).ToList();
             var route = RouteOf(step.Rows, VariablesOf(emit.Columns));
-            if (flow is null && repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
-            {
-                // A fact that is there already need not be made again. A reference that is missing is dropped before.
-                var index = layouts.Tables[fact.Name].Index;
-                route.Steps.Add(new(w => w.Require(w.Op(BinaryKind.Less, w.ColumnAt(index, w.Evaluate(emit.Columns[0]).Only), w.Int(0))), _ => { }));
-            }
-
             var made = Make(route, writes, w => emit.Columns.SelectMany(c => w.Parts(w.Evaluate(c))), isSet: IsSolved && fact.Combine != Combining.Sum && route.Steps.Any(s => s.Goes is not null));
             enough.Clear();
             return (made, writes);
@@ -422,7 +414,6 @@ sealed partial class Divider
     /// <summary>Divides a relation, and gives at least the variables that are needed after it.</summary>
     Frame Rows(Relation relation, HashSet<int> needed)
     {
-        if (ready.TryGetValue(relation, out var known)) return known;
         if (isMerged && IsRoute(relation)) return Merged(relation, needed);
         switch (relation)
         {

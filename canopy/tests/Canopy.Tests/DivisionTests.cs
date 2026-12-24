@@ -41,7 +41,7 @@ public class DivisionTests
             bodies.Lower();
 
             // One for the step that asks. The others find the rows by where those about each row begin.
-            Assert.Single(made().Commands, c => c.Do == CommandKind.Gather);
+            Assert.Single(made().Commands, c => c.Do is CommandKind.Gather or CommandKind.Lookup);
         }
     }
 }

@@ -4,50 +4,47 @@ namespace Canopy.Compiler.Rules;
 
 // The kernels of the WebGPU back end, as WGSL over one heap of words.
 
-/// <param name="IsShared">Whether threads work with what others change. Then all that it does with the heap is atomic.</param>
-/// <param name="Slots">Where the state says where columns begin.</param>
-[Table] public readonly partial record struct CardKernel(Range<Instruction> Lines, bool IsShared, int Slots);
-
-/// <summary>What a kernel is made of, in this order: what it is given, what it needs of the library, and its own lines.</summary>
-[Fact(Combine.Any)] public readonly partial record struct CardPiece(Ref<CardKernel> Kernel, Ref<LibraryText>? Library, Ref<Instruction>? Line);
-
-[Fact(Combine.Sum)] public readonly partial record struct KernelSize(Ref<CardKernel> Kernel, long Bytes);
-
-[Stage(Reads = [typeof(CardKernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(NeedsText), typeof(byte)])]
-public static class WgslCode
+static class WgslCode
 {
-    [Rule]
-    static Facts<CardPiece> Given(Table<CardKernel> kernels) => from kernel in kernels.Rows select new CardPiece(kernel, null, null);
+    /// <summary>What a place of a kernel says, or a line of the body that belongs there.</summary>
+    internal static Write Text(Ref<Filled> place, Ref<Instruction> line) =>
+        place.Spot.Filling == Filling.Lines ? Code(line, place.Spot.Depth + line.Depth, ((int)place.Kernel.Whole.Traits & (int)Traits.Atomic) != 0) : Write.Bytes(place.Spot.Text) + Fill(place);
 
-    [Rule] static Facts<CardPiece> Libraries(Table<NeedsText> needs) => from need in needs select new CardPiece(need.Kernel, need.Text, null);
+    static Write Fill(Ref<Filled> place) => place.Spot.Filling switch
+    {
+        Filling.Number or Filling.Kernel => Number(place.Value),
+        Filling.Column => Column(place.Value),
+        Filling.Place => PlaceOf(place.Value),
+        Filling.Size => SizeOf(place.Value),
+        Filling.Rows => RowsOf(place.Value),
+        Filling.Slots => Number(place.Kernel.In.Slots),
+        Filling.Kind => place.Of is { } of ? Type(of.Kind) : Write.Nothing,
+        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Write.Bytes(text.Text) : Write.Nothing,
 
-    [Rule] static Facts<CardPiece> Lines(Table<CardKernel> kernels) => from kernel in kernels.Rows from line in kernel.Lines.Rows select new CardPiece(kernel, null, line);
+        // The general form has names for all of a kernel, and others have them where they are used.
+        Filling.Declare => place.Spot.Outer is Role.Name or Role.Size
+            ? Write.Text("var<private> ") + Named(place, place.Spot.Outer) + Write.Text(": u32;\n")
+            : Texts.Indent(place.Spot.Depth) + Write.Text("let ") + Named(place, place.Spot.Inner) + Write.Text(" = ") + Found(place, place.Spot.Inner) + Write.Text(";\n"),
+        Filling.Find => Write.Text("    ") + Named(place, place.Spot.Outer) + Write.Text(" = ") + Found(place, place.Spot.Outer) + Write.Text(";\n"),
+        _ => Write.Nothing,
+    };
 
-    [Rule] static Facts<KernelSize> Sizes(Table<CardPiece> pieces) => from piece in pieces.Rows select new KernelSize(piece.Kernel, Text(piece).Size);
+    static Write Named(Ref<Filled> place, Role role) => (role == Role.Size ? Write.Text("n") : Write.Text("c")) + Number(place.Value);
 
-    [Rule] static Bytes Kernels(Table<CardPiece> pieces) => (from piece in pieces.Rows orderby piece.Kernel, Part(piece), piece select piece).WriteBytes(piece => Text(piece));
-
-    static int Part(Ref<CardPiece> piece) => piece.Line is not null ? 2 : piece.Library is not null ? 1 : 0;
-
-    static Write Text(Ref<CardPiece> piece) =>
-        piece.Line is { } line ? Code(line, piece.Kernel.IsShared)
-        : piece.Library is { } text ? Write.Bytes(piece.Kernel.IsShared ? text.Shared : text.Text)
-        : Write.Text("@group(0) @binding(0) var<storage, read_write> heap: array<") + (piece.Kernel.IsShared ? Write.Text("atomic<u32>") : Write.Text("u32"))
-            + Write.Text(">;\n@group(0) @binding(1) var<storage, read_write> state: array<u32>;\nconst slots = ") + Number(piece.Kernel.Slots) + Write.Text("u;\n");
+    static Write Found(Ref<Filled> place, Role role) => role == Role.Size ? SizeOf(place.Value) : PlaceOf(place.Value);
 
     static bool IsStatement(Act act) => act is >= Act.Forever and <= Act.Continue;
 
     static bool IsValue(Act act) => act is Act.Copy or >= Act.Load and <= Act.Leb and not Act.Await or Act.Narrow;
 
-    static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or >= Act.Put and <= Act.EndOfLine;
+    static bool IsPiece(Act act) => act is >= Act.Has and <= Act.OverSet or Act.HashedKey or Act.EndOfLine;
 
-    static Write Code(Ref<Instruction> line, bool isShared) =>
-        IsStatement(line.Do) ? Texts.Indent(line.Depth) + Statement(line) + Write.Text("\n")
-        : IsValue(line.Do) ? Texts.Indent(line.Depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line, isShared) + Write.Text(";\n")
-        : IsPiece(line.Do) ? Piece(line, isShared)
-        : line.Do == Act.Store ? Store(line, isShared)
-        : line.Do is >= Act.MapFieldOf and <= Act.StoreTotal ? Fold(line)
-        : Texts.Indent(line.Depth) + Other(line, isShared) + Write.Text("\n");
+    static Write Code(Ref<Instruction> line, int depth, bool isShared) =>
+        IsStatement(line.Do) ? Texts.Indent(depth) + Statement(line) + Write.Text("\n")
+        : IsValue(line.Do) ? Texts.Indent(depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line, isShared) + Write.Text(";\n")
+        : IsPiece(line.Do) ? Piece(line, depth, isShared)
+        : line.Do == Act.Store ? Store(line, depth, isShared)
+        : Texts.Indent(depth) + Other(line, isShared) + Write.Text("\n");
 
     static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Write.Bytes(operand.Text) : Write.Nothing;
 
@@ -333,55 +330,46 @@ public static class WgslCode
 
     // What has any number of operands, and what fills the holes of frames.
 
-    static Write Piece(Ref<Instruction> line, bool isShared) => line.Do switch
+    static Write Piece(Ref<Instruction> line, int depth, bool isShared) => line.Do switch
     {
-        Act.Put => Of(line, 0),
-        Act.PutWord => Word(line, 0),
-        Act.PutNumber => Number(line.A),
-        Act.PutType => Type(line.Kind),
-        Act.PutPlace => PlaceOf(line.A),
-        Act.PutSize => SizeOf(line.A),
-        Act.PutRows => RowsOf(line.A),
-        Act.Has => Begin(line) + Write.Text("has") + Number(line.A) + Write.Text("("),
-        Act.Call => Begin(line) + Write.Text("F") + Number(line.A) + Write.Text("("),
-        Act.ReturnAll => Texts.Indent(line.Depth) + Write.Text("return R") + Number(line.A) + Write.Text("("),
+        Act.Has => Begin(line, depth) + Write.Text("has") + Number(line.A) + Write.Text("("),
+        Act.Call => Begin(line, depth) + Write.Text("F") + Number(line.A) + Write.Text("("),
+        Act.ReturnAll => Texts.Indent(depth) + Write.Text("return R") + Number(line.A) + Write.Text("("),
         Act.FirstOperand => Of(line, 0),
         Act.NextOperand => Write.Text(", ") + Of(line, 0),
         Act.FirstWord => Word(line, 0),
         Act.NextWord => Write.Text(", ") + Word(line, 0),
         Act.EndOfCall => Write.Text(");\n"),
-        Act.Bucket => Begin(line) + Write.Text("bitcast<i32>("),
-        Act.HashedKey => Begin(line),
+        Act.Bucket => Begin(line, depth) + Write.Text("bitcast<i32>("),
+        Act.HashedKey => Begin(line, depth),
         Act.EndOfLine => Write.Text(";\n"),
         Act.Hash => Write.Text("hash_word("),
         Act.NoHash => Write.Text("0u"),
         Act.Hashed => Write.Text(", ") + Word(line, 0) + Write.Text(")"),
         Act.EndOfBucket => Write.Text(" % max(bitcast<u32>(") + Of(line, 0) + Write.Text("), 1u));\n"),
-        Act.OverChain => Texts.Indent(line.Depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = bitcast<i32>(") + Read(isShared) + Column(line.A) + Write.Text(" + "),
+        Act.OverChain => Texts.Indent(depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = bitcast<i32>(") + Read(isShared) + Column(line.A) + Write.Text(" + "),
         Act.EndOfChain => Write.Text(" % n") + Number(line.A) + EndOfRead(isShared) + Write.Text("); ") + Write.Bytes(line.Result) + Write.Text(" >= 0; ") + Write.Bytes(line.Result) + Write.Text(" = bitcast<i32>(")
             + Read(isShared) + Column(line.B) + Write.Text(" + bitcast<u32>(") + Write.Bytes(line.Result) + Write.Text(")") + EndOfRead(isShared) + Write.Text("))\n"),
-        Act.OverSet => Texts.Indent(line.Depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = ") + Of(line, 0) + Write.Text("; ") + Write.Bytes(line.Result) + Write.Text(" >= 0; ") + Write.Bytes(line.Result)
+        Act.OverSet => Texts.Indent(depth) + Write.Text("for (var ") + Write.Bytes(line.Result) + Write.Text(" = ") + Of(line, 0) + Write.Text("; ") + Write.Bytes(line.Result) + Write.Text(" >= 0; ") + Write.Bytes(line.Result)
             + Write.Text(" = next_of_set(") + Place(line) + Write.Text(", ") + Write.Bytes(line.Result) + Write.Text(", ") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text("))\n"),
         _ => Write.Nothing,
     };
 
-    static Write Begin(Ref<Instruction> line) => Texts.Indent(line.Depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ");
+    static Write Begin(Ref<Instruction> line, int depth) => Texts.Indent(depth) + Write.Text("let ") + Write.Bytes(line.Result) + Write.Text(" = ");
 
     // What rows store.
 
-    static Write Store(Ref<Instruction> line, bool isShared) =>
+    static Write Store(Ref<Instruction> line, int depth, bool isShared) =>
         line.B == 0
-            ? Texts.Indent(line.Depth) + StoreAt(isShared) + Row(line, 0) + StoreValue(isShared) + Word(line, 1) + EndOfStore(isShared) + Write.Text("\n")
-            : Texts.Indent(line.Depth) + StoreAt(isShared) + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text(")") + StoreValue(isShared) + Wide(line, 1) + Write.Text(".x") + EndOfStore(isShared) + Write.Text("\n")
-                + Texts.Indent(line.Depth) + StoreAt(isShared) + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text(") + 1u") + StoreValue(isShared) + Wide(line, 1) + Write.Text(".y") + EndOfStore(isShared) + Write.Text("\n");
+            ? Texts.Indent(depth) + StoreAt(isShared) + Row(line, 0) + StoreValue(isShared) + Word(line, 1) + EndOfStore(isShared) + Write.Text("\n")
+            : Texts.Indent(depth) + StoreAt(isShared) + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text(")") + StoreValue(isShared) + Wide(line, 1) + Write.Text(".x") + EndOfStore(isShared) + Write.Text("\n")
+                + Texts.Indent(depth) + StoreAt(isShared) + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text(") + 1u") + StoreValue(isShared) + Wide(line, 1) + Write.Text(".y") + EndOfStore(isShared) + Write.Text("\n");
 
     static Write Other(Ref<Instruction> line, bool isShared) => line.Do switch
     {
         Act.Declare => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(": ") + Type(line.Kind) + Write.Text(";"),
         Act.Vary => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = ") + Of(line, 0) + Write.Text(";"),
         Act.NewArray => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(": array<i32, ") + Number(line.A) + Write.Text(">;"),
-        Act.NamePlace => Write.Text("let ") + Column(line.A) + Write.Text(" = ") + PlaceOf(line.A) + Write.Text(";"),
-        Act.NameSize => Write.Text("let n") + Number(line.A) + Write.Text(" = ") + SizeOf(line.A) + Write.Text(";"),
         Act.Await => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = -1i; for (var i_ = 0u; i_ < 65536u && ") + Of(line, 0) + Write.Text(" >= 0i && ") + Write.Bytes(line.Result) + Write.Text(" < 0i; i_++) { ")
             + Write.Bytes(line.Result) + Write.Text(" = bitcast<i32>(") + Read(isShared) + Row(line, 0) + EndOfRead(isShared) + Write.Text("); }"),
         Act.Mark => StoreAt(isShared) + Row(line, 0) + StoreValue(isShared) + Write.Text("1u") + EndOfStore(isShared),
@@ -407,34 +395,4 @@ public static class WgslCode
         Act.Return => Write.Text("return ") + Of(line, 0) + Write.Text(";"),
         _ => Write.Text("return;"),
     };
-
-    // Folds. The state's field is called s, and those of totals a and their number. A map with few states has a field for each of them.
-
-    static Write FieldName(int total) => total < 0 ? Write.Text("s") : Write.Text("a") + Number(total);
-
-    static Write Fold(Ref<Instruction> line) => line.Do switch
-    {
-        Act.MapFieldOf => Of(line, 0) + Write.Text(".") + FieldName(line.A) + (line.B < 0 ? Write.Text("[i]") : Write.Text("_") + Number(line.B)),
-        Act.DeclareField => FieldName(line.A) + Write.Text("_") + Number(line.B) + Write.Text(": ") + Type(line.Kind) + Write.Text(", "),
-        Act.DeclareArray => FieldName(line.A) + Write.Text(": array<") + Type(line.Kind) + Write.Text(", ") + Number(line.B) + Write.Text(">, "),
-        Act.DeclareTotal => FieldName(line.A) + Write.Text(": ") + Type(line.Kind) + Write.Text(", "),
-        Act.PickOpen => Write.Text("select("),
-        Act.PickNext => Write.Text(", ") + Of(line, 0) + Write.Text(".") + FieldName(line.A) + Write.Text("_") + Number(line.B) + Write.Text(", ") + Of(line, 1) + Write.Text(" == ") + Number(line.B) + Write.Text("u)"),
-        Act.PickPlace => Of(line, 0) + Write.Text(".") + FieldName(line.A) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
-        Act.SumOpen => IsWide(line.Kind) ? Write.Text("add64(") : Write.Nothing,
-        Act.SumBetween => IsWide(line.Kind) ? Write.Text(", ") : Write.Text(" + "),
-        Act.SumClose => IsWide(line.Kind) ? Write.Text(")") : Write.Nothing,
-        Act.LoadTotal => IsWide(line.Kind)
-            ? Write.Text("vec2<u32>(heap[") + Of(line, 0) + Write.Text(" + ") + Number(line.B) + Write.Text("u], heap[") + Of(line, 0) + Write.Text(" + ") + Number(line.B + 1) + Write.Text("u])")
-            : Write.Text("heap[") + Of(line, 0) + Write.Text(" + ") + Number(line.B) + Write.Text("u]"),
-        _ => IsWide(line.Kind)
-            ? Write.Text("heap[") + Of(line, 0) + Write.Text(" + ") + Number(line.B) + Write.Text("u] = ") + Of(line, 1) + Write.Text(".x; heap[") + Of(line, 0) + Write.Text(" + ") + Number(line.B + 1) + Write.Text("u] = ")
-                + Of(line, 1) + Write.Text(".y; ")
-            : Write.Text("heap[") + Of(line, 0) + Write.Text(" + ") + Number(line.B) + Write.Text("u] = ") + Of(line, 1) + Write.Text("; "),
-    };
 }
-
-/// <summary>Writes the kernels of the WebGPU back end.</summary>
-[Pipeline(
-    Inputs = [typeof(CardKernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte)], Stages = [typeof(WgslUses), typeof(WgslCode)], Outputs = [typeof(KernelSize)])]
-public static partial class WgslWriting;

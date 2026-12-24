@@ -106,6 +106,9 @@ sealed class CudaRecording
         script.AddRange(new uint[PtxWriter.NumbersGiven]);
     }
 
+    /// <summary>How many places a list of rows with better values has, besides two for each row that there is room for.</summary>
+    const int MoreInList = 1024;
+
     const int MostTemporarySlots = 2048;
 
     int FirstSlot => CudaState.FirstCount + schedule.Counts;
@@ -172,6 +175,45 @@ sealed class CudaRecording
     void Add(Step step, int a, int b = 0, int c = 0, int d = 0, int e = 0) =>
         preparation.AddRange([(uint)step, (uint)a, (uint)b, (uint)c, (uint)d, (uint)e]);
 
+    /// <summary>What is added to the preparation once everything else is in it, and to the one after it before anything else.</summary>
+    readonly List<Action> lastSteps = [], nextSteps = [];
+
+    /// <summary>
+    /// Gives columns that have at most one entry for each row, or a few, as much of what is free as they could need, and says for how many rows that
+    /// is. As soon as a kernel has found how many each has, the next preparation takes back the rest before anyone else gets a place. Only then what
+    /// they have counts as needed.
+    /// </summary>
+    void PlaceForNow(IReadOnlyList<FoldResult> results, int rows, int room)
+    {
+        // Columns begin at multiples of 16 bytes, so a little is lost between them.
+        const int Lost = 64, Least = 1024;
+        var (free, part, all, hasSome) = (NewCount(), NewCount(), NewCount(), NewCount());
+        Add(Step.Gap, free);
+        Add(Step.Divide, room, free, results.Sum(r => r.Scale * r.Columns.Sum(SizeOf)));
+        Add(Step.Divide, part, room, Lost);
+        Add(Step.Subtract, room, room, part);
+        Add(Step.IfMore, hasSome, room, Least, Rows(Schedule.One));
+        Add(Step.If, room, room, hasSome);
+        Add(Step.IfAtMost, all, rows, room, rows);
+        Add(Step.If, room, all, all, room);
+        foreach (var result in results)
+        {
+            var entries = result.Scale == 1 ? room : Scaled(room, result.Scale);
+            foreach (var column in result.Columns) Add(Step.PlaceForNow, Slot(column), entries, SizeOf(column));
+
+            // If they had room, a little more than they need stays, so that no column is without any. Otherwise nothing does, so that they all find room again.
+            nextSteps.Add(() =>
+            {
+                var (kept, more) = (NewCount(), NewCount());
+                Add(Step.IfAtMost, kept, Rows(result.Rows), room, Rows(result.Rows));
+                Add(Step.IfAtMost, more, Rows(result.Rows), room, Scaled(Rows(Schedule.One), 16));
+                Add(Step.Add, kept, kept, more);
+                var made = result.Scale == 1 ? kept : Scaled(kept, result.Scale);
+                foreach (var column in result.Columns) TrimColumn(column, made);
+            });
+        }
+    }
+
     /// <summary>Gives a place to rows of so many bytes, and to some bytes more.</summary>
     void Place(int slot, int rows, int size = 4, int more = 0) => Add(Step.Place, slot, rows, size, more);
 
@@ -226,6 +268,8 @@ sealed class CudaRecording
     /// <summary>Ends a preparation. What follows can use what its kernels write, and the room of what only they needed.</summary>
     void Flush()
     {
+        foreach (var add in lastSteps) add();
+        lastSteps.Clear();
         if (preparation.Count == 0 && waiting.Count == 0) return;
         if (waiting.Count > 0) Add(Step.Begin, counters, waiting.Sum(w => w.Phases), CountersEach);
         Prepare([.. waiting.Select(w => w.What)]);
@@ -236,6 +280,13 @@ sealed class CudaRecording
         }
 
         waiting.Clear();
+        if (nextSteps.Count > 0)
+        {
+            foreach (var add in nextSteps) add();
+            nextSteps.Clear();
+            Add(Step.Count, 0);
+        }
+
         ReleaseFinished();
     }
 
@@ -279,6 +330,13 @@ sealed class CudaRecording
     /// <param name="ended">The columns that no later command needs.</param>
     void Record(IEnumerable<Command> commands, IEnumerable<int> ended)
     {
+        // What follows a group by its table waits until it is clear whether there is one. Who has most of the room for a while does not wait for that.
+        if (commands.Any(c => c is Grouping) && commands.Where(c => c is Fold).ToList() is { Count: > 0 } folds)
+        {
+            Record(folds, []);
+            commands = commands.Except(folds);
+        }
+
         var (withTiles, others) = (0, CudaSession.ChainsAside);
         var running = commands.Select(c => (c.Rule, Chain: ChainOf(c), Steps: Record(c).GetEnumerator())).ToList();
         while (true)
@@ -378,6 +436,21 @@ sealed class CudaRecording
                 Widen(fact.Ready, all, 0);
                 foreach (var first in fact.Firsts) Widen(first, places[i], -1);
                 if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);
+                if (fact.List >= 0)
+                {
+                    // The list is made again of the rows that say so. It has room for each of them, and for as many again.
+                    Widen(fact.Pending, all, 0);
+                    var (capacity, counters) = (Scaled(all, 2, MoreInList), CudaFlowing.LineOf(i, 0) * CudaFlowing.Line);
+                    Add(Step.Release, Slot(fact.List));
+                    Place(Slot(fact.List), capacity);
+                    Run(CudaCommands.Fill, [capacity, Slot(fact.List), -1, 4]);
+                    lists.Add(() =>
+                    {
+                        chain = own;
+                        Run(CudaFlowing.List, [known, Slot(fact.List), Slot(fact.Pending), control, counters]);
+                    });
+                }
+
 
                 // Lists get more places and stay as they are otherwise.
                 var twice = Scaled(all, 2);
@@ -436,8 +509,15 @@ sealed class CudaRecording
             Flush();
             Run(null, [picked, tasks, put, jobs, team, Longest], flow.Kernel);
             Flush();
+            for (var i = 0; i < facts; i++)
+            {
+                if (flow.Facts[i].List < 0) continue;
+                Run(CudaFlowing.Unlist, [Scaled(rooms[i], 2, MoreInList), Slot(flow.Facts[i].List), Slot(flow.Facts[i].Pending), control, CudaFlowing.LineOf(i, 0) * CudaFlowing.Line]);
+                Flush();
+            }
+
             Add(Step.Gap, left);
-            Run(CudaFlowing.Mend, [left, control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]) })], isAlone: true);
+            Run(CudaFlowing.Mend, [left, control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]), flow.Facts[i].List < 0 ? 0 : 1 })], isAlone: true);
             Flush();
             Add(Step.Exchange, picked, put, one);
             Add(Step.Release, put);
@@ -483,9 +563,9 @@ sealed class CudaRecording
         rule = -1;
 
         // A row's bytes in columns that are copied when they get longer, and in the table that is made again.
-        int CopiedOf(FlowTable fact) => fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0);
+        int CopiedOf(FlowTable fact) => fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0) + (fact.List < 0 ? 0 : 4);
 
-        int RenewedOf(FlowTable fact) => fact.Slots < 0 || fact.IsKeyed ? 0 : 16;
+        int RenewedOf(FlowTable fact) => (fact.Slots < 0 || fact.IsKeyed ? 0 : 16) + (fact.List < 0 ? 0 : 8);
 
         void Fill(int column, int rows, int value)
         {
@@ -983,24 +1063,12 @@ sealed class CudaRecording
         Place(mates, rows);
         Place(changed, one);
         Run(CudaComponents.Alone, [rows, mates]);
-        var taken = NewCount();
-        Add(Step.Subtract, taken, one, one);
         Repeat(0, () =>
         {
-            var (isLate, near, far) = (NewCount(), NewCount(), NewCount());
-            Add(Step.IfMore, isLate, taken, CudaComponents.RoundsAlone - 1, one);
-            Add(Step.IfNot, near, busy, isLate);
-            Add(Step.If, far, busy, isLate);
-            Add(Step.Add, taken, taken, one);
             Add(Step.If, vertices, rows, ends);
             Run(CudaComponents.Begin, [vertices, learned, group]);
             Run(CudaCommands.Fill, [one, changed, 0, 4]);
-            for (var i = 0; i < 4; i++)
-            {
-                Run(CudaComponents.Spread, [near, left, from, to, learned, changed]);
-                Run(CudaComponents.SpreadFar, [far, left, from, to, learned, changed, mates]);
-            }
-
+            for (var i = 0; i < 4; i++) Run(CudaComponents.Spread, [busy, left, from, to, learned, changed, mates]);
             Flush();
             var (news, active, kept) = (NewCount(), NewCount(), NewCount());
             Add(Step.Hear, news, changed);
@@ -1206,24 +1274,18 @@ sealed class CudaRecording
                 Add(Step.Divide, blocks, Rows(fold.Rows), fold.GroupRows);
                 Place(maps, blocks, 4 * (fold.MapWords + fold.StartWords), 4 * (fold.MapWords + fold.StartWords));
 
-                // Where a total decides the places of results, there is room for one of every fourth row, or of every one if they are few.
-                var (one, isMany, part, room) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
-                List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
-                if (counted.Count > 0)
-                {
-                    Add(Step.IfMore, isMany, Rows(fold.Rows), 4096, one);
-                    Add(Step.Divide, part, Rows(fold.Rows), 4);
-                    Add(Step.If, room, part, isMany, Rows(fold.Rows));
-                }
-
                 int Entries(FoldResult result, int rows) => result.Scale == 1 ? rows : Scaled(rows, result.Scale);
+                List<FoldResult> counted = [.. fold.Results.Where(r => r.Counted >= 0)];
                 foreach (var result in fold.Results)
                 {
-                    var entries = Entries(result, result.Counted < 0 ? Rows(result.Rows) : room);
-                    foreach (var column in result.Columns) PlaceColumn(column, entries);
+                    var entries = result.Counted < 0 ? Entries(result, Rows(result.Rows)) : 0;
+                    foreach (var column in result.Counted < 0 ? result.Columns : []) PlaceColumn(column, entries);
                     if (result.Flags >= 0) PlaceColumn(result.Flags, Rows(fold.Rows));
                 }
 
+                // Where a total decides the places of results, nobody knows yet how many there are. They get what is free once all others have their places.
+                var (one, room) = (Rows(Schedule.One), NewCount());
+                if (counted.Count > 0) lastSteps.Add(() => PlaceForNow(counted, Rows(fold.Rows), room));
                 int[] numbers = [maps, .. fold.Results.Select(r => r.Counted < 0 ? 0 : Rows(r.Rows))];
                 RunChain(null, numbers, fold.Kernel);
                 if (counted.Count > 0)
@@ -1239,7 +1301,7 @@ sealed class CudaRecording
                         Add(Step.Above, more, Rows(result.Rows), room);
                         Add(Step.Add, again, again, more);
                         var entries = Entries(result, more);
-                        foreach (var column in result.Columns) Add(Step.Renew, Slot(column), entries, SizeOf(column), NewCount());
+                        foreach (var column in result.Columns) Add(Step.RenewExactly, Slot(column), entries, SizeOf(column), NewCount());
                     }
 
                     RunChain(null, numbers, fold.Kernel, total: 0, rows: again);

@@ -433,7 +433,7 @@ sealed class KernelWriter
             var isSet = fact is { Combine: Combining.Union };
             return new(
                 layout.Table, fact is null || isSet ? null : FactOf(layout, fact), isSet && layout.First >= 0 ? KeptIn([layout.First, layout.Count]) : null, layout.Nesting < 0 ? null : KeptIn([layout.Nesting]),
-                layout.Grown, layout.Owners < 0 ? null : KeptIn([layout.Owners]), layout.Owners < 0 ? null : fact!.Columns[0].Type, layout.Slots < 0 ? null : KeptIn([.. layout.Held, layout.Slots]),
+                layout.Grown, layout.Owners < 0 ? null : KeptIn([layout.Owners]), layout.Owners < 0 ? null : fact!.Columns[0].Type, layout.Slots < 0 ? null : KeptIn([.. layout.Held.Where(h => h >= 0), layout.Slots]),
                 [.. layout.Table.Columns.Select((column, i) => (column.Name,
                     fact is not null && layout.Words >= 0 && i == fact.Keys ? KeptIn([layout.Words]) : i < layout.Columns.Count && layout.Columns[i].Count > 0 ? KeptIn(layout.Columns[i], StoredBy(column.Type)) : null,
                     fact is not null && layout.Words >= 0 && i == fact.Keys))]);
