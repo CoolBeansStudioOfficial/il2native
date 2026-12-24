@@ -133,7 +133,7 @@ sealed class Kernels
             return new(
                 whole, fill.Role, place, fill.Traits | Fill.If(place == 0, Traits.First) | Fill.If(fill.Kind == Primitive.Bool, Traits.Truth) | Fill.If(Layouts.IsWide(fill.Kind), Traits.Wide),
                 Number(0), Number(1), Number(2), Number(3), Number(4), Number(5), columns, fill.Kind,
-                input.Operand.AddRange([.. fill.Texts.Select(t => new Operand(Bytes(t.Text), t.Kind))]), Lines(fill.Lines, bodies),
+                input.Operand.AddRange([.. fill.Texts.Select(t => new Operand(Bytes(t.Text), t.Kind, t.By, t.Number))]), Lines(fill.Lines, bodies),
                 input.NumberOf.AddRange([.. fill.Sizes.Select(c => new NumberOf(c))]), inner, kernel);
         }
 
@@ -143,7 +143,7 @@ sealed class Kernels
 
     /// <summary>What a body does. The functions that it calls are numbered by division.</summary>
     Range<Instruction> Lines(IReadOnlyList<CodeLine> lines, Bodies bodies) => lines.Count == 0 ? Range<Instruction>.Empty : input.Instruction.AddRange([.. lines.Select(line => new Instruction(
-        line.Do, line.Kind, line.From, line.Depth, Bytes(line.Result), line.Operands.Count == 0 ? Range<Operand>.Empty : input.Operand.AddRange([.. line.Operands.Select(o => new Operand(Bytes(o.Text), o.Kind))]),
+        line.Do, line.Kind, line.From, line.Depth, Bytes(line.Result), line.Operands.Count == 0 ? Range<Operand>.Empty : input.Operand.AddRange([.. line.Operands.Select(o => new Operand(Bytes(o.Text), o.Kind, o.By, o.Number))]),
         line.Do is Act.Call or Act.WriteCall or Act.ReturnAll ? bodies[line.A].Rank : line.A, line.B))]);
 
     Range<byte> Bytes(string text) => text.Length == 0 ? Range<byte>.Empty : texts.TryGetValue(text, out var known) ? known : texts[text] = input.Bytes.AddRange(Encoding.UTF8.GetBytes(text));

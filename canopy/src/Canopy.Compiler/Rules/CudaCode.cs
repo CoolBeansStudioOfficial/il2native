@@ -1,3 +1,4 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -48,7 +49,7 @@ static class CudaCode
         Filling.Slots => Number(place.Kernel.In.Slots),
         Filling.Pointer => Pointer(place),
         Filling.Kind => place.Of is { } of ? Type(of.Kind) : Write.Nothing,
-        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Write.Bytes(text.Text) : Write.Nothing,
+        Filling.Text => place.Of is { } of && of.Texts.At(place.Spot.Field) is { } text ? Constants.Of(text, Target.Cuda, false) : Write.Nothing,
         Filling.Declare => Declare(place),
         Filling.Find => Find(place),
         _ => Write.Nothing,
@@ -66,7 +67,7 @@ static class CudaCode
         : IsValue(line.Do) ? Texts.Indent(depth) + Type(line.Kind) + Write.Text(" ") + Write.Bytes(line.Result) + Write.Text(" = ") + Value(line) + Write.Text(";\n")
         : Texts.Indent(depth) + Other(line) + Write.Text("\n");
 
-    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Write.Bytes(operand.Text) : Write.Nothing;
+    static Write Of(Ref<Instruction> line, int number) => line.Operands.At(number) is { } operand ? Constants.Of(operand, Target.Cuda, false) : Write.Nothing;
 
     static Write Number(int number) => number < 0 ? Write.Text("-") + Texts.Decimal(-number) : Texts.Decimal(number);
 
@@ -126,7 +127,7 @@ static class CudaCode
 
     static Write Statement(Ref<Instruction> line) => line.Do == Act.OverCount
         ? Write.Text("for (int ") + Of(line, 0) + Write.Text(" = 0; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text("++) {")
-        : CpuCode.Statement(line);
+        : CpuCode.Statement(line, Target.Cuda);
 
     static Write Value(Ref<Instruction> line) => line.Do switch
     {
