@@ -28,6 +28,14 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That the rows are found in the order of their table.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSearched(Ref<Seek> Side);
 
+/// <summary>That what a relation has are rows of a table, whoever needs them.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOfTable(Ref<Node> Relation);
+
+[Fact(Combine.Min)] public readonly partial record struct FirstSameSide(int Rows, Ref<SideOfStep> Side);
+
+/// <summary>That a step looks for the same rows by the same keys as one before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SameSide(Ref<Node> User, int Number, Ref<Node> First, int FirstNumber);
+
 /// <summary>That another step has put the rows into buckets.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSharedSide(Ref<Seek> Side);
 
@@ -56,8 +64,8 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct SideStep(Ref<Node> User, int Number, Ref<Node> Step);
 
 [Stage(Reads = [
-    typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SameSide), typeof(Slot),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(ComesFrom), typeof(ComesFromSecond)])]
+    typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SideOfStep), typeof(Slot),
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(ComesFrom), typeof(ComesFromSecond)], Rules = [typeof(OfTables)])]
 public static class Meeting
 {
     /// <summary>Which side a part of a step is, or -1.</summary>
@@ -113,9 +121,22 @@ public static class Meeting
         select new IsSearched(side);
 
     [Rule]
+    static Facts<FirstSameSide> FirstOfSame(Table<SideOfStep> all, Table<Seek> sides) =>
+        from one in all.Rows join side in sides on new { one.User, one.Number } equals new { side.User, side.Number } where side.Relation.IsOfTable select new FirstSameSide(one.Rows, one);
+
+    [Rule]
+    static Facts<SameSide> Same(Table<SideOfStep> all, Table<FirstSameSide> firsts, Table<Seek> sides) =>
+        from one in all.Rows
+        join first in firsts on one.Rows equals first.Rows
+        where first.Side != one
+        join side in sides on new { one.User, one.Number } equals new { side.User, side.Number }
+        where side.Relation.IsOfTable
+        select new SameSide(one.User, one.Number, first.Side.User, first.Side.Number);
+
+    [Rule]
     static Facts<IsSharedSide> Shared(Table<Seek> sides, Table<SameSide> same) =>
         from side in sides.Rows
-        join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number }
+        join one in same on new { side.User, side.Number } equals new { one.User, one.Number }
         join first in sides.Rows on new { User = one.First, Number = one.FirstNumber } equals new { first.User, first.Number }
         where !first.IsSearched
         select new IsSharedSide(side);
@@ -238,4 +259,14 @@ public static class Meeting
         where one.In.Target == Target.Cpu
         from slot in one.In.Slots.Part(1, one.Words).Rows
         select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.LookupWords, 0, 0, slot.Number, Hand.Column(new Label(Parameter.ApplyWrites, one.Place, slot.Number)), null);
+}
+
+[Repeat(BoundedBy = "how many steps a relation has")]
+static class OfTables
+{
+    [Rule] static Facts<IsOfTable> Itself(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan select new IsOfTable(node);
+
+    [Rule]
+    static Facts<IsOfTable> Further(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind is NodeKind.Filter or NodeKind.Let or NodeKind.Present from input in node.First where input.IsOfTable select new IsOfTable(node);
 }

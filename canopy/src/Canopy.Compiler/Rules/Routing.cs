@@ -468,7 +468,7 @@ public static class Routing
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact),
-        typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn),
+        typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn),
         typeof(PiecesIn), typeof(LoneTree), typeof(byte)],
     Stages = [
         typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
@@ -476,5 +476,5 @@ public static class Routing
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList),
-        typeof(MadeTable), typeof(HandedTo), typeof(GuardedBy), typeof(IsSpared)])]
+        typeof(MadeTable), typeof(HandedTo), typeof(SameSide), typeof(AlongStep), typeof(IsQuickAlong)])]
 public static partial class RuleDividing;
