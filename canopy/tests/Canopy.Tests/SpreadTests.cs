@@ -164,7 +164,10 @@ public class SpreadTests
         var solved = Canopy.Compiler.Solving.Solver.Solve(PlanText.Read<Pipeline>((string)Program.Value.GetType("GroupRun")!.GetProperty("Plan")!.GetValue(null)!));
         foreach (var target in Enum.GetValues<Target>())
         {
-            var commands = Divider.Divide(solved, target, isMerged: true).Commands;
+            var bodies = new Bodies();
+            var divided = Divider.Divide(solved, target, bodies, isMerged: true);
+            bodies.Lower();
+            var commands = divided().Commands;
             Assert.True(commands.Count(c => c.Contains("Collapse(") && c.Contains("true)")) == 1 && string.Concat(commands).Split("Push(").Length == 2, $"{target}\n{string.Join("\n", commands)}");
         }
     }

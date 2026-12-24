@@ -42,7 +42,7 @@ public static class CpuCode
     {
         Act.Forever => Write.Text("while (true) {"),
         Act.BreakUnless => Write.Text("if (!(") + Of(line, 0) + Write.Text(")) { break; }"),
-        Act.SkipUnless => Write.Text("if (!(") + Of(line, 0) + Write.Text(")) { ") + Of(line, 1) + Write.Text(" }"),
+        Act.SkipUnless => Write.Text("if (!(") + Of(line, 0) + (line.A == 1 ? Write.Text(")) { continue; }") : Write.Text(")) { return; }")),
         Act.SetArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("] = ") + Of(line, 2) + Write.Text(";"),
         Act.Set => Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text(";"),
         Act.If => Write.Text("if (") + Of(line, 0) + Write.Text(")"),
@@ -51,11 +51,9 @@ public static class CpuCode
         Act.End => Write.Text("}"),
         Act.IfBegin => Write.Text("if (") + Of(line, 0) + Write.Text(") {"),
         Act.ElseBegin => Write.Text("} else {"),
-        Act.Halve => Write.Text("if (") + Of(line, 0) + Write.Text(") { ") + Of(line, 1) + Write.Text(" = ") + Of(line, 2) + Write.Text("; } else { ") + Of(line, 3) + Write.Text(" = ") + Of(line, 4) + Write.Text("; }"),
+        Act.UnlessBegin => Write.Text("if (!") + Of(line, 0) + Write.Text(") {"),
         Act.OverRows => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 2) + Write.Text("; ") + Of(line, 0) + Write.Text("++)"),
-        Act.OverNext => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text(" >= 0; ") + Of(line, 0) + Write.Text(" = ") + Of(line, 2) + Write.Text(")"),
         Act.OverCount => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = 0; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text("++) {"),
-        Act.While => Write.Text("while (") + Of(line, 0) + Write.Text(") {"),
         Act.Break => Write.Text("break;"),
         _ => Write.Text("continue;"),
     };

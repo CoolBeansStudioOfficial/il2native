@@ -233,6 +233,10 @@ public static class CudaCode
         Act.Leb => Write.Text("var ") + Write.Bytes(line.Result) + Write.Text(" = leb_of(") + Wide(line, 0) + (line.A == 1 ? Write.Text(", true);") : Write.Text(", false);")),
         Act.Store => Row(line, 0) + Write.Text(" = ") + (line.B == 1 ? Wide(line, 1) : Word(line, 1)) + Write.Text(";"),
         Act.KeepMade => Write.Text("x") + Number(line.A) + Write.Text(" = ") + (line.B == 1 ? Wide(line, 0) : Word(line, 0)) + Write.Text(";"),
+        Act.Go => Write.Text("next_first = (uint)") + Of(line, 0) + Write.Text("; next_count = ") + Of(line, 1) + Write.Text(" > 0 ? (uint)") + Of(line, 1) + Write.Text(" : 0u;"),
+        Act.Follow => Write.Text("next_first = (uint)") + Of(line, 0) + Write.Text("; next_count = ") + Of(line, 0) + Write.Text(" >= 0 ? 1u : 0u;"),
+        Act.CountFor => Write.Text("made_by = ") + Number(line.A) + Write.Text("u;"),
+        Act.Insert => Write.Text("target = ") + Number(line.A) + Write.Text("u;"),
         Act.Mark => Row(line, 0) + Write.Text(" = 1u;"),
         Act.Lower => Write.Text("atomicMin(&") + Row(line, 0) + Write.Text(", ") + Word(line, 1) + Write.Text(");"),
         Act.Raise => Write.Text("atomicMax(&") + Row(line, 0) + Write.Text(", ") + Word(line, 1) + Write.Text(");"),
@@ -241,7 +245,8 @@ public static class CudaCode
         Act.Reach => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("((uint)") + Of(line, 1) + Write.Text("); }"),
         Act.SpreadLower => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("((uint)") + Of(line, 1) + Write.Text(", ") + Word(line, 2) + Write.Text("); }"),
         Act.CountRow => Write.Text("if (") + Of(line, 0) + Write.Text(") { number") + Number(line.B) + Write.Text(" += 1u; }"),
-        Act.AwaitRow => Write.Text("for (uint i_ = 0u; i_ < 65536u && ") + Of(line, 1) + Write.Text(" >= 0 && ") + Of(line, 0) + Write.Text(" < 0; i_++) { ") + Of(line, 0) + Write.Text(" = (int)read(&") + Row(line, 1) + Write.Text("); }"),
+        Act.Await => Write.Text("int ") + Write.Bytes(line.Result) + Write.Text(" = -1; for (uint i_ = 0u; i_ < 65536u && ") + Of(line, 0) + Write.Text(" >= 0 && ") + Write.Bytes(line.Result) + Write.Text(" < 0; i_++) { ")
+            + Write.Bytes(line.Result) + Write.Text(" = (int)read(&") + Row(line, 0) + Write.Text("); }"),
         Act.Return => Write.Text("return ") + Of(line, 0) + Write.Text(";"),
         _ => Write.Text("return;"),
     };
