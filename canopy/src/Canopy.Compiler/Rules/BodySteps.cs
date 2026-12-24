@@ -37,6 +37,9 @@ public static class Marks
     /// <summary>For each word of the keys: what a row has there, what is looked for, and whether they are the same.</summary>
     public const int Has = 32, Wanted = 33, IsSame = 34, OfWord = 3;
 
+    /// <summary>What a mark is of that is only a number, which is its role.</summary>
+    public const int Literal = -3;
+
     /// <summary>The row that the kernel is at.</summary>
     public static Mark Kernel() => new(-1, 0);
 }
@@ -58,8 +61,8 @@ public enum Reckoned
     /// <summary>The second operand if the first holds, and otherwise the third.</summary>
     Choice,
 
-    /// <summary>The number itself, the same with 64 bits, and how many rows there are.</summary>
-    Number, WideNumber, Rows,
+    /// <summary>The number itself, the same with 64 bits, how many rows there are, and the row that the kernel is at.</summary>
+    Number, WideNumber, Rows, Here,
 
     /// <summary>Whether the first operand is false, and that operand with 64 bits and with 32.</summary>
     Not, Wide, Narrow,
@@ -83,6 +86,23 @@ public enum Reckoned
 
     /// <summary>The row at such a place.</summary>
     RowOf,
+
+    // What only bodies with lines have. See Lines.cs.
+
+    /// <summary>Whether the first operand refers to a row, and whether such a row is one of those that are picked as if at random.</summary>
+    IsRow, IsSampled,
+
+    /// <summary>The place of an entry, which is the second operand, among those of the row that the first is. The number says how many each row has.</summary>
+    Entry,
+
+    /// <summary>The value of the node. If the number is 1, some variables in it are what <see cref="Supposed"/> says.</summary>
+    Under,
+
+    /// <summary>The number of the state that the first operand is, and the state that has the first operand as its number. It is of the same type as the node.</summary>
+    NumberOfState, State,
+
+    /// <summary>The first operand itself.</summary>
+    Same,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -101,6 +121,12 @@ public enum BoundAs
 
     /// <summary>What there is in the node, which has something.</summary>
     Inner,
+
+    /// <summary>What a row of the solution that the node is finds of it, which is said by <see cref="HeldFor"/>.</summary>
+    Held,
+
+    /// <summary>What the mark is.</summary>
+    Marked,
 }
 
 /// <summary>When something is said in a body: the number of its step, then what the step goes on with, and then the order of what is said for one.</summary>
@@ -140,6 +166,50 @@ public enum Happening
 
     /// <summary>The value of the fact that the node emits is the only one of that row. If there is another one, that is a problem of the program.</summary>
     Claim,
+
+    // What only bodies with lines have. What gives something gives it as the third mark. See Lines.cs.
+
+    /// <summary>All leaves of a value are given.</summary>
+    GiveAll,
+
+    /// <summary>The first mark is stored at the row that the second is, as a number or with all parts of its value.</summary>
+    Put, PutAll,
+
+    /// <summary>The value of the node, a variable, is stored for the row of the kernel, and what it is a set of is remembered.</summary>
+    PutVariable,
+
+    /// <summary>What a column that the kernel changes has now. If the number is 1 there may be no such row, and if it is 2 it says whether something is so.</summary>
+    See,
+
+    /// <summary>What a column has as soon as there is something, or after some time. And what it had before one was taken from it.</summary>
+    Await, TakeOne,
+
+    /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
+    Vary, Set, Look,
+
+    /// <summary>The same for each leaf of a value.</summary>
+    VaryAll, SetAll, LookAll,
+
+    /// <summary>Room for as many numbers as the number says, one of them, and what one is from now on.</summary>
+    Room, From, Into,
+
+    /// <summary>What follows is done again and again, up to its end. Where <see cref="While"/> comes in it, that is over if its mark does not hold.</summary>
+    Loop, While,
+
+    /// <summary>What follows up to its end is only done if the mark holds.</summary>
+    When, End,
+
+    /// <summary>
+    /// What the node, an output, emits goes after what the rows before gave the result with that number, or is stored in any case and only counts if
+    /// the first mark holds. And the bytes that it writes go there.
+    /// </summary>
+    Make, MakeIf, Write,
+
+    /// <summary>The pieces that the node writes are stored for the row that is the first mark. If the number is 1 and the second mark does not hold, they have no length.</summary>
+    PutPieces,
+
+    /// <summary>The kernel is done with the row.</summary>
+    Stop,
 }
 
 /// <summary>Something that happens in a body.</summary>
@@ -147,6 +217,9 @@ public enum Happening
 /// <param name="Field">What it is about in place of the node: what is kept for a column of a table.</param>
 /// <param name="Kept">Where that is, at the row that the body begins with: the first of the columns that have something of it.</param>
 [Fact(Combine.Any)] public readonly partial record struct Happens(Ref<Partition> In, Label Body, Moment At, Happening Do, int Number, Label Column, Mark A, Mark B, Mark C, Ref<Node>? Node, Ref<Field>? Field, Label Kept);
+
+/// <summary>What a variable is in a value that a body computes, if that is not what it is in the rest of the body.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Supposed(Ref<Partition> In, Label Body, Mark Of, Ref<Node> Variable, Mark Is);
 
 /// <summary>That there are no rules yet for something that a body does.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsUntold(Ref<Partition> In, Label Body);
@@ -226,21 +299,58 @@ public static class Untelling
     /// <summary>Whether there are rules for a task.</summary>
     static bool IsTold(Ref<BodyTask> one) => one.Do switch
     {
-        Task.Bind => true,
+        Task.Bind or Task.Solve or Task.Carry or Task.Fold => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || (LooksForRows(one.Node.Kind) && !IsInRounds(one.Node)),
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.Join && !IsInRounds(one.Node))),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveKeys => !IsInRounds(one.Node),
+        Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
         _ => false,
     };
 
     [Rule] static Facts<IsUntold> Untold(Table<BodyTask> all) => from one in all.Rows where !IsTold(one) select new IsUntold(one.In, one.Body);
 }
 
+/// <summary>A column of a fact that a body is about, whose rows are nested in rows of another one, and the column that the body is handed for it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct NestedHanded(Ref<BodyTask> Of, int Column, Ref<Declared> In, bool IsOptional, Label Is);
+
+/// <summary>The last such column before one, and the last of all.</summary>
+[Fact(Combine.Max)] public readonly partial record struct NestedHandedBefore(Ref<NestedHanded> Of, int Column);
+
+[Fact(Combine.Max)] public readonly partial record struct LastNestedHanded(Ref<BodyTask> Of, int Column);
+
+/// <summary>Finds what the nesting of rows that are about to be merged comes from.</summary>
+[Stage(Reads = [typeof(Partition), typeof(BodyTask), typeof(Node), typeof(Declared), typeof(Typed), typeof(Field), typeof(HandedTo), typeof(Name), typeof(Slot)])]
+public static class NestingOfBodies
+{
+    static Ref<Typed> Inner(Ref<Typed> type) => type.Form == TypeForm.Optional && type.Of is { } of ? of : type;
+
+    [Rule]
+    static Facts<NestedHanded> Columns(Table<BodyTask> all, Table<HandedTo> handed) =>
+        from one in all.Rows
+        where one.Do == Task.GiveDepth
+        from fact in one.Node.Declared
+        from field in fact.Columns.Rows
+        let type = Inner(field.Type)
+        where type.Form == TypeForm.Ref
+        from table in type.Declared
+        where table.Nesting > 0
+        let column = fact.Columns.IndexOf(field) ?? 0
+        join given in handed.Rows on new { one.In, one.Body } equals new { given.In, given.Body }
+        where given.Place == Labels.PartOf(column, 0)
+        select new NestedHanded(one, column, table, field.Type.Form == TypeForm.Optional, given.Is);
+
+    [Rule]
+    static Facts<NestedHandedBefore> Before(Table<NestedHanded> all) => from one in all.Rows join other in all.Rows on one.Of equals other.Of where other.Column < one.Column select new NestedHandedBefore(one, other.Column);
+
+    [Rule] static Facts<LastNestedHanded> Last(Table<NestedHanded> all) => from one in all.Rows select new LastNestedHanded(one.Of, one.Column);
+}
+
 [Stage(
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
-        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(IsSearched), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup)])]
+        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(IsSearched), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
+        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded)])]
 public static class BodyTelling
 {
     // The order of what is said for one step.
@@ -674,4 +784,173 @@ public static class BodyTelling
         where part.Place == 1
         select new Happens(
             one.In, one.Body, new Moment(one.Place, 1, 0), ChangeBy(fact.Combine), 0, new Label(Parameter.PlaceValue, fact.Number, 1), Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+
+    // Bodies about the facts that a repeat makes, which read only the columns that they are handed, and the checks on new facts. The columns of a fact are
+    // handed by the numbers of their parts, and others in their order.
+
+    const int Read = 200, Most = 201, Missing = 202, Present = 203, Looked = 204, Told = 205, Counted = 206, Position = 207, Nothing = 208, OfColumn = 300, MostOfColumn = 8;
+
+    static Mark Column(Ref<Node> node, int column, int role) => Of(node, OfColumn + MostOfColumn * column + role);
+
+    static bool ReadsOne(Task task) => task is Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveFinalPlace;
+
+    [Rule]
+    static Facts<Reckoning> Handled(Table<BodyTask> all, Table<HandedTo> handed) =>
+        from one in all.Rows
+        where ReadsOne(one.Do)
+        join first in handed.Rows on new { one.In, one.Body } equals new { first.In, first.Body }
+        where first.Place == 0
+        select new Reckoning(one.In, one.Body, Of(one.Node, Read), Reckoned.Column, 0, first.Is, Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    /// <summary>Whether a candidate is nested deeper than its fact states.</summary>
+    [Rule]
+    static Facts<Reckoning> Deepest(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsTooDeep
+        from fact in one.Node.Declared
+        from slot in one.In.Slots.Part(0, 2).Rows
+        let isLimit = slot.Number == 0
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, isLimit ? Most : Told), isLimit ? Reckoned.Number : Reckoned.Operation, isLimit ? fact.Nesting : (int)BinaryKind.Greater, Nowhere(), Nowhere(), null,
+            isLimit ? Marks.Kernel() : Of(one.Node, Read), isLimit ? Marks.Kernel() : Of(one.Node, Most), Marks.Kernel());
+
+    /// <summary>Whether a row is as deep as the kernels go now.</summary>
+    [Rule]
+    static Facts<Reckoning> Depth(Table<BodyTask> all, Table<HandedTo> handed) =>
+        from one in all.Rows
+        where one.Do == Task.GiveIsAtDepth
+        join second in handed.Rows on new { one.In, one.Body } equals new { second.In, second.Body }
+        where second.Place == 1
+        from slot in one.In.Slots.Part(0, 2).Rows
+        let isRows = slot.Number == 0
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, isRows ? Most : Told), isRows ? Reckoned.Rows : Reckoned.Operation, isRows ? 0 : (int)BinaryKind.Equal, isRows ? second.Is : Nowhere(), Nowhere(), null,
+            isRows ? Marks.Kernel() : Of(one.Node, Read), isRows ? Marks.Kernel() : Of(one.Node, Most), Marks.Kernel());
+
+    /// <summary>The place that a row gets after those of rows that are less deep.</summary>
+    [Rule]
+    static Facts<Reckoning> NextPlaces(Table<BodyTask> all, Table<HandedTo> handed) =>
+        from one in all.Rows
+        where one.Do == Task.GiveNextPlace
+        join first in handed.Rows on new { one.In, one.Body } equals new { first.In, first.Body }
+        from slot in one.In.Slots.Part(0, 3).Rows
+        let role = slot.Number
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, role == 0 ? Counted : role == 1 ? Position : Told), role == 0 ? Reckoned.Rows : role == 1 ? Reckoned.Here : Reckoned.Operation, role == 2 ? (int)BinaryKind.Add : 0,
+            role == 0 ? first.Is : Nowhere(), Nowhere(), null, role == 2 ? Of(one.Node, Counted) : Marks.Kernel(), role == 2 ? Of(one.Node, Position) : Marks.Kernel(), Marks.Kernel());
+
+    /// <summary>The place that a row that is referred to has now, or -1 if there is none.</summary>
+    [Rule]
+    static Facts<Reckoning> FinalPlaces(Table<BodyTask> all, Table<HandedTo> handed) =>
+        from one in all.Rows
+        where one.Do == Task.GiveFinalPlace
+        join second in handed.Rows on new { one.In, one.Body } equals new { second.In, second.Body }
+        where second.Place == 1
+        from slot in one.In.Slots.Part(0, 5).Rows
+        let role = slot.Number
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, role == 0 ? Nothing : role == 1 ? Present : role == 2 ? Looked : role == 3 ? Missing : Told),
+            role == 0 || role == 3 ? Reckoned.Number : role == 1 ? Reckoned.Operation : role == 2 ? Reckoned.ColumnOrNothing : Reckoned.Choice, role == 1 ? (int)BinaryKind.GreaterOrEqual : role == 3 ? -1 : 0,
+            role == 2 ? second.Is : Nowhere(), Nowhere(), null, role == 1 || role == 2 ? Of(one.Node, Read) : role == 4 ? Of(one.Node, Present) : Marks.Kernel(),
+            role == 1 ? Of(one.Node, Nothing) : role == 4 ? Of(one.Node, Looked) : Marks.Kernel(), role == 4 ? Of(one.Node, Missing) : Marks.Kernel());
+
+    static bool GivesOne(Task task) => task is Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace;
+
+    [Rule]
+    static Facts<Happens> GivesHandled(Table<BodyTask> all) =>
+        from one in all.Rows
+        where GivesOne(one.Do)
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Give, 0, Nowhere(), Of(one.Node, Told), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    // The words of a fact that is about to be merged, column by column.
+
+    [Rule]
+    static Facts<Happens> GivesWordsOfFact(Table<BodyTask> all, Table<HandedTo> handed) =>
+        from one in all.Rows
+        where one.Do == Task.GiveWordsOfFact
+        from fact in one.Node.Declared
+        from field in fact.Columns.Rows
+        let column = fact.Columns.IndexOf(field) ?? 0
+        join given in handed.Rows on new { one.In, one.Body } equals new { given.In, given.Body }
+        where given.Place == Labels.PartOf(column, 0)
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, column), Happening.GiveWords, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), null, field, given.Is);
+
+    // How deep a candidate is nested: one more than the deepest row that it refers to.
+
+    [Rule]
+    static Facts<Reckoning> DepthNumbers(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveDepth
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Reckoning(one.In, one.Body, Of(one.Node, slot.Number == 0 ? Nothing : Position), Reckoned.Number, slot.Number, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    static Reckoned FormOfNested(int role) => role == 0 ? Reckoned.Column : role == 2 ? Reckoned.ColumnOrNothing : role == 4 ? Reckoned.Choice : Reckoned.Operation;
+
+    static Mark MostBefore(Ref<NestedHanded> one) => one.NestedHandedBefore is { } before ? Column(one.Of.Node, before, 5) : Of(one.Of.Node, Nothing);
+
+    /// <summary>For each such column: the row that one is nested in, whether there is one, how deep that is, one more, that or nothing, and the most until then.</summary>
+    [Rule]
+    static Facts<Reckoning> Depths(Table<NestedHanded> columns) =>
+        from one in columns.Rows
+        from slot in one.Of.In.Slots.Part(0, 6).Rows
+        let role = slot.Number
+        let column = one.Column
+        let node = one.Of.Node
+        select new Reckoning(
+            one.Of.In, one.Of.Body, Column(node, column, role), FormOfNested(role), (int)(role == 1 ? BinaryKind.GreaterOrEqual : role == 3 ? BinaryKind.Add : BinaryKind.Max),
+            role == 0 ? one.Is : new Label(Parameter.TableNesting, one.In.Number, 0), Nowhere(), null,
+            role switch { 0 => Marks.Kernel(), 1 or 2 => Column(node, column, 0), 3 => Column(node, column, 2), 4 => Column(node, column, 1), _ => MostBefore(one) },
+            role switch { 1 => Of(node, Nothing), 3 => Of(node, Position), 4 => Column(node, column, 3), 5 => Column(node, column, one.IsOptional ? 4 : 3), _ => Marks.Kernel() },
+            role == 4 ? Of(node, Nothing) : Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesDepth(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveDepth
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Give, 0, Nowhere(), one.LastNestedHanded is { } last ? Column(one.Node, last, 5) : Of(one.Node, Nothing), Marks.Kernel(), Marks.Kernel(), null, null,
+            Nowhere());
+
+    // Facts at the places that a table says, which is still empty where there is none.
+
+    static Label IndexOf(Ref<Declared> fact) => new(Parameter.TableIndex, fact.Number, 0);
+
+    [Rule]
+    static Facts<Reckoning> InOrderAt(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveInOrder
+        from fact in one.Node.Declared
+        from slot in one.In.Slots.Part(0, 3).Rows
+        let role = slot.Number
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, role == 0 ? Read : role == 1 ? Nothing : Present), role == 0 ? Reckoned.Column : role == 1 ? Reckoned.Number : Reckoned.Operation,
+            role == 2 ? (int)BinaryKind.GreaterOrEqual : 0, role == 0 ? IndexOf(fact) : Nowhere(), Nowhere(), null, role == 2 ? Of(one.Node, Read) : Marks.Kernel(), role == 2 ? Of(one.Node, Nothing) : Marks.Kernel(),
+            Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> RequiresInOrder(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveInOrder
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Require, 0, Nowhere(), Of(one.Node, Present), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    static Mark PartMark(Ref<Node> node, int part) => Of(node, OfColumn + part);
+
+    [Rule]
+    static Facts<Reckoning> InOrderParts(Table<BodyTask> all, Table<TableColumn> columns) =>
+        from one in all.Rows
+        where one.Do == Task.GiveInOrder
+        from fact in one.Node.Declared
+        join column in columns.Rows on fact equals column.Table
+        let part = Labels.PartOf(column.Column, column.Leaf)
+        select new Reckoning(
+            one.In, one.Body, PartMark(one.Node, part), Reckoned.Stored, 0, new Label(Parameter.TableColumn, fact.Number, part), Nowhere(), null, Of(one.Node, Read), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesInOrder(Table<BodyTask> all, Table<TableColumn> columns) =>
+        from one in all.Rows
+        where one.Do == Task.GiveInOrder
+        from fact in one.Node.Declared
+        join column in columns.Rows on fact equals column.Table
+        let part = Labels.PartOf(column.Column, column.Leaf)
+        select new Happens(one.In, one.Body, new Moment(one.Place, 1, part), Happening.Give, 0, Nowhere(), PartMark(one.Node, part), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 }

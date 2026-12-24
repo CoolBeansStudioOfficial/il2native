@@ -126,7 +126,7 @@ sealed unsafe class NativeGpu : GpuApi
         var target = (Signals)GCHandle.FromIntPtr((nint)signals).Target!;
 
         // Other programs use the card too. Giving up everything on it is the best chance for the next run.
-        if (type == OutOfMemory) target.Lost ??= $"The device has no memory left. {message}";
+        if (type == OutOfMemory) target.Lost ??= $"{DeviceLostException.NoMemory} {message}";
         else target.Error ??= message.ToString();
     }
 

@@ -44,6 +44,9 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Sum)] public readonly partial record struct CountedIn(Ref<Folding> Folding, long Number);
 
+/// <summary>That a graphics card has no room for the maps of some solution of a partition.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasTooManyStates(Ref<Partition> In);
+
 /// <summary>How many results before one are counted.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct CountedBefore(Ref<FoldedResult> Result, long Number);
 
@@ -84,6 +87,29 @@ static class Fold
     const int WordsInGroup = 4096;
 
     static bool FitsInGroup(int threads, int states, int wide, int narrow) => (long)threads * (states + 1) * StartWords(Target.WebGpu, wide, narrow) <= WordsInGroup;
+
+    /// <summary>The most words of a map of CUDA. Eight of them must fit in what a block shares.</summary>
+    const int MostInMap = 512;
+
+    /// <summary>What a map of CUDA's says about its states is one number for up to 8 of them, a number of 64 bits for up to 16, and one for each else.</summary>
+    public static StateForm FormOf(int states) => states <= 8 ? StateForm.Word : states <= 16 ? StateForm.Wide : StateForm.Each;
+
+    static int BytesOfStates(int states) => FormOf(states) switch { StateForm.Word => 4, StateForm.Wide => 8, _ => 4 * states };
+
+    /// <summary>The words that some bytes are. They are whole words of 64 bits where a number is that long.</summary>
+    static int WordsOf(int bytes, bool hasWide) => hasWide ? (bytes + 7) / 8 * 2 : bytes / 4;
+
+    /// <summary>Whether this device has room for the maps of so many states.</summary>
+    public static bool Fits(Target target, int states, int wide, int narrow) =>
+        target == Target.Cuda
+            ? WordsOf((8 * wide + 4 * narrow) * states + BytesOfStates(states), wide > 0 || FormOf(states) == StateForm.Wide) <= MostInMap
+            : GroupRows(target, states, wide, narrow) > 0;
+
+    /// <summary>
+    /// Whether each state has statements of its own, or one loop goes over them. WebGPU picks among few by comparing with each, and CUDA writes
+    /// more out.
+    /// </summary>
+    public static bool IsWrittenOut(Target target, int states) => states <= (target == Target.Cuda ? 16 : 8);
 
     public static int StartWords(Target target, int wide, int narrow) => target == Target.Cuda && wide > 0 ? (4 + 8 * wide + 4 * narrow + 7) / 8 * 2 : 1 + 2 * wide + narrow;
 
@@ -154,6 +180,10 @@ public static class FoldDividing
         from rows in one.Rule.Root.First
         from table in rows.Kind == NodeKind.Scan ? rows.Declared : rows.First is { } owner ? owner.Declared : null
         select new Folding(one.In, one.Step, one.Rule.Root, table);
+
+    [Rule]
+    static Facts<HasTooManyStates> TooMany(Table<Folding> all) =>
+        from one in all.Rows where !Fold.Fits(one.In.Target, one.Solved.StatesOf ?? 1, Wide(one), (int)one.CountedIn) select new HasTooManyStates(one.In);
 
     static bool IsOver(Ref<Folding> one) => one.Solved.First is { } rows && rows.Kind == NodeKind.Expand;
 
@@ -269,9 +299,9 @@ public static class FoldDividing
 
     // Arguments.
 
-    static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
+    internal static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
 
-    static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
+    internal static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
 
     /// <summary>The rows that a command goes over.</summary>
     static Label Over(Ref<FoldCommand> one) =>

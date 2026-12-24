@@ -95,6 +95,12 @@ public sealed record RunOptions
     /// <summary>Keeps every table, so that <see cref="RunResult{O}.Table{T}"/> can show it.</summary>
     public bool Capture { get; init; }
 
+    /// <summary>
+    /// Takes the time of each rule, for <see cref="RunResult{O}.Costs"/>, and of the computation. That is not free: a graphics card
+    /// then does the work of each rule by itself.
+    /// </summary>
+    public bool TimeRules { get; init; }
+
     /// <summary>Records which rule and rows produced each fact, for <see cref="RunResult{O}.Why{T}"/>.</summary>
     public bool Why { get; init; }
 }
@@ -170,9 +176,16 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
-    /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell.
+    /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell, and on WebGPU
+    /// without <see cref="RunOptions.TimeRules"/>.
     /// </summary>
     public TimeSpan Computation { get; internal init; }
+
+    /// <summary>
+    /// How often the work was given to the device before this result was there: more than once if a guess of the memory or the rounds
+    /// was too small, or the outputs were larger than what comes back with the run. Nobody can know the size of an answer before it.
+    /// </summary>
+    public int Submissions { get; internal init; } = 1;
 
     /// <summary>
     /// How long kernels were translated for the device before this run could use them. Zero once they are, and on processors.

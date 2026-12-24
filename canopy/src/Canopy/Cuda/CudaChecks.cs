@@ -24,16 +24,17 @@ sealed unsafe partial class CudaChecks : IDisposable
     const int ReachableByAll = 1, OnTheCard = 2;
 
     static readonly string Look = $$"""
-        .func (.param .b32 is_fine) check_(.param .b64 at, .param .b32 size, .param .b64 regions, .param .b32 place, .param .b32 shared_size)
+        .func (.param .b32 is_fine) check_(.param .b64 at, .param .b32 size, .param .b64 regions, .param .b32 place, .param .b64 shared_low, .param .b64 shared_high)
         {
-            .reg .b64 %d<14>;
+            .reg .b64 %d<16>;
             .reg .b32 %r<8>;
             .reg .pred %p<6>;
             ld.param.b64 %d0, [at];
             ld.param.b32 %r0, [size];
             ld.param.b64 %d1, [regions];
             ld.param.b32 %r1, [place];
-            ld.param.b32 %r2, [shared_size];
+            ld.param.b64 %d4, [shared_low];
+            ld.param.b64 %d14, [shared_high];
             mov.u32 %r7, 1;
             ld.volatile.global.b64 %d13, [%d1+8];
             setp.eq.u64 %p0, %d13, 0;
@@ -46,11 +47,10 @@ sealed unsafe partial class CudaChecks : IDisposable
         Look:
             cvt.u64.u32 %d2, %r0;
             add.u64 %d3, %d0, %d2;
-            setp.eq.u32 %p0, %r2, 0;
+            setp.eq.u64 %p0, %d14, 0;
             @%p0 bra Global;
-            cvt.u64.u32 %d4, %r2;
-            setp.lt.u64 %p1, %d0, %d4;
-            setp.le.u64 %p2, %d3, %d4;
+            setp.ge.u64 %p1, %d0, %d4;
+            setp.le.u64 %p2, %d3, %d14;
             and.pred %p1, %p1, %p2;
             @%p1 bra Fine;
             bra Wrong;
@@ -144,8 +144,8 @@ sealed unsafe partial class CudaChecks : IDisposable
     string Added(string kernel)
     {
         const int LinesBefore = 24;
-        var near = Variables().Matches(kernel).Aggregate(0, (at, m) => at + (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) + 7) / 8 * 8);
-        var (lines, result, isIn) = (kernel.Split('\n'), new StringBuilder(kernel.Length * 4), false);
+        var near = Variables().Matches(kernel).Select(m => (Name: m.Groups[1].Value, Size: m.Groups[2].Value)).ToList();
+        var (lines, result, isIn, isAsked) = (kernel.Split('\n'), new StringBuilder(kernel.Length * 4), false, false);
         for (var i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
@@ -158,7 +158,7 @@ sealed unsafe partial class CudaChecks : IDisposable
                         ld.param.u64 %look1, [state];
                         ld.global.b64 %look1, [%look1+{{8 * CudaState.Regions}}];
                         mov.u32 %fine, 1;
-                        {{condition}}call (%fine), check_, (%look0, {{int.Parse(bits, CultureInfo.InvariantCulture) / 8}}, %look1, {{places.Count}}, {{(space == "shared" ? near : 0)}});
+                        {{condition}}call (%fine), check_, (%look0, {{int.Parse(bits, CultureInfo.InvariantCulture) / 8}}, %look1, {{places.Count}}, {{(space == "shared" ? "%low, %high" : "0, 0")}});
                         setp.ne.u32 %is_fine, %fine, 0;
 
                     """);
@@ -173,10 +173,22 @@ sealed unsafe partial class CudaChecks : IDisposable
                 throw new NotSupportedException($"Nothing looks at the address of {line.Trim()}");
             }
 
+            // Where a kernel's own variables are is the driver's choice, so the kernel asks, after it has declared them.
+            if (isIn && !isAsked && line.TrimStart() is [not ('.' or '/'), ..])
+            {
+                isAsked = true;
+                foreach (var (name, size) in near)
+                {
+                    result.Append(CultureInfo.InvariantCulture, $"    mov.u64 %look0, {name};\n    add.u64 %look1, %look0, {size};\n");
+                    result.Append(name == near[0].Name ? "    mov.b64 %low, %look0;\n    mov.b64 %high, %look1;\n" : "    min.u64 %low, %low, %look0;\n    max.u64 %high, %high, %look1;\n");
+                }
+            }
+
             result.Append(line).Append('\n');
             if (isIn || line != "{") continue;
             isIn = true;
-            result.Append("    .reg .b64 %look<2>;\n    .reg .b32 %fine;\n    .reg .pred %is_fine;\n");
+            result.Append("    .reg .b64 %look<2>;\n    .reg .b32 %fine;\n    .reg .pred %is_fine;\n    .reg .b64 %low, %high;\n");
+
         }
 
         return result.ToString();
@@ -191,6 +203,6 @@ sealed unsafe partial class CudaChecks : IDisposable
     [GeneratedRegex(@"^\s*(@!?%p\d+ )?(?:ld|st|atom)\.(?:[a-z_]+\.)*?(global|shared)\.(?:[a-z]+\.)?[a-z](\d+) (?:(%\w+), )?\[(%d\d+)(?:\+(-?\d+))?\]")]
     private static partial Regex Access();
 
-    [GeneratedRegex(@"\.shared \.align 8 \.b8 \w+\[(\d+)\]")]
+    [GeneratedRegex(@"\.shared \.align 8 \.b8 (\w+)\[(\d+)\]")]
     private static partial Regex Variables();
 }
