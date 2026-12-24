@@ -96,9 +96,10 @@ sealed class PtxWriter
     }
 
     /// <summary>A module of some kernels, with a name for each, and how many threads its blocks have.</summary>
-    public static (string Module, IReadOnlyList<(string Name, int Threads)> Kernels) Join(IReadOnlyList<string> kernels)
+    /// <param name="functions">What the kernels call that is not in them.</param>
+    public static (string Module, IReadOnlyList<(string Name, int Threads)> Kernels) Join(IReadOnlyList<string> kernels, string functions = "")
     {
-        var (module, names) = (new StringBuilder(Header), new List<(string, int)>());
+        var (module, names) = (new StringBuilder(Header).Append(functions), new List<(string, int)>());
         if (kernels.Any(k => k.Contains(SetEnabled, StringComparison.Ordinal))) module.Append(LeavingOut);
         for (var i = 0; i < kernels.Count; i++)
         {

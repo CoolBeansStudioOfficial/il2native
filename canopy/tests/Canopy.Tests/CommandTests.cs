@@ -75,6 +75,13 @@ public class CommandTests
                 CheckOn(device, program, expected, bytes, memory);
         }
 
+        /// <summary>What a device says to commands, whatever that is.</summary>
+        public DeviceResult Run(Device device, params Command[] commands)
+        {
+            var schedule = Schedule(commands);
+            return device.Run(new(schedule, _ => { }, [], [], schedule, [], schedule), given, new());
+        }
+
         /// <summary>The same for a program that may have been run before, with an input of the same shape.</summary>
         public void CheckOn(Device device, ParallelProgram program, Array[][] expected, byte[]? bytes = null, long? memory = null)
         {
@@ -598,6 +605,34 @@ public class CommandTests
                 [all.Select(p => p.Owner).ToArray(), all.Select(p => p.Row).ToArray(), all.Select(p => starts[index[p.Owner]]).ToArray()], [Enumerable.Range(0, size).Where(i => flags[i] != 0).ToArray()],
                 [index.Select(i => starts[i]).ToArray(), index.Select(i => starts[i]).ToArray()], [(int[])[.. sizes, .. all.Select(p => p.Row)]],
             ]);
+    }
+
+    /// <summary>
+    /// Kernels on CUDA that look at each address first say where one is wrong, and the card goes on to work. A few rows are taken by a
+    /// preparation, more by a kernel of their own.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3000)]
+    public void Wrong_addresses_are_found(int size)
+    {
+        if (Environment.GetEnvironmentVariable("CANOPY_CARDS") == "no") return;
+        using var driver = CudaDriver.Open(isChecked: true);
+        foreach (var isWrong in (bool[])[false, true, false])
+        {
+            var bench = new Bench();
+            int[] values = [.. Enumerable.Range(0, size)], index = [.. values];
+            if (isWrong) index[size / 2] = 1 << 28;
+            var (rows, table) = bench.Input(values, index);
+            var taken = bench.Column();
+            bench.Output(rows, taken);
+            foreach (var device in driver.Devices)
+            {
+                var result = bench.Run(device, new Take(table[1], rows, [table[0]], [taken]));
+                if (isWrong) Assert.True(result.Status == RunStatus.DeviceLost && result.Problem!.Contains("outside of what the run has"), $"{result.Status} {result.Problem}");
+                else Assert.True(result.Status == RunStatus.Done && result.Facts[0]![0] is int[] facts && facts.SequenceEqual(values), $"{result.Status} {result.Problem}");
+            }
+        }
     }
 
     /// <summary>

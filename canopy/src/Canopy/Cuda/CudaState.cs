@@ -24,6 +24,9 @@ static class CudaState
     /// <summary>Where the heap begins.</summary>
     public const int Heap = 7;
 
+    /// <summary>Where kernels find what they may use, if they look first. See <see cref="CudaChecks"/>.</summary>
+    public const int Regions = 8;
+
     /// <summary>When the last preparation began and of which rule it was.</summary>
     public const int Last = 9, LastRule = 10;
 

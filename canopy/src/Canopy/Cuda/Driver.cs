@@ -98,6 +98,13 @@ static unsafe partial class Driver
     [LibraryImport(Name, EntryPoint = "cuMemAlloc_v2")]
     public static partial int Allocate(ulong* address, nuint bytes);
 
+    /// <summary>Memory of the host that kernels can use too.</summary>
+    [LibraryImport(Name, EntryPoint = "cuMemHostAlloc")]
+    public static partial int AllocateOnHost(void** address, nuint bytes, uint flags);
+
+    [LibraryImport(Name, EntryPoint = "cuMemFreeHost")]
+    public static partial int FreeOnHost(void* address);
+
     [LibraryImport(Name, EntryPoint = "cuMemFree_v2")]
     public static partial int Free(ulong address);
 

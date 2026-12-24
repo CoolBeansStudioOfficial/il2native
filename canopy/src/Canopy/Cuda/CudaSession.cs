@@ -57,14 +57,16 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>How many bytes a program took for each byte of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
     readonly IReadOnlyList<nint> own;
+    readonly CudaChecks? checks;
     readonly Memory heap = new(), state = new(), counters = new(), status = new();
     ulong epoch;
     long uses;
 
-    public CudaSession(int device)
+    public CudaSession(int device, bool isChecked)
     {
         const uint WaitsByLooking = 1;
         fixed (nint* made = &context) Check(Driver.ContextCreate(made, WaitsByLooking, device));
+        if (isChecked) checks = new();
         int count;
         nuint memory;
         Check(Driver.DeviceGetAttribute(&count, Driver.SmCount, device));
@@ -78,7 +80,7 @@ sealed unsafe class CudaSession : IDisposable
         foreach (var (text, kernel) in all.Zip(translated)) commands.Add(text, kernel);
     }
 
-    static void Check(int result, [CallerArgumentExpression(nameof(result))] string call = "")
+    internal static void Check(int result, [CallerArgumentExpression(nameof(result))] string call = "")
     {
         if (result == Driver.NoMemory) throw new DeviceLostException("The card has no memory left.");
         if (result != 0) throw new DeviceLostException($"The card's driver reported error {result} for {call}.");
@@ -103,8 +105,9 @@ sealed unsafe class CudaSession : IDisposable
             sizes[least] += texts[number].Length;
         }
 
+        if (checks is not null) texts = checks.Added(texts);
         var (made, modules) = (new (nint, int)[texts.Count], new List<nint>());
-        var joined = parts.Select(p => PtxWriter.Join([.. p.Select(i => texts[i])])).ToList();
+        var joined = parts.Select(p => PtxWriter.Join([.. p.Select(i => texts[i])], checks is null ? "" : CudaChecks.Beginning)).ToList();
         foreach (var ((image, (_, kernels)), numbers) in Linked([.. joined.Select(j => j.Module)]).Zip(joined).Zip(parts))
         {
             nint module;
@@ -429,10 +432,29 @@ sealed unsafe class CudaSession : IDisposable
             }
         }
 
+        if (checks is not null)
+        {
+            initial[CudaState.Regions] = checks.Allow(
+            [
+                (heap.Address, heap.Size), (state.Address, state.Size), (counters.Address, counters.Size), (status.Address, status.Size),
+                (prepared.Script, (ulong)recording.Script.Length * 4), (prepared.Nodes, (ulong)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8),
+            ]);
+        }
+
         Write<ulong>(state.Address, initial);
         Write<ulong>(state.Address + (ulong)initial.Length * 8, places);
-        Check(Driver.GraphLaunch(prepared.Run, 0));
-        var final = Read<ulong>(state.Address, initial.Length);
+        ulong[] final;
+        try
+        {
+            Check(Driver.GraphLaunch(prepared.Run, 0));
+            final = Read<ulong>(state.Address, initial.Length);
+        }
+        catch (DeviceLostException) when (checks?.Problem is not null)
+        {
+            final = [];
+        }
+
+        if (checks?.Problem is { } problem) throw new DeviceLostException(problem);
         epoch = (final[CudaState.Epoch] & (CudaState.MostEpochs - 1)) + final[CudaState.Epochs];
 
         var most = (long)final[CudaState.Most];
@@ -483,6 +505,7 @@ sealed unsafe class CudaSession : IDisposable
 
         foreach (var module in kernels.Values.SelectMany(p => p.Modules).Concat(own)) Driver.ModuleUnload(module);
         foreach (var memory in (Memory[])[heap, state, counters, status]) Driver.Free(memory.Address);
+        checks?.Dispose();
         Driver.ContextDestroy(context);
     }
 }
