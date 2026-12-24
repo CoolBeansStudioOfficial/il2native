@@ -59,43 +59,9 @@ sealed class Flat
         for (var i = 0; i < order.Count; i++) known[order[i]] = places[i];
         foreach (var node in order)
         {
-            var shape = Shape.Of(node.GetType());
-            var (parts, singles) = (new List<Inside>(), new Ref<Node>?[3]);
-            for (var (role, single) = (0, 0); role < shape.Parts.Count; role++)
-            {
-                var value = shape.Parts[role].GetValue(node);
-                if (value is System.Collections.IEnumerable list)
-                {
-                    var place = 0;
-                    foreach (var item in list) parts.Add(new(known[node], role, place++, known[item]));
-                    continue;
-                }
-
-                if (single++ < 3) singles[single - 1] = value is null ? null : known[value];
-                if (value is not null) parts.Add(new(known[node], role, 0, known[value]));
-            }
-
+            var (row, parts) = RowOf(node, known[node], at, tables, part => known[part], known[node].Index);
             insides.AddRange([.. parts]);
-            PlanType? type = null;
-            string? table = null, name = null;
-            var number = 0;
-            if (node is Plan.RangePiece) table = Canopy.Compiler.Reading.Model.Bytes.Name;
-            foreach (var property in shape.Others)
-                switch (property.GetValue(node))
-                {
-                    case PlanType of: type = of; break;
-                    case string when node is Plan.TextPiece: break;
-                    case string text when Shape.IsTable(property): table ??= text; break;
-                    case string text:
-                        name ??= text;
-                        if (node is Plan.Const) number = text switch { "true" => 1, "false" => 2, _ => 0 };
-                        break;
-                    case Enum of: number = System.Convert.ToInt32(of, null); break;
-                    case bool of: number = of ? 1 : 0; break;
-                    case int of when number == 0: number = of; break;
-                }
-
-            nodes[known[node]] = new(shape.Kind, at, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number, known[node].Index);
+            nodes[known[node]] = row;
             Parts.Add(node);
         }
 
@@ -113,6 +79,49 @@ sealed class Flat
             foreach (var part in Nodes.Children(node)) Visit(part);
             if (seen.Add(node)) order.Add(node);
         }
+    }
+
+    /// <summary>The row of a node, and where its parts are in it.</summary>
+    /// <param name="partOf">The row of a part.</param>
+    /// <param name="rank">Its number among all.</param>
+    internal static (Node Row, IReadOnlyList<Inside> Parts) RowOf(object node, Ref<Node> at, Ref<Owner> owner, FlatTables tables, Func<object, Ref<Node>> partOf, int rank)
+    {
+        var shape = Shape.Of(node.GetType());
+        var (parts, singles) = (new List<Inside>(), new Ref<Node>?[3]);
+        for (var (role, single) = (0, 0); role < shape.Parts.Count; role++)
+        {
+            var value = shape.Parts[role].GetValue(node);
+            if (value is System.Collections.IEnumerable list)
+            {
+                var place = 0;
+                foreach (var item in list) parts.Add(new(at, role, place++, partOf(item)));
+                continue;
+            }
+
+            if (single++ < 3) singles[single - 1] = value is null ? null : partOf(value);
+            if (value is not null) parts.Add(new(at, role, 0, partOf(value)));
+        }
+
+        PlanType? type = null;
+        string? table = null, name = null;
+        var number = 0;
+        if (node is Plan.RangePiece) table = Canopy.Compiler.Reading.Model.Bytes.Name;
+        foreach (var property in shape.Others)
+            switch (property.GetValue(node))
+            {
+                case PlanType of: type = of; break;
+                case string when node is Plan.TextPiece: break;
+                case string text when Shape.IsTable(property): table ??= text; break;
+                case string text:
+                    name ??= text;
+                    if (node is Plan.Const) number = text switch { "true" => 1, "false" => 2, _ => 0 };
+                    break;
+                case Enum of: number = System.Convert.ToInt32(of, null); break;
+                case bool of: number = of ? 1 : 0; break;
+                case int of when number == 0: number = of; break;
+            }
+
+        return (new Node(shape.Kind, owner, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number, rank), parts);
     }
 
     /// <summary>The properties of one kind of node.</summary>
