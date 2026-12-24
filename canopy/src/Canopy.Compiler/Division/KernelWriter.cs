@@ -232,7 +232,7 @@ sealed class KernelWriter
     Ref<Kept> KeptIn(IReadOnlyList<int> columns, Storing form = Storing.Leaves) => bodies.Kept(form, [.. columns.Select(c => new KeptColumn(c, recorder.StoredAs(c), recorder.IsText(c)))]);
 
     Leaf Load(int column, Leaf row, Primitive kind, bool mayBeMissing) =>
-        changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing ? 1 : 0, Of(row))
+        changes.Contains(column) ? Giving(Act.Load, kind, recorder.StoredAs(column), column, mayBeMissing || recorder.IsText(column) ? 1 : 0, Of(row))
         : new(Add(QuantityKind.Load, kind, mayBeMissing ? 1 : 0, kept: KeptIn([column]), a: Of(row)), 0, kind);
 
     Value Load(Source source, Leaf row, bool mayBeMissing)
@@ -551,7 +551,7 @@ sealed class KernelWriter
 
         // What follows is a block of its own, because not every row comes there. Something may mean nothing for the others.
         var rest = Inner(effects, isLoop: false);
-        Do(Act.SkipUnless, x: IsInLoop || recorder.Target == Target.Cpu ? 1 : 0, opens: rest, operands: asked);
+        Do(Act.SkipUnless, x: IsInLoop ? 1 : 0, opens: rest, operands: asked);
         rests.Add(rest);
         block = rest;
     }

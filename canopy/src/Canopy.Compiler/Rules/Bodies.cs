@@ -32,6 +32,11 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Opens">The block that follows it.</param>
 [Fact(Combine.Any)] public readonly partial record struct Effect(Ref<Block> Block, int Number, int Head, Act Do, Primitive Kind, Primitive From, int X, int Y, int Z, Ref<Block>? Opens);
 
+/// <summary>
+/// That a body goes over something. A function that does calls its columns by names, so that they are found once. Others find each where they read it.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct HasTurns(Ref<Body> Body);
+
 /// <summary>What an effect is given. For those that take any number of operands it is one list.</summary>
 [Fact(Combine.Only)] public readonly partial record struct Holds(Ref<Effect> Of, int Place, Ref<Quantity> Is);
 
