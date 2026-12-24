@@ -34,13 +34,10 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The partitions in which all that is done for a row of a solution is quick. See <see cref="IsQuickAlong"/>.</summary>
 [Fact(Combine.Union)] public readonly partial record struct QuickIn(Ref<Node> Solved, Ref<Partition> In);
 
-/// <summary>That something of a solution that is not a result is only done if its conditions hold.</summary>
-[Fact(Combine.Any)] public readonly partial record struct SparesPart(Ref<Node> Solved);
-
 /// <summary>Finds what the bodies are about.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(GoingAlong), typeof(FoldCommand), typeof(Folding),
-    typeof(FoldedResult), typeof(HasMaps), typeof(IsSpared), typeof(Slot), typeof(Carries), typeof(IsQuickAlong)])]
+    typeof(FoldedResult), typeof(HasMaps), typeof(Slot), typeof(Carries), typeof(IsQuickAlong)])]
 public static class SolvedReading
 {
     static bool IsOnward(Ref<Node> node) => node.Kind == NodeKind.CarriedState && node.Operator == 0;
@@ -72,9 +69,6 @@ public static class SolvedReading
         join other in others.Rows on part.Of equals other.Of
         where other.Part.Kind == NodeKind.CarriedTotal && other.Place < part.Place
         select new TotalsBefore(part.Part, 1);
-
-    [Rule]
-    static Facts<SparesPart> Spared(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind == NodeKind.Solved && part.Part.Kind != NodeKind.Result && part.Part.IsSpared select new SparesPart(part.Of);
 
     [Rule] static Facts<QuickIn> Quick(Table<IsQuickAlong> all) => from one in all select new QuickIn(one.Solved, one.In);
 
@@ -402,33 +396,13 @@ public static class CarryTelling
 /// <summary>What the kernels do for a row, step by step.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(RowPart), typeof(AlongBody), typeof(FoldBody),
-    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn), typeof(SparesPart), typeof(IsSpared),
+    typeof(FoldCommand), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(CountedBefore), typeof(GoingAlong), typeof(ResultAlong), typeof(AlongStep), typeof(QuickIn),
     typeof(StatesOnward), typeof(OnwardBefore), typeof(TotalsBefore), typeof(TotalsOf), typeof(RowOfAll)])]
 public static class ResultTelling
 {
-    static int PartOf(Ref<AlongStep> step) => ((int)step.Phase + 1) * SolvedMarks.Steps + step.Place;
+    static int PartOf(Ref<AlongStep> step) => 2 * SolvedMarks.Steps + step.Place;
 
-    static bool IsDone(Ref<AlongBody> one, Ref<AlongStep> step) => !one.IsMeasure || (step.Node.Kind != NodeKind.Result && (step.Phase != AlongPhase.Ask || step.Solved.SparesPart));
-
-    // Conditions, one after another, so that most rows need only the first.
-
-    [Rule]
-    static Facts<Reckoning> Conditions(Table<AlongBody> all, Table<AlongStep> steps) =>
-        from one in all.Rows
-        join step in steps.Rows on one.Of.Solved equals step.Solved
-        where step.Phase == AlongPhase.Ask
-        select new Reckoning(
-            one.Of.In, one.Body, SolvedMarks.Of(step.Node, SolvedMarks.Holds), Reckoned.Leaf, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), step.Node, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
-
-    [Rule]
-    static Facts<Happens> Asks(Table<AlongBody> all, Table<AlongStep> steps) =>
-        from one in all.Rows
-        join step in steps.Rows on one.Of.Solved equals step.Solved
-        where step.Phase == AlongPhase.Ask && IsDone(one, step)
-        from slot in one.Of.In.Slots.Part(0, 2).Rows
-        select new Happens(
-            one.Of.In, one.Body, new Moment(1, slot.Number == 0 ? PartOf(step) : SolvedMarks.Ending, slot.Number * step.Node.Number), slot.Number == 0 ? Happening.When : Happening.End, 0, SolvedMarks.Nowhere(),
-            SolvedMarks.Of(step.Node, SolvedMarks.Holds), Marks.Kernel(), Marks.Kernel(), null, null, SolvedMarks.Nowhere());
+    static bool IsDone(Ref<AlongBody> one, Ref<AlongStep> step) => !one.IsMeasure || step.Node.Kind != NodeKind.Result;
 
     // What is carried on the CPU.
 
@@ -439,7 +413,7 @@ public static class ResultTelling
         where step.Node.Kind == NodeKind.CarriedState
         from variable in step.Node.Second
         select new Binding(
-            one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Marked, null, SolvedMarks.Of(step.Node, step.Phase == AlongPhase.Keep ? SolvedMarks.Before : SolvedMarks.After), new Label(Parameter.RowNumber, 0, 0));
+            one.Of.In, one.Body, new Moment(1, PartOf(step), 0), variable, BoundAs.Marked, null, SolvedMarks.Of(step.Node, SolvedMarks.After), new Label(Parameter.RowNumber, 0, 0));
 
     [Rule]
     static Facts<Reckoning> Totals(Table<AlongBody> all, Table<AlongStep> steps) =>
@@ -454,7 +428,7 @@ public static class ResultTelling
     static Facts<Happens> Carries(Table<AlongBody> all, Table<AlongStep> steps) =>
         from one in all.Rows
         join step in steps.Rows on one.Of.Solved equals step.Solved
-        where step.Phase != AlongPhase.Keep && step.Node.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState
+        where step.Node.Kind is NodeKind.CarriedTotal or NodeKind.CarriedState
         select new Happens(
             one.Of.In, one.Body, new Moment(1, PartOf(step), SolvedMarks.Gives), Happening.SetAll, 0, SolvedMarks.Nowhere(), CarryTelling.VariableOf(one.Of.Solved, step.Node),
             SolvedMarks.Of(step.Node, step.Node.Kind == NodeKind.CarriedTotal ? SolvedMarks.Amount : SolvedMarks.After), Marks.Kernel(), null, null, SolvedMarks.Nowhere());
