@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
 using Microsoft.CodeAnalysis;
@@ -17,15 +19,16 @@ sealed record DeclaredClass(string Name, string Metadata, IReadOnlyList<Declared
 sealed record DeclaredPipeline(string Namespace, string Name, Pipeline Plan);
 
 /// <summary>
-/// All that the writer of the pipelines reads of a project. Nothing of the C# compiler is in it, and two are equal exactly if
-/// the same is written from them. So a change to a project that leaves them equal writes nothing again.
+/// All that the writer of the pipelines reads of a project. Nothing of the C# compiler is in it, and two are equal if the
+/// same is written from them, which their hashes say. So a change to a project that leaves them equal writes nothing again.
 /// </summary>
 sealed class Declared : IEquatable<Declared>
 {
     readonly Dictionary<string, TableDeclaration> tables;
     readonly Dictionary<string, TypeDeclaration> types;
     readonly Dictionary<string, RowFunction> functions = [];
-    readonly string text;
+    /// <summary>A hash of the text of all of it. The text is not kept, because it is as large as all the plans together.</summary>
+    readonly string hash;
 
     Declared(Library parts, Library? library, IReadOnlyList<DeclaredClass> classes, IReadOnlyList<DeclaredPipeline> pipelines, bool isMerged, bool hasCards, Budget budget)
     {
@@ -34,13 +37,14 @@ sealed class Declared : IEquatable<Declared>
         types = parts.Types.ToDictionary(t => t.Name);
         foreach (var description in parts.Descriptions) functions.Add(description.Name, description);
         foreach (var function in parts.Functions) functions[function.Name] = function;
-        object?[] all =
-        [
-            isMerged, hasCards, budget.Kernels, budget.Size, budget.IsShown, parts, library,
-            classes.Select(c => new object?[] { c.Name, c.Metadata, c.Rules.Select(r => new object?[] { r.Name, r.Returns, r.Rows, r.Plan }).ToList() }).ToList(),
-            pipelines.Select(p => new object?[] { p.Namespace, p.Name, p.Plan }).ToList(),
-        ];
-        text = PlanText.Write(all);
+        using var sum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Take(params object?[] part) => sum.AppendData(Encoding.UTF8.GetBytes(PlanText.Write(part)));
+        Take(isMerged, hasCards, budget.Kernels, budget.Size, budget.IsShown);
+        Take(parts);
+        Take(library);
+        foreach (var c in classes) Take(c.Name, c.Metadata, c.Rules.Select(r => new object?[] { r.Name, r.Returns, r.Rows, r.Plan }).ToList());
+        foreach (var p in pipelines) Take(p.Namespace, p.Name, p.Plan);
+        hash = System.Convert.ToHexString(sum.GetHashAndReset());
     }
 
     public IReadOnlyList<DeclaredClass> Classes { get; }
@@ -81,9 +85,9 @@ sealed class Declared : IEquatable<Declared>
         : type.ContainingNamespace.IsGlobalNamespace ? type.MetadataName
         : $"{type.ContainingNamespace.ToDisplayString()}.{type.MetadataName}";
 
-    public bool Equals(Declared? other) => other is not null && other.text == text;
+    public bool Equals(Declared? other) => other is not null && other.hash == hash;
 
     public override bool Equals(object? other) => Equals(other as Declared);
 
-    public override int GetHashCode() => text.GetHashCode();
+    public override int GetHashCode() => hash.GetHashCode();
 }

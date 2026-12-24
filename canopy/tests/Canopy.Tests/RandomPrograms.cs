@@ -165,6 +165,7 @@ public abstract class RandomPrograms
         readonly List<string> functions = [];
         readonly List<string> finished = [];
         readonly List<string> sets = [];
+        readonly List<string> kept = [];
         int names;
 
         string New(string prefix) => $"{prefix}{names++}";
@@ -187,7 +188,7 @@ public abstract class RandomPrograms
             // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
             // some none, so that all they give is bytes.
             var share = random.Next(1, 8);
-            var outputs = string.Join(", ", names.Split(", ").Where((_, i) => share < 7 && (i == 0 || random.Next(share) == 0)));
+            var outputs = string.Join(", ", names.Split(", ").Where((_, i) => share < 7 && (i == 0 || random.Next(share) == 0)).Union(kept));
             return Tables + string.Join("\n", facts) + $$"""
 
                 static class Fn { {{string.Join("\n", functions)}} }
@@ -427,6 +428,26 @@ public abstract class RandomPrograms
         void Further()
         {
             for (var i = 0; i < 6; i++) Extra();
+            for (var i = 0; i < 3; i++) Several();
+        }
+
+        // Several rules for one fact whose value is kept by rows. Several columns of its table are then counted before the rows of any of
+        // them are stored, if the program is solved, which it is for what it gives out. All rules give a row the same value.
+        void Several()
+        {
+            var (type, value) = random.Next(3) switch
+            {
+                0 => ("int", Int(0)),
+                1 => ("long", Long(0)),
+                _ => ("Ref<N>?", "n.Next"),
+            };
+            var fact = Fact("Only", $"Ref<N> N, {type.TrimEnd('?')} V");
+            var from = "";
+            if (type == "Ref<N>?") (from, value) = (" from next in n.Next", "next");
+            var rules = 1 + random.Next(2, 4);
+            for (var i = 0; i < rules; i++)
+                late.Add($"[Rule] static Facts<{fact}> R{fact}x{i}(Table<N> ns, Table<M> ms, Table<L> ls) => from n in ns.Rows where {Pick("n.X > 0", "n.Y > 2", "(n.X & 1) == 0", "n.Color == Color.Green", "n.Items.Count < 3")}{from} select new {fact}(n, {value});");
+            kept.Add($"typeof({fact})");
         }
 
         void Extra()

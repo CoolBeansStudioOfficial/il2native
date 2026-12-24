@@ -948,4 +948,30 @@ public class RoundTests
         // Only CUDA has calls. WebGPU's drivers write all of them out, and AMD's takes 8 s for one of these kernels.
         foreach (var device in Devices.Parallel.Where(d => d is not GpuDevice)) Agreement.SameSolved(type, input, expected, device, device.Name);
     }
+
+    /// <summary>What a repeat makes is merged into what it has, row by row. A kernel that first found which of its rows come twice would pay for it twice.</summary>
+    [Fact]
+    public void Kernels_of_a_solved_repeat_do_not_look_for_rows_that_come_twice()
+    {
+        var (compiled, errors) = Build.Compile("""
+            [Table] public readonly partial record struct N(bool Start);
+            [Table] public readonly partial record struct E(Ref<N> From, Ref<N> To);
+            [Fact(Combine.Union)] public readonly partial record struct Sources(Ref<N> Node, Ref<N> Source);
+            [Repeat(BoundedBy = "paths")]
+            static class Rules
+            {
+                [Rule] static Facts<Sources> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new Sources(n, n);
+                [Rule] static Facts<Sources> Pass(Table<E> es) => from e in es from s in e.From.Sources select new Sources(e.To, s);
+            }
+            [Stage(Reads = [typeof(N), typeof(E)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N), typeof(E)], Stages = [typeof(S)], Outputs = [typeof(Sources)])] public static partial class Reached;
+            """);
+        Assert.Empty(errors);
+        var kernels = compiled.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Where(l => l.Contains("Canopy.Parallel.Produce(")).ToList();
+        // Those of the loop are further in than those of the steps around it.
+        var around = kernels.Min(l => l.Length - l.TrimStart().Length);
+        var inside = kernels.Where(l => l.Length - l.TrimStart().Length > around).ToList();
+        Assert.NotEmpty(inside);
+        Assert.DoesNotContain(inside, l => l.Contains(", true) {"));
+    }
 }

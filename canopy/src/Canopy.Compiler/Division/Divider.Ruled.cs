@@ -253,7 +253,12 @@ sealed partial class Divider
                 else arguments[place] = given;
             }
 
-            if (command.Do == CommandKind.Loop) commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
+            if (command.Do == CommandKind.Loop)
+            {
+                // On a processor whose rounds grow one fact, a closure can be found as bits before them.
+                if (!isGpu && command.At.Inside == 0 && step.Grows.Count == 1) CloseBefore(step, partition);
+                commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
+            }
             else
             {
                 if (command.Do == CommandKind.Flow) arguments[^1] = closing.ToList();

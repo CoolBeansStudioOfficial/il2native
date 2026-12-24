@@ -23,6 +23,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a route has a step that leaves out rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LeavesOut(Ref<Node> Relation);
 
+/// <summary>That the rows of a relation are in an order in which a variable rises from each row to the next, so no two rows have the same.</summary>
+[Fact(Combine.Union)] public readonly partial record struct RisesAlong(Ref<Node> Relation, Ref<Node> Variable);
+
 /// <summary>That a relation is no more than the rows of what its route begins with, and names for values of them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsPlain(Ref<Node> Relation);
 
@@ -218,6 +221,20 @@ static class Following
     [Rule]
     static Facts<Has> OfInput(Table<Inside> parts) =>
         from part in parts.Rows where (Shaping.IsStep(part.Of.Kind) || part.Of.Kind is NodeKind.SolveSequence or NodeKind.Number or NodeKind.RunningTotal) && (part.Role == 0 || (part.Role == 1 && part.Of.Kind == NodeKind.Join)) from variable in part.Part.Has select new Has(part.Of, variable);
+
+    // A table is gone over in the order of its rows, and what a number is given to comes in the order of the numbers.
+    [Rule] static Facts<RisesAlong> OfScans(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan from row in node.First select new RisesAlong(node, row);
+
+    [Rule] static Facts<RisesAlong> OfNumbers(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Number from position in node.Second select new RisesAlong(node, position);
+
+    // These leave rows out or add names, and what is left stays as it was.
+    [Rule]
+    static Facts<RisesAlong> PastSteps(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where node.Kind is NodeKind.Filter or NodeKind.Let or NodeKind.Present or NodeKind.Exists or NodeKind.Fewer
+        from input in node.First
+        from variable in input.RisesAlong
+        select new RisesAlong(node, variable);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]

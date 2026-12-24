@@ -19,7 +19,7 @@ static class Build
     const string Usings = "global using System; global using System.Numerics; global using Canopy;";
 
     /// <summary>The options of a project that sets some properties.</summary>
-    sealed class Properties(params (string Name, string Value)[] set) : AnalyzerConfigOptionsProvider
+    public sealed class Properties(params (string Name, string Value)[] set) : AnalyzerConfigOptionsProvider
     {
         sealed class Options(IEnumerable<(string Name, string Value)> set) : AnalyzerConfigOptions
         {

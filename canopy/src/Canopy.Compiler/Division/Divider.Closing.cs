@@ -40,11 +40,24 @@ sealed partial class Divider
     /// <summary>Whether two values are the same if and only if what is stored of them is, in 32 bits.</summary>
     static bool IsOneNumber(PlanType type, Layouts layouts) => type is RefType || (layouts.Structure(type) is null && type is not OptionalType && layouts.Leaves(type) is [Primitive.I32 or Primitive.U32]);
 
+    /// <summary>
+    /// The same before rounds on a processor. The command that finds the facts there takes what was found before as nothing if it does,
+    /// and the rounds that follow find nothing.
+    /// </summary>
+    void CloseBefore(PlanDivision.Step step, int partition)
+    {
+        var number = step.Grows.Single();
+        var table = (FactTable)divided!.Declared[divided.Grown[number]];
+        var place = Repeating.CandidatesAt(number);
+        var closure = Closing(step, table, ColumnsAt(partition, new(Parameter.ConcatTo, place, 0), table));
+        if (closure.Count > 0) Command(CommandKind.Close, named[new(Parameter.ConcatTotal, place, 0)], closure.ToList());
+    }
+
     /// <summary>Adds the commands that find the links of a closure, and says what a <see cref="CommandKind.Flow"/> has to know of it.</summary>
-    IReadOnlyList<int> Closing(PlanDivision.Step step, IReadOnlyList<FlowFact> facts)
+    IReadOnlyList<int> Closing(PlanDivision.Step step, FactTable table, IReadOnlyList<int> candidates)
     {
         // What is found that way is in order and different, so nothing else may be put to it afterwards. Tables are finished right after a step.
-        if (facts is not [var fact] || (FactTable)fact.Layout.Table is var table && (uses.Of(table.Name) is not { Way: FinishingWay.Sorted } use || use.Last != now + 1)) return [];
+        if (uses.Of(table.Name) is not { Way: FinishingWay.Sorted } use || use.Last != now + 1) return [];
         if (ClosureOf([.. step.Rules.Select(r => r.Rule)], table, layouts) is not { } closure) return [];
         // Links of which some are filtered out are not taken this way.
         var sought = divided.Sides[(divided.Parts.Index().First(p => ReferenceEquals(p.Item, closure.Join)).Index, closure.Side)];
@@ -58,7 +71,6 @@ sealed partial class Divider
             w.Store([from], w.Evaluate(closure.From));
             w.Store([to], w.Evaluate(closure.To));
         });
-        var candidates = fact.Candidates.Columns;
         var (found, columns) = (Count(), new[] { Column(), Column() });
         closed[table.Name] = (found, columns);
         int Turned(int column) => layouts.Leaves(table.Columns[column].Type) is [Primitive.I32] && table.Columns[column].Type is not RefType ? 1 : 0;
