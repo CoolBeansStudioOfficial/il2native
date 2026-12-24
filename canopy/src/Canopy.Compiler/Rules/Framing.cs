@@ -235,6 +235,9 @@ public enum Filling
 /// <summary>That a column has a name in a kernel or in a function, or its size.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasName(Ref<Filler> In, bool IsSize, int Column);
 
+/// <summary>That the body of a kernel has arrays or sums.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsPrepared(Ref<Filler> Kernel);
+
 /// <summary>How many columns have names.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct NameCount(Ref<Filler> In, int Count);
 
@@ -356,9 +359,29 @@ public static class Framing
         from one in fillers.Rows
         from inner in one.Inner.Rows
         where inner.Role is not (Role.Step or Role.Table)
-        select new Repeated(one, inner.Role, inner.Place, inner, (int)inner.Traits, inner.A, inner.B, inner.C, inner.D);
+        select new Repeated(one, inner.Role, inner.Place, inner, AllTraits(inner), inner.A, inner.B, inner.C, inner.D);
 
     static int If(bool holds, Traits trait) => holds ? (int)trait : 0;
+
+    // What follows from the numbers of a filler, of which -1 is none. So no back end says it.
+    static int Found(Ref<Filler> one) => one.Role switch
+    {
+        Role.Use => If(one.A < 0, Traits.Own) | If(one.B < 0, Traits.Itself) | If(one.C >= 0, Traits.Marks),
+        Role.Fact => If(one.B >= 0, Traits.Valued),
+        _ => 0,
+    };
+
+    static int AllTraits(Ref<Filler> one) => (int)one.Traits | Found(one);
+
+    // A kernel of the CPU has its arrays and sums before the first row, and so it matters whether its body has any.
+    [Rule]
+    static Facts<IsPrepared> Preparing(Table<Filler> fillers) =>
+        from one in fillers.Rows
+        where one.Role == Role.Body && one.In.Target == Target.Cpu
+        from line in one.Lines.Rows
+        where line.Do is Act.NewArray or Act.AddTo
+        from kernel in one.Whole
+        select new IsPrepared(kernel);
 
     static int Told(Ref<Filler> part) => If(true, Traits.Shared) | If(part.IsToldList, Traits.Follows) | If(part.B >= 0, Traits.Leads);
 
@@ -443,7 +466,7 @@ public static class Framing
 
     static int ValueIn(Repeated item, int field) => field switch { 0 => item.A, 1 => item.B, 2 => item.C, 3 => item.D, _ => ValueOf(item.Filler, field, item.Place) };
 
-    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(int)one.Traits : 0;
+    static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(AllTraits(one) | If(one.IsPrepared, Traits.Prepares)) : 0;
 
     static bool IsThere(Ref<Spot> spot, long traits) => (traits & spot.Mask) == spot.Value;
 

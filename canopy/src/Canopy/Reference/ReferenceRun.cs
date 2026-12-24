@@ -6,7 +6,8 @@ using Canopy.Scalar;
 namespace Canopy.Reference;
 
 /// <summary>
-/// Every command, made of <see cref="Primitives"/> alone. Kernels are the CPU's, which are given one row at a time.
+/// Every command, made of <see cref="Primitives"/> alone, and none of the CPU's commands. Kernels are the CPU's, which are given one row
+/// at a time, and so is the host's part of a run: tables go in, commands run one after another, and row counts are numbers of the host.
 /// </summary>
 sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions options) : CpuRun(program, new(1, int.MaxValue), options, new())
 {
@@ -131,7 +132,9 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             {
                 var (rows, left) = (Counts[lookup.Rows], lookup.Left < 0 ? null : Columns.Narrow(lookup.Left));
                 int[][] words = [.. lookup.Words.Select(Columns.Narrow)];
-                var (index, places, shift) = IndexOf(lookup);
+                // Every key is found by its hash, which kernels take as readily as a table of all keys.
+                var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(words.Length));
+                var index = Columns.Indexes[lookup.Start] = new KeyIndex(0, 0, 0, places, shift);
                 var size = 1 << shift;
                 var keys = new int[rows];
                 all.Apply(rows, i => keys[i] = left is not null && left[i] < 0 ? -1 : words.Length switch { 1 => index.Place(words[0][i]), 2 => index.Place(words[0][i], words[1][i]), _ => index.Place([.. words.Select(w => w[i])]) });
@@ -202,7 +205,12 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var (link, words) = (Columns.Narrow(rise.Link), NewNarrow(rise.Words, rows));
                 foreach (var column in rise.Writes) New(column, rows);
                 all.Apply(rows, i => words[i] = rise.Start);
-                all.Apply(rows, i => Rising.Count(link, words, i, i + 1, isShared: false));
+
+                // A word counts the children that are still to come above the bits of their state.
+                all.Apply(rows, i =>
+                {
+                    if (link[i] >= 0) Interlocked.Add(ref words[link[i]], 1 << Rising.Bits);
+                });
                 Rises(rise.Kernel, rows, rise.Loops);
                 break;
             }
@@ -228,7 +236,29 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
 
             case Push push: Execute(push); break;
             case WriteBytes write: Execute(write); break;
-            default: base.Execute(command); break;
+
+            // Row counts are the host's own numbers.
+            case Quotient quotient: Counts[quotient.Result] = (int)(((long)Counts[quotient.Rows] + quotient.By - 1) / quotient.By); break;
+            case Either either: Counts[either.Result] = Counts[either.Condition] == 0 ? 0 : Counts[either.Rows]; break;
+            case Tally tally: Counts[tally.Total] = (int)Math.Min((long)Counts[tally.Total] + Counts[tally.Rows], int.MaxValue); break;
+            case MustEqual equal:
+                if (Counts[equal.Expected] != Counts[equal.Actual]) throw new RunStopped(RunStatus.Defect, equal.Problem);
+                break;
+
+            // Columns change their places, and nothing is gone over.
+            case Carry carry: Execute(carry); break;
+            case Loop loop: Execute(loop); break;
+            case Break: break;
+
+            // Rows of bits only find before the rounds what the rounds find. This finds nothing, which leaves all of it to them.
+            case Close close:
+                Counts[close.Closure[9]] = 0;
+                New(close.Closure[10], 0);
+                New(close.Closure[11], 0);
+                break;
+
+            case Settle settle: Execute(settle); break;
+            default: throw new NotSupportedException($"The reference has no version of {command.GetType().Name}.");
         }
     }
 
@@ -344,6 +374,76 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     }
 
     // Commands.
+
+    void Execute(Carry carry)
+    {
+        for (var i = 0; i < carry.From.Length; i++)
+        {
+            Release(carry.To[i]);
+            (Columns[carry.To[i]], Columns[carry.From[i]]) = (Columns[carry.From[i]], null);
+        }
+
+        for (var i = 0; i < carry.CountsFrom.Length; i++) Counts[carry.CountsTo[i]] = Counts[carry.CountsFrom[i]];
+    }
+
+    /// <summary>Every command of every round, however few rows it has.</summary>
+    void Execute(Loop loop)
+    {
+        var ends = new Liveness(loop, loop.Body);
+        for (var i = 0; loop.Limit == 0 || i < loop.Limit; i++)
+            if (!Execute(loop.Body, ends))
+                break;
+        foreach (var column in loop.Own) Release(column);
+        Columns.Grown.Clear();
+        Columns.Choice = null;
+        Columns.Chained.Clear();
+    }
+
+    /// <summary>
+    /// The finished table of facts that are each about a row. Sorting by that row puts what was given of one fact together, and the
+    /// value that decides comes last if values are sorted too.
+    /// </summary>
+    void Execute(Settle settle)
+    {
+        var (rows, places) = (Counts[settle.Rows], Counts[settle.KeyRows]);
+        var keys = Columns.Narrow(settle.From[0]);
+
+        // Words whose unsigned order is that of the values, the most first.
+        var values = new List<int[]>();
+        foreach (var column in settle.Words)
+        {
+            var turned = settle.Combine == GrownCombine.Largest ? -1L : 0L;
+            if (Columns[column] is long[] wide)
+            {
+                var (high, low) = (new int[rows], new int[rows]);
+                all.Apply(rows, i => (high[i], low[i]) = ((int)((wide[i] ^ turned) >> 32) ^ int.MinValue, (int)(wide[i] ^ turned)));
+                values.AddRange([high, low]);
+                continue;
+            }
+
+            var (narrow, word) = (Columns.Narrow(column), new int[rows]);
+            all.Apply(rows, i => word[i] = narrow[i] ^ (int)turned);
+            values.Add(word);
+        }
+
+        // Without Largest the smallest comes first, and turned around so does the largest.
+        var order = Sorted(rows, [keys, .. values]);
+        var starts = Starts(order, [keys]);
+        var made = Counts[settle.Made] = starts.Length - 1;
+        if (settle.Combine == GrownCombine.Only && all.Total(made, g => values.Any(v => v[order[starts[g]]] != v[order[starts[g + 1] - 1]]) ? 1 : 0) > 0)
+            throw new RunStopped(RunStatus.Defect, settle.Problem);
+        for (var c = 0; c < settle.To.Length; c++)
+        {
+            New(settle.To[c], made);
+            var copy = Copy(Columns[settle.From[c]]!, Columns[settle.To[c]]!);
+            all.Apply(made, g => copy(order[starts[g]], g));
+        }
+
+        if (settle.Index < 0) return;
+        var index = NewNarrow(settle.Index, places);
+        all.Apply(places, i => index[i] = -1);
+        all.Apply(made, g => index[keys[order[starts[g]]]] = g);
+    }
 
     void Execute(Expand expand)
     {

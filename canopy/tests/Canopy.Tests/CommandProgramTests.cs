@@ -25,12 +25,18 @@ public class CommandProgramTests
     /// </summary>
     static readonly (string Name, int Most)[] Small = [("Everything", 257), ("Flat", 257)];
 
-    /// <summary>What needs a test here: the commands of section 5.1 that <see cref="CommandTests"/> does not run by themselves.</summary>
-    static readonly string[] Wanted =
+    /// <summary>
+    /// For each command with a kernel, or that kernels look into, the smallest of these programs that has it. The others
+    /// <see cref="CommandTests"/> runs by themselves.
+    /// </summary>
+    static readonly (string Command, string Program)[] Kernels =
     [
-        "Collapse", "Lookup", "Fold", "Compose", "Produce", "Along", "Climb", "Ascend", "Rise", "Walk", "Emplace", "Chain", "Compact", "Settle", "Cover", "Prefer",
-        "Update", "Either", "Quotient", "Push", "Flow", "Advance", "MustEqual", "Apply", "Merge",
+        ("Apply", "Pairs"), ("Produce", "Pairs"), ("Lookup", "Pairs"), ("Emplace", "Pairs"), ("Compact", "Pairs"), ("Rise", "Below"), ("Along", "Collapsed"),
+        ("Update", "Collapsed"), ("Chain", "Nested"), ("Cover", "Nested"), ("Count", "Reachable"), ("Mark", "Reachable"), ("Push", "Reachable"),
+        ("Climb", "OwnedByTree"), ("Ascend", "Ordered"), ("Flow", "Far"), ("Advance", "Linked"), ("Fold", "Encoded"), ("Prefer", "Far"), ("Merge", "Far"),
     ];
+
+    public static TheoryData<string> WithKernels => [.. Kernels.Select(k => k.Program).Distinct()];
 
     /// <summary>A program of its own that has an input of so many rows.</summary>
     static (string, Type, Func<int, object>) Written(string name, string rules)
@@ -190,6 +196,17 @@ public class CommandProgramTests
             }
             [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(Heavy)])] public static partial class P;
             """),
+        // What a row's children come to depends on their order here, which no states that combine in any order can say.
+        Written("Ordered", """
+            [Fact(Combine.Only)] public readonly partial record struct Heavy(Ref<N> N, bool Is);
+            [Stage(Reads = [typeof(N)])] public static class S
+            {
+                [Rule] static Facts<Heavy> Under(Table<N> ns) =>
+                    from step in ns.SolveUp(n => n.Up, false, (all, child) => child, (Ref<N> n, bool last) => last ^ (n.Weight > 4))
+                    select new Heavy(step.Row, step.After);
+            }
+            [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(Heavy)])] public static partial class P;
+            """),
         Written("Far", """
             [Fact(Combine.Min)] public readonly partial record struct Far(Ref<N> N, uint Steps);
             [Repeat(BoundedBy = "the longest path")] static class Paths
@@ -205,7 +222,7 @@ public class CommandProgramTests
 
     public static TheoryData<string> Names => [.. Programs.Select(p => p.Name)];
 
-    static IEnumerable<Command> Inside(IEnumerable<Command> commands) =>
+    internal static IEnumerable<Command> Inside(IEnumerable<Command> commands) =>
         commands.SelectMany(c => c is Loop loop ? Inside(loop.Body).Prepend(c) : [c]);
 
     /// <summary>Every command of every division that a pipeline has: unsolved and solved, for processors and for both kinds of cards.</summary>
@@ -224,12 +241,27 @@ public class CommandProgramTests
         return found;
     }
 
+    /// <summary>Section 7: a command that is added without a test of its own fails this.</summary>
     [Fact]
-    public void Every_command_is_in_one_of_these_programs()
+    public void Every_command_is_tested_alone()
     {
-        var found = Programs.SelectMany(p => CommandsOf(p.Pipeline)).ToHashSet();
-        Assert.True(Wanted.All(found.Contains), "No program has " + string.Join(", ", Wanted.Where(w => !found.Contains(w))));
+        static IEnumerable<Type> With(Type type) => type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic).SelectMany(With).Prepend(type);
+        const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+        var alone = With(typeof(CommandTests)).SelectMany(t => t.GetMethods(all)).SelectMany(ReferenceTests.Calls)
+            .Where(c => c.IsConstructor && c.DeclaringType!.IsSubclassOf(typeof(Command))).Select(c => c.DeclaringType!.Name).ToHashSet();
+        var has = Programs.ToDictionary(p => p.Name, p => CommandsOf(p.Pipeline));
+        alone.UnionWith(Kernels.Where(k => has[k.Program].Contains(k.Command)).Select(k => k.Command));
+
+        // One refuses what a back end does not have, and one is a sort and what follows it put together while a run is recorded.
+        var missing = typeof(Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Command)) && !t.IsAbstract).Select(t => t.Name)
+            .Except([nameof(Unsupported), nameof(Grouping)]).Except(alone).Order().ToList();
+        Assert.True(missing.Count == 0, "No test runs these by themselves: " + string.Join(", ", missing));
     }
+
+    /// <summary>A row of workgroups takes 2^21 rows of a card, and the CPU divides what it has into blocks of up to 2^16 rows.</summary>
+    [Theory, MemberData(nameof(WithKernels))]
+    public void Agrees_past_the_largest_limits(string name) =>
+        Check(name, [65537], [Device.SingleCore, Device.Cores, .. Devices.Parallel.Where(d => d.Backend != Backend.Cpu)]);
 
     [Theory, MemberData(nameof(Names))]
     public void Agrees_at_sizes_around_the_limits_of_devices(string name) =>

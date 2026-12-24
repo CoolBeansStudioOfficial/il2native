@@ -398,10 +398,10 @@ sealed partial class Divider
             var isDirect = uses.Of(fact.Name).Way == FinishingWay.InPlace;
             List<int> columns = isDirect ? [.. ColumnsFor(fact).SelectMany(c => c)] : [.. ColumnsOf(fact, part => Of(Parameter.TableColumn, part))];
             var next = 0;
-            var (isThere, places) = isDirect ? ReducedOf(fact) : (-1, []);
+            var (isThere, places) = isDirect ? PlacesOf(fact) : (-1, []);
             layouts.Tables[fact.Name] = new(fact, Of(Parameter.TableRows), [.. fact.Columns.Select((_, i) => (IReadOnlyList<int>)[.. layouts.Storage(fact, i).Select(_ => columns[next++])])])
             {
-                Direct = isDirect ? new(isThere, [.. places.SelectMany(p => p.Columns)], IsWord: fact.Combine != Combining.Only) : null,
+                Direct = isDirect ? new(isThere, [.. places], IsWord: fact.Combine != Combining.Only) : null,
                 Index = Of(Parameter.TableIndex), First = Of(Parameter.TableFirst), Count = Of(Parameter.TableCount), Nesting = nestings.TryGetValue(fact.Name, out var depths) ? depths : Of(Parameter.TableNesting),
                 UnknownRows = Math.Max(0, Of(Parameter.TableUnknownRows)),
                 Unknown = fact.Limit > 0 ? [.. fact.Columns.Take(fact.Keys).SelectMany((_, column) => layouts.Storage(fact, column).Select((_, leaf) => Of(Parameter.TableUnknown, Labels.PartOf(column, leaf))))] : [],

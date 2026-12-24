@@ -283,4 +283,23 @@ public class SpreadTests
             }
         }
     }
+
+    // Cores that go on together: what waits at the beginning comes to a core in chunks, and one that has begun may find a chunk with places of the level it is at among better ones.
+    [Fact]
+    public void Nothing_that_waits_is_lost()
+    {
+        const int Rows = 1000;
+        var words = new int[Rows];
+        var waiting = new List<long>();
+        for (var row = 0; row < Rows; row++)
+        {
+            words[row] = row < 70 ? 0 : row % 3;
+            waiting.Add(Canopy.Cpu.BestFirst.Entry(row, (uint)words[row]));
+        }
+
+        var core = Canopy.Cpu.BestTogether.Of([words], [Rows], false, [waiting], 1)!.Join(0);
+        var taken = new bool[Rows];
+        while (core.Take(out _, out var row)) taken[row] = true;
+        Assert.Equal(Rows, taken.Count(t => t));
+    }
 }
