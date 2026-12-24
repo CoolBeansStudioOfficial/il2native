@@ -32,11 +32,12 @@ public class LoweringTests
     [Fact]
     public void Every_frame_can_be_read()
     {
-        foreach (var kernel in Enum.GetValues<Role>().Where(r => r is > Role.None and < Role.Body))
+        var kernels = Enum.GetValues<Role>().Where(r => r is > Role.None and < Role.Body).ToList();
+        foreach (var target in Enum.GetValues<Target>())
         {
-            Assert.All(Enumerable.Range(0, Frames.Variants), variant => Assert.NotEmpty(Frames.Cuda(kernel, variant)));
-            Assert.All(Enumerable.Range(0, 2), variant => Assert.NotEmpty(Frames.WebGpu(kernel, variant)));
-            Assert.NotEmpty(Frames.Cpu(kernel, 2));
+            List<FrameKey> all = [.. Enumerable.Range(0, target == Target.WebGpu ? 2 : target == Target.Cuda ? 16 : 1).SelectMany(which => kernels, (which, kernel) => new FrameKey(target, kernel, target == Target.Cpu ? 2 : which))];
+            Frames.Read(all);
+            Assert.All(all, key => Assert.NotEmpty(Frames.Of(key)));
         }
     }
 

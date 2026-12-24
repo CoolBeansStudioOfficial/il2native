@@ -1,23 +1,31 @@
+using System.Collections.Concurrent;
+using Canopy.Compiler.Division;
+
 namespace Canopy.Compiler.Rules;
 
-/// <summary>All frames, read once.</summary>
+/// <summary>Which frame a kernel needs.</summary>
+/// <param name="Which">For the CPU how deep its methods are in blocks, and for graphics cards which of several frames of the same kind it is.</param>
+readonly record struct FrameKey(Target Target, Role Kernel, int Which);
+
+/// <summary>All frames. Each is read once.</summary>
 static class Frames
 {
-    /// <summary>The methods of the CPU are in a class, which is in a namespace or not.</summary>
-    const int Deepest = 3;
+    static readonly ConcurrentDictionary<FrameKey, IReadOnlyList<ReadSpot>> read = new();
 
-    static readonly IReadOnlyList<Lazy<IReadOnlyList<ReadSpot>>> cpu = [.. Enumerable.Range(0, Deepest + 1).SelectMany(depth => Enum.GetValues<Role>().Select(role => new Lazy<IReadOnlyList<ReadSpot>>(() => FrameReader.Read(role, CpuFrames.Of(role), depth))))];
+    static FrameReader.Asked TextOf(FrameKey key) => key.Target switch
+    {
+        Target.Cpu => new(key.Kernel, CpuFrames.Of(key.Kernel), key.Which),
+        Target.Cuda => new(key.Kernel, CudaFrames.Of(key.Kernel, key.Which), 0),
+        _ => new(key.Kernel, WgslFrames.Of(key.Kernel, key.Which), 0),
+    };
 
-    /// <summary>The most that says which of several frames of the same kind a kernel needs.</summary>
-    public const int Variants = 16;
+    /// <summary>Reads some frames together, but for those that were read before.</summary>
+    public static void Read(IEnumerable<FrameKey> frames)
+    {
+        List<FrameKey> missing = [.. frames.Distinct().Where(k => !read.ContainsKey(k))];
+        if (missing.Count == 0) return;
+        foreach (var (key, spots) in missing.Zip(FrameReader.Read(missing.ConvertAll(TextOf)))) read.TryAdd(key, spots);
+    }
 
-    static readonly IReadOnlyList<Lazy<IReadOnlyList<ReadSpot>>> cuda = [.. Enumerable.Range(0, Variants).SelectMany(variant => Enum.GetValues<Role>().Select(role => new Lazy<IReadOnlyList<ReadSpot>>(() => FrameReader.Read(role, CudaFrames.Of(role, variant), 0))))];
-
-    static readonly IReadOnlyList<Lazy<IReadOnlyList<ReadSpot>>> webGpu = [.. Enumerable.Range(0, 2).SelectMany(variant => Enum.GetValues<Role>().Select(role => new Lazy<IReadOnlyList<ReadSpot>>(() => FrameReader.Read(role, WgslFrames.Of(role, variant), 0))))];
-
-    public static IReadOnlyList<ReadSpot> WebGpu(Role role, int variant) => webGpu[variant * (webGpu.Count / 2) + (int)role].Value;
-
-    public static IReadOnlyList<ReadSpot> Cuda(Role role, int variant) => cuda[variant * (cuda.Count / Variants) + (int)role].Value;
-
-    public static IReadOnlyList<ReadSpot> Cpu(Role role, int depth) => cpu[depth * (cpu.Count / (Deepest + 1)) + (int)role].Value;
+    public static IReadOnlyList<ReadSpot> Of(FrameKey key) => read[key];
 }
