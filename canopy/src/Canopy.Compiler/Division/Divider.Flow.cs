@@ -142,12 +142,11 @@ sealed partial class Divider
 
         if (cuda is not null) closing = Closing(step, all);
 
-        // What rules say of the tasks and the records must be what the kernels were written with.
+        // How long a record is, the rules say.
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;
         if (cuda is null)
         {
-            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, out _, out _, out var parts, out var recordWords);
-            if (recordWords != Said(6)) throw new InvalidOperationException($"A record has {recordWords} words, and not {Said(6)}.");
+            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, Said(6), out var parts);
             reads = new(columns, counts);
             return (kernels += parts.Count + 3) - parts.Count - 3;
         }

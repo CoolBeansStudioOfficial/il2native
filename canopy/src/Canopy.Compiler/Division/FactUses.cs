@@ -53,7 +53,7 @@ sealed class FactUses
 
         var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
         input.OneWordType.AddRange([.. tables.Types.Where(t => HasOneWord(words, t.Key)).Select(t => new OneWordType(t.Value))]);
-        var result = FactPlacing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => FactPlacing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var uses = output.FactUse.ToLookup(u => (u.In.Index, u.OnCards));
         var rows = output.RowOnce.ToLookup(r => r.In.Index);

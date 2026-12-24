@@ -8,7 +8,6 @@ namespace Canopy.Compiler.Rules;
 // Both have parts: what is carried at first, and then a row. On cards a row has two, without and with what is carried to it.
 
 /// <summary>Something that a solution carries, if it can be only one of a few values: how many, and by how much its number is multiplied in that of all of them together.</summary>
-[Table] public readonly partial record struct DigitOf(Ref<Node> State, int Number, int Base);
 
 /// <summary>The kernel that goes along the rows on the CPU, or the one that only finds what is carried on.</summary>
 [Fact(Combine.Any)] public readonly partial record struct AlongBody(Ref<GoingAlong> Of, bool IsMeasure, Label Body);
@@ -109,6 +108,10 @@ static class SolvedMarks
 
     // For a result: whether there is one, as a condition, as a number and as a reference, and the row that it goes to.
     public const int Holds = 0, IsOne = 1, Reference = 2, To = 3;
+
+    // What the fact that a result gives has in a column: the value, which is marked at its expression, and, for a row without a fact that stays with
+    // it, the same or no reference. The latter depends on whether the result has one, so it is marked at the result, one mark for each column.
+    public const int ColumnValue = 20, ReferredColumns = 64;
 
     public static Mark Of(Ref<Node> node, int role) => new(node.Number, role);
 
@@ -527,9 +530,6 @@ public static class ResultTelling
     typeof(FoldCommand), typeof(Folding)])]
 public static class GivingTelling
 {
-    /// <summary>The value of a column of a fact, and what a place without a fact has instead.</summary>
-    const int Value = 20, Reference = 21;
-
     static bool IsCpu(Ref<ToldResult> one) => one.In.Target == Target.Cpu;
 
     static Ref<Node> SolvedOf(Ref<ToldResult> one) => one.Result.Owner.Root;
@@ -591,7 +591,7 @@ public static class GivingTelling
         where IsStored(one)
         join column in columns.Rows on one.Result.Second equals (Ref<Node>?)column.Of
         select new Reckoning(
-            one.In, one.Body, SolvedMarks.Of(column.Part, Value), Reckoned.Under, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), column.Part, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+            one.In, one.Body, SolvedMarks.Of(column.Part, SolvedMarks.ColumnValue), Reckoned.Under, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), column.Part, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     /// <summary>Whether a row without a fact that stays with it has no reference.</summary>
     static bool SaysNone(Ref<ToldResult> one) => !IsCpu(one) && one.Goes == Landing.OwnPlace && !one.HasFlags && !Carrying.IsAlways(one.Result.First);
@@ -602,7 +602,8 @@ public static class GivingTelling
         where IsStored(one) && SaysNone(one)
         join column in columns.Rows on one.Result.Second equals (Ref<Node>?)column.Of
         select new Reckoning(
-            one.In, one.Body, SolvedMarks.Of(column.Part, Reference), Reckoned.Choice, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), null, Holds(one), SolvedMarks.Of(column.Part, Value), SolvedMarks.Number(-1));
+            one.In, one.Body, SolvedMarks.Of(one.Result, SolvedMarks.ReferredColumns + column.Place), Reckoned.Choice, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), null, Holds(one),
+            SolvedMarks.Of(column.Part, SolvedMarks.ColumnValue), SolvedMarks.Number(-1));
 
     [Rule]
     static Facts<Happens> Stores(Table<ToldResult> all, Table<Inside> columns) =>
@@ -612,7 +613,7 @@ public static class GivingTelling
         where one.Goes != Landing.OwnPlace || column.Place > 0
         select new Happens(
             one.In, one.Body, At(one, SolvedMarks.Gives + column.Place), SaysNone(one) ? Happening.Put : Happening.PutAll, 0, new Label(one.First.As, one.First.Of, one.First.Part + Labels.PartOf(column.Place, 0)),
-            SolvedMarks.Of(column.Part, SaysNone(one) ? Reference : Value), RowOf(one), Marks.Kernel(), null, null, SolvedMarks.Nowhere());
+            SaysNone(one) ? SolvedMarks.Of(one.Result, SolvedMarks.ReferredColumns + column.Place) : SolvedMarks.Of(column.Part, SolvedMarks.ColumnValue), RowOf(one), Marks.Kernel(), null, null, SolvedMarks.Nowhere());
 
     // A row that writes nothing has pieces without a length.
     [Rule]

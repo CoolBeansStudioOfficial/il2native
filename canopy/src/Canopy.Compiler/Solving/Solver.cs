@@ -53,7 +53,7 @@ sealed class Solver
         steps = [.. shortest.Select(step => step is RunRule run ? new Step(step, InForm(run.Rule, rules++)) : new Step(step, null) { MayShare = !found.WithValues.Contains(repeats++) })];
         assumed = found.Tilings;
 
-        General? InForm(Rule rule, int number) => found.Others.Contains(number) ? null : General.From(rule, found.Forms[number], name => tables[name]);
+        General? InForm(Rule rule, int number) => found.Others.Contains(number) ? null : General.From(rule, found.Steps[number], name => tables[name]);
     }
 
     public static Pipeline Solve(Pipeline plan)
@@ -117,7 +117,7 @@ sealed class Solver
     {
         var input = new StepUses.Input();
         var names = Fill(NamesFor(input.Bytes, input.Name, input.Typed, input.Field, input.Declared), (input.Node, input.Inside, input.Together, input.Owner), input.Equation, input.HeldByStep, input.GivenOut);
-        var result = StepUses.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => StepUses.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         return (NeedsIn(output.StepNeeds), [.. output.IsNeededPlainly.Select(n => names.Tables[n.Table.Index].Name)]);
     }
@@ -182,7 +182,7 @@ sealed class Solver
 
         var input = new FactBypassing.Input();
         var names = Fill(NamesFor(input.Bytes, input.Name, input.Typed, input.Field, input.Declared), (input.Node, input.Inside, input.Together, input.Owner), input.Equation, input.HeldByStep, input.GivenOut);
-        var result = FactBypassing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => FactBypassing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         needs = NeedsIn(output.StepNeeds);
         if (output.IsBypassed.Count == 0) return;
@@ -231,7 +231,7 @@ sealed class Solver
         var all = input.Equation.AddRange([.. steps.Select((_, i) => new Equation(i, -1))]);
         for (var i = 0; i < steps.Count; i++) input.Need.AddRange([.. needs[i].Select(n => new Need(all[i], all[n]))]);
         input.Pair.AddRange([.. pairs.Select((p, i) => new Pair(all[p.One], all[p.Other], flat.Groups[i]))]);
-        var result = RepeatSharing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => RepeatSharing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var place = output.PlaceAfterSharing.ToDictionary(r => r.Step.Index, r => r.Place);
         var groups = sharing.GroupBy(s => place[s.Index]).ToList();

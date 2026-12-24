@@ -142,7 +142,7 @@ static class FrameReader
         var depths = input.LevelNumber.AddRange([.. Enumerable.Range(0, 12).Select(i => new LevelNumber(i))]);
         for (var i = 0; i < frames.Count; i++) input.FrameText.Add(new(frames[i].Kernel, input.Bytes.AddRange(texts[i]), depths));
         input.FrameTerm.AddRange([.. terms]);
-        var result = FrameFinding.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => FrameFinding.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         foreach (var fault in output.FrameFault)
             throw new FormatException($"The frame of {frames[fault.In.Index].Kernel} has a word without a meaning, or a block without an end: {Encoding.UTF8.GetString(texts[fault.In.Index], fault.From + 1, fault.To - fault.From - 1)}");
