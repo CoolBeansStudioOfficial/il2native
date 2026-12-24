@@ -103,8 +103,8 @@ static class CudaSorting
         shared uint lows[{{MostWords}}];
         shared uint sizes[{{MostWords}}];
 
-        // Where the rows and keys that a pass reads are and where it writes them, where the rows of digits begin, and its epoch. In registers they
-        // would let fewer blocks work at a time, and looking them up in each tile takes as long as a good part of the tile.
+        // Where the rows and keys that a pass reads are and where it writes them, where the rows of digits begin, and its epoch. They are looked up
+        // once for each pass, because one lookup waits for another, and near by one copy is enough for a block.
         shared ulong places[6];
         uint* place_of(uint which) { return (uint*)places[which]; }
 
