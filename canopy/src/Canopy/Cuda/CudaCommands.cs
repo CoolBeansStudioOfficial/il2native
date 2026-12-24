@@ -1,4 +1,4 @@
-namespace Canopy.Cuda;
+﻿namespace Canopy.Cuda;
 
 /// <summary>
 /// The commands of the CUDA back end. Each kernel finds the numbers it works with in its part of the script: most are places
@@ -388,6 +388,11 @@ static class CudaCommands
     /// Rows, keys, places, counts, starts, values or 0, members, and where the state says that some key has several rows and that one has more
     /// than <see cref="OrderKeys"/> orders, or 0 to say nothing. Rows take the first places that their key has left, so that they are mostly in order.
     /// </summary>
+    /// <remarks>
+    /// Nothing is written outside the members. A key of <see cref="CountKeys"/>'s count or more is left out by both, so <c>starts[key + 1]</c> is
+    /// there. Before lanes take their places, <c>left</c> is at least as many as they are and at most what the key has, so each place is at or after
+    /// <c>starts[key]</c> and before <c>starts[key + 1]</c>.
+    /// </remarks>
     public static readonly string PlaceKeys = OverKeys("""
         uint left = 0u;
         if (key != none && lane == first) {
@@ -405,6 +410,10 @@ static class CudaCommands
     const int LongestOrdered = 64;
 
     /// <summary>Places, starts, members. Puts the members of each key in order, by insertion, which only looks where they are in order already.</summary>
+    /// <remarks>
+    /// It goes over the places of keys, or over none, and the starts are one more. It reads and writes only from <c>from</c> to before <c>to</c>:
+    /// <c>j</c> stays above <c>from</c> where <c>j - 1</c> is looked at, and at most <c>i</c>.
+    /// </remarks>
     public static readonly string OrderKeys = CudaLibrary.ForEach($$"""
         var starts = words(1u);
         var members = words(2u);
