@@ -67,11 +67,17 @@ sealed unsafe class CudaSession : IDisposable
     void* published;
     ulong publishedSize;
 
+    /// <summary>The fewest bytes that a run gets after one without room, if the host allows them.</summary>
+    const ulong AfterLack = 1 << 30;
+
     /// <summary>How much of it a run has that lacked memory the last time and of whose answer nothing is known.</summary>
     const ulong MostReadAtOnce = 1 << 28;
 
-    /// <summary>The programs whose last run had too little memory.</summary>
-    readonly HashSet<ParallelProgram> lacked = [];
+    /// <summary>
+    /// The programs whose last runs had too little memory: how many bytes the latest of them knew to be needed, and how many
+    /// there were in a row.
+    /// </summary>
+    readonly Dictionary<ParallelProgram, (ulong Bytes, int Runs)> lacked = [];
 
     /// <summary>How many bytes the answer of the last run that finished had.</summary>
     readonly Dictionary<(ParallelProgram, bool), ulong> answered = [];
@@ -459,9 +465,11 @@ sealed unsafe class CudaSession : IDisposable
 
         (Submissions, Waits) = (0, 0);
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
-        // A program whose last run lacked memory gets all that the host allows: nobody knows what lies beyond the first table that
-        // had no place, and so one more run is enough.
-        var room = lacked.Contains(program) ? allowed : Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
+        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
+        // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
+        var room = Math.Min(allowed, lacked.TryGetValue(program, out var lack)
+            ? lack.Runs > 1 ? allowed : Math.Max(4 * lack.Bytes, AfterLack)
+            : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
         var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
         var recording = prepared.Recording;
@@ -482,7 +490,7 @@ sealed unsafe class CudaSession : IDisposable
         // the tables have is always enough. That memory cannot be moved, and so keeps much from everyone: once a run has shown how
         // large answers are, it is less, and after a run that lacked memory, which gets all there is, no more than so much.
         var expected = answered.GetValueOrDefault((program, options.Capture));
-        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : lacked.Contains(program) ? MostReadAtOnce : room;
+        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : lacked.ContainsKey(program) ? MostReadAtOnce : room;
         ReserveOnHost(Math.Min(room, kept));
         Connect(prepared, program);
 
@@ -570,7 +578,7 @@ sealed unsafe class CudaSession : IDisposable
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var needed = final[CudaState.Detail];
-            lacked.Add(program);
+            lacked[program] = (needed, lacked.GetValueOrDefault(program).Runs + 1);
 
             return NoRoom($"The run needs at least {needed} bytes, and had {room}.", needed, costs) with { Computation = computation };
         }
