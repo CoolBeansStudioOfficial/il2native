@@ -33,6 +33,7 @@ sealed partial class Divider
         Parameter.One => One,
         Parameter.Never => never,
         Parameter.RowNumber => RowNumber,
+        Parameter.TableNesting => layouts.Tables[divided.Tables[label.Of]].Nesting,
         Parameter.TableRows => layouts.Tables[divided.Tables[label.Of]].Rows,
         Parameter.Total => named.TryGetValue(label, out var total) ? total : named[label] = Count(),
         Parameter.RuleRows => rules[costs[label.Of]].Rows,
@@ -317,7 +318,7 @@ sealed partial class Divider
                 KernelForm.Stream => cpu.AddStream(w => Give(w), writes, changes),
                 KernelForm.SharedChange when !isGpu => cpu.Add(w => Give(w), changes, isUpdate: true),
                 KernelForm.SharedChange => card.AddStage(w => Give(w), [], rows, changes, isShared: true),
-                KernelForm.Count when tasks.Count > 0 => CountInto((w, does) => Do(w, does, handed), tasks, rows, named[new(Parameter.CountNumbers, command.At.At, 0)]),
+                KernelForm.Count when tasks.Count > 0 || told is not null => CountInto(w => Give(w)[0], rows, named[new(Parameter.CountNumbers, command.At.At, 0)]),
                 KernelForm.Count => CountParts(partition, kernel.Label, named[new(Parameter.CountNumbers, kernel.Label.Of, 0)], rows, (w, does, given) => Do(w, does, given)),
                 KernelForm.Chain when isGpu => card.AddChain(w => Give(w), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
                 KernelForm.Chain => cpu.Add(Store, writes),
@@ -344,7 +345,7 @@ sealed partial class Divider
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
-                (Solved)tasks[0].Node, divided.GuardOf(tasks[0].Of),
+                (Solved)tasks[0].Node, divided.Along[tasks[0].Of], !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
                 [.. step.Results.Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Number && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 HeldFor(partition, tasks[0].Of), Changes(Parameter.AlongChanges), isMeasure);
 
@@ -397,7 +398,6 @@ sealed partial class Divider
             foreach (var (task, node, of, number) in tasks)
                 switch (task)
                 {
-                    case var _ when node is FactTable fact: GiveOfFact(w, partition, fact, of, task, number, given); break;
                     case Task.BindNew: BindNew(w, node, of); break;
                     case Task.HandOn: HandOn(w, GoesOf(partition, node, of, number)); break;
                     case Task.PutIn: PutIn(w, (Emit)node, of); break;
@@ -447,6 +447,10 @@ sealed partial class Divider
                         break;
                     case Task.GiveIsNegative: given.Add(IsNegative(w, (Expr)node, of, number)); break;
                     case Task.GiveWordsOfKeys: given.AddRange(WordsOf(w, KeysOf(node, number))); break;
+                    case Task.GiveSide:
+                        var both = (Join)node;
+                        given.AddRange([.. WordsOf(w, number % 2 == 0 ? both.LeftKeys : both.RightKeys), .. w.Parts(w.Evaluate(((Emit)divided.Parts[number / 4]).Columns[number / 2 % 2]))]);
+                        break;
                     case Task.GiveKeys:
                         var keys = KeysOf(node, number);
                         var side = SideOf(partition, of, number, keys);
@@ -464,70 +468,11 @@ sealed partial class Divider
 
     Goes GoesOf(int partition, object node, int of, int number) => node is FactOf read ? RowsFor(partition, read, of) : StepOf(partition, (Relation)node, of, isTurned: number < 0).Goes!;
 
-    KernelReads CountInto(Func<KernelWriter, IReadOnlyList<PlanDivision.Does>, IReadOnlyList<Leaf>> body, IReadOnlyList<PlanDivision.Does> tasks, int rows, int numbers)
+    /// <summary>Counts the rows of which something is so.</summary>
+    KernelReads CountInto(Func<KernelWriter, Leaf> isSo, int rows, int numbers)
     {
-        IReadOnlyList<(int, Action<KernelWriter>)> parts = [(rows, w => w.CountRow(body(w, tasks)[0], numbers, 0))];
+        IReadOnlyList<(int, Action<KernelWriter>)> parts = [(rows, w => w.CountRow(isSo(w), numbers, 0))];
         return isGpu ? card.AddCount(parts, numbers, rows) : cpu.AddSweep(parts, [numbers], isCount: true);
-    }
-
-    /// <summary>What a body gives that finishes a table.</summary>
-    /// <param name="table">The number of the table.</param>
-    void GiveOfFact(KernelWriter w, int partition, FactTable fact, int table, Task task, int number, List<Leaf> given)
-    {
-        int At(Parameter parameter, int command, int part) => named[new(parameter, Completing.PlaceOf(table, command), part)];
-        Leaf Column(Parameter parameter, int command, int part) => w.Column(At(parameter, command, part));
-        var sources = task is Task.GiveWords or Task.GiveDepth or Task.CountDeep or Task.GiveLists
-            ? SourcesOf(fact, produced[fact.Name].Count == 1 ? produced[fact.Name][0].Columns : [.. ColumnsOf(fact, part => At(Parameter.ConcatTo, Completing.Joined, part))]) : [];
-        switch (task)
-        {
-            case Task.GiveStart: given.AddRange([w.Int(0), .. fact.HasValue ? new[] { Beginning(w, fact.Combine) } : []]); break;
-
-            case Task.GiveToPlace:
-                var (isThere, places) = ReducedOf(fact);
-                var made = SourcesOf(fact, produced[fact.Name][number].Columns);
-                Reduce(w, isThere, places, w.Read(made[0]).Only, [.. made.Skip(1).Select(w.Read)]);
-                break;
-
-            case Task.GiveTotals: given.AddRange(w.Parts(Read(w, ReducedOf(fact).Values[0], Column(Parameter.KeepIndex, Completing.Kept, 0)))); break;
-
-            case Task.GiveWords:
-                var isByRow = uses.Of(fact.Name).Way == FinishingWay.ByRow;
-                given.AddRange((isByRow && !isGpu ? sources.Skip(fact.Keys) : fact.Combine == Combining.Sum ? sources.Take(fact.Keys) : sources).SelectMany(s => w.Words(w.Read(s))));
-                break;
-
-            case Task.GiveDepth: given.Add(Nesting(w, fact, [.. sources.Select(w.Read)])); break;
-            case Task.CountDeep: given.Add(w.Op(BinaryKind.Greater, Column(Parameter.ApplyWrites, Completing.Deepened, 1), w.Int(fact.Nesting))); break;
-
-            case Task.GiveSizes:
-                var sets = At(Parameter.DivideStart, Completing.DividedSets, 0);
-                var size = w.Op(BinaryKind.Subtract, w.Column(sets, after: 1), w.Column(sets));
-                var isUnknown = w.Op(BinaryKind.Greater, size, w.Int(fact.Limit));
-                var left = w.If(isUnknown, w.Int(0), size);
-                given.AddRange([isUnknown, left, w.As(Primitive.I64, left)]);
-                break;
-
-            case Task.GiveLists:
-                var start = At(Parameter.DivideStart, Completing.DividedSets, 0);
-                var begin = w.Column(start);
-                given.Add(w.ColumnAt(sources[0].Columns[0], w.ColumnAt(At(Parameter.PickRow, Completing.Picked, 0), begin)));
-                if (fact.Limit == 0)
-                    given.AddRange([begin, w.Op(BinaryKind.Subtract, w.Column(start, after: 1), begin)]);
-                else
-                    given.AddRange(
-                    [
-                        w.As(Primitive.I32, w.Column(At(Parameter.RunningTotalBefore, Completing.BeforeSets, 0), Primitive.I64)),
-                        w.If(w.Column(At(Parameter.ApplyWrites, Completing.Sized, 1), Primitive.Bool), w.Int(-1), Column(Parameter.ApplyWrites, Completing.Sized, 2)),
-                    ]);
-                break;
-
-            case Task.GiveInOrder:
-                var place = Column(Parameter.MergeIndex, Completing.MergedAll, 0);
-                w.Require(IsRow(w, place));
-                foreach (var part in ColumnsOf(fact, part => part)) given.Add(w.ColumnAt(At(Parameter.MergeKnown, Completing.MergedAll, part), place, recorder.StoredAs(At(Parameter.MergeKnown, Completing.MergedAll, part))));
-                break;
-
-            default: throw new NotSupportedException(task.ToString());
-        }
     }
 
     /// <summary>Finishes the facts that nothing makes after a step, and says where their tables are.</summary>

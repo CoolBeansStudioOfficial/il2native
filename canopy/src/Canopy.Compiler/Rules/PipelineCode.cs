@@ -64,7 +64,7 @@ public enum StepPart { Begin, Rule, End, Settle, SettleTable, EndOfSettle, Finis
 
 [Stage(Reads =
 [
-    typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine), typeof(Declared), typeof(Field), typeof(Name), typeof(LastDot), typeof(Break), typeof(NextBreak), typeof(SchedulePiece), typeof(ProgramParts),
+    typeof(Pipe), typeof(TableUse), typeof(StepOf), typeof(RuleOf), typeof(PipeLine), typeof(Declared), typeof(Field), typeof(Name), typeof(LastDot), typeof(Break), typeof(NextBreak), typeof(SchedulePiece), typeof(WidthOfRule), typeof(StatesOfRule), typeof(ProgramParts),
     typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(CommandForm), typeof(ListOf), typeof(GivenCommand), typeof(GivenArgument), typeof(AssumedTiling), typeof(BytesAt), typeof(byte),
 ])]
 public static class PipelineCode

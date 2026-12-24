@@ -27,9 +27,21 @@ namespace Canopy.Compiler.Rules;
 
 /// <param name="Bytes">The column of the bytes that it writes, or -1.</param>
 /// <param name="Rounds">The row count that says how many rounds it took.</param>
-/// <param name="Width">How many bytes a row has.</param>
+/// <param name="Fact">The fact that it makes, or null for bytes.</param>
+/// <param name="States">The numbers of values of each state that it is solved for.</param>
 /// <param name="Operation">What it became part of, or nothing.</param>
-[Table] public readonly partial record struct PlacedRule(Ref<Name> Name, int Rows, int Bytes, int Rounds, int Width, int States, Range<byte> Operation);
+[Table] public readonly partial record struct PlacedRule(Ref<Name> Name, int Rows, int Bytes, int Rounds, Ref<Declared>? Fact, Range<NumberOf> States, Range<byte> Operation);
+
+/// <summary>How many bytes a row of a fact has.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct WidthOfFact(Ref<Division> Division, Ref<Declared> Fact, int Bytes);
+
+[Fact(Combine.Only)] public readonly partial record struct WidthOfRule(Ref<PlacedRule> Rule, int Bytes);
+
+/// <summary>How many values its first states have together.</summary>
+[Fact(Combine.Any)] public readonly partial record struct StatesTogether(Ref<PlacedRule> Rule, int First, int Number);
+
+/// <summary>The same for all of them.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StatesOfRule(Ref<PlacedRule> Rule, int Number);
 
 [Table] public readonly partial record struct NumberOf(int Value);
 
@@ -65,9 +77,29 @@ public enum ItemStep { Begin, Numbers, Middle, MoreNumbers, End }
 [Stage(Reads =
 [
     typeof(ProgramParts), typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(CommandForm), typeof(ListOf), typeof(GivenCommand), typeof(GivenArgument), typeof(AssumedTiling), typeof(PartOf), typeof(TableUse), typeof(Declared), typeof(Name), typeof(byte),
-])]
+], Rules = [typeof(Multiplying)])]
 public static class ScheduleCode
 {
+    // What is said of each rule.
+
+    [Rule]
+    static Facts<WidthOfFact> Widths(Table<Division> divisions) =>
+        from division in divisions.Rows
+        from table in division.Facts.Rows
+        from column in table.Columns.Rows
+        select new WidthOfFact(division, table.Table, division.Columns.At(column.Value) is { } kind && kind.Value == (byte)'w' ? 8 : 4);
+
+    // All back ends state what the CPU has.
+    [Rule]
+    static Facts<WidthOfRule> OfRules(Table<DivisionOf> divisions, Table<WidthOfFact> widths) =>
+        from one in divisions
+        from rule in one.Division.Rules.Rows
+        from fact in rule.Fact
+        join width in widths on new { Division = one.In.Cpu, Fact = fact } equals new { width.Division, width.Fact }
+        select new WidthOfRule(rule, width.Bytes);
+
+    [Rule] static Facts<StatesOfRule> AllStates(Table<StatesTogether> all) => from one in all where one.First == one.Rule.States.Count select new StatesOfRule(one.Rule, one.Number);
+
     [Rule] static Facts<DivisionOf> Cpu(Table<ProgramParts> programs) => from one in programs.Rows select new DivisionOf(one, Section.Cpu, one.Cpu);
 
     [Rule] static Facts<DivisionOf> WebGpu(Table<ProgramParts> programs) => from one in programs.Rows select new DivisionOf(one, Section.WebGpu, one.WebGpu);
@@ -211,7 +243,7 @@ public static class ScheduleCode
     internal static Write Code(Ref<SchedulePiece> piece) =>
         piece.Table is { } table ? OfTable(piece, table)
         : piece.Rule is { } rule ? Texts.Indent(piece.In.Depth + 2) + Write.Text("new(\"") + Write.Bytes(rule.Name.Text) + Write.Text("\", ") + Number(rule.Rows) + Write.Text(", ") + Number(rule.Bytes) + Write.Text(", ") + Number(rule.Rounds)
-            + Write.Text(", ") + Number(rule.Width) + Write.Text(", ") + Number(rule.States) + Write.Text(", \"") + Write.Bytes(rule.Operation) + Write.Text("\"),\n")
+            + Write.Text(", ") + Number(rule.WidthOfRule ?? 1) + Write.Text(", ") + Number(rule.StatesOfRule ?? 1) + Write.Text(", \"") + Write.Bytes(rule.Operation) + Write.Text("\"),\n")
         : piece.Argument is { } argument ? OfArgument(argument, piece.Number)
         : piece.Command is { } command ? OfCommand(piece, command)
         : piece.Use is { } use ? Texts.Indent(piece.In.Depth + 2) + OfUse(piece, use)
@@ -317,3 +349,11 @@ public static class ScheduleCode
 
 /// <summary>A table in one of a schedule's lists.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Listed(Ref<ProgramParts> In, Section Section, SchedulePart Part, int Item, Ref<PlacedTable> Table);
+
+[Repeat(BoundedBy = "how many states a rule is solved for")]
+static class Multiplying
+{
+    [Rule] static Facts<StatesTogether> None(Table<PlacedRule> rules) => from rule in rules.Rows select new StatesTogether(rule, 0, 1);
+
+    [Rule] static Facts<StatesTogether> Next(Table<StatesTogether> all) => from one in all from state in one.Rule.States.At(one.First) select new StatesTogether(one.Rule, one.First + 1, one.Number * state.Value);
+}

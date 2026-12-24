@@ -176,7 +176,7 @@ static class GpuComponents
     public const int LinksEach = 8, Repeats = 16;
 
     /// <summary>
-    /// Links, links left, from, to, above, below, changed, mates. The same where chains are long, which most graphs are done before. A group of threads goes over its links again and again before all others are waited for, which saves
+    /// Links, links left, from, to, above, below, changed, mates, group. The same where chains are long, which most graphs are done before. A group of threads goes over its links again and again before all others are waited for, which saves
     /// most of the rounds where links that follow each other are near each other.
     /// </summary>
     public static readonly string SpreadFar = Common + Learn + $$"""
@@ -195,8 +195,11 @@ static class GpuComponents
             var count = 0u;
             for (; count < {{LinksEach}}u && first + count < links; count++) {
                 let link = load(at(1u) + first + count);
-                from_[count] = load(at(2u) + link);
-                to_[count] = load(at(3u) + link);
+                from_[count] = first_of(mates, load(at(2u) + link));
+                to_[count] = first_of(mates, load(at(3u) + link));
+
+                // Nothing goes through rows that were taken out. Otherwise the phase would go on until all of a long chain has learned from its beginning, although nobody asks.
+                if (load(at(8u) + from_[count]) != 0u || load(at(8u) + to_[count]) != 0u) { to_[count] = from_[count]; }
             }
             for (var i = 0u; i < {{Repeats}}u; i++) {
                 var changed = 0u;

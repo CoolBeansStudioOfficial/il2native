@@ -128,8 +128,16 @@ sealed class OperationWalker(Model model)
         model.Learn(found);
 
         // A constant is what it is, whatever it was made from.
-        static IEnumerable<IOperation> Parts(IOperation whole) =>
-            whole.ConstantValue.HasValue ? [whole] : whole.ChildOperations.SelectMany(Parts).Prepend(whole);
+        static IEnumerable<IOperation> Parts(IOperation whole)
+        {
+            var waiting = new Stack<IOperation>([whole]);
+            while (waiting.TryPop(out var next))
+            {
+                yield return next;
+                if (next.ConstantValue.HasValue) continue;
+                foreach (var part in next.ChildOperations) waiting.Push(part);
+            }
+        }
 
         void Add(ITypeSymbol? type)
         {
@@ -241,18 +249,10 @@ sealed class OperationWalker(Model model)
     {
         if (!CanBeInPlan(type)) return null;
         if (typeOf.TryGetValue(type!, out var known)) return known;
-        PlanType? found = null;
-        try
-        {
-            found = model.Type(type!, null);
-        }
-        catch (Rejected)
-        {
-        }
-        catch (NotCSharp)
-        {
-        }
 
+        // The model was asked about all types at once. One that a plan does not have is said to be wrong only where it is needed.
+        if (model.IsFit(type!) is null) model.Learn([type!]);
+        var found = model.IsFit(type!) == true ? model.Type(type!, null) : null;
         if (found is not null && IsSound(found)) types.Add(found);
         else found = null;
         return typeOf[type!] = found;
@@ -291,6 +291,7 @@ sealed class OperationWalker(Model model)
     string? TableOf(ITypeSymbol type)
     {
         if (type.TypeKind == TypeKind.Error || !Model.IsTable(type)) return null;
+        if (type.SpecialType == SpecialType.System_Byte) return Model.Bytes.Name;
         return TypeOf(type) is RefType row ? row.Table : null;
     }
 
@@ -806,7 +807,7 @@ sealed class OperationWalker(Model model)
             return one;
         }).ToList();
         List(item, clauses);
-        item.A = clauses[0];
+        item.A = clauses[^1];
         item.HasMore = section.Clauses.Any(c => c is IDefaultCaseClauseOperation);
 
         // What the clauses need is computed before the switch.

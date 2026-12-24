@@ -61,9 +61,6 @@ public enum FinishingWay
 /// <param name="IsRead">Whether a rule asks for the fact of a row.</param>
 [Fact(Combine.Any)] public readonly partial record struct Finishing(Ref<Partition> In, int First, int Last, Ref<Declared> Fact, FinishingWay Way, int Parts, bool IsRead);
 
-/// <summary>What a body does that is about a table and not about a rule. The number is that of the finishing if it does not say otherwise.</summary>
-[Fact(Combine.Any)] public readonly partial record struct TableDoing(Ref<Partition> In, Label Body, int Place, Task Do, Ref<Declared> Fact, int Number);
-
 /// <summary>A command with a kernel that goes over rows of a table that is made.</summary>
 [Fact(Combine.Any)] public readonly partial record struct TableRunning(Ref<Finishing> Of, int Step, int Number, CommandKind Do, KernelForm Form, Label Rows, Task Gives, int Part);
 
@@ -98,7 +95,7 @@ public static class Completing
 
     static int PlaceOf(Ref<Finishing> of, int number) => PlaceOf(of.Fact.Number, number);
 
-    static Label At(Ref<Finishing> of, Parameter parameter, int number, int part) => new(parameter, PlaceOf(of, number), part);
+    internal static Label At(Ref<Finishing> of, Parameter parameter, int number, int part) => new(parameter, PlaceOf(of, number), part);
 
     static bool IsSorted(FinishingWay way) => way is FinishingWay.Sorted or FinishingWay.SortedSet or FinishingWay.LimitedSet;
 
@@ -113,10 +110,10 @@ public static class Completing
     /// <summary>The rows that all rules have made.</summary>
     static Label RowsOf(Ref<Finishing> of) => IsJoined(of) ? At(of, Parameter.ConcatTotal, Joined, 0) : new(Parameter.PartRows, PartOf(of, 0), 0);
 
-    static Label ColumnOf(Ref<Finishing> of, int part) => IsJoined(of) ? At(of, Parameter.ConcatTo, Joined, part) : new(Parameter.PartColumn, PartOf(of, 0), part);
+    internal static Label ColumnOf(Ref<Finishing> of, int part) => IsJoined(of) ? At(of, Parameter.ConcatTo, Joined, part) : new(Parameter.PartColumn, PartOf(of, 0), part);
 
     /// <summary>The number of what one of the rules has made.</summary>
-    static int PartOf(Ref<Finishing> of, int part) => of.Fact.Number * 1024 + part;
+    internal static int PartOf(Ref<Finishing> of, int part) => of.Fact.Number * 1024 + part;
 
     /// <summary>The rows that the fact could be about.</summary>
     static Label KeyRows(Ref<Finishing> of) => of.Fact.Columns.At(0) is { } key && key.Type.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : Labels.One();
@@ -835,7 +832,7 @@ public static class Completing
         from one in all select new Argument(one.Of.In, new Time(one.Step, PlaceOf(one.Of, one.Number), 0), one.As, one.Item, 0, one.Place, one.Value, one.IsAboutTable ? one.Of.Fact : null);
 
     /// <summary>Both kernels of a command Emplace have one body.</summary>
-    static Label BodyOf(Ref<TableRunning> run) => new(Parameter.ApplyKernel, PlaceOf(run.Of, run.Number == OrderedSizes ? Ordered : run.Number), 0);
+    internal static Label BodyOf(Ref<TableRunning> run) => new(Parameter.ApplyKernel, PlaceOf(run.Of, run.Number == OrderedSizes ? Ordered : run.Number), 0);
 
     static Handed ArgumentOf(Ref<TableRunning> run, int number) => number switch
     {
@@ -862,6 +859,4 @@ public static class Completing
         from one in writes
         join run in runs.Rows on new { one.Of, one.Number } equals new { run.Of, run.Number }
         select new TableArgument(one.Of, run.Step, one.Number, Routing.WritesOf(run.Do), 0, one.Place, Hand.NewColumn(one.As), false);
-
-    [Rule] static Facts<TableDoing> Does(Table<TableRunning> runs) => from run in runs.Rows select new TableDoing(run.Of.In, BodyOf(run), 0, run.Gives, run.Of.Fact, run.Part);
 }

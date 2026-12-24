@@ -153,4 +153,28 @@ public static class Compacting
         for (; at < end; i++)
             for (var word = (uint)bits[i]; word != 0; word &= word - 1) index[at++] = Word * i + BitOperations.TrailingZeroCount(word);
     }
+
+    /// <summary>Writes a pair for each bit of a word that is set: always the same first number, and the place of the bit counted from another one.</summary>
+    /// <returns>Where the next one would go. There must be room for as many as the word has bits.</returns>
+    internal static int Unpack(ulong word, int from, int first, int[] firsts, int[] places, int at)
+    {
+        const int Some = 6, Half = 16;
+        if (Avx512F.IsSupported && BitOperations.PopCount(word) > Some)
+        {
+            var each = Vector512.Create(1, 1 << 1, 1 << 2, 1 << 3, 1 << 4, 1 << 5, 1 << 6, 1 << 7, 1 << 8, 1 << 9, 1 << 10, 1 << 11, 1 << 12, 1 << 13, 1 << 14, 1 << 15);
+            for (; word != 0; word >>= Half, from += Half)
+            {
+                var part = (int)(word & 0xFFFF);
+                var kept = Vector512.Equals(Vector512.Create(part) & each, each);
+                Avx512F.Compress(Vector512<int>.Zero, kept, Vector512.CreateSequence(from, 1)).CopyTo(places, at);
+                Vector512.Create(first).CopyTo(firsts, at);
+                at += BitOperations.PopCount((uint)part);
+            }
+
+            return at;
+        }
+
+        for (; word != 0; word &= word - 1) (firsts[at], places[at++]) = (first, from + BitOperations.TrailingZeroCount(word));
+        return at;
+    }
 }
