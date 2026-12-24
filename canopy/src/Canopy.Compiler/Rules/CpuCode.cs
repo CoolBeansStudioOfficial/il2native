@@ -42,7 +42,7 @@ public static class CpuCode
     {
         Act.Forever => Write.Text("while (true) {"),
         Act.BreakUnless => Write.Text("if (!(") + Of(line, 0) + Write.Text(")) { break; }"),
-        Act.SkipUnless => Write.Text("if (!(") + Of(line, 0) + Write.Text(")) { ") + Of(line, 1) + Write.Text(" }"),
+        Act.SkipUnless => Write.Text("if (!(") + Of(line, 0) + (line.A == 1 ? Write.Text(")) { continue; }") : Write.Text(")) { return; }")),
         Act.SetArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("] = ") + Of(line, 2) + Write.Text(";"),
         Act.Set => Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text(";"),
         Act.If => Write.Text("if (") + Of(line, 0) + Write.Text(")"),
@@ -51,11 +51,9 @@ public static class CpuCode
         Act.End => Write.Text("}"),
         Act.IfBegin => Write.Text("if (") + Of(line, 0) + Write.Text(") {"),
         Act.ElseBegin => Write.Text("} else {"),
-        Act.Halve => Write.Text("if (") + Of(line, 0) + Write.Text(") { ") + Of(line, 1) + Write.Text(" = ") + Of(line, 2) + Write.Text("; } else { ") + Of(line, 3) + Write.Text(" = ") + Of(line, 4) + Write.Text("; }"),
+        Act.UnlessBegin => Write.Text("if (!") + Of(line, 0) + Write.Text(") {"),
         Act.OverRows => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 2) + Write.Text("; ") + Of(line, 0) + Write.Text("++)"),
-        Act.OverNext => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text(" >= 0; ") + Of(line, 0) + Write.Text(" = ") + Of(line, 2) + Write.Text(")"),
         Act.OverCount => Write.Text("for (var ") + Of(line, 0) + Write.Text(" = 0; ") + Of(line, 0) + Write.Text(" < ") + Of(line, 1) + Write.Text("; ") + Of(line, 0) + Write.Text("++) {"),
-        Act.While => Write.Text("while (") + Of(line, 0) + Write.Text(") {"),
         Act.Break => Write.Text("break;"),
         _ => Write.Text("continue;"),
     };
@@ -300,14 +298,21 @@ public static class CpuCode
     // Several rows at once. Each number has 32 bits, and a bool is all ones or zero.
 
     static Write Vector(Ref<Instruction> line) =>
-        line.Do == Act.VectorGrow ? Texts.Indent(line.Depth) + Write.Text("if (made > o.Size - global::System.Numerics.Vector<int>.Count) { o.Grow(made); made = o.Count; ")
-        : line.Do == Act.VectorPut
-            ? Texts.Indent(line.Depth) + Write.Text("global::Canopy.Cpu.Compacting.Put(o") + Number(line.A) + Write.Text(", made, ") + Of(line, 0) + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, ") : Write.Text(", ")) + Of(line, 1)
-                + Write.Text(");\n")
-        : line.Do == Act.VectorMade ? Texts.Indent(line.Depth) + Write.Text("made += global::Canopy.Cpu.Compacting.CountOf(") + Of(line, 0) + Write.Text(");\n")
+        line.Do is >= Act.VectorAll ? Compacted(line)
         : line.Do == Act.VectorStore
             ? Texts.Indent(line.Depth) + Write.Text("(") + Of(line, 0) + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One).CopyTo(") : Write.Text(").CopyTo(")) + Column(line.A) + Write.Text(", i);\n")
             : Texts.Indent(line.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = ") + VectorValue(line) + Write.Text(";\n");
+
+    /// <summary>What is kept of several rows. Whether a row is cannot be foreseen, and nothing here depends on that but where the next ones go.</summary>
+    static Write Compacted(Ref<Instruction> line) => Texts.Indent(line.Depth) + line.Do switch
+    {
+        Act.VectorAll => Write.Text("var kept = global::System.Numerics.Vector<int>.AllBitsSet;\n"),
+        Act.VectorKeep => Write.Text("kept &= ") + Of(line, 0) + Write.Text(";\n"),
+        Act.VectorGrow => Write.Text("if (made > o.Size - global::System.Numerics.Vector<int>.Count) { o.Grow(made); made = o.Count; "),
+        Act.VectorPut => Write.Text("global::Canopy.Cpu.Compacting.Put(o") + Number(line.B) + Write.Text(", made, ") + Of(line, 0)
+            + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, kept);\n") : Write.Text(", kept);\n")),
+        _ => Write.Text("made += global::Canopy.Cpu.Compacting.CountOf(kept);\n"),
+    };
 
     static Write VectorValue(Ref<Instruction> line) => line.Do switch
     {

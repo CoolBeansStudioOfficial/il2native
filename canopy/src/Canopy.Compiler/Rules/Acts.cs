@@ -17,7 +17,7 @@ public enum Act
     /// <summary>Leaves the loop unless the first holds.</summary>
     BreakUnless,
 
-    /// <summary>Goes on with the next row unless the first holds. The second is the statement that does.</summary>
+    /// <summary>Goes on with the next row unless the first holds. A is 1 if that is the next turn of a loop.</summary>
     SkipUnless,
 
     /// <summary>Puts the third at the place that is the second in the array that is the first.</summary>
@@ -28,19 +28,16 @@ public enum Act
 
     If, Else, Begin, End, IfBegin, ElseBegin,
 
-    /// <summary>A step of a search by halves: if the first holds, the second becomes the third, and otherwise the fourth the fifth.</summary>
-    Halve,
+    /// <summary>Begins what is done unless the first holds.</summary>
+    UnlessBegin,
 
     /// <summary>A loop that the first goes through from the second to before the third.</summary>
     OverRows,
 
-    /// <summary>A loop that the first goes through from the second on, each time to what the third says, as long as that is a row.</summary>
-    OverNext,
-
     /// <summary>A loop that is run as often as the second says.</summary>
     OverCount,
 
-    While, Break, Continue,
+    Break, Continue,
 
     // Values. Each gets a name.
 
@@ -126,13 +123,21 @@ public enum Act
 
     VectorRows, VectorCopy, VectorLoad, VectorStore, VectorRowCount, VectorChoose, VectorUnary, VectorBinary, VectorConvert, VectorWord,
 
+    // Those that are kept of several rows, which are put next to each other.
+
+    /// <summary>Says that all are kept so far.</summary>
+    VectorAll,
+
+    /// <summary>Leaves out the rows for which the operand does not hold.</summary>
+    VectorKeep,
+
     /// <summary>Begins to make room for as many rows as a vector has.</summary>
     VectorGrow,
 
-    /// <summary>Puts the values that are the first operand next to each other where the second one says so. A is the column of the result.</summary>
+    /// <summary>Puts the values of those that are kept next to each other. B is the column of the result.</summary>
     VectorPut,
 
-    /// <summary>Counts the rows that the operand says are kept.</summary>
+    /// <summary>Counts those that are kept.</summary>
     VectorMade,
 
     // Whole kernels and functions.
@@ -241,23 +246,28 @@ public enum Act
     /// <summary>Keeps a column of what a row makes in a register. A is its number, and B is 1 if it has 64 bits.</summary>
     KeepMade,
 
+    // What a part of a rule ends with, in the kernels for repeats that do everything together.
+
+    /// <summary>Which rows, next to each other, the next part is for: the first of them, and how many.</summary>
+    Go,
+
+    /// <summary>The same for rows of which each leads to the next one.</summary>
+    Follow,
+
+    /// <summary>A is the number of the rule that what is made counts for.</summary>
+    CountFor,
+
+    /// <summary>What is kept becomes a row of the fact that is A.</summary>
+    Insert,
+
+    /// <summary>Says so if what is kept as A is more than B.</summary>
+    TooDeep,
+
     /// <summary>The low bits of a number with 64 bits.</summary>
     Narrow,
 
     /// <summary>A variable that begins as its operand.</summary>
     Vary,
-
-    /// <summary>Waits until the variable that is the first operand is not below zero. The second is the row, and A the column.</summary>
-    AwaitRow,
-
-    /// <summary>Where a number with 64 bits is. A is the column.</summary>
-    WidePlace,
-
-    /// <summary>Adds the low word of the second operand at the place that is the first, and gives what was there.</summary>
-    AddLow,
-
-    /// <summary>Adds the high word, and what the low ones carry. The third operand is what the low word was.</summary>
-    AddHigh,
 
     // Folds. A is the number of a total, or -1 for the state. B is the number of a state, or -1 for the one that a loop is at.
 
@@ -278,6 +288,29 @@ public enum Act
 
     /// <summary>Stores the value that is the second operand.</summary>
     StoreTotal,
+
+    // What is found out before there are lines, and never written.
+
+    /// <summary>A constant. A is a small one, as <see cref="Lower"/> has it, unless the quantity says which.</summary>
+    Literal,
+
+    /// <summary>Something that has a name already.</summary>
+    Named,
+
+    /// <summary>The number of the row, and its place among those that wait.</summary>
+    Row, Member,
+
+    /// <summary>What an effect gives.</summary>
+    Result,
+
+    /// <summary>A part of what a call gives. A is its number, and B is 1 for the bytes of a number.</summary>
+    Item,
+
+    /// <summary>The beginning of what is done for something, in the block that is there.</summary>
+    Enter,
+
+    /// <summary>What a body gives to whoever wrote it. A is its number.</summary>
+    Give,
 }
 
 /// <summary>One line of a kernel, or a piece of one. All of them are in their order.</summary>
