@@ -658,6 +658,54 @@ public class RoundTests
     }
 
     /// <summary>
+    /// A rule in which many rows meet many others several times, through lists. Each row that a thread looks at leads to two more things to do, the next
+    /// row of its list and the first of another one, so there is much more to do at the same time than anyone has room for.
+    /// </summary>
+    [Fact]
+    public void Lists_in_lists_in_lists_agree()
+    {
+        var rules = string.Concat(Enumerable.Range(0, 4).Select(r => $$"""
+                [Rule] static Facts<Member> Next{{r}}(Table<Member> all) =>
+                    from a in all
+                    join b in all on a.Group equals b.Group
+                    join c in all on b.Group equals c.Group
+                    join d in all on c.Group equals d.Group
+                    join e in all on d.Group equals e.Group
+                    join f in all on e.Group equals f.Group
+                    where a.Of + 2 * b.Of + 3 * c.Of + 5 * d.Of + 7 * e.Of + 11 * f.Of == 29 * a.Of + {{r}}
+                    select new Member((a.Group * 3 + b.Of + {{r}}) % 80, (a.Of + f.Of) % 4);
+
+            """));
+        var program = Build.Load($$"""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct Seed(int Group, int Of);
+            [Fact(Combine.Union)] public readonly partial record struct Member(int Group, int Of);
+            [Repeat(BoundedBy = "a few numbers")]
+            static class Growing
+            {
+                [Rule] static Facts<Member> First(Table<Seed> seeds) => from seed in seeds select new Member(seed.Group, seed.Of);
+            {{rules}}
+            }
+            [Stage(Reads = [typeof(Seed)], Rules = [typeof(Growing)])] public static class S;
+            [Pipeline(Inputs = [typeof(Seed)], Stages = [typeof(S)], Outputs = [typeof(Member)])] public static partial class Nested;
+            public static class Host
+            {
+                public static object Fill()
+                {
+                    var input = new Nested.Input();
+                    for (var i = 0; i < 160; i++) input.Seed.Add(new(i % 40, i / 40));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Nested")!;
+        var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, null)!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+    }
+
+    /// <summary>
     /// Many rules of a repeat that use the same long functions. A kernel for CUDA has them only once then, and gives them numbers of every kind, and what may be missing.
     /// </summary>
     [Fact]

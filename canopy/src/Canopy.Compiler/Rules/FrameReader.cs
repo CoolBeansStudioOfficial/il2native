@@ -26,7 +26,7 @@ static class Roles
         Role.Push => ("column changed", "", ""),
         Role.Spread => ("number facts, number passing", "", ""),
         Role.Folding or Role.Finishing => ("rows rows, number states", "first, moved, made", ""),
-        Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers", "counts, awaits"),
+        Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers, usual", "counts, awaits"),
         Role.Part => ("rows rows", "", ""),
         Role.Fact => ("column known, column words, rows rows, column next, column other", "", "awaited, valued, least"),
         Role.Use => ("column start, column members, number target, number to", "", "own, marks, itself"),

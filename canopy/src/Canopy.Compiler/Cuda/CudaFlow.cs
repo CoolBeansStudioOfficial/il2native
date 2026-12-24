@@ -49,7 +49,8 @@ sealed partial class CudaKernels
         given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];
         var uses = sources.SelectMany(s => s.Uses).ToList();
         var most = Math.Max(uses.Max(u => u.Count) - 2, 0);
-        var (room, taskSize) = (tasks, taskWords) = (512 + uses.Count + sources.Count, 4 + most);
+        var usual = 512 + uses.Count + sources.Count;
+        var (room, taskSize) = (tasks, taskWords) = (usual + (2 * uses.Max(u => u.Count)), 4 + most);
         var parts = new List<(FlowStage Stage, int Number, int Next)>();
         var others = uses.Count;
         foreach (var use in uses)
@@ -100,7 +101,7 @@ sealed partial class CudaKernels
             return new(Role.Flow, control, facts.Count, sources.Count, uses.Count, begun, rules)
             {
                 Traits = If(rules > 0, Traits.Counts) | If(begun > 0, Traits.Awaits),
-                Texts = [Text(room), Text(taskSize), Text(CudaFlowing.NumbersAt(sources.Count))],
+                Texts = [Text(room), Text(taskSize), Text(CudaFlowing.NumbersAt(sources.Count)), Text(usual)],
                 Inner =
                 [
                     .. live.Order().Select(c => new Fill(Role.Live, c)), .. arrays.Select(a => new Fill(Role.Array) { Texts = [a] }), .. Enumerable.Range(0, most).Select(_ => new Fill(Role.Met)),

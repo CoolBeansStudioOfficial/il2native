@@ -228,6 +228,7 @@ static class CudaFlowFrame
 
     public static readonly string Text = CudaFrames.Columns + $$"""
         const uint TASKS = §room§u;
+        const uint USUAL = §usual§u;
         const uint busy = 0xfffffffeu;
         const ulong empty = 0xfffffffffffffffful;
         {{CudaFlowing.Keys}}
@@ -512,10 +513,10 @@ static class CudaFlowFrame
                     }
                 }
 
-                // Every thread finds its row among those of the tasks.
-                var work = min(total, TASKS - size);
-                if (work > 256u) { work = 256u; }
-                if (work == 0u) { work = 1u; }
+                // Every thread finds its row among those of the tasks. Each may leave two tasks more than there were. If there is no room for so many, fewer threads
+                // work, and in the end one alone. That goes on with what it led to last, so there are never more than two for each part of a rule.
+                uint work = 1u;
+                if (size + 2u <= USUAL) { work = min(min(total, (USUAL - size) / 2u), 256u); }
                 uint what = none;
                 uint row = 0u;
                 uint one = 0u;
@@ -586,7 +587,7 @@ static class CudaFlowFrame
                 var goes = next_count != 0u ? 1u : 0u;
                 var follows = after != none ? 1u : 0u;
 
-                // The first threads had the uppermost tasks, and what comes of these is uppermost again. So a block never has many.
+                // The first threads had the uppermost tasks, and what comes of these is uppermost again.
                 var mine = before_in_block(goes + follows);
                 var top = size + block_sum - mine;
                 if (goes != 0u) { put_task(top - 1u, next_what, next_row§for met§, next_m§met§§end§, next_first, next_count); }
