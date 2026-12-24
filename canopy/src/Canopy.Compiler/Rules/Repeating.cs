@@ -494,7 +494,7 @@ public static class Repeating
     static int TurnOf(Ref<Node> step, Ref<Node> leaf) => IsTurned(step, leaf) ? -1 : 0;
 
     /// <summary>Whether the rows that a step goes over are found one after another, because they still come.</summary>
-    static bool Walks(Ref<Node> step, Ref<Driving> drive) =>
+    internal static bool Walks(Ref<Node> step, Ref<Driving> drive) =>
         step == drive.Leaf ? step.StillGrows
         : step.Kind == NodeKind.Members ? step.Second is { } set && set.StillGrows
         : step.Kind == NodeKind.Join && (IsTurned(step, drive.Leaf) ? step.First : step.Second) is { } other && other.StillGrows;

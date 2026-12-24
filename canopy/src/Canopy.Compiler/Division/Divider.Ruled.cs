@@ -196,12 +196,6 @@ sealed partial class Divider
         {
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf[of.Index] : -1;
             if (step.Rules.Count > 0 && command.Rule is { } owner && step.Rules.First(r => r.Owner == owner.Index).Rule is var current && layouts.Tables[((Emit)current.Output).Fact].Table is FactTable made) FindEnough(current, made);
-            if (command.Do is CommandKind.Flow or CommandKind.Advance)
-            {
-                AddFlow(step, command.Do, Do);
-                continue;
-            }
-
             // What finds rows is part of that.
             if (isAtOnce && command.Do == CommandKind.Chain && command.At.Inside > 0) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
@@ -270,6 +264,7 @@ sealed partial class Divider
 
         int Kernel(Command command, Handed kernel, ref KernelReads reads)
         {
+            if ((KernelForm)kernel.Number == KernelForm.AtOnce) return AddFlow(step, command, Do, out reads);
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
             List<int> handed = [.. divided.Handed[(partition, kernel.Label)].Select(l => NumberOf(partition, l))];
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];

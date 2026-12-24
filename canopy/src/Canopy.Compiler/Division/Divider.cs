@@ -414,7 +414,6 @@ sealed partial class Divider
     /// <summary>Divides a relation, and gives at least the variables that are needed after it.</summary>
     Frame Rows(Relation relation, HashSet<int> needed)
     {
-        if (ready.TryGetValue(relation, out var known)) return known;
         if (isMerged && IsRoute(relation)) return Merged(relation, needed);
         switch (relation)
         {
