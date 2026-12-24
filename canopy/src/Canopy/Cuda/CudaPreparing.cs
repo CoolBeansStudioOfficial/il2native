@@ -87,14 +87,14 @@ static class CudaPreparing
     /// <summary>The kernels of commands whose work one block can do for few rows. Whatever follows only needs to know that all of them have ended.</summary>
     static readonly string[] Few =
     [
-        CudaCommands.Fill, CudaCommands.CopyFew, CudaCommands.Scatter, CudaCommands.Expand, CudaCommands.PickFew, CudaCommands.Total, CudaCommands.Keep,
+        CudaCommands.Fill, CudaCommands.CopyFew, CudaCommands.Scatter, CudaCommands.Expand, CudaCommands.Pick, CudaCommands.Total, CudaCommands.Keep,
         CudaGrowing.Widen, CudaGrowing.Rehash, CudaGrowing.Find, CudaGrowing.FindRow, CudaGrowing.Add, CudaGrowing.Link, CudaGrowing.Limit, CudaGrowing.Best, CudaGrowing.Improve,
         CudaGrowing.ListNew, CudaGrowing.ListSets, CudaGrowing.Unstamp, CudaFlowing.Split, CudaFlowing.MoveKeys,
     ];
 
     /// <summary>Which of them a launch is, or -1.</summary>
     static int NumberInFew(Launch launch) =>
-        launch.Node < 0 ? -1 : Array.IndexOf(Few, launch.Command == CudaCommands.Take || launch.Command == CudaCommands.Append ? CudaCommands.CopyFew : launch.Command == CudaCommands.Pick ? CudaCommands.PickFew : launch.Command);
+        launch.Node < 0 ? -1 : Array.IndexOf(Few, launch.Command == CudaCommands.Take || launch.Command == CudaCommands.Append ? CudaCommands.CopyFew : launch.Command);
 
     /// <summary>What the state has before the times of the rules: how many kernels followed the last preparation, and for each its rule and its rows.</summary>
     public const int Followed = 1 + MostTimed;

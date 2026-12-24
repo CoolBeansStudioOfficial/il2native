@@ -131,6 +131,9 @@ sealed class PlanDivision
     /// <summary>The solutions for which all of that is quick.</summary>
     public IReadOnlySet<(int Partition, int Solution)> Quick { get; } = new HashSet<(int, int)>();
 
+    /// <summary>The solutions whose state a table finds.</summary>
+    public IReadOnlySet<int> Tabled { get; } = new HashSet<int>();
+
     /// <summary>The partitions in which a solution has more states than a graphics card has room for.</summary>
     /// <summary>For each partition and fact the columns of its places, as <see cref="PlacePart"/> says them.</summary>
     public ILookup<(int Partition, string Fact), (Parameter As, int Part)> Places { get; }
@@ -385,6 +388,7 @@ sealed class PlanDivision
         Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
+        Tabled = output.TabledBy.Select(t => t.Solved.Index).ToHashSet();
         shared = output.UsesBucketsOf.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
         foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
