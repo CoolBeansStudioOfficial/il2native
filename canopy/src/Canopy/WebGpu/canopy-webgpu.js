@@ -3,6 +3,10 @@
 
 const devices = new Map();
 
+// Devices are numbered here, so that Canopy keeps no state between runs. No number is used twice.
+let opened = 0;
+export const next = () => ++opened;
+
 function adapterFor(preference) {
     return navigator.gpu?.requestAdapter({ powerPreference: preference });
 }
