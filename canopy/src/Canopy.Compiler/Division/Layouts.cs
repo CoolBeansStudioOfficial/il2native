@@ -91,6 +91,8 @@ sealed class Layouts(Library contents)
 
     readonly Dictionary<string, Description> descriptions = contents.Descriptions.ToDictionary(d => d.Name);
 
+    public Library Contents => contents;
+
     public Function Function(string name) => functions[name];
 
     public Description Description(string name) => descriptions[name];
@@ -112,6 +114,10 @@ sealed class Layouts(Library contents)
         NamedType named when types[named.Name] is EnumDeclaration e => [e.Underlying],
         _ => [.. Structure(type)!.Fields.SelectMany(f => Leaves(f.Type))],
     };
+
+    /// <summary>The words that order a value. A missing reference is -1.</summary>
+    public IReadOnlyList<Primitive> Words(PlanType type) =>
+        type is OptionalType { Of: RefType } ? [Primitive.I32] : [.. Leaves(type).SelectMany(k => Enumerable.Repeat(Primitive.U32, IsWide(k) ? 2 : 1))];
 
     /// <summary>How a value is stored. A missing reference is -1, so it needs no column of its own.</summary>
     public string Storage(PlanType type) =>

@@ -74,6 +74,6 @@ abstract class CardKernels
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish);
 
-    /// <summary>The finished kernels, once it is known how many row counts there are.</summary>
-    public abstract IReadOnlyList<string> Finish(int counts);
+    /// <summary>The finished kernels, once rules have written them.</summary>
+    public abstract IReadOnlyList<string> Finish();
 }

@@ -30,10 +30,11 @@ sealed partial class Divider
         });
 
     /// <summary>Adds the kernel that goes along the rows, or the one that only finds what is carried on.</summary>
+    /// <param name="guard">What is asked of each row first.</param>
     /// <param name="puts">Where each result goes, and its columns.</param>
     /// <param name="given">What trees gave the rows.</param>
     /// <param name="changes">The columns of places that results go to.</param>
-    KernelReads AddAlong(Solved solved, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyDictionary<int, Source> given, IReadOnlyList<int> changes, bool isMeasure)
+    KernelReads AddAlong(Solved solved, PlanDivision.Guard? guard, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyDictionary<int, Source> given, IReadOnlyList<int> changes, bool isMeasure)
     {
         var (owner, along) = solved.Rows is Expand expand ? ((Scan)expand.Input, expand) : ((Scan)solved.Rows, null);
         var variables = new Dictionary<int, Source> { [owner.Row.Id] = new(owner.Row.Type, []) };
@@ -49,6 +50,10 @@ sealed partial class Divider
         HashSet<int> Those(Landing goes) => [.. puts.Index().Where(p => p.Item.Goes == goes).Select(p => p.Index)];
         var (inPlace, once) = (Those(Landing.Every), Those(Landing.OwnPlace));
         var toPlaces = Those(Landing.Place).Concat(once).ToDictionary(i => i, i => ReducedOf(Fact(((Emit)solved.Results[i].Output).Fact)));
+
+        // Whether all that is done for a row is quick, and only with what the row itself has.
+        var arePlain = along is null && kinds.Count == 0 && inPlace.Count == 0 && toPlaces.Count == 0
+            && results.All(r => r.Output is Emit emit && ArePlain(owner.Row, solved, [r.Condition, .. emit.Columns]));
         return cpu.AddAlong(
             kinds,
             w => [.. states.SelectMany(s => w.Evaluate(s.Start).Leaves).Select(w.Keep)],
@@ -68,10 +73,25 @@ sealed partial class Divider
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
                     ? own
                     : [.. carried.Skip(states.TakeWhile(s => s != state).Sum(s => layouts.Leaves(s.Before.Type).Count)).Take(layouts.Leaves(state.Before.Type).Count)],
-                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, RowOf(solved));
+                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, RowOf(solved), arePlain ? null : guard, arePlain);
             },
             isMeasure ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
-            isMeasure ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes]);
+            isMeasure ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes], arePlain);
+    }
+
+    /// <summary>Whether expressions are made only of small numbers that a row has, and of what is quick to do with them.</summary>
+    bool ArePlain(Local row, Solved solved, IEnumerable<Expr> values)
+    {
+        var definitions = solved.Parts.OfType<Named>().ToDictionary(n => n.Variable.Id, n => n.Value);
+        return values.All(IsPlain);
+
+        bool IsPlain(Expr value) => layouts.Leaves(value.Type).All(k => !Layouts.IsWide(k) && k != Primitive.F32) && value switch
+        {
+            Local local => local.Equals(row) || (definitions.TryGetValue(local.Id, out var definition) && IsPlain(definition)),
+            ColumnOf column => column.Row.Equals(row),
+            Const or Unary or Binary or Plan.Convert or Choose or HasValue or ValueOf or Some or None => Nodes.Children(value).All(c => IsPlain((Expr)c)),
+            _ => false,
+        };
     }
 
     Local? RowOf(Solved solved) => uses.RowOf(solved);
@@ -80,9 +100,9 @@ sealed partial class Divider
 
     static void Write(
         KernelWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
-        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row)
+        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row, PlanDivision.Guard? guard, bool arePlain)
     {
-        var guard = Guard.Of(parts, results);
+        if (guard is not null && !parts.Concat<object>(results).Any(guard.Inside.Contains)) guard = null;
         bool IsInside(object item) => guard?.Inside.Contains(item) == true;
         var outside = Needed(parts.Cast<object>().Concat(results).Where(i => i is not (Named or Climbed) && !IsInside(i)));
         foreach (var named in parts.OfType<Named>()) w.DefineLater(named.Variable.Id, named.Value);
@@ -124,6 +144,12 @@ sealed partial class Divider
             {
                 var (result, number) = (results[i], i);
                 if (IsInside(result) != isInside) continue;
+                if (arePlain)
+                {
+                    w.MakeIf(w.Evaluate(result.Condition).Only, number, [.. ((Emit)result.Output).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], writes[number]!);
+                    continue;
+                }
+
                 w.When(w.Evaluate(result.Condition).Only, () =>
                 {
                     if (inPlace.Contains(number)) w.StoreAt(writes[number]!, [.. ((Emit)result.Output).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], w.Evaluate(row!).Only);

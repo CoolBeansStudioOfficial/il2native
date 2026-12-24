@@ -1,4 +1,3 @@
-using Canopy.Compiler.Checks;
 using Canopy.Compiler.Plan;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -338,7 +337,7 @@ sealed partial class RuleReader
     {
         var enums = new HashSet<string>();
         Collect(state);
-        foreach (var expr in Dependencies.WithFunctions(result, model).OfType<Expr>())
+        foreach (var expr in Nodes.AllCalled(result, model.RowFunction).OfType<Expr>())
         {
             if (expr.Type is not NamedType named || !enums.Contains(named.Name)) continue;
             var isDeclared = expr switch
