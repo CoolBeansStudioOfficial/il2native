@@ -647,10 +647,12 @@ class CpuRun
     protected virtual void Claim(Produce produce, int rows)
     {
         var table = (Grown)columns.Grown[produce.Into];
-        var (kernel, parts) = (program.Cpu[produce.Kernel], workers.PartsOf(rows));
+        // Here the kernel does what a merge does with candidates too, and a row may make many of them, so fewer rows are worth another core.
+        var shares = workers with { Grain = Math.Max(1, workers.Grain / 16) };
+        var (kernel, parts) = (program.Cpu[produce.Kernel], shares.PartsOf(rows));
         table.BeginClaims(program.Cpu[produce.Words], parts);
         var made = new long[parts];
-        workers.For(rows, (part, from, to) =>
+        shares.For(rows, (part, from, to) =>
         {
             if (from == to) return;
             var claimer = table.ClaimerOf(part);

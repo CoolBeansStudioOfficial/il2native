@@ -1003,4 +1003,44 @@ public class RoundTests
         Assert.NotEmpty(inside);
         Assert.DoesNotContain(inside, l => l.Contains(", true) {"));
     }
+
+    /// <summary>
+    /// On a processor a table takes the facts of a round as a join makes them, many of them twice and some with a better value than the one
+    /// that another core has just put there, while the table gets many times as many places. Shortest ways found by joining ways with ways
+    /// show all of it.
+    /// </summary>
+    [Fact]
+    public void Ways_joined_with_ways_take_the_shortest()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            [Table] public readonly partial record struct Place(int Number);
+            [Table] public readonly partial record struct Way(Ref<Place> From, Ref<Place> To, int Length);
+            [Fact(Combine.Min)] public readonly partial record struct Far(Ref<Place> From, Ref<Place> To, int Length);
+            [Repeat(BoundedBy = "the longest path")]
+            static class Going
+            {
+                [Rule] static Facts<Far> First(Table<Way> ways) => from way in ways select new Far(way.From, way.To, way.Length);
+                [Rule] static Facts<Far> Further(Table<Far> ones, Table<Far> others) => from one in ones join other in others on one.To equals other.From select new Far(one.From, other.To, Arithmetic.AddSaturating(one.Length, other.Length));
+            }
+            [Stage(Reads = [typeof(Place), typeof(Way)], Rules = [typeof(Going)])] public static class S;
+            [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(S)], Outputs = [typeof(Far)])] public static partial class All;
+            public static class Host
+            {
+                public static object Ways()
+                {
+                    var input = new All.Input();
+                    var places = input.Place.Reserve(300);
+                    for (var i = 0; i < 300; i++) input.Place[places[i]] = new(i);
+                    var random = new System.Random(3);
+                    for (var i = 0; i < 900; i++) input.Way.Add(new(places[random.Next(300)], places[random.Next(300)], 1 + random.Next(100)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("All")!;
+        var input = program.GetType("Host")!.GetMethod("Ways")!.Invoke(null, null)!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+    }
 }

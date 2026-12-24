@@ -43,7 +43,7 @@ sealed partial class Grown
     readonly Lock forChunks = new(), forSlots = new();
 
     /// <summary>How many places are claimed, but for those of the batch that each core is at.</summary>
-    int claimed;
+    readonly int[] claimed = new int[2 * Apart];
 
     int[] busy = [];
     int atOnce, isGrowing;
@@ -147,7 +147,7 @@ sealed partial class Grown
             try
             {
                 claim.Rows = table.Claim(claim, from, end, Contenders);
-                Interlocked.Add(ref table.claimed, claim.Rows - from);
+                if (claim.Rows > from) Interlocked.Add(ref table.claimed[Apart], claim.Rows - from);
             }
             finally
             {
@@ -164,7 +164,7 @@ sealed partial class Grown
             Interlocked.Exchange(ref busy[part * Apart], 1);
             if (Volatile.Read(ref isGrowing) == 0)
             {
-                var needed = 2 * ((long)counts[merge.KnownRows] + Volatile.Read(ref claimed) + (long)atOnce * Batch);
+                var needed = 2 * ((long)counts[merge.KnownRows] + Volatile.Read(ref claimed[Apart]) + (long)atOnce * Batch);
                 if (needed <= mask + 1) return;
                 if (mask + 1 == MostSlots)
                 {
@@ -398,7 +398,7 @@ sealed partial class Grown
         });
 
         var improved = Contend(before);
-        used = claimed = 0;
+        used = claimed[Apart] = 0;
         foreach (var claimer in claimers) claimer?.Forget();
         foreach (var held in retired) arrays.Return(held);
         retired.Clear();
