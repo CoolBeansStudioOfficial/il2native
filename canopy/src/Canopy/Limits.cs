@@ -117,7 +117,7 @@ static class Limits
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
                 "go on with each row once, when its value is final",
                 "near values first, up to a limit that rises when next to nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
-                "Wang, Fussell and Lin, PPoPP 2021. Hu and others, arXiv 2602.10080, were 1.9 to 2.7 times as fast on average, by the card, with queues for threads, warps and the whole card, chosen for each graph. Of those, longer lists for each warp and the near rows of them first were not faster here over a million rows. " + FewerRounds),
+                "Wang, Fussell and Lin, PPoPP 2021. Hu and others, arXiv 2602.10080, were 1.9 to 2.7 times as fast on average, by the card, with queues for threads, warps and the whole card, chosen for each graph. Of those, longer lists for each warp, and the near or the nearest rows of them first, were not faster here on graphs of a million rows. Several lists of far rows were only counted, not built: along roads they save at most 7 % of the steps, and of the rows of a web graph 7 to 22 %, by how well their width fits it. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final",
