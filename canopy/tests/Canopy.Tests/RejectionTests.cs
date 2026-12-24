@@ -26,7 +26,7 @@ public class RejectionTests
         // That a pipeline is not generated is said besides.
         var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error && e.Id != "CANOPY014");
         var error = Assert.Single(errors);
-        Assert.Equal(id, error.Id);
+        Assert.True(id == error.Id, $"{error.Id}: {error.GetMessage()}");
         var text = error.Location.SourceTree!.GetText().ToString(error.Location.SourceSpan);
         Assert.True(text.Contains(at), $"Reported at '{text}': {error.GetMessage()}");
     }
@@ -77,6 +77,7 @@ public class RejectionTests
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Only)] public readonly partial record struct T(double X, int Y);")]
     [InlineData("CANOPY001", "Kind", "static partial class In { [Fact(Combine.Only)] public readonly partial record struct Kind(Ref<N> N, int V); }")]
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Union, Nesting = 2)] public readonly partial record struct T(int X, int Y);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Sum, Nesting = 2)] public readonly partial record struct T(int X, int Y);")]
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Any, Nesting = 2)] public readonly partial record struct T(int Nesting);")]
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Max)] public readonly partial record struct T(int X, double Y);")]
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Only)] public readonly partial record struct T(int X, Ref<N>? Y);")]
@@ -92,6 +93,55 @@ public class RejectionTests
     [InlineData("CANOPY008", "S", "[Fact(Combine.Any, Nesting = 3)] public readonly partial record struct T(int X, Ref<T>? Of); [Fact(Combine.Max)] public readonly partial record struct Last(int X, Ref<T> T); [Repeat(BoundedBy = \"depth\")] static class Again { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); [Rule] static Facts<Last> S(Table<T> ts) => from t in ts.Rows select new Last(t.X, t); }")]
     [InlineData("CANOPY001", "Repeat", "[Repeat(BoundedBy = \"a\")] static class Outer { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); [Repeat(BoundedBy = \"b\")] static class Inner { [Rule] static Facts<Miss> S(Table<N> ns) => from n in ns.Rows select new Miss(n); } }")]
     public void Repeats(string id, string at, string source) => Rejects(id, at, source);
+
+    const string Nested = """
+        [Fact(Combine.Any, Nesting = 3)] public readonly partial record struct T(int X, Ref<T>? Of);
+        [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<T> T);
+        """;
+
+    /// <summary>Section 2.6: rows of a nested fact refer to each other, so one repeat makes all of them.</summary>
+    [Fact]
+    public void A_nested_fact_that_two_repeats_make() => Rejects("CANOPY008", "S", Nested + """
+        [Repeat(BoundedBy = "a")] static class First { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); }
+        [Repeat(BoundedBy = "b")] static class Second { [Rule] static Facts<T> S(Table<N> ns) => from n in ns select new T(n.X + 1, null); }
+        [Stage(Reads = [typeof(N)], Rules = [typeof(First), typeof(Second)])] static class Both;
+        """);
+
+    [Fact]
+    public void A_nested_fact_that_two_stages_make() => Rejects("CANOPY001", "Pipeline", Nested + """
+        [Stage(Reads = [typeof(N)])] static class Earlier { [Rule] static Facts<T> R(Table<N> ns) => from n in ns select new T(n.X, null); }
+        [Stage(Reads = [typeof(N)])] static class Later { [Rule] static Facts<T> S(Table<N> ns) => from n in ns select new T(n.X + 1, null); }
+        [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(Earlier), typeof(Later)], Outputs = [typeof(T)])] static partial class P;
+        """);
+
+    /// <summary>A set that may become unknown contains every row, also those that the repeat has yet to make.</summary>
+    [Fact]
+    public void A_repeat_that_asks_a_set_that_may_become_unknown_about_unfinished_rows() => Rejects("CANOPY008", "Ask", Nested + """
+        [Fact(Combine.Union, Limit = 2)] public readonly partial record struct Holds(Ref<N> N, Ref<T> T);
+        [Repeat(BoundedBy = "a")] static class Again
+        {
+            [Rule] static Facts<T> Make(Table<N> ns) => from n in ns select new T(n.X, null);
+            [Rule] static Facts<Holds> Keep(Table<N> ns, Table<T> ts) => from n in ns.Rows join t in ts.Rows on n.X equals t.X select new Holds(n, t);
+            [Rule] static Facts<Seen> Ask(Table<N> ns) => from n in ns.Rows from t in n.Holds select new Seen(t);
+        }
+        """);
+
+    [Fact]
+    public void Bytes_written_in_a_repeat() => Rejects("CANOPY008", "Out", """
+        [Repeat(BoundedBy = "a")] static class Again
+        {
+            [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n);
+            [Rule] static Bytes Out(Table<N> ns) => (from n in ns.Rows orderby n select n).WriteBytes(n => Write.Byte(1));
+        }
+        """);
+
+    /// <summary>Which fact a set is of is known when kernels are written.</summary>
+    [Theory]
+    [InlineData("chosen = other", "static bool Has(Set<int> one, Set<int> other) { var chosen = one; if (one.IsUnknown) chosen = other; return chosen.IsUnknown; }")]
+    [InlineData("return", "static Set<int> Pick(Set<int> one, Set<int> other) => one.IsUnknown ? other : one; static bool Has(Set<int> one, Set<int> other) => Pick(one, other).IsUnknown")]
+    public void A_set_that_could_be_of_either_of_two_facts(string at, string functions) => Rejects(
+        "CANOPY003", at == "return" ? "one.IsUnknown ? other : one" : at,
+        $"[Stage(Reads = [typeof(N), typeof(Some)])] static class S {{ {functions.TrimEnd(';')}{(at == "return" ? ";" : "")} [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where Has(n.Some, n.Some) select new Hit(n); }}");
 
     [Theory]
     // Side effects, and what Canopy cannot see into.

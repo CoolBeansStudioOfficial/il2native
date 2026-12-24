@@ -419,7 +419,8 @@ sealed class KernelWriter
         FactOf fact => fact.Fact,
         Local local when !variables.ContainsKey(local.Id) && later.TryGetValue(local.Id, out var definition) => SetOf(definition),
         Local local => Evaluate(local).Set,
-        Choose choose => SetOf(choose.IfTrue) is var set && set == SetOf(choose.IfFalse) ? set : throw new NotSupportedException("A choice between sets of two facts."),
+        // Nothing asks a choice between the sets of two facts: see SetChoices.
+        Choose choose => SetOf(choose.IfTrue) is var set && set == SetOf(choose.IfFalse) ? set : null,
         _ => null,
     };
 
