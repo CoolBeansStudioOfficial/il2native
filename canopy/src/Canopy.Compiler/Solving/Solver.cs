@@ -53,7 +53,7 @@ sealed class Solver
         steps = [.. shortest.Select(step => step is RunRule run ? new Step(step, InForm(run.Rule, rules++)) : new Step(step, null) { MayShare = !found.WithValues.Contains(repeats++) })];
         assumed = found.Tilings;
 
-        General? InForm(Rule rule, int number) => found.Others.Contains(number) ? null : General.From(rule, found.Forms[number], name => tables[name]);
+        General? InForm(Rule rule, int number) => found.Others.Contains(number) ? null : General.From(rule, found.Steps[number], name => tables[name]);
     }
 
     public static Pipeline Solve(Pipeline plan)

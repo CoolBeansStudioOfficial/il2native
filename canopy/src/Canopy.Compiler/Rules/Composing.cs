@@ -1,17 +1,27 @@
-using Canopy.Compiler.Division;
+﻿using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
 
 // Joins whose results leave out what rows were joined by: x and z are a pair if some y is with both. Many y can lead to one pair, so going over
 // all rows that meet may take far longer than there are pairs. Where each side says one column of a set, what both sides say goes to one command,
-// which finds all that one x leads to together. That each side has its own column follows from the variables that the columns use.
+// which finds all that one x leads to together. That each side has its own column follows from the variables that the columns use. A side whose
+// keys are all that tell its rows apart meets each row of the other side once at most, so there is nothing to gain.
 
 /// <summary>That a column of an output uses a variable of one side of the join that its rows come from.</summary>
 [Fact(Combine.Any)] public readonly partial record struct ColumnFrom(Ref<Node> Output, int Column, int Side);
 
 /// <summary>That a column of an output uses both sides, or that it cannot be known from one.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsMixed(Ref<Node> Output);
+
+/// <summary>That a key of one side of a join is one of the columns that tell the rows of its table apart.</summary>
+[Fact(Combine.Any)] public readonly partial record struct KeyOfRows(Ref<Node> Join, int Side, int Column);
+
+/// <summary>How many of them one side has, of those of its table.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct KeysOfRows(Ref<Node> Join, int Side, int Number);
+
+/// <summary>That each key finds at most one row of one side.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasSingleSide(Ref<Node> Join);
 
 /// <summary>That a rule is divided in this way.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsComposed(Ref<DividedRule> Rule);
@@ -47,6 +57,36 @@ public static class Pairing
     static Facts<IsMixed> Mixed(Table<ColumnFrom> all, Table<ColumnFrom> others) =>
         from one in all join other in others on new { one.Output, one.Column } equals new { other.Output, other.Column } where one.Side != other.Side select new IsMixed(one.Output);
 
+    static int ColumnsThatTell(Ref<Declared> table) => table.Combine == Combining.Union ? table.Columns.Count : table.Keys;
+
+    // Where each key of one side finds one row at most, no more rows meet than the other side has: going over them all is never much to do.
+    [Rule]
+    static Facts<KeyOfRows> Telling(Table<Inside> sides, Table<Inside> keys) =>
+        from side in sides.Rows
+        where side.Of.Kind == NodeKind.Join && side.Role <= 1
+        let scan = side.Part.Kind == NodeKind.Filter ? side.Part.First : side.Part
+        from rows in scan
+        where rows.Kind == NodeKind.Scan
+        from table in rows.Declared
+        where table.IsFact
+        join key in keys.Rows on new { side.Of, Role = side.Role + 2 } equals new { key.Of, key.Role }
+        where key.Part.Kind == NodeKind.ColumnOf && key.Part.First == rows.First
+        from field in table.Columns.Rows
+        where field.Name == key.Part.Name && (table.Columns.IndexOf(field) ?? 0) < ColumnsThatTell(table)
+        select new KeyOfRows(side.Of, side.Role, table.Columns.IndexOf(field) ?? 0);
+
+    [Rule] static Facts<KeysOfRows> Told(Table<KeyOfRows> all) => from one in all group one by new { one.Join, one.Side } into keys select new KeysOfRows(keys.Key.Join, keys.Key.Side, keys.Count());
+
+    [Rule]
+    static Facts<HasSingleSide> Single(Table<KeysOfRows> all, Table<Inside> sides) =>
+        from one in all
+        join side in sides.Rows on new { Of = one.Join, Role = one.Side } equals new { side.Of, side.Role }
+        let scan = side.Part.Kind == NodeKind.Filter ? side.Part.First : side.Part
+        from rows in scan
+        from table in rows.Declared
+        where one.Number == ColumnsThatTell(table)
+        select new HasSingleSide(one.Join);
+
     static bool IsPair(Ref<Declared> fact) =>
         fact.Combine == Combining.Any && fact.Nesting == 0 && fact.Keys == 2 && fact.Columns.Count == 2
         && fact.Columns.At(0) is { } first && first.Type.HasOneWord && fact.Columns.At(1) is { } second && second.Type.HasOneWord;
@@ -55,6 +95,8 @@ public static class Pairing
     static Facts<IsComposed> Pairs(Table<DividedRule> rules, Table<ColumnFrom> firsts, Table<ColumnFrom> seconds) =>
         from one in rules.Rows
         where one.In.Target == Target.Cpu && one.In.IsSolved && one.In.IsMerged && !one.GoesToPlaces
+        from rows in one.Rule.Root.First
+        where !rows.HasSingleSide
         from output in one.Rule.Root.Second
         where !output.IsMixed
         from fact in output.Declared

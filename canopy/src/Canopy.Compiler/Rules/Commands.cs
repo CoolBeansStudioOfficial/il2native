@@ -127,6 +127,9 @@ public enum Parameter
 
     /// <summary>For facts that have a place for each row that they could be about: whether it has one, and the value or the word that orders it.</summary>
     PlaceIsThere, PlaceValue,
+
+    /// <summary>A column of what one of those that make a fact has made, by a kernel that is there once for each of them. The number is that of the table.</summary>
+    AtHandColumn,
 }
 
 /// <summary>
