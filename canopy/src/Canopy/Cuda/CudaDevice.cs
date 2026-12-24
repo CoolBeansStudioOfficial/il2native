@@ -101,6 +101,12 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
         }
     }
 
+    /// <summary>For tests: called after a run is launched, before its end is waited for.</summary>
+    internal Action? AfterSubmit { get; set; }
+
+    /// <summary>For tests: takes the card away.</summary>
+    internal void Lose() => session!.Destroy();
+
     internal override DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options)
     {
         lock (turn)
@@ -116,7 +122,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                 }
                 session.Preparing = default;
                 (session.Attempts, session.MostBytes) = (0, MostBytes);
-                var result = session.Run(program, input, options, LongestKernel);
+                var result = session.Run(program, input, options, LongestKernel, AfterSubmit);
                 ready[program] = true;
                 return result with { Preparation = opened + session.Preparing, Submissions = session.Attempts };
             }
