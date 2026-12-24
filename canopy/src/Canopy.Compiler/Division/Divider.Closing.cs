@@ -11,8 +11,9 @@ sealed partial class Divider
 {
     /// <summary>What a repeat goes along.</summary>
     /// <param name="Kept">Which column of the fact stays the same, and the start is.</param>
-    /// <param name="Links">The rows that are the links, and where each begins and leads.</param>
-    sealed record Closure(int Kept, Relation Links, Expr From, Expr To);
+    /// <param name="Join">The join of facts and links.</param>
+    /// <param name="Side">Which of its sides the links are, and where each begins and leads.</param>
+    sealed record Closure(int Kept, Join Join, int Side, Expr From, Expr To);
 
     /// <summary>What a repeat goes along if it is a closure and nothing else, or null.</summary>
     static Closure? ClosureOf(IReadOnlyList<Rule> repeat, FactTable fact, Layouts layouts)
@@ -33,7 +34,7 @@ sealed partial class Divider
         var emit = ((Emit)rule.Output).Columns.Select(c => Nodes.Replace(c, names)).ToList();
         var moved = Which(at);
         if (moved < 0 || Which(emit[1 - moved]) != 1 - moved || Nodes.All(emit[moved]).OfType<Local>().Any(l => l.Equals(scan.Row)) || Nodes.All(emit[moved]).Any(n => n is FactOf or ColumnOf { Row: not Local } && ReadsIt(n))) return null;
-        return new(1 - moved, links, from, emit[moved]);
+        return new(1 - moved, join, links == join.Right ? 0 : 1, from, emit[moved]);
     }
 
     /// <summary>Whether two values are the same if and only if what is stored of them is, in 32 bits.</summary>
@@ -45,10 +46,15 @@ sealed partial class Divider
         // What is found that way is in order and different, so nothing else may be put to it afterwards. Tables are finished right after a step.
         if (facts is not [var fact] || (FactTable)fact.Layout.Table is var table && (uses.Of(table.Name) is not { Way: FinishingWay.Sorted } use || use.Last != now + 1)) return [];
         if (ClosureOf([.. step.Rules.Select(r => r.Rule)], table, layouts) is not { } closure) return [];
+        // Links of which some are filtered out are not taken this way.
+        var sought = divided.Sides[(divided.Parts.Index().First(p => ReferenceEquals(p.Item, closure.Join)).Index, closure.Side)];
+        if (sought.Steps.Any(s => divided.Parts[s] is not Let)) return [];
+        var route = RouteOf(step.Partition, sought);
         var (from, to) = (Column(), Column());
-        var rows = Rows(closure.Links, VariablesOf([closure.From, closure.To]));
+        var rows = route.From;
         Apply(rows, [from, to], w =>
         {
+            foreach (var each in route.Steps) each.Define!(w);
             w.Store([from], w.Evaluate(closure.From));
             w.Store([to], w.Evaluate(closure.To));
         });

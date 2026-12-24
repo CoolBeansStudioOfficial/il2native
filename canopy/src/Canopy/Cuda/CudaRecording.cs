@@ -411,11 +411,29 @@ sealed class CudaRecording
         var (starts, ends, from, to) = (Slot(closure[2]), Slot(closure[3]), Slot(closure[5]), Slot(closure[6]));
 
         // Every start and every place gets a number, in the order of their values.
-        var (one, ways, twice) = (Rows(Schedule.One), NewCount(), NewCount());
+        // With few links the lists are done before rows of bits are set up, so nothing is numbered then.
+        var (one, ways, twice, fewest) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
+        var (allLinks, allBefore) = (links, before);
+        (links, before) = (NewCount(), NewCount());
+        Add(Step.Scale, fewest, one, CudaClosing.FewestLinks);
+        Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
+        Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
         Add(Step.Scale, twice, links, 2);
         Add(Step.Add, ways, twice, before);
         var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
         var (placeCount, placeValues, placed) = Numbered(ways, closure[8], (links, from), (links, to), (before, ends));
+
+        // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
+        var isChosen = NewCount();
+        Run(CudaClosing.Choose, [Allowed, placeCount, startCount, links, before, isChosen, isKeptFirst ? 1 : 0], isAlone: true);
+        Flush();
+        (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
+        int Chosen(int count)
+        {
+            var chosen = NewCount();
+            Add(Step.IfAtMost, chosen, one, isChosen, count);
+            return chosen;
+        }
 
         // Places that lead to each other are one node.
         var (group, groupNumbers, groupOf, groups) = (NewSlot(), NewSlot(), NewSlot(), NewCount());
@@ -526,7 +544,7 @@ sealed class CudaRecording
         Flush();
         finished.AddRange([counted, begins, bits, items, startValues, placeValues]);
         ReleaseFinished();
-        Add(Step.IfNot, before, before, isUsed);
+        Add(Step.IfNot, allBefore, allBefore, isUsed);
 
         (int Count, int Values, List<int> Numbers) Numbered(int most, int turned, params (int Rows, int Values)[] columns)
         {

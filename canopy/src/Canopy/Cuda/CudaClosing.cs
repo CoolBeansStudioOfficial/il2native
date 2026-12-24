@@ -8,6 +8,14 @@ namespace Canopy.Cuda;
 /// </summary>
 static class CudaClosing
 {
+    /// <summary>
+    /// The least links, and links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
+    /// most places to most, so its lists get about as many facts as there are starts times places, each of at least 16 bytes against a bit. With fewer links the lists stay
+    /// short, and on fewer facts they are done before the bits are set up. Measured on an RTX 4070 SUPER: 9 to 25 million facts from 30,000 to 50,000 links took the bits
+    /// 0.6 to 0.9 times as long as lists; 360,000 facts from 60,000 links 6 times as long; chains and graphs with one link or so for each place as long or longer.
+    /// </summary>
+    public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 20;
+
     /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
     const uint MostWork = 1u << 27;
 
@@ -70,6 +78,25 @@ static class CudaClosing
 
     /// <summary>Rows, how much to add, result.</summary>
     public static readonly string Count = CudaLibrary.ForEach("words(2u)[row] = (uint)at(1u) + row;");
+
+    /// <summary>
+    /// The most bytes that a run may use, places, starts, links, what was found before, result, and whether the start is the column that is kept. The result is 1 if
+    /// rows of bits are taken: the graph calls for them, and they take no more than an eighth of the memory and no more work than is allowed, whatever the groups are.
+    /// </summary>
+    public static readonly string Choose = """
+        kernel(256) {
+            if (is_idle() || block + tid != 0u) { return; }
+            var places = at(1u);
+            var starts = at(2u);
+            var links = at(3u);
+            var is_first = arg(6u) != 0u;
+            var words_ = ((is_first ? places : starts) + 31ul) / 32ul;
+            var nodes = places + (is_first ? starts : 0ul);
+            var items = is_first ? starts : places;
+            var is_used = links >= FOR_PLACE * places && starts * places >= FACTS && words_ * nodes * 4ul <= at(0u) / 8ul && words_ * (nodes + links + at(4u) + items) <= WORK;
+            state[arg(5u)] = is_used ? 1ul : 0ul;
+        }
+        """.Replace("FOR_PLACE", $"{LinksForPlace}ul").Replace("FACTS", $"{FewestFacts}ul").Replace("WORK", $"{MostWork}ul");
 
     /// <summary>
     /// The most bytes that a run may use, nodes, bits, links, how many rows of bits give facts, how many bits are there at first. Then results: words for each node, words of
@@ -223,5 +250,5 @@ static class CudaClosing
         }
         """;
 
-    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give];
+    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give, Choose];
 }
