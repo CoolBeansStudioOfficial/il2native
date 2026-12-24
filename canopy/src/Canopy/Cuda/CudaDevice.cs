@@ -80,7 +80,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
     internal Action? WhilePreparing { get; set; }
 
     /// <summary>What the card's own kernels take to prepare, and what each character of a program's takes, as measured on one computer.</summary>
-    const double SecondsToOpen = 0.4, SecondsPerCharacter = 1.5e-6;
+    const double SecondsToOpen = 0.9, SecondsPerCharacter = 1.2e-6;
 
     /// <summary>Which programs are prepared. Read without waiting for a turn.</summary>
     readonly ConcurrentDictionary<ParallelProgram, bool> ready = new();

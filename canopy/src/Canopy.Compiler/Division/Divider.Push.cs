@@ -69,7 +69,7 @@ sealed partial class Divider
 
     /// <summary>Adds a kernel of such a repeat.</summary>
     /// <param name="body">The name of its body.</param>
-    KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, IReadOnlyList<int> writes, bool isLink)
+    KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, IReadOnlyList<int> writes, KernelForm form)
     {
         var (growing, first, isRead) = (GrowingIn(step), step.Grows[0], task.Node is FactOf or Scan);
         int Known(string fact) => named[Spread.BitsOf(NumberOf(step, fact))];
@@ -96,7 +96,7 @@ sealed partial class Divider
         {
             var (rule, wait) = (divided.RuleOf(task.Of), WaitAt(task.Of));
             var frame = FrameFor(rule);
-            if (isLink)
+            if (form == KernelForm.Link)
             {
                 var (reads, counts) = card.AddLinks(LinkOf(rule, wait, frame, growing, (w, isKnown) => Walk(w, rule, isKnown ? wait : null, !isKnown))!);
                 return new(reads, counts.With([frame.Rows]));
@@ -150,7 +150,7 @@ sealed partial class Divider
 
             case Spread.Push:
                 var passed = step.Arguments[command.At].Count(a => a.As == Parameter.PushLinks && a.Value.Is == Giving.Kernel);
-                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed) : cpu.AddPush(Facts());
+                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed, form == KernelForm.SpreadInRounds) : cpu.AddPush(Facts());
 
             case Spread.Counts:
                 return Counted([.. step.Rules.Skip(IndexOf((Rule)task.Node)).Take(Spread.MostCounted).Select(r =>
@@ -206,7 +206,7 @@ sealed partial class Divider
         // Whether a rule's row gives something. It may take what it waits for as known, or leave out all that is still open.
         Leaf Walk(KernelWriter w, Rule rule, Wait? known, bool onlyFinished)
         {
-            var (from, steps) = StepsOf(rule.Rows, growing)!.Value;
+            var (from, steps) = StepsOf(rule.Rows, growing);
             var open = OpenVariables(steps, growing);
             if (known?.Read is { } read) w.Suppose(read);
             var holds = from is Scan scan && growing.ContainsKey(scan.Table) && known is not { Read: null } && !onlyFinished ? w.Bit(Known(scan.Table), w.Here) : w.Bool(true);

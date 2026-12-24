@@ -21,6 +21,14 @@ public class BudgetTests
         Assert.DoesNotContain(reported, d => d.Severity >= DiagnosticSeverity.Warning);
     }
 
+    [Fact]
+    public void A_project_that_asks_sees_the_report_in_its_build_output()
+    {
+        var said = Assert.Single(Build.Reported(Source, ("CanopyReport", "true")), d => d.Id == "CANOPY012");
+        Assert.Equal(DiagnosticSeverity.Warning, said.Severity);
+        Assert.Contains("1 facts and 0 repeats", said.GetMessage());
+    }
+
     [Theory]
     [InlineData("CanopyMostKernels", "1")]
     [InlineData("CanopyMostKernelSize", "100")]

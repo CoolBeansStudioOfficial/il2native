@@ -2,8 +2,8 @@
   <!-- What a project imports to have rules: Canopy, and its compiler inside the C# compiler with what that runs on. -->
   <ItemGroup>
     <!-- What a project may set: CanopyMerging and CanopyCards to false, and the budget of each pipeline for one back end, which is
-         4096 kernels (CanopyMostKernels) of 16,000,000 characters together (CanopyMostKernelSize). -->
-    <CompilerVisibleProperty Include="CanopyMerging;CanopyCards;CanopyMostKernels;CanopyMostKernelSize" />
+         4096 kernels (CanopyMostKernels) of 16,000,000 characters together (CanopyMostKernelSize). With CanopyReport true, the build prints what each pipeline came to. -->
+    <CompilerVisibleProperty Include="CanopyMerging;CanopyCards;CanopyMostKernels;CanopyMostKernelSize;CanopyReport" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)../Canopy/Canopy.csproj" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)Canopy.Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <Analyzer Include="$(MSBuildThisFileDirectory)bin/$(Configuration)/net10.0/Canopy.dll" />

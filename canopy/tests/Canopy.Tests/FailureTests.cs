@@ -142,7 +142,10 @@ public class FailureTests
         }
     }
 
-    /// <summary>Section 4.1: after a failure the remaining kernels do nothing. A rule of a later stage, which would make a row for each of its input's, makes none.</summary>
+    /// <summary>
+    /// Section 4.1: after a failure the remaining kernels do nothing. A rule that reads what the failing one makes, and would make a row for each of
+    /// its input's, makes none. Kernels that did not have to wait for the failing one may go on beside it.
+    /// </summary>
     [Theory]
     [InlineData(1000)]
     [InlineData(100_000)]
@@ -154,7 +157,7 @@ public class FailureTests
             [Fact(Combine.Only)] public readonly partial record struct One(int Key, int V);
             [Fact(Combine.Only)] public readonly partial record struct Later(Ref<N> N, int V);
             [Stage(Reads = [typeof(N)])] public static class First { [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n.X / 2, n.X); }
-            [Stage(Reads = [typeof(N), typeof(One)])] public static class Second { [Rule] static Facts<Later> B(Table<N> ns, Table<One> ones) => from n in ns.Rows where n.X >= 0 select new Later(n, n.X); }
+            [Stage(Reads = [typeof(N), typeof(One)])] public static class Second { [Rule] static Facts<Later> B(Table<N> ns, Table<One> ones) => from n in ns.Rows join o in ones on n.X / 2 equals o.Key select new Later(n, o.V); }
             [Pipeline(Inputs = [typeof(N)], Stages = [typeof(First), typeof(Second)], Outputs = [typeof(One), typeof(Later)])] public static partial class P;
             public static class Host
             {

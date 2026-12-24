@@ -1,20 +1,27 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Canopy;
+using Canopy.Cuda;
 using Canopy.Examples;
 using Canopy.Examples.Calls;
 using Canopy.WebGpu;
 using CanopyTests;
 
-// Times reachability and ownership over Roslyn's call graph, from giving the inputs to having the outputs. Every answer is
-// compared with the one found one step at a time. The example of CANOPY.md section 3.2 runs solved and unsolved.
-//   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, to leave out scalar and the graphics cards, cards, to have only those, or parallel, to leave out scalar only] [the number of copies of the graph] [out=a file for the results, instead of timing.txt]
-// Everything that is printed goes to that file too. Before the runs, what preparing the kernels of each pipeline takes is measured on
-// each card, with an empty and with a filled cache.
-var warm = args.Length > 0 ? int.Parse(args[0]) : 9;
-var copies = args.Length > 2 && !args[2].StartsWith("out=") ? int.Parse(args[2]) : 1;
-using var results = new StreamWriter(args.FirstOrDefault(a => a.StartsWith("out="))?[4..] ?? "timing.txt") { AutoFlush = true };
-Console.SetOut(new Both(Console.Out, results));
-Console.WriteLine($"{DateTime.UtcNow:u}  {Environment.MachineName}, {Environment.ProcessorCount} threads");
+// Section 9 of CANOPY.md: limits and gains, recorded. Times reachability and ownership over Roslyn's call graph, from giving the inputs
+// to having the outputs, solved and unsolved, and every answer is compared with the one found one step at a time. Cards run everything
+// twice: with an empty folder of translated kernels, and with the folder the first pass filled. On CUDA the warm runs are also paired
+// with and without the report. Everything that is printed goes into results/<machine>.txt beside this file.
+//   dotnet run -c Release --project tests/Canopy.Timing [the number of warm runs] [cpu, cards, cuda or parallel] [the number of copies of the graph] [commit=what is measured]
+var warm = args.Length > 0 && int.TryParse(args[0], out var asked) ? asked : 9;
+var copies = args.Length > 2 && int.TryParse(args[2], out var times_) ? times_ : 1;
+
+// Otherwise the driver keeps kernels too, and a first run is not what it says.
+Environment.SetEnvironmentVariable("CUDA_CACHE_DISABLE", "1");
+var results = Directory.CreateDirectory(Path.Combine(Folder(), "results")).FullName;
+using var file = new StreamWriter(Path.Combine(results, $"{Environment.MachineName}.txt")) { AutoFlush = true };
+Console.SetOut(new Both(Console.Out, file));
+var commit = args.FirstOrDefault(a => a.StartsWith("commit="))?[7..] ?? Commit();
+Console.WriteLine($"{DateTime.UtcNow:u}  {Environment.MachineName}, {Environment.ProcessorCount} threads, commit {commit}, {warm} warm runs, {copies} copies of the graph");
 var graph = new CallGraphRuns();
 Console.WriteLine(graph.Size);
 var (reachable, inRounds, byTree, byGroup) = (graph.Reachable(copies), graph.InRounds(copies), graph.ByTree(copies), graph.ByGroup(copies));
@@ -25,51 +32,71 @@ var (encoded, places) = Encoding(10_000_000);
 int[] reached = [], owned = [];
 Simple("reachability", () => reached = Copied(graph.Reach().Reached, graph.Methods));
 Simple("ownership", () => owned = Copied(graph.Own(), graph.Parameters));
-if (!args.Contains("cpu")) Prepared(args.Contains("cuda"));
-using var cuda = args.Contains("cpu") ? null : Canopy.Cuda.CudaDriver.Open();
-using var library = args.Contains("cpu") || args.Contains("cuda") ? null : WebGpuLibrary.Open(Devices.LibraryPath);
-foreach (var device in (Device[])[.. args.Contains("parallel") || args.Contains("cards") || args.Contains("cuda") || library is null ? (Device[])[] : [Device.Scalar], .. args.Contains("cards") || args.Contains("cuda") ? (Device[])[] : [Device.SingleCore, Device.Cores], .. library?.Devices ?? [], .. cuda?.Devices ?? []])
+var cases = new List<Action<Device, int, bool>>();
+foreach (var unsolved in (bool[])[false, true])
 {
-    Console.WriteLine($"\n{device.Name}");
-    var runs = device == Device.Scalar ? 1 : warm;
-    Time("reachability", () => Reachable.Run(reachable, device), past => Reachable.Estimate(reachable, device, past), runs, o => o.Reached.Select(r => r.Method.Index), reached);
-    Time("ownership in rounds", () => OwnedInRounds.Run(inRounds, device), past => OwnedInRounds.Estimate(inRounds, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    Time("ownership by tree", () => OwnedByTree.Run(byTree, device), past => OwnedByTree.Estimate(byTree, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    Time("ownership by group", () => OwnedByGroup.Run(byGroup, device), past => OwnedByGroup.Estimate(byGroup, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), owned);
-    Time("one chain of 1M", () => OwnedByTree.Run(chain, device), past => OwnedByTree.Estimate(chain, device, past), runs, o => o.Owned.Select(r => r.Parameter.Index), Enumerable.Range(0, 1_000_000));
-    Time("10M ops unsolved", () => Encoded.Run(encoded, device, new() { Unsolved = true, Memory = Large }), past => Encoded.Estimate(encoded, device, past, new() { Unsolved = true }), Math.Min(runs, 5), o => o.EncodedAt.Select(e => (int)e.Offset), places);
-    Time("10M ops solved", () => Encoded.Run(encoded, device, new() { Memory = Large }), past => Encoded.Estimate(encoded, device, past), runs, o => o.EncodedAt.Select(e => (int)e.Offset), places);
+    var way = unsolved ? "unsolved" : "solved";
+    Case($"reachability {way}", unsolved, 0, (d, o) => Reachable.Run(reachable, d, o), (d, o, past) => Reachable.Estimate(reachable, d, past, o), o => o.Reached.Select(r => r.Method.Index), () => reached);
+    Case($"ownership in rounds {way}", unsolved, 0, (d, o) => OwnedInRounds.Run(inRounds, d, o), (d, o, past) => OwnedInRounds.Estimate(inRounds, d, past, o), o => o.Owned.Select(r => r.Parameter.Index), () => owned);
+    Case($"ownership by tree {way}", unsolved, 0, (d, o) => OwnedByTree.Run(byTree, d, o), (d, o, past) => OwnedByTree.Estimate(byTree, d, past, o), o => o.Owned.Select(r => r.Parameter.Index), () => owned);
+    Case($"ownership by group {way}", unsolved, 0, (d, o) => OwnedByGroup.Run(byGroup, d, o), (d, o, past) => OwnedByGroup.Estimate(byGroup, d, past, o), o => o.Owned.Select(r => r.Parameter.Index), () => owned);
+    Case($"one chain of 1M {way}", unsolved, 0, (d, o) => OwnedByTree.Run(chain, d, o), (d, o, past) => OwnedByTree.Estimate(chain, d, past, o), o => o.Owned.Select(r => r.Parameter.Index), () => Enumerable.Range(0, 1_000_000).ToArray());
+    Case($"10M ops {way}", unsolved, Large, (d, o) => Encoded.Run(encoded, d, o), (d, o, past) => Encoded.Estimate(encoded, d, past, o), o => o.EncodedAt.Select(e => (int)e.Offset), () => places);
 }
 
-// What preparing takes, on cards opened anew. The second time they find what the first left in the folder.
-void Prepared(bool cudaOnly)
+if (!args.Contains("cards") && !args.Contains("cuda"))
+    foreach (var device in (Device[])[.. args.Contains("parallel") ? (Device[])[] : [Device.Scalar], Device.SingleCore, Device.Cores])
+        On(device, device == Device.Scalar ? 1 : warm, false, "");
+if (args.Contains("cpu")) return;
+var kernels = Directory.CreateTempSubdirectory("canopy-timing").FullName;
+try
 {
-    var folder = Directory.CreateTempSubdirectory("canopy-timing").FullName;
-    try
+    foreach (var cache in (string[])["empty", "filled"])
     {
-        foreach (var cache in (string[])["empty", "filled"])
-        {
-            using var cuda = Canopy.Cuda.CudaDriver.Open(cache: folder);
-            using var library = cudaOnly ? null : WebGpuLibrary.Open(Devices.LibraryPath, cache: folder);
-            foreach (var device in (Device[])[.. library?.Devices ?? [], .. cuda.Devices])
-            {
-                Console.WriteLine($"\n{device.Name}: preparing with an {cache} cache");
-                foreach (var (name, prepare) in (ReadOnlySpan<(string, Func<TimeSpan>)>)[
-                    ("reachability", () => Reachable.Prepare(device)), ("ownership in rounds", () => OwnedInRounds.Prepare(device)),
-                    ("ownership by tree", () => OwnedByTree.Prepare(device)), ("ownership by group", () => OwnedByGroup.Prepare(device)),
-                    ("encoding", () => Encoded.Prepare(device))])
-                    Console.WriteLine($"  {name,-20} {prepare().TotalMilliseconds,8:N1} ms");
-            }
-        }
+        using var cuda = CudaDriver.Open(cache: kernels);
+        using var library = args.Contains("cuda") ? null : WebGpuLibrary.Open(Devices.LibraryPath, cache: kernels);
+        foreach (var device in (Device[])[.. library?.Devices ?? [], .. cuda.Devices])
+            On(device, cache == "empty" ? 0 : warm, cache == "filled" && cuda.Devices.Contains(device), $", {cache} cache");
     }
-    finally
-    {
-        Directory.Delete(folder, recursive: true);
-    }
+}
+finally
+{
+    Directory.Delete(kernels, recursive: true);
+}
+
+return;
+
+void On(Device device, int runs, bool isPaired, string note)
+{
+    Console.WriteLine($"\n{device.Name}{note}");
+    foreach (var one in cases) one(device, runs, isPaired);
+}
+
+void Case<O>(string name, bool unsolved, long memory, Func<Device, RunOptions, RunResult<O>> run, Func<Device, RunOptions, IEnumerable<RunResult<O>>?, Estimate> estimate, Func<O, IEnumerable<int>> answer, Func<int[]> expected) where O : class
+{
+    var options = new RunOptions { Unsolved = unsolved, Memory = memory == 0 ? null : memory };
+    cases.Add((device, runs, isPaired) => Time(name, device, options, run, estimate, runs, isPaired, answer, expected()));
 }
 
 // The answer for every copy of the graph.
 int[] Copied(int[] rows, int size) => [.. Enumerable.Range(0, copies).SelectMany(i => rows.Select(r => i * size + r))];
+
+static string Folder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
+
+static string Commit()
+{
+    try
+    {
+        using var git = Process.Start(new ProcessStartInfo("git", "describe --always --dirty") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Folder() })!;
+        var said = git.StandardOutput.ReadToEnd().Trim();
+        git.WaitForExit();
+        return git.ExitCode == 0 ? said : "unknown";
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+        return "unknown";
+    }
+}
 
 // Operations in bodies, and where each goes.
 (Encoded.Input, int[]) Encoding(int size)
@@ -102,44 +129,51 @@ void Simple(string name, Action run)
 }
 
 // The first run also prepares the kernels, and learns how many rounds and how much memory there must be.
-void Time<O>(string name, Func<RunResult<O>> run, Func<IEnumerable<RunResult<O>>?, Estimate> estimate, int runs, Func<O, IEnumerable<int>> answer, IEnumerable<int> expected) where O : class
+void Time<O>(string name, Device device, RunOptions options, Func<Device, RunOptions, RunResult<O>> run, Func<Device, RunOptions, IEnumerable<RunResult<O>>?, Estimate> estimate, int runs, bool isPaired, Func<O, IEnumerable<int>> answer, IEnumerable<int> expected) where O : class
 {
+    var before = estimate(device, options, null).Time.TotalMilliseconds;
     var start = Stopwatch.GetTimestamp();
     RunResult<O> result;
-    var tries = 0;
-    var preparing = 0.0;
+    var (tries, preparing) = (0, 0.0);
     do
     {
-        (result, tries) = (run(), tries + 1);
+        (result, tries) = (run(device, options), tries + 1);
         preparing += result.Preparation.TotalMilliseconds;
     }
     while (result.Status is RunStatus.NeedsMoreRounds);
 
     if (result.Status != RunStatus.Done)
     {
-        Console.WriteLine($"  {name,-20} {result.Status}: {result.Problem}");
+        Console.WriteLine($"  {name,-30} {result.Status}: {result.Problem}");
         return;
     }
 
     var first = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-    var times = new double[runs];
-    var computing = new double[runs];
-    for (var i = 0; i < runs; i++)
+    var line = $"  {name,-30} first {first,8:N1} ms in {tries} run{(tries == 1 ? " " : "s")}, {preparing,8:N1} ms preparing, {result.Submissions} submissions";
+    var right = answer(result.Output!).SequenceEqual(expected);
+    if (runs > 0)
     {
-        start = Stopwatch.GetTimestamp();
-        result = run();
-        times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        computing[i] = result.Computation.TotalMilliseconds;
-        if (result.Status != RunStatus.Done) throw new InvalidOperationException(result.Problem);
+        var times = new double[runs];
+        for (var i = 0; i < runs; i++) times[i] = Once(options);
+        Array.Sort(times);
+        line += $"   then {times[runs / 2],8:N1} ms ({times[0]:N1} to {times[^1]:N1})   {result.MemoryNeeded >> 20} MB   expected {before:N1} ms, and {estimate(device, options, [result]).Time.TotalMilliseconds:N1} after one run";
     }
 
-    var isRight = answer(result.Output!).SequenceEqual(expected);
-    Array.Sort(times);
-    Array.Sort(computing);
-    Console.WriteLine(
-        $"  {name,-20} first {first,8:N1} ms in {tries} run{(tries == 1 ? " " : "s")}, {preparing:N1} ms preparing   then {times[runs / 2],8:N1} ms ({times[0]:N1} to {times[^1]:N1})   computing {computing[runs / 2],7:N2} ms   "
-        + (isRight ? "" : "WRONG ANSWER   ")
-        + $"{result.Costs.Max(c => c.Rounds)} rounds, {result.MemoryNeeded >> 20} MB   expected {estimate(null).Time.TotalMilliseconds:N1} ms, and {estimate([result]).Time.TotalMilliseconds:N1} after one run");
+    Console.WriteLine(line + (right ? "" : "   WRONG ANSWER"));
+
+    // Section 6 of CANOPY.md: the report costs nothing when unused. Turns are taken alternately, so that the machine treats both alike.
+    if (!isPaired) return;
+    var (without, with) = (double.MaxValue, double.MaxValue);
+    for (var i = 0; i < Math.Max(runs, 9); i++) (without, with) = (Math.Min(without, Once(options)), Math.Min(with, Once(options with { TimeRules = true })));
+    Console.WriteLine($"  {"",-30} least without the report {without:N2} ms, with it {with:N2} ms");
+
+    double Once(RunOptions asked)
+    {
+        var from = Stopwatch.GetTimestamp();
+        var again = run(device, asked);
+        var time = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+        return again.Status == RunStatus.Done ? time : throw new InvalidOperationException(again.Problem);
+    }
 }
 
 /// <summary>Writes to two places.</summary>

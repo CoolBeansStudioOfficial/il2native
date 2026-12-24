@@ -121,7 +121,7 @@ sealed class PlanDivision
     /// <summary>What a graphics card makes of a solution.</summary>
     /// <param name="Solution">The number of its node.</param>
     /// <param name="HasMaps">Whether anything is carried along the rows.</param>
-    public sealed record Folded(int Solution, bool HasMaps, IReadOnlyList<FoldedResult> Results);
+    public sealed record Folded(int Solution, bool HasMaps, IReadOnlyList<FoldedResult> Results, IReadOnlyDictionary<int, FoldedInto> Into);
 
     /// <summary>The solutions for which all of that is quick.</summary>
     public IReadOnlySet<(int Partition, int Solution)> Quick { get; } = new HashSet<(int, int)>();
@@ -357,7 +357,8 @@ sealed class PlanDivision
         var made = output.MadeFacts.ToLookup(m => (m.In.Index, m.At.Step));
         var folds = output.HasMaps.Select(h => h.Folding.Index).ToHashSet();
         var folded = output.FoldedResult.ToLookup(r => r.Of.Index);
-        Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)]));
+        var into = output.FoldedInto.ToLookup(r => r.Of.Index);
+        Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)], into[f.Index].ToDictionary(r => r.Number)));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
         Cuts = output.CutAt.ToLookup(c => Parts[c.Rule.Index], c => (((Local)Parts[c.Member.Index]).Id, c.Most));
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));

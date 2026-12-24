@@ -96,19 +96,14 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.Words >= 0, Traits.Valued) | If(fact.IsSmallest, Traits.Least),
     };
 
-    /// <summary>Whether there are few enough facts for an entry of the queue to say which it is of. Then they spread without rounds.</summary>
-    static bool IsWithoutRounds(IReadOnlyList<Spreading> facts) => facts.Count(f => f.Uses.Count > 0) <= CudaLibrary.MostSpread;
-
-    public override bool HasShortcuts(IReadOnlyList<Spreading> given) => IsWithoutRounds(given);
-
-    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing)
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, bool inRounds)
     {
         // The facts that something waits for come first, so their numbers are those of parts.
         List<Spreading> all = [.. given.Where(f => f.Uses.Count > 0), .. given.Where(f => f.Uses.Count == 0)];
         var waited = all.Count(f => f.Uses.Count > 0);
         var writers = given.SelectMany(f => f.Uses).Where(u => u.Target < 0).ToDictionary(u => u, u => recorder.Record(u.Body!));
         var form = If(all.Any(f => f.Uses.Any(u => u.Target < 0)), SpreadForm.Fences) | If(all.Any(f => f.Words >= 0), SpreadForm.Ring) | If(passing > 0 || Spreading.LinksOf(given).Count > 0, SpreadForm.Stops) | If(passing > 0, SpreadForm.Passing);
-        var reads = kernels.Add(() => (IsWithoutRounds(given) ? new Fill(Role.Spread, waited, passing) { Variant = (int)form } : new(Role.Push, changed)) with
+        var reads = kernels.Add(() => (inRounds ? new(Role.Push, changed) : new Fill(Role.Spread, waited, passing) { Variant = (int)form }) with
         {
             Inner = [.. all.Select(f => FactOf(f) with { Inner = [.. f.Uses.Select(UseOf)] })],
         }, writers.Values, given.Select(f => f.Rows));
