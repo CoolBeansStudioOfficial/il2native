@@ -162,7 +162,7 @@ public readonly record struct Extent(int Ways, int Rows);
 /// <summary>That rows are wanted for a clause.</summary>
 /// <param name="For">The clause whose cases they are for.</param>
 /// <param name="IsAny">Whether they are any rows, numbered from a number on. Otherwise they are chosen from those of a case.</param>
-[Fact(Combine.Any)] public readonly partial record struct IsWanted(Ref<Clause> Clause, Ref<Clause> For, bool IsAny, int From);
+[Fact(Combine.Any)] public readonly partial record struct IsSought(Ref<Clause> Clause, Ref<Clause> For, bool IsAny, int From);
 
 /// <summary>A row that some case of a clause has.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasAny(Ref<Clause> Clause, Ref<Declared> Table, Ref<Typed> Type, int Number);
@@ -175,7 +175,7 @@ public readonly record struct Extent(int Ways, int Rows);
 /// <param name="By">What makes that fact.</param>
 [Fact(Combine.Any, Nesting = 6000)] public readonly partial record struct Placed(Ref<Clause> Of, Ref<Placed>? Before, Ref<Item>? Step, Ref<Term>? Row, Ref<Placed>? By);
 
-/// <summary>What rows are for. See <see cref="IsWanted"/>.</summary>
+/// <summary>What rows are for. See <see cref="IsSought"/>.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsUsedFor(Ref<Placed> Placed, Ref<Clause> For, bool IsAny, int From);
 
 /// <summary>A row that some case of a clause has, or is about.</summary>

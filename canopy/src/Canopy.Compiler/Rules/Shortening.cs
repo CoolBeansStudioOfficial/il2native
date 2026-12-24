@@ -19,7 +19,7 @@ namespace Canopy.Compiler.Rules;
     Reads = [
         typeof(Formula), typeof(Meaning), typeof(Typed), typeof(Declared), typeof(Name), typeof(Field), typeof(Turn), typeof(Saying), typeof(Clause), typeof(Item), typeof(Grouping), typeof(Mention),
         typeof(IsOutput)],
-    Rules = [typeof(Speaking), typeof(Helping), typeof(CountingWays), typeof(Wanting), typeof(Placing), typeof(Resting), typeof(Gathering), typeof(Proving), typeof(Costing)])]
+    Rules = [typeof(Speaking), typeof(Helping), typeof(CountingWays), typeof(Wanting), typeof(Seating), typeof(Resting), typeof(Gathering), typeof(Proving), typeof(Costing)])]
 public static class Shortening
 {
     /// <summary>How many cases a clause may have, how many ways to choose its rows are tried, and how many rows it may have for that.</summary>
@@ -181,7 +181,7 @@ public static class Shortening
         select new IsTried(one.Goal.Of, one.By);
 
     [Rule]
-    static Facts<HasAny> AnyRows(Table<IsWanted> all, Table<StepNumber> steps) =>
+    static Facts<HasAny> AnyRows(Table<IsSought> all, Table<StepNumber> steps) =>
         from one in all
         where one.IsAny
         join step in steps on one.Clause equals step.Item.Of
@@ -201,7 +201,7 @@ public static class Shortening
 
     [Rule]
     static Facts<Case> Cases(Table<IsCased> all, Table<IsUsedFor> used) =>
-        from one in all join rows in used on new { For = one.Of, one.Of, IsAny = true, From = 0 } equals new { rows.For, rows.Placed.Of, rows.IsAny, rows.From } where Placing.IsComplete(rows.Placed) select new Case(rows.Placed, one.As);
+        from one in all join rows in used on new { For = one.Of, one.Of, IsAny = true, From = 0 } equals new { rows.For, rows.Placed.Of, rows.IsAny, rows.From } where Seating.IsComplete(rows.Placed) select new Case(rows.Placed, one.As);
 
     [Rule]
     static Facts<HasRow> RowsOfCase(Table<Case> cases, Table<RestsOn> rests, Table<HasStep> steps) =>
@@ -217,7 +217,7 @@ public static class Shortening
     static Facts<HasRow> RowOfHead(Table<Case> cases, Table<SaysOf> says) =>
         from one in cases.Rows
         join said in says on new { Rows = one.Root, Formula = one.Root.Of.Made } equals new { said.Rows, said.Formula }
-        from row in Placing.FirstColumn(said.Term)
+        from row in Seating.FirstColumn(said.Term)
         select new HasRow(one, row);
 
     [Rule]
@@ -225,7 +225,7 @@ public static class Shortening
         from one in cases.Rows
         join clause in tried on one.Root.Of equals clause.Of
         join rows in used on new { For = clause.Of, Of = clause.By, IsAny = false } equals new { rows.For, rows.Placed.Of, rows.IsAny }
-        where Placing.IsComplete(rows.Placed)
+        where Seating.IsComplete(rows.Placed)
         join other in rests on rows.Placed equals other.Rows
         join step in steps on other.Other equals step.Rows
         where step.Step.By is null
@@ -238,7 +238,7 @@ public static class Shortening
         from one in cases.Rows
         join clause in tried on one.Root.Of equals clause.Of
         join rows in used on new { For = clause.Of, Of = clause.By, IsAny = false } equals new { rows.For, rows.Placed.Of, rows.IsAny }
-        where Placing.IsComplete(rows.Placed) && !one.IsForeign.Contains(rows.Placed)
+        where Seating.IsComplete(rows.Placed) && !one.IsForeign.Contains(rows.Placed)
         select new TriesOn(one, rows.Placed);
 
     [Rule] static Facts<IsLookedAt> LooksAtCase(Table<Case> cases, Table<RestsOn> rests) => from one in cases.Rows join other in rests on one.Root equals other.Rows select new IsLookedAt(one, other.Other);
@@ -267,7 +267,7 @@ public static class Shortening
         from asked in AskedBy(test.Term)
         from row in asked.A
         from made in step.Step.Row
-        from key in Placing.FirstColumn(made)
+        from key in Seating.FirstColumn(made)
         join x in ones.Rows on new { In = one, Term = row } equals new { x.In, x.Term }
         join y in others.Rows on new { In = one, Term = key } equals new { y.In, y.Term }
         select new IsAlike(one, other.Depth, step.Test, x, y);
@@ -281,7 +281,7 @@ public static class Shortening
         join test in tests on new { step.Rows, step.Test } equals new { test.Rows, test.Test }
         from asked in AskedBy(test.Term)
         from made in step.Step.Row
-        from value in Placing.SecondColumn(made)
+        from value in Seating.SecondColumn(made)
         join x in ones.Rows on new { In = one, Kind = NodeKind.ValueOf, A = (Ref<Term>?)asked } equals new { x.In, x.Term.Kind, x.Term.A }
         join y in others.Rows on new { In = one, Term = value } equals new { y.In, y.Term }
         select new IsAlike(one, other.Depth, step.Test, x, y);
@@ -305,7 +305,7 @@ public static class Shortening
         from asked in AskedBy(test.Term)
         from row in asked.A
         from made in step.Step.Row
-        from key in Placing.FirstColumn(made)
+        from key in Seating.FirstColumn(made)
         join x in ones.Rows on new { one.In, Term = row } equals new { x.In, x.Term }
         join y in others.Rows on new { one.In, Term = key } equals new { y.In, y.Term }
         where !x.SameAs.Contains(y)
@@ -686,17 +686,17 @@ static class CountingWays
 [Repeat(BoundedBy = "how facts are made from each other")]
 static class Wanting
 {
-    [Rule] static Facts<IsWanted> AnyRows(Table<IsCased> all) => from one in all select new IsWanted(one.Of, one.Of, true, 0);
+    [Rule] static Facts<IsSought> AnyRows(Table<IsCased> all) => from one in all select new IsSought(one.Of, one.Of, true, 0);
 
-    [Rule] static Facts<IsWanted> RowsToTry(Table<IsTried> all) => from one in all select new IsWanted(one.By, one.Of, false, 0);
+    [Rule] static Facts<IsSought> RowsToTry(Table<IsTried> all) => from one in all select new IsSought(one.By, one.Of, false, 0);
 
     [Rule]
-    static Facts<IsWanted> ForMakers(Table<IsWanted> all, Table<OpensTo> opened, Table<Clause> clauses) =>
-        from one in all join step in opened on one.Clause equals step.Item.Of join maker in clauses.Rows on step.Fact equals maker.Makes select new IsWanted(maker, one.For, one.IsAny, Placing.FirstFor(step.Item, one.IsAny, one.From));
+    static Facts<IsSought> ForMakers(Table<IsSought> all, Table<OpensTo> opened, Table<Clause> clauses) =>
+        from one in all join step in opened on one.Clause equals step.Item.Of join maker in clauses.Rows on step.Fact equals maker.Makes select new IsSought(maker, one.For, one.IsAny, Seating.FirstFor(step.Item, one.IsAny, one.From));
 }
 
 [Repeat(BoundedBy = "how many rows there are, and how deep expressions are")]
-static class Placing
+static class Seating
 {
     // Rows, one step after another.
 
@@ -709,10 +709,10 @@ static class Placing
     /// <summary>The number of the first row of a step.</summary>
     internal static int FirstFor(Ref<Item> step, bool isAny, int from) => isAny ? from + (step.RowsBefore ?? 0) : 0;
 
-    [Rule] static Facts<Placed> Nothing(Table<IsWanted> all) => from one in all select new Placed(one.Clause, null, null, null, null);
+    [Rule] static Facts<Placed> Nothing(Table<IsSought> all) => from one in all select new Placed(one.Clause, null, null, null, null);
 
     [Rule]
-    static Facts<IsUsedFor> NothingYet(Table<IsWanted> all, Table<Placed> placed) =>
+    static Facts<IsUsedFor> NothingYet(Table<IsSought> all, Table<Placed> placed) =>
         from one in all join start in placed.Rows on new { Of = one.Clause, Step = (Ref<Item>?)null } equals new { start.Of, start.Step } select new IsUsedFor(start, one.For, one.IsAny, one.From);
 
     [Rule]
@@ -900,11 +900,11 @@ static class Placing
 [Repeat(BoundedBy = "how many rows there are")]
 static class Resting
 {
-    [Rule] static Facts<HasStep> Itself(Table<Placed> placed) => from one in placed.Rows where Placing.IsComplete(one) select new HasStep(one, one);
+    [Rule] static Facts<HasStep> Itself(Table<Placed> placed) => from one in placed.Rows where Seating.IsComplete(one) select new HasStep(one, one);
 
     [Rule] static Facts<HasStep> Earlier(Table<HasStep> all) => from one in all from before in one.Step.Before select new HasStep(one.Rows, before);
 
-    [Rule] static Facts<RestsOn> OnItself(Table<Placed> placed) => from one in placed.Rows where Placing.IsComplete(one) select new RestsOn(one, one, 0);
+    [Rule] static Facts<RestsOn> OnItself(Table<Placed> placed) => from one in placed.Rows where Seating.IsComplete(one) select new RestsOn(one, one, 0);
 
     [Rule] static Facts<RestsOn> OnMakers(Table<RestsOn> all, Table<HasStep> steps) => from one in all join step in steps on one.Other equals step.Rows from maker in step.Step.By select new RestsOn(one.Rows, maker, one.Depth + 1);
 }

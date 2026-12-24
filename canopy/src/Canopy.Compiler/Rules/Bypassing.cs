@@ -38,7 +38,7 @@ public static class Bypassing
         fact.Combine != Combining.Union && fact.Keys == 1 && fact.Columns.Count == 1 && fact.Nesting == 0 && fact.Columns.At(0) is { } about && about.Type.Form == TypeForm.Ref;
 
     /// <summary>The table that a type refers to a row of.</summary>
-    static Ref<Declared>? RowOf(Ref<Typed> type) =>
+    internal static Ref<Declared>? RowOf(Ref<Typed> type) =>
         type.Form == TypeForm.Ref ? type.Declared : type.Form == TypeForm.Optional && type.Of is { } inside && inside.Form == TypeForm.Ref ? inside.Declared : null;
 
     [Rule]

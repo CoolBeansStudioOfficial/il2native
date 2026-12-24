@@ -38,46 +38,45 @@ sealed class Solver
     /// <summary>What was put into rules in place of facts and looks at memory more than once.</summary>
     readonly HashSet<(string Rule, string Fact)> replaced = [];
 
-    Solver(Pipeline plan, HashSet<(string, string)> kept)
+    /// <summary>What of that is finished before the pass that the rule is in.</summary>
+    IReadOnlyList<(string Rule, string Fact)> atHand = [];
+
+    /// <param name="shortest">The steps of the plan without what they do not need.</param>
+    Solver(Pipeline plan, IReadOnlyList<PlanStep> shortest, General.Finding found, HashSet<(string, string)> kept)
     {
         (this.plan, this.kept) = (plan, kept);
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
-        var shortest = Shortest.Of(plan.Contents, plan.Outputs);
-        var found = General.Of([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
-        var general = new Queue<General?>(found.Rules);
-        steps = [.. shortest.Select(s => new Step(s, s is RunRule ? general.Dequeue() : null) { MayShare = s is Repeat repeat && !found.WithValues.Contains(repeat) })];
+        var (rules, repeats) = (0, 0);
+        steps = [.. shortest.Select(step => step is RunRule run ? new Step(step, found.Others.Contains(rules++) ? null : General.From(run.Rule, name => tables[name])) : new Step(step, null) { MayShare = !found.WithValues.Contains(repeats++) })];
         assumed = found.Tilings;
     }
 
     public static Pipeline Solve(Pipeline plan)
     {
-        var (solver, solved) = Solve(plan, []);
+        var shortest = Shortest.Of(plan.Contents, plan.Outputs);
+        var found = General.Find([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
+        var (solver, solved) = Solve([]);
 
         // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
         // is stored for others anyway, reading it is less.
-        HashSet<(string, string)> stored = [.. solver.replaced.Where(r => solver.IsAtHand(r.Rule, r.Fact))];
+        HashSet<(string, string)> stored = [.. solver.atHand];
         if (stored.Count == 0) return solved;
-        var reading = Solve(plan, stored).Solved;
+        var reading = Solve(stored).Solved;
         return StepsOf(reading) <= StepsOf(solved) ? reading : solved;
+
+        (Solver Solver, Pipeline Solved) Solve(HashSet<(string, string)> kept)
+        {
+            var solver = new Solver(plan, shortest, found, kept);
+            solver.Tile();
+            solver.Eliminate();
+            solver.PassThrough();
+            solver.Share();
+            return (solver, solver.Combined());
+        }
 
         static int StepsOf(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);
     }
-
-    static (Solver Solver, Pipeline Solved) Solve(Pipeline plan, HashSet<(string, string)> kept)
-    {
-        var solver = new Solver(plan, kept);
-        solver.Tile();
-        solver.Eliminate();
-        solver.PassThrough();
-        solver.Share();
-        return (solver, solver.Combined());
-    }
-
-    /// <summary>Whether a fact is finished before the pass that a rule is in.</summary>
-    bool IsAtHand(string rule, string fact) =>
-        steps.Where(s => Produces(s).Contains(fact)).ToList() is { Count: > 0 } producers && steps.Where(s => s.General?.Rule == rule).ToList() is { Count: > 0 } readers
-        && readers.All(r => producers.All(p => p.Level < r.Level));
 
     // What steps read and produce.
 
@@ -239,7 +238,12 @@ sealed class Solver
     Pipeline Combined()
     {
         var kinds = new List<General>();
-        var levels = Fused.Levels([.. steps.Zip(NeedsOf(), (s, needs) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)needs))]);
+        List<(string Rule, string Fact)> again = [.. replaced];
+        IReadOnlyList<int> Those(Func<Step, bool> isOne) => [.. steps.Index().Where(s => isOne(s.Item)).Select(s => s.Index)];
+        var (levels, toRead) = Fused.Levels(
+            [.. steps.Zip(NeedsOf(), (s, needs) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)needs))],
+            [.. again.Select(a => (Those(s => s.General?.Rule == a.Rule), Those(s => Produces(s).Contains(a.Fact))))]);
+        atHand = [.. toRead.Select(i => again[i])];
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
