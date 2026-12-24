@@ -233,6 +233,16 @@ public class ShortestTests
     [InlineData(1000, 40)]
     public void Random_detours_agree(int from, int count) => Parallel.For(from, from + count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, seed => Agree($"program {seed}", Random(seed), _ => { }));
 
+    /// <summary>A test of many parts is taken apart and written again in order, however many they are.</summary>
+    [Fact]
+    public void A_hundred_conditions_say_what_they_said()
+    {
+        var random = new Random(7);
+        var conditions = Enumerable.Range(0, 100).Select(i => (i % 10) switch { 0 => "l.From.Has", 1 => "!l.To.Odd", 2 => "l.X > 0", _ => $"l.X != {i + 5}" }).OrderBy(_ => random.Next());
+        var rules = Spread("Table<N> ns) => from n in ns.Rows where n.Has select new Got(n)", "&& " + string.Join(" && ", conditions));
+        Agree("a hundred conditions", Start + rules + End, _ => { });
+    }
+
     static void Agree(string name, string source, Action<Pipeline> check)
     {
         var program = Build.Load(source);
