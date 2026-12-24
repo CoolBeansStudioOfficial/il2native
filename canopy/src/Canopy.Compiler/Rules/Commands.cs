@@ -38,7 +38,7 @@ public enum Parameter
     ConcatRows = 32 * (int)CommandKind.Concat, ConcatFrom, ConcatTotal, ConcatTo,
     ScatterAt = 32 * (int)CommandKind.Scatter, ScatterValue, ScatterRows, ScatterPlaces, ScatterResult, ScatterRest,
     CollapseFrom = 32 * (int)CommandKind.Collapse, CollapseTo, CollapseLinks, CollapseRows, CollapseGroup, CollapseIsEitherWay,
-    GatherKey = 32 * (int)CommandKind.Gather, GatherValue, GatherRows, GatherPlaces, GatherStart, GatherMembers, GatherWords,
+    GatherKey = 32 * (int)CommandKind.Gather, GatherValue, GatherRows, GatherPlaces, GatherStart, GatherMembers,
     FoldKernel = 32 * (int)CommandKind.Fold, FoldRows, FoldReads, FoldCounts, FoldGroupRows, FoldMapWords, FoldStartWords, FoldResults,
     ProduceKernel = 32 * (int)CommandKind.Produce, ProduceRows, ProduceReads, ProduceCounts, ProduceMade, ProduceWrites, ProduceChanges, ProduceIsSet,
     AlongKernel = 32 * (int)CommandKind.Along, AlongMeasure, AlongRows, AlongReads, AlongCounts, AlongStates, AlongTotals, AlongResults, AlongChanges,

@@ -122,7 +122,7 @@ sealed class Liveness
         Along c => [.. c.Reads, .. WrittenBy(c)],
         Chain c => [.. c.Reads, .. WrittenBy(c)],
         Quotient => [],
-        Gather c => [c.Key, c.Value, c.Start, c.Members, .. c.Words ?? []],
+        Gather c => [c.Key, c.Value, c.Start, c.Members],
         Lookup c => [c.Left, .. c.Words, c.Start, c.Members],
         Unpack c => [c.Bits, c.Index],
         Count c => [.. c.Reads, c.Numbers],
