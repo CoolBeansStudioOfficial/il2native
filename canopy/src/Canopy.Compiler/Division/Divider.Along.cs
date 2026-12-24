@@ -30,11 +30,12 @@ sealed partial class Divider
 
     /// <summary>Adds the kernel that goes along the rows, or the one that only finds what is carried on.</summary>
     /// <param name="arePlain">Whether all that is done for a row is quick, and only with what the row itself has.</param>
+    /// <param name="isTabled">Whether a table finds its state, which the kernel that goes along the rows then has in a column.</param>
     /// <param name="puts">Where each result goes, and its columns.</param>
     /// <param name="changes">The columns of places that results go to.</param>
-    KernelReads AddAlong(Solved solved, int partition, PlanDivision.Told told, bool arePlain, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyList<int> changes, bool isMeasure)
+    KernelReads AddAlong(Solved solved, int partition, PlanDivision.Told told, bool arePlain, bool isTabled, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyList<int> changes, bool isMeasure)
     {
-        var states = solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts).Select(s => (s.Before.Type, layouts.Leaves(s.Before.Type).Count)).ToList();
+        var states = solved.Parts.OfType<CarriedState>().Where(s => !s.Restarts && (isMeasure || !isTabled)).Select(s => (s.Before.Type, layouts.Leaves(s.Before.Type).Count)).ToList();
         var totals = solved.Parts.OfType<CarriedTotal>().Select(t => t.Before.Type).ToList();
         return cpu.AddAlong(
             [.. states.SelectMany(s => layouts.Leaves(s.Type)), .. totals.Select(_ => Primitive.I64)], w => [.. Tell(w, partition, told, 0).Select(w.Keep)],
