@@ -110,6 +110,7 @@ sealed unsafe partial class GpuSession : IDisposable
     readonly long mostWords;
     readonly uint alignment;
     readonly bool takesThreads;
+    readonly bool hasSubgroups;
     readonly int windowBits;
     readonly Dictionary<int, Views> views = [];
 
@@ -126,13 +127,22 @@ sealed unsafe partial class GpuSession : IDisposable
         native.AdapterGetLimits(adapter, &limits);
         limits.Next = null;
         // Several threads may use the device at once, if the library lets them.
-        const int Timestamps = 9, ManyThreads = 0x50004;
+        // Threads of a subgroup can work together, if there are enough of them for a group to have room for all of its subgroups.
+        const int Timestamps = 9, Subgroups = 0x12, ManyThreads = 0x50004, FewestInSubgroup = 8;
+        var info = new Native.AdapterInfo();
+        native.AdapterGetInfo(adapter, &info);
+        hasSubgroups = info.SubgroupMinSize >= FewestInSubgroup && native.AdapterHasFeature(adapter, Subgroups) != 0;
+        native.AdapterInfoFreeMembers(info);
         var hasTimes = native.AdapterHasFeature(adapter, Timestamps) != 0;
         takesThreads = native.AdapterHasFeature(adapter, ManyThreads) != 0;
-        var features = stackalloc int[2] { hasTimes ? Timestamps : ManyThreads, ManyThreads };
+        var features = stackalloc int[3];
+        var count = 0u;
+        if (hasTimes) features[count++] = Timestamps;
+        if (takesThreads) features[count++] = ManyThreads;
+        if (hasSubgroups) features[count++] = Subgroups;
         var description = new Native.DeviceDescriptor
         {
-            FeatureCount = (hasTimes ? 1u : 0) + (takesThreads ? 1u : 0),
+            FeatureCount = count,
             Features = features,
             Limits = &limits,
             Lost = new()
@@ -194,8 +204,9 @@ sealed unsafe partial class GpuSession : IDisposable
         var layouts = stackalloc nint[2] { first, secondLayout };
         var layout = new Native.PipelineLayoutDescriptor { LayoutCount = 2, Layouts = layouts };
         var result = new Views(first, native.DeviceCreatePipelineLayout(device, &layout), []);
-        var made = Pipelines(GpuCommands.All, windows, result.PipelineLayout);
-        for (var i = 0; i < made.Count; i++) result.Commands.Add(GpuCommands.All[i], made[i]);
+        IReadOnlyList<string> commands = hasSubgroups ? [.. GpuCommands.All, .. GpuCommands.WithSubgroups] : GpuCommands.All;
+        var made = Pipelines(commands, windows, result.PipelineLayout);
+        for (var i = 0; i < made.Count; i++) result.Commands.Add(commands[i], made[i]);
         return views[windows] = result;
     }
 

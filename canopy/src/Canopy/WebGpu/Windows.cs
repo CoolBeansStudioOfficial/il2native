@@ -25,6 +25,14 @@ static class Windows
         var declaration = $"@group(0) @binding(0) var<storage, read_write> heap: array<{element}>;";
         var body = text.Remove(text.IndexOf(declaration, StringComparison.Ordinal), declaration.Length);
         var all = new StringBuilder();
+
+        // What a kernel asks for comes before anything else in it.
+        if (body.StartsWith(GpuCommands.Subgroups, StringComparison.Ordinal))
+        {
+            all.Append(GpuCommands.Subgroups);
+            body = body[GpuCommands.Subgroups.Length..];
+        }
+
         for (var i = 0; i < windows; i++) all.Append($"@group(0) @binding({(i == 0 ? 0 : FirstBinding + i - 1)}) var<storage, read_write> heap{i}: array<{element}>;\n");
         var used = Rewritten(body);
         Function("load", "", "u32", place => isShared ? $"return atomicLoad(&{place});" : $"return {place};");
