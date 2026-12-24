@@ -86,6 +86,49 @@ public class ProgramTests
         Assert.Equal(["Count { Node = Node#0, Leaves = 2 }", "Count { Node = Node#2, Leaves = 2 }"], counts);
     }
 
+    /// <summary>
+    /// What is made of a sequence has room for a part of its rows at first. One rule here makes something of nearly every row, one of very
+    /// few, one writes several pieces for some, and in between their numbers change from run to run of the same program.
+    /// </summary>
+    [Fact]
+    public void Sequences_with_any_number_of_results_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            public enum Mood { Calm, Loud, Wild }
+            [Table] public readonly partial record struct Sound(int Level, int At);
+            [Fact(Combine.Any)] public readonly partial record struct Heard(Ref<Sound> Sound, int Level);
+            [Fact(Combine.Any)] public readonly partial record struct Peak(Ref<Sound> Sound, int At, long Twice);
+            static class Rules
+            {
+                static Mood Next(Sound s, Mood was) => s.Level > 90 ? Mood.Wild : s.Level > 50 ? Mood.Loud : s.Level < 3 ? Mood.Calm : was;
+                [Rule] static Facts<Heard> Hears(Table<Sound> all) => from s in all.SolveSequence(Mood.Calm, (Sound s, Mood was) => Next(s, was)) where s.Before != Mood.Calm select new Heard(s.Row, s.Row.Level);
+                [Rule] static Facts<Peak> Peaks(Table<Sound> all) => from s in all.SolveSequence(Mood.Calm, (Sound s, Mood was) => Next(s, was)) where s.Before == Mood.Wild && s.After == Mood.Calm select new Peak(s.Row, s.Row.At, s.Row.At * 2L);
+                [Rule] static Bytes Notes(Table<Sound> all) => (from s in all.SolveSequence(Mood.Calm, (Sound s, Mood was) => Next(s, was)) where s.After == Mood.Loud orderby s.Row select s.Row).WriteBytes(r => Write.Byte((byte)r.Level) + Write.Unsigned((ulong)r.At) + Write.Text("!"));
+            }
+            [Stage(Reads = [typeof(Sound)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Sound)], Stages = [typeof(S)], Outputs = [typeof(Heard), typeof(Peak)])] public static partial class Sounds;
+            public static class Host
+            {
+                public static object Fill(int rows, int least)
+                {
+                    var (input, random) = (new Sounds.Input(), new System.Random(rows));
+                    for (var i = 0; i < rows; i++) input.Sound.Add(new(random.Next(least, 100), i));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Sounds")!;
+        var inputs = new (int Rows, int Least)[] { (30_000, 0), (30_000, 3), (30_000, 45), (5000, 0), (4000, 40), (100_000, 2), (1, 0), (100_000, 95) }
+            .Select(s => program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [s.Rows, s.Least])!).Select(i => (Input: i, Expected: Agreement.Run(type, i, Device.Scalar))).ToList();
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library))
+                foreach (var (input, expected) in inputs)
+                    Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+        });
+    }
+
     [Fact]
     public void The_same_source_gives_the_same_generated_code()
     {

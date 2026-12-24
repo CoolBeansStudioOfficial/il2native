@@ -140,7 +140,7 @@ sealed class PlanDivision
     public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards)
     {
         // The rules come first among all owners, and then the solutions.
-        var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(p.Plan, s.Step, p.IsSolved, isMerged)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
+        var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
         var library = new Layouts(new Library(
             plans.SelectMany(p => p.Plan.Contents.Types).DistinctBy(t => t.Name).ToSeq(), plans.SelectMany(p => p.Plan.Contents.Tables).DistinctBy(t => t.Name).ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
@@ -150,7 +150,7 @@ sealed class PlanDivision
             .ToList();
 
         // Trees do not depend on what goes over their rows. So rules divide them even where the rest of a step is not divided by rules yet.
-        var others = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is not Solved && !CanDivide(p.Plan, s.Step, p.IsSolved, isMerged) && !repeats.Any(r => r.Plan == i && r.Number == s.Number)).SelectMany(s => Reading.Model.RulesOf(s.Step)).Where(r => Nodes.All(r.Rows).Any(IsTree)).Select(r => (Plan: i, Rule: r))).ToList();
+        var others = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is not Solved && !CanDivide(s.Step) && !repeats.Any(r => r.Plan == i && r.Number == s.Number)).SelectMany(s => Reading.Model.RulesOf(s.Step)).Where(r => Nodes.All(r.Rows).Any(IsTree)).Select(r => (Plan: i, Rule: r))).ToList();
         var input = new RuleDividing.Input();
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
         foreach (var (plan, _) in plans)
@@ -366,8 +366,6 @@ sealed class PlanDivision
 
     static Stored StoredAs(char kind) => kind switch { 'w' => Stored.Wide, 's' => Stored.Small, 'b' => Stored.Text, _ => Stored.Narrow };
 
-    /// <summary>Whether there are rules for everything that a step needs.</summary>
-    static bool CanDivide(Pipeline plan, PlanStep step, bool isSolved, bool isMerged) =>
-        step is Solved || (step is RunRule { Rule: { Output: Emit } rule } && Nodes.All(rule.Rows).OfType<Relation>().All(
-            r => r is Scan or Unit or Filter or Let or Present or Plan.Expand or Members or Join or Exists or Fewer or Group or Plan.Number or RunningTotal || IsTree(r)));
+    /// <summary>Whether a step is divided by rules. Repeats are not yet.</summary>
+    static bool CanDivide(PlanStep step) => step is Solved or RunRule;
 }

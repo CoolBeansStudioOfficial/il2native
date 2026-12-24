@@ -238,7 +238,6 @@ sealed partial class CudaKernels
                     var team = (uint)at(4u);
                     if (is_idle() || block >= team) { return; }
                     find_columns();
-                    if (block + tid == 0u) { note(); }
                     {{(rules > 0 ? $"for (uint i = tid; i < {rules}u; i += 256u) {{ made_[i] = 0u; }}" : "")}}
                     var end = clock() + at(5u);
                     var picked = words(0u);

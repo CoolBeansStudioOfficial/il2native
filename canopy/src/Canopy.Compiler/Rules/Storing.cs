@@ -65,7 +65,7 @@ public readonly record struct Columns(Located As, Label First);
 
 [Stage(Reads = [
     typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(Digits),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign)])]
 public static class Arranging
 {
     // The numbers of the commands for one node.
@@ -78,18 +78,18 @@ public static class Arranging
 
     static Label At(Parameter parameter, Ref<Node> node, int number, int part) => new(parameter, Times.Of(node.Number, number), part);
 
-    static bool IsPutInOrder(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal;
+    static bool IsPutInOrder(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal or NodeKind.WriteBytes;
 
     // Rows that are stored.
 
     /// <summary>Whether something goes over the rows of a relation itself, and not over what these are made of.</summary>
     static bool IsAlone(Ref<Node> node) => !node.Owner.IsMerging && Shaping.IsStep(node.Kind);
 
-    static bool IsForOrder(Ref<Node> node) => IsPutInOrder(node.Kind) || node.IsSorted;
+    static bool IsForOrder(Ref<Node> node) => (IsPutInOrder(node.Kind) || node.IsSorted) && node.InputRows is not null;
 
     [Rule]
     static Facts<IsStored> ForOrder(Table<Node> nodes) =>
-        from node in nodes.Rows where IsForOrder(node) from input in node.First where Shaping.IsStep(input.Kind) && !input.IsPlain select new IsStored(input);
+        from node in nodes.Rows where IsForOrder(node) from input in node.InputRows where Shaping.IsStep(input.Kind) && !input.IsPlain select new IsStored(input);
 
     // The rows of the last step are given to the output at once.
     [Rule]
@@ -114,7 +114,7 @@ public static class Arranging
     static Facts<Stores> OfNames(Table<Node> nodes) =>
         from node in nodes.Rows
         where IsForOrder(node) || IsAlone(node)
-        from input in node.First
+        from input in IsAlone(node) ? node.First : node.InputRows
         where input.Kind == NodeKind.Let && input.IsPlain
         from step in input.RouteOf
         where !step.IsRenaming
@@ -208,7 +208,7 @@ public static class Arranging
 
     [Rule]
     static Facts<OrderKey> OfOrders(Table<Inside> parts) =>
-        from part in parts.Rows where part.Role == 1 && IsPutInOrder(part.Of.Kind) from value in part.Part.First select new OrderKey(part.Of, part.Place, value);
+        from part in parts.Rows where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null from value in part.Part.First select new OrderKey(part.Of, part.Place, value);
 
     [Rule] static Facts<OrderKey> OfGroups(Table<Inside> parts) => from part in parts.Rows where part.Role == 2 && part.Of.IsSorted select new OrderKey(part.Of, part.Place, part.Part);
 
@@ -222,7 +222,7 @@ public static class Arranging
 
     [Rule]
     static Facts<Computes> StoreWords(Table<Node> nodes) =>
-        from node in nodes.Rows where IsForOrder(node) && WordsOf(node) > 0 from input in node.First select new Computes(node, WordsBy, Labels.RowsOf(input), input, Purpose.Words, node);
+        from node in nodes.Rows where IsForOrder(node) && WordsOf(node) > 0 from input in node.InputRows select new Computes(node, WordsBy, Labels.RowsOf(input), input, Purpose.Words, node);
 
     [Rule] static Facts<Always> Sorts(Table<Node> nodes) => from node in nodes.Rows where IsForOrder(node) select new Always(node, SortedBy, CommandKind.Sort);
 
@@ -236,13 +236,13 @@ public static class Arranging
 
     [Rule]
     static Facts<AlwaysGiven> SortsRows(Table<Node> nodes) =>
-        from node in nodes.Rows where IsForOrder(node) from input in node.First select new AlwaysGiven(node, SortedBy, Parameter.SortRows, 0, Hand.Count(Labels.RowsOf(input)));
+        from node in nodes.Rows where IsForOrder(node) from input in node.InputRows select new AlwaysGiven(node, SortedBy, Parameter.SortRows, 0, Hand.Count(Labels.RowsOf(input)));
 
     [Rule] static Facts<AlwaysGiven> SortsInto(Table<Node> nodes) => from node in nodes.Rows where IsForOrder(node) select new AlwaysGiven(node, SortedBy, Parameter.SortOrder, 0, Hand.NewColumn(Stored.Narrow));
 
     // Rows in an order.
 
-    [Rule] static Facts<NamedAs> RowsInOrder(Table<Node> nodes) => from node in nodes.Rows where IsPutInOrder(node.Kind) from input in node.First select new NamedAs(Labels.RowsOf(node), Labels.RowsOf(input));
+    [Rule] static Facts<NamedAs> RowsInOrder(Table<Node> nodes) => from node in nodes.Rows where IsPutInOrder(node.Kind) from input in node.InputRows select new NamedAs(Labels.RowsOf(node), Labels.RowsOf(input));
 
     static bool IsCarried(Ref<Node> node, Ref<Node> variable) => node.NeededAfter.Contains(variable) || (node.Third is { } amount && node.Kind == NodeKind.RunningTotal && node.Second is { } value && value.UsesVariable.Contains(variable) && amount != variable);
 
@@ -250,7 +250,7 @@ public static class Arranging
     static Facts<Taking> InOrder(Table<Node> nodes, Table<Keeps> kept) =>
         from node in nodes.Rows
         where IsPutInOrder(node.Kind)
-        from input in node.First
+        from input in node.InputRows
         join one in kept on input equals one.Relation
         where one.As != Located.Row && IsCarried(node, one.Variable)
         select new Taking(node, TakenBy, At(Parameter.SortOrder, node, SortedBy, 0), Labels.RowsOf(input), one.Variable, Labels.VariableOf(input, one.Variable));
@@ -259,7 +259,7 @@ public static class Arranging
     static Facts<HandsOn> RowsAsOrder(Table<Node> nodes, Table<Keeps> kept) =>
         from node in nodes.Rows
         where IsPutInOrder(node.Kind)
-        from input in node.First
+        from input in node.InputRows
         join one in kept on input equals one.Relation
         where one.As == Located.Row && IsCarried(node, one.Variable)
         select new HandsOn(node, one.Variable, At(Parameter.SortOrder, node, SortedBy, 0));

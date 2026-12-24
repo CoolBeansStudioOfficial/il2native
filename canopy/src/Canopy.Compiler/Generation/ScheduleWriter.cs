@@ -17,9 +17,10 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
     public sealed record Divisions(Pipeline Plan, Func<DividedPipeline> Cpu, Func<DividedPipeline> WebGpu, Func<DividedPipeline> Cuda);
 
     /// <param name="isMerged">Whether steps are merged into larger kernels, as they are unless a project turns it off to compare.</param>
+    /// <param name="depth">How deep the class for it is in others.</param>
     /// <param name="hasCards">Whether there are kernels for graphics cards, as there are unless a project that never uses one leaves them out.</param>
-    public static Divisions Divide(Pipeline plan, Bodies bodies, PlanDivision divided, bool isMerged, bool hasCards) => new(
-        plan, Divider.Divide(plan, Target.Cpu, bodies, divided, isMerged), Divider.Divide(plan, Target.WebGpu, bodies, divided, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, divided, isMerged, hasCards));
+    public static Divisions Divide(Pipeline plan, Bodies bodies, PlanDivision divided, bool isMerged, bool hasCards, int depth) => new(
+        plan, Divider.Divide(plan, Target.Cpu, bodies, divided, isMerged, depth: depth + 1), Divider.Divide(plan, Target.WebGpu, bodies, divided, isMerged, hasCards), Divider.Divide(plan, Target.Cuda, bodies, divided, isMerged, hasCards));
 
     /// <param name="depth">How deep the class is in others.</param>
     public Ref<ProgramParts> Add(Divisions divided, string name, int depth)
@@ -27,7 +28,7 @@ sealed class ScheduleWriter(ProgramWriting.Input input, FlatTables tables)
         var (plan, cpu, webGpu, cuda) = (divided.Plan, divided.Cpu(), divided.WebGpu(), divided.Cuda());
         return input.ProgramParts.Add(new(
             tables.Bytes(name), depth, Divided(cpu), Divided(webGpu), Divided(cuda), Numbers(Enumerable.Range(0, cpu.Kernels)), input.AssumedTiling.AddRange([.. plan.Assumes.Select(Assumed)]),
-            Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(CpuWriter.Write(cpu.Cpu, depth + 1)), parts));
+            Uses(plan.Inputs), Uses(cpu.Facts.Select(f => f.Table.Name)), tables.Bytes(cpu.Cpu), parts));
 
         Range<TableUse> Uses(IEnumerable<string> names) => input.TableUse.AddRange([.. names.Select(n => new TableUse(tables.TableOf(n)))]);
 
