@@ -59,11 +59,9 @@ sealed class Solver
         var (solver, solved) = Solve([]);
 
         // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
-        // is stored for others anyway, reading it is less.
-        HashSet<(string, string)> stored = [.. solver.atHand];
-        if (stored.Count == 0) return solved;
-        var reading = Solve(stored).Solved;
-        return StepsOf(reading) <= StepsOf(solved) ? reading : solved;
+        // is stored for others anyway, reading it is less. It takes no more passes: those there are stay right, because the fact is finished
+        // before the pass that reads it, and what it is made from is needed by one rule less.
+        return solver.atHand.Count == 0 ? solved : Solve([.. solver.atHand]).Solved;
 
         (Solver Solver, Pipeline Solved) Solve(HashSet<(string, string)> kept)
         {
@@ -74,8 +72,6 @@ sealed class Solver
             solver.Share();
             return (solver, solver.Combined());
         }
-
-        static int StepsOf(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);
     }
 
     // What steps read and produce.
