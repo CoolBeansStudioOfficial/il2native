@@ -21,8 +21,7 @@ static class CudaFrames
         Role.Begin => Begin,
         Role.Push => Push,
         Role.Spread => Spread((SpreadForm)variant),
-        Role.Folding => Folding,
-        Role.Finishing => Finishing(variant != 0),
+        Role.Finishing => Finishing((StateForm)variant),
         Role.Flow => CudaFlowFrame.Text,
         _ => "kernel(1) { }",
     }).TrimEnd('\n') + "\n\0";
@@ -594,61 +593,84 @@ static class CudaFrames
     /// <summary>Does something for each state.</summary>
     static string ForStates(string text) => "§for case§§if many§for (uint k = 0u; k < §states§u; k++) §end§{ " + text + " }§end§";
 
-    /// <summary>What needs 64 bits comes first, so that nothing is lost between.</summary>
-    static string Fields(string length) => $"§for total§§if wide§ulong a§total§{length}; §end§§end§§for total§§unless wide§uint a§total§{length}; §end§§end§uint s{length}; ";
+    /// <summary>
+    /// How maps are kept, combined and made. Where each state goes is four bits of one number if there are few, so that lanes hand it over at once.
+    /// What needs 64 bits comes first, so that nothing is lost between.
+    /// </summary>
+    /// <param name="Word">The type of that number, or nothing.</param>
+    sealed record MapText(string Word)
+    {
+        bool IsPacked => Word.Length > 0;
 
-    /// <summary>A map and what is carried, and how they combine. Doing one after another is associative.</summary>
-    static readonly string Maps = $$"""
-        struct Carried { {{Fields("")}}};
-        struct Map { {{Fields("[§states§]")}}};
-        struct Tile { Map map; Carried so_far; };
-        shared Map maps[8];
-        shared Carried carried_in;
-        Carried after(Carried before, Map map) {
-            Carried result;
-            result.s = map.s[before.s];
-            §for total§result.a§total§ = before.a§total§ + map.a§total§[before.s]; §end§
-            return result;
-        }
-        Map both(Map first, Map second) {
-            Map result;
-            {{ForStates("var s = first.s[§at§]; result.s[§at§] = second.s[s]; §for total§result.a§total§[§at§] = first.a§total§[§at§] + second.a§total§[s]; §end§")}}
-            return result;
-        }
-        Map nothing() {
-            Map result;
-            {{ForStates("result.s[§at§] = §at§;")}}
-            return result;
-        }
+        bool IsWide => Word == "ulong";
 
-        """;
+        string Next(string map, string k) => IsPacked ? $"((uint)({map}.s >> (4u * {k})) & 15u)" : $"{map}.s[{k}]";
+
+        string Keep(string k, string value) => IsPacked ? $"next_ = next_ | (({Word})({value}) << (4u * {k}));" : $"result.s[{k}] = {value};";
+
+        string Begin => IsPacked ? $"{Word} next_ = {(IsWide ? "0ul" : "0u")};" : "";
+
+        string End => IsPacked ? "result.s = next_;" : "";
+
+        static string Totals(string length) => $"§for total§§if wide§ulong a§total§{length}; §end§§end§§for total§§unless wide§uint a§total§{length}; §end§§end§";
+
+        /// <summary>Doing one map after another is associative.</summary>
+        public string Maps => $$"""
+            struct Carried { {{Totals("")}}uint s; };
+            struct Map { {{(IsWide ? "ulong s; " : "")}}{{Totals("[§states§]")}}{{(IsWide ? "" : IsPacked ? "uint s; " : "uint s[§states§]; ")}}};
+            struct Tile { Map map; Carried so_far; };
+            shared Map maps[8];
+            shared Carried carried_in;
+            Carried after(Carried before, Map map) {
+                Carried result;
+                result.s = {{Next("map", "before.s")}};
+                §for total§result.a§total§ = before.a§total§ + map.a§total§[before.s]; §end§
+                return result;
+            }
+            Map both(Map first, Map second) {
+                Map result;
+                {{Begin}}
+                {{ForStates($"var s = {Next("first", "§at§")}; {Keep("§at§", Next("second", "s"))} §for total§result.a§total§[§at§] = first.a§total§[§at§] + second.a§total§[s]; §end§")}}
+                {{End}}
+                return result;
+            }
+            Map nothing() {
+                Map result;
+                {{(IsWide ? "result.s = 0xfedcba9876543210ul;" : IsPacked ? "result.s = 0x76543210u;" : ForStates("result.s[§at§] = §at§;"))}}
+                return result;
+            }
+
+            """;
+
+        /// <summary>What a row does, and the rows of one lane as one map.</summary>
+        public string Advancing => $$"""
+            uint first_state() {
+                int i = 0;
+                §lines start§
+                return (uint)§first§;
+            }
+            Carried advance(uint row, uint state_) {
+                var i = (int)row;
+                var s = (int)state_;
+                §lines fold§
+                Carried result_;
+                {{Returned.Replace("RESULT", "moved")}}
+                return result_;
+            }
+            Map rows_of(uint first, uint rows) {
+                var result = nothing();
+                for (uint row = first; row < min(first + {{RowsInFold}}u, rows); row++) {
+                    {{Begin}}
+                    {{ForStates($"var step = advance(row, {Next("result", "§at§")}); {Keep("§at§", "step.s")} §for total§result.a§total§[§at§] += step.a§total§; §end§")}}
+                    {{End}}
+                }
+                return result;
+            }
+
+            """;
+    }
 
     const string Returned = "result_.s = (uint)§RESULT§; §for total§result_.a§total§ = (§if wide§ulong§else§uint§end§)§RESULT§; §end§";
-
-    /// <summary>What a row does, and the rows of one lane as one map.</summary>
-    static readonly string Advancing = $$"""
-        uint first_state() {
-            int i = 0;
-            §lines start§
-            return (uint)§first§;
-        }
-        Carried advance(uint row, uint state_) {
-            var i = (int)row;
-            var s = (int)state_;
-            §lines fold§
-            Carried result_;
-            {{Returned.Replace("RESULT", "moved")}}
-            return result_;
-        }
-        Map rows_of(uint first, uint rows) {
-            var map = nothing();
-            for (uint row = first; row < min(first + {{RowsInFold}}u, rows); row++) {
-                {{ForStates("var step = advance(row, map.s[§at§]); map.s[§at§] = step.s; §for total§map.a§total§[§at§] += step.a§total§; §end§")}}
-            }
-            return map;
-        }
-
-        """;
 
     /// <summary>Makes a row's results too.</summary>
     static readonly string Making = $$"""
@@ -699,77 +721,56 @@ static class CudaFrames
 
         """;
 
-    /// <summary>The maps of a tile's rows. Each lane learns what the lanes before it do together.</summary>
-    const string Combine = """
-        var map = rows_of(row, rows);
-        for (uint far = 1u; far < 32u; far = far * 2u) {
-            var left = shuffle(map, lane - far);
-            if (lane >= far) { map = both(left, map); }
-        }
-        if (lane == 31u) { maps[warp] = map; }
-        var before = shuffle(map, lane - 1u);
-        if (lane == 0u) { before = nothing(); }
-
-        """;
-
-    /// <summary>Each warp learns what the warps before it do, and the tile what the tiles before it do.</summary>
-    static readonly string Wait = Combine + $$"""
-        sync();
-        if (tid == 0u) {
-            var all_ = maps[0];
-            for (uint i = 1u; i < 8u; i++) { all_ = both(all_, maps[i]); }
-            carried_in = arrive(tile, all_, first + {{256 * RowsInFold}}u >= rows);
-        }
-        sync();
-
-        """;
-
-    /// <summary>After a first pass every tile knows where it begins, and none waits.</summary>
-    const string Known = Combine + """
-        if (tid == 0u) {
-            if (tile == 0u) { Carried begin; begin.s = first_state(); carried_in = begin; }
-            else { carried_in = ((Tile*)at(1u))[tile - 1u].so_far; }
-        }
-        sync();
-
-        """;
-
-    static readonly string Store = $$"""
-        var carried = carried_in;
-        for (uint i = 0u; i < warp; i++) { carried = after(carried, maps[i]); }
-        carried = after(carried, before);
-        for (uint i = row; i < min(row + {{RowsInFold}}u, rows); i++) {
-            var step = finish(i, carried);
-            carried.s = step.s;
-            §for total§carried.a§total§ += step.a§total§; §end§
-        }
-
-        """;
-
-    static string Main(string text) => $$"""
-        kernel(256) {
-            if (is_idle()) { return; }
-            var rows = (uint)§rows§;
-            find_columns();
-            while (true) {
-                var tile = next_tile(rows, {{256 * RowsInFold}}u);
-                if (tile == none) { break; }
-                var first = tile * {{256 * RowsInFold}}u;
-                var row = first + tid * {{RowsInFold}}u;
-                {{text}}
-            }
-        }
-        """;
-
     /// <summary>
-    /// Finds what is carried to each tile, where a total decides where rows go. The lanes of a warp combine their maps in registers, and each
-    /// tile waits for what is carried to it from the one before.
+    /// The general form in one pass over the rows. The lanes of a warp combine their maps in registers, each lane learns what the lanes before it do
+    /// together and each warp what the warps before it do, and each tile waits for what is carried to it from the one before. Where a total decides the
+    /// places of results, they first have room for a part of the rows. If there are more, the pass says how many, and is made once more with
+    /// exactly that room.
     /// </summary>
-    static readonly string Folding = Columns + Called + Maps + Advancing + Arrive + Main(Wait);
-
-    /// <summary>Makes the results. If every result has a place already, this one pass over the rows is all there is.</summary>
-    static string Finishing(bool isSecond) => Columns + Called + Maps + Advancing + Making + (isSecond ? "" : Arrive) + Main((isSecond ? Known : Wait) + Store);
+    static string Finishing(StateForm form)
+    {
+        var maps = new MapText(form switch { StateForm.Word => "uint", StateForm.Wide => "ulong", _ => "" });
+        return Columns + Called + maps.Maps + maps.Advancing + Making + Arrive + $$"""
+            kernel(256) {
+                if (is_idle()) { return; }
+                var rows = (uint)§rows§;
+                find_columns();
+                while (true) {
+                    var tile = next_tile(rows, {{256 * RowsInFold}}u);
+                    if (tile == none) { break; }
+                    var first = tile * {{256 * RowsInFold}}u;
+                    var row = first + tid * {{RowsInFold}}u;
+                    var map = rows_of(row, rows);
+                    for (uint far = 1u; far < 32u; far = far * 2u) {
+                        var left = shuffle(map, lane - far);
+                        if (lane >= far) { map = both(left, map); }
+                    }
+                    if (lane == 31u) { maps[warp] = map; }
+                    var before = shuffle(map, lane - 1u);
+                    if (lane == 0u) { before = nothing(); }
+                    sync();
+                    if (tid == 0u) {
+                        var all_ = maps[0];
+                        for (uint i = 1u; i < 8u; i++) { all_ = both(all_, maps[i]); }
+                        carried_in = arrive(tile, all_, first + {{256 * RowsInFold}}u >= rows);
+                    }
+                    sync();
+                    var carried = carried_in;
+                    for (uint i = 0u; i < warp; i++) { carried = after(carried, maps[i]); }
+                    carried = after(carried, before);
+                    for (uint i = row; i < min(row + {{RowsInFold}}u, rows); i++) {
+                        var step = finish(i, carried);
+                        carried.s = step.s;
+                        §for total§carried.a§total§ += step.a§total§; §end§
+                    }
+                }
+            }
+            """;
+    }
 }
+
+/// <summary>How a map says where each state goes: a number for each, or four bits for each of one number with 32 bits or 64.</summary>
+enum StateForm { Each, Word, Wide }
 
 /// <summary>What a kernel needs in which facts spread without rounds.</summary>
 [Flags]

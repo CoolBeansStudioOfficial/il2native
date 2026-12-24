@@ -130,42 +130,47 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     /// <summary>The most states for which each has statements of its own.</summary>
     const int MostWrittenOut = 16;
 
+    static StateForm FormOf(int states) => states <= 8 ? StateForm.Word : states <= 16 ? StateForm.Wide : StateForm.Each;
+
     static int Rounded(int bytes, bool hasWide) => hasWide ? (bytes + 7) / 8 * 2 : bytes / 4;
 
     public override FoldShape? ShapeOf(int states, IReadOnlyList<bool> totals)
     {
-        var hasWide = totals.Contains(true);
-        var bytes = 4 + totals.Sum(isWide => isWide ? 8 : 4);
-        var (map, start) = (Rounded(bytes * states, hasWide), Rounded(bytes, hasWide));
+        var form = FormOf(states);
+        var hasWide = totals.Contains(true) || form == StateForm.Wide;
+        var bytes = totals.Sum(isWide => isWide ? 8 : 4);
+        var (map, start) = (Rounded(bytes * states + form switch { StateForm.Word => 4, StateForm.Wide => 8, _ => 4 * states }, hasWide), Rounded(bytes + 4, hasWide));
         return map > MostInMap ? null : new(256 * CudaFrames.RowsInFold, map, start);
     }
 
-    public override int KernelsInFold => 2;
+    public override int KernelsInFold => 1;
 
     public override KernelReads AddFold(
         int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish)
     {
-        // Where a total decides where rows go, a first pass finds what is carried to each tile. After it none waits.
-        var isTwice = counted.Any(c => c >= 0);
+        // Results whose places a total decides may have less room than there are.
+        var bounded = counted.Any(c => c >= 0) ? new HashSet<int>() : null;
         var begin = recorder.Record(w => [start(w)]);
         var moving = recorder.Record(w => advance(w, w.Named("s", Primitive.I32)) is var (after, amounts) ? [after, .. amounts] : []);
         var making = recorder.Record(w =>
-            finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]) is var (after, amounts) ? [after, .. amounts] : []);
-        Fill Pass(Role role) => new(role, rows, states)
         {
-            Variant = isTwice ? 1 : 0,
+            w.Bounded = bounded;
+            var (after, amounts) = finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
+            return [after, .. amounts];
+        });
+        return kernels.Add(() => new(Role.Finishing, rows, states)
+        {
+            Variant = (int)FormOf(states),
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
             Inner =
             [
-                Fill.Body(begin, Role.Start), Fill.Body(moving, Role.Fold), .. role == Role.Finishing ? [Fill.Body(making)] : (Fill[])[],
+                Fill.Body(begin, Role.Start), Fill.Body(moving, Role.Fold), Fill.Body(making), .. (bounded ?? []).Order().Select(c => new Fill(Role.Bounded, c)),
                 .. states <= MostWrittenOut ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["k"] }],
                 .. totals.Select((isWide, i) => new Fill(Role.Total) { Kind = isWide ? Primitive.U64 : Primitive.U32, Texts = [moving.Lines.Given[1 + i], making.Lines.Given[1 + i]] }),
                 .. counted.Select((c, r) => (c, r)).Where(p => p.c >= 0).Select(p => new Fill(Role.Counted, 2 + p.r, p.c)),
             ],
-        };
-        kernels.Add(() => isTwice ? Pass(Role.Folding) : new(Role.Empty), []);
-        return kernels.Add(() => Pass(Role.Finishing), [begin, moving, making], rows);
+        }, [begin, moving, making], rows);
     }
 }

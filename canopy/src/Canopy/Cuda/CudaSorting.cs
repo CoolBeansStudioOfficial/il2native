@@ -316,16 +316,12 @@ static class CudaSorting
             var count = arg(8u);
             if (rows <= {{RowsInBlock}}u && count <= {{MostWords}}u) {
                 if (block == 0u) {
-                    if (tid == 0u) {
-                        note();
-                        state[arg(7u)] = 0ul;
-                    }
+                    if (tid == 0u) { state[arg(7u)] = 0ul; }
                     sort_few(rows, count);
                 }
                 return;
             }
             if (block > rows / 2048u) { return; }
-            if (block + tid == 0u) { note(); }
             var over = &counter[2u * (2u + 6u * count)];
             if (tid == 0u) { taken_tile = read(over); }
             sync();

@@ -40,6 +40,7 @@ static class Roles
         Role.Case => ("", "at", "many"),
         Role.Total => ("", "moved, made", ""),
         Role.Counted => ("number script, number by", "", ""),
+        Role.Bounded => ("sized column", "", ""),
         Role.Grown => ("sized slots_of, column index, sized ready, column first, column count_of, column follower", "one, two, depth, deepest", "keyed, hashed, placed, paired, listed, nested, awaited"),
         Role.Index => ("column next, sized heads", "hash", ""),
         Role.Word or Role.Other => ("column column, number register", "", ""),

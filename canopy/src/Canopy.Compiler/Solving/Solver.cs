@@ -233,11 +233,12 @@ sealed class Solver
     /// </summary>
     Pipeline Combined()
     {
-        var kinds = new List<General>();
+        var numbers = new RelationNumbers();
+        var over = steps.Select(s => s.General is { } general ? numbers[general.Rows] : -1).ToList();
         List<(string Rule, string Fact)> again = [.. replaced];
         IReadOnlyList<int> Those(Func<Step, bool> isOne) => [.. steps.Index().Where(s => isOne(s.Item)).Select(s => s.Index)];
         var (levels, toRead) = Fused.Levels(
-            [.. steps.Zip(NeedsOf(), (s, needs) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)needs))],
+            [.. over.Zip(NeedsOf(), (rows, needs) => (rows, (IReadOnlyList<int>)needs))],
             [.. again.Select(a => (Those(s => s.General?.Rule == a.Rule), Those(s => Produces(s).Contains(a.Fact))))]);
         atHand = [.. toRead.Select(i => again[i])];
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
@@ -248,16 +249,10 @@ sealed class Solver
 
         // Steps that are no pass stay what they are, and come before the passes of their level.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
-        foreach (var level in steps.GroupBy(s => s.Level).OrderBy(g => g.Key))
+        foreach (var level in steps.Zip(over, (step, rows) => (Step: step, Over: rows)).GroupBy(s => s.Step.Level).OrderBy(g => g.Key))
         {
-            var groups = new List<List<General>>();
-            foreach (var step in level)
-            {
-                if (step.General is not { } general) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
-                else if (groups.FirstOrDefault(g => HaveSameRows(g[0], general)) is { } group) group.Add(general);
-                else groups.Add([general]);
-            }
-
+            foreach (var (step, _) in level.Where(s => s.Step.General is null)) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
+            var groups = level.Where(s => s.Step.General is not null).GroupBy(s => s.Over, s => s.Step.General!).Select(g => g.ToList()).ToList();
             passes.AddRange(groups);
             solved.AddRange(groups.Select(_ => (PlanStep?)null));
         }
@@ -275,30 +270,25 @@ sealed class Solver
                 Stages = Seq.Of(stage),
             },
         };
-
-        int KindOf(General general)
-        {
-            var known = kinds.FindIndex(k => HaveSameRows(k, general));
-            if (known >= 0) return known;
-            kinds.Add(general);
-            return kinds.Count - 1;
-        }
     }
 
-    static bool HaveSameRows(General a, General b) => AreSameRows(a.Rows, b.Rows);
-
-    /// <summary>Whether two relations have the same rows in the same order.</summary>
-    public static bool AreSameRows(Relation a, Relation b)
+    /// <summary>
+    /// Relations by numbers. Two have the same one if they are written the same but for the names of their variables, and so have the same rows in
+    /// the same order.
+    /// </summary>
+    public sealed class RelationNumbers
     {
-        return Compared(a).Equals(Compared(b));
+        readonly Dictionary<Relation, int> known = [];
 
-        // Variables numbered by where they are.
-        static Relation Compared(Relation rows)
+        public int this[Relation rows]
         {
-            var map = new Dictionary<int, Expr>();
-            var variables = General.VariablesOf(rows);
-            for (var i = 0; i < variables.Count; i++) map[variables[i].Id] = new Local(variables[i].Type, i);
-            return Nodes.Replace(rows, map);
+            get
+            {
+                var map = General.VariablesOf(rows).Index().ToDictionary(v => v.Item.Id, v => (Expr)new Local(v.Item.Type, v.Index));
+                var written = Nodes.Replace(rows, map);
+                if (!known.TryGetValue(written, out var number)) known.Add(written, number = known.Count);
+                return number;
+            }
         }
     }
 }

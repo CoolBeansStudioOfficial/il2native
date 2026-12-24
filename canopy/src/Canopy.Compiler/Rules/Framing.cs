@@ -58,8 +58,8 @@ public enum Role
     /// <summary>A column that is zero until a body stores something, and one whose values wait in registers.</summary>
     Cleared, Kept,
 
-    /// <summary>One of the states that a row may be in, a total, and a result whose rows one of them counts.</summary>
-    Case, Total, Counted,
+    /// <summary>One of the states that a row may be in, a total, a result whose rows one of them counts, and a column that may have less room than there are rows.</summary>
+    Case, Total, Counted, Bounded,
 
     // Repeats without rounds.
 

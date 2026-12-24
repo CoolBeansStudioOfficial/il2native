@@ -378,7 +378,6 @@ static class CudaFlowFrame
             var team = (uint)at(4u);
             if (is_idle() || block >= team) { return; }
             find_columns();
-            if (block + tid == 0u) { note(); }
             §if counts§
             for (uint i = tid; i < §rules§u; i += 256u) { made_[i] = 0u; }
             §end§
