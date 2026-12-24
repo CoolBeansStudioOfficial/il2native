@@ -35,18 +35,17 @@ sealed partial class Divider
                     if (divided.Parts[one.Node.Index] is Local variable) setsOf[variable.Id] = value.Set;
                     given.AddRange(w.Parts(value));
                     break;
-                case Happening.GiveWords or Happening.GiveInverted: given.AddRange(w.Words(w.Evaluate((Expr)divided.Parts[one.Node!.Index]), one.Do == Happening.GiveInverted)); break;
+                case Happening.GiveWords or Happening.GiveInverted: given.AddRange(w.Words(ValueOf(one), one.Do == Happening.GiveInverted)); break;
                 case Happening.GiveTotal: given.Add(w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.I64)); break;
-                case Happening.GiveBest: given.AddRange(w.Parts(w.FromWord(((Expr)divided.Parts[one.Node!.Index]).Type, w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.U32)))); break;
+                case Happening.GiveBest: given.AddRange(w.Parts(w.FromWord(one.Field is { } kept ? divided.TypeOf(kept) : ((Expr)divided.Parts[one.Node!.Index]).Type, w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.U32)))); break;
                 case Happening.Note: w.Mark(NumberOf(partition, one.Column), Of(one.A)); break;
-                case Happening.AddTo: w.AddTo(NumberOf(partition, one.Column), Of(one.A), w.As(Primitive.I64, w.Evaluate((Expr)divided.Parts[one.Node!.Index]).Only)); break;
+                case Happening.AddTo: w.AddTo(NumberOf(partition, one.Column), Of(one.A), w.As(Primitive.I64, ValueOf(one).Only)); break;
                 case Happening.Raise or Happening.Lower:
-                    w.Raise(NumberOf(partition, one.Column), Of(one.A), w.Words(w.Evaluate((Expr)divided.Parts[one.Node!.Index]))[0], isSmallest: one.Do == Happening.Lower);
+                    w.Raise(NumberOf(partition, one.Column), Of(one.A), w.Words(ValueOf(one))[0], isSmallest: one.Do == Happening.Lower);
                     break;
                 case Happening.Claim:
-                    var emit = (Emit)divided.Parts[one.Node!.Index];
-                    var (isThere, places) = ReducedOf(Fact(emit.Fact));
-                    Reduce(w, isThere, places, Of(one.A), [.. emit.Columns.Skip(1).Select(w.Evaluate)]);
+                    var (isThere, places) = ReducedOf(Fact(divided.Tables[one.Column.Of]));
+                    Reduce(w, isThere, places, Of(one.A), [ValueOf(one)]);
                     break;
                 default: throw new NotSupportedException(one.Do.ToString());
             }
@@ -81,10 +80,16 @@ sealed partial class Divider
             {
                 Reckoned.Leaf => w.Evaluate((Expr)divided.Parts[one.Node!.Index]).Leaves[one.Number],
                 Reckoned.Column => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A)),
+                Reckoned.ColumnOrNothing => w.ColumnAtOrNothing(NumberOf(partition, one.Column), Of(one.A)),
+                Reckoned.WideColumn => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.I64),
+                Reckoned.Flag => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.Bool),
+                Reckoned.Stored => NumberOf(partition, one.Column) is var column ? w.ColumnAt(column, Of(one.A), recorder.StoredAs(column)) : default,
+                Reckoned.Choice => w.If(Of(one.A), Of(one.B), Of(one.C)),
                 Reckoned.Number => w.Int(one.Number),
                 Reckoned.WideNumber => w.Constant(Primitive.I64, one.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 Reckoned.Not => w.Not(Of(one.A)),
                 Reckoned.Wide => w.As(Primitive.I64, Of(one.A)),
+                Reckoned.Narrow => w.As(Primitive.I32, Of(one.A)),
                 Reckoned.Rows => w.RowCount(NumberOf(partition, one.Column)),
                 Reckoned.Operation => w.Op((BinaryKind)one.Number, Of(one.A), Of(one.B)),
                 Reckoned.Word => w.As(Primitive.I32, WordsOf(w, WantedBy(StepAt(one), 0))[one.Number]),
@@ -95,6 +100,14 @@ sealed partial class Divider
                 _ => throw new NotSupportedException(one.As.ToString()),
             };
         }
+        // The value of a node, or what is kept for a column of a table.
+        Value ValueOf(Happens one)
+        {
+            if (one.Field is not { } field) return w.Evaluate((Expr)divided.Parts[one.Node!.Index]);
+            var type = divided.TypeOf(field);
+            return w.ReadAt(new(type, [.. layouts.Storage(type).Select((_, leaf) => NumberOf(partition, one.Kept with { Part = one.Kept.Part + leaf }))]), w.Current);
+        }
+
         object StepAt(Reckoning one) => divided.Parts[one.Node!.Index];
     }
 
