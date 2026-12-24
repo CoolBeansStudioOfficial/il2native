@@ -312,7 +312,7 @@ sealed class PlanDivision
         }
 
         Number(input, flat, owners, [.. divided.Select(d => d.Plan)]);
-        var result = RuleDividing.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => RuleDividing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);

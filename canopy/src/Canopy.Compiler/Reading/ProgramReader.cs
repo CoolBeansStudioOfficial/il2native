@@ -142,7 +142,7 @@ sealed class ProgramReader
 
             Fill(used, ownerOf, [.. flat.Owners.Index().Where(o => o.Item is Number).Select(o => owners[o.Index])]);
             input.OwnDescription.AddRange([.. Enumerable.Range(flat.Owners.Count - described.Count, described.Count).Select(i => new OwnDescription(owners[i]))]);
-            var result = ProgramCheck.Run(input, Device.SingleCore);
+            var result = OwnRules.Finish(options => ProgramCheck.Run(input, Device.SingleCore, options));
             var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
             Report(output);
 
