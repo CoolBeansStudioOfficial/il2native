@@ -199,6 +199,9 @@ public enum KernelForm
     /// <summary>The same in two kernels: how many each row makes, and then the rows. One command may have both.</summary>
     Counting, Storing, CountingAndStoring,
 
+    /// <summary>All parts of the rules of a repeat, for rows that come while it runs.</summary>
+    AtOnce,
+
     /// <summary>Each row makes one or none.</summary>
     Compact,
 

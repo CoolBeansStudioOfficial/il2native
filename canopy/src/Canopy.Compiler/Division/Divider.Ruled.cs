@@ -178,12 +178,6 @@ sealed partial class Divider
         {
             if (step.Rules.Count > 0) rule = command.Rule is { } of ? costsOf[of.Index] : -1;
             if (step.Rules.Count > 0 && command.Rule is { } owner && step.Rules.First(r => r.Owner == owner.Index).Rule is var current && layouts.Tables[((Emit)current.Output).Fact].Table is FactTable made) FindEnough(current, made);
-            if (command.Do is CommandKind.Flow or CommandKind.Advance)
-            {
-                AddFlow(step, command.Do, Do);
-                continue;
-            }
-
             // What finds rows is part of that.
             if (isAtOnce && command.Do == CommandKind.Chain && command.At.Inside > 0) continue;
             commands = command.At.Inside > 0 ? loops[command.At.At] : all;
@@ -197,7 +191,7 @@ sealed partial class Divider
                 switch (value.Is)
                 {
                     case Giving.LastList: arguments[place] = new List<int>(); continue;
-                    case Giving.List: ListsOf(arguments, place).Add(new List<int>()); continue;
+                    case Giving.List when argument.Field == 0 && argument.As == Parameter.ConcatFrom: ListsOf(arguments, place).Add(new List<int>()); continue;
                     case Giving.Earlier when argument.As == Parameter.ConcatRows: ((List<int>)arguments[place]!).AddRange(produced[TableOf(argument).Name].Select(p => p.Rows)); continue;
                     case Giving.Earlier: ListsOf(arguments, place).AddRange(produced[TableOf(argument).Name].Select(p => p.Columns)); continue;
                 }
@@ -252,6 +246,7 @@ sealed partial class Divider
 
         int Kernel(Command command, Handed kernel, ref KernelReads reads)
         {
+            if ((KernelForm)kernel.Number == KernelForm.AtOnce) return AddFlow(step, command, Do, out reads);
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
             List<int> handed = [.. divided.Handed[(partition, kernel.Label)].Select(l => NumberOf(partition, l))];
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
