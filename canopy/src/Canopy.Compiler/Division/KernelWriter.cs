@@ -113,7 +113,7 @@ sealed class KernelWriter
             while (i + count < leaves.Count && leaves[i + count].Of == first.Of && leaves[i + count].Number == first.Number + count) count++;
             if (changing.Contains(first.Of)) parts.Add(Now(first));
             else if (first.Number == 0 && count == bodies[first.Of].Size) parts.Add(first.Of);
-            else parts.Add(Add(QuantityKind.Part, first.Kind, first.Number, bodies.Shape(Grouped.Plain, [.. leaves.Skip(i).Take(count).Select(l => l.Kind)]), count, a: first.Of));
+            else parts.Add(Add(QuantityKind.Part, first.Kind, first.Number, bodies.Shape([.. leaves.Skip(i).Take(count).Select(l => l.Kind)]), count, a: first.Of));
             i += count;
         }
 
@@ -282,7 +282,7 @@ sealed class KernelWriter
     {
         var words = layouts.Words(value.Type);
         var of = Of(value);
-        return All(Add(QuantityKind.Words, words[0], descending ? 1 : 0, words.Count == 1 ? null : bodies.Shape(Grouped.Plain, words), words.Count, a: of), words);
+        return All(Add(QuantityKind.Words, words[0], descending ? 1 : 0, words.Count == 1 ? null : bodies.Shape(words), words.Count, a: of), words);
     }
 
     /// <summary>The value that one word orders, from that word.</summary>
@@ -295,7 +295,7 @@ sealed class KernelWriter
         {
             case LebPiece leb:
                 IReadOnlyList<Primitive> kinds = [Primitive.I32, Primitive.U32, Primitive.U32, Primitive.U32];
-                return All(Add(QuantityKind.Leb, Primitive.I32, leb.Signed ? 1 : 0, bodies.Shape(Grouped.Plain, kinds), 4, a: Of(Evaluate(leb.Value))), kinds);
+                return All(Add(QuantityKind.Leb, Primitive.I32, leb.Signed ? 1 : 0, bodies.Shape(kinds), 4, a: Of(Evaluate(leb.Value))), kinds);
             case RangePiece range:
                 var bytes = Evaluate(range.Bytes);
                 return [bytes.Leaves[1], bytes.Leaves[0], Int(0), Int(-1)];

@@ -86,7 +86,7 @@ sealed partial class Divider
         if (!sought.IsSearched) return Meets(SideOf(partition, number, side, keys), values);
         var scan = (Scan)divided.Parts[sought.From];
         var layout = layouts.Tables[scan.Table];
-        return InOrder(layout, OrderOf((FactTable)layout.Table, scan.Row, keys), values);
+        return InOrder(layout, OrderOf((FactTable)layout.Table, scan.Row, keys), values, sought.How);
     }
 
     Route RouteOf(int partition, PlanDivision.Sought sought) =>
@@ -334,7 +334,7 @@ sealed partial class Divider
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
-                (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
+                (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)), divided.Tabled.Contains(tasks[0].Of),
                 [.. step.Results.Where(r => r.At == command.At).OrderBy(r => r.Item).Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Item && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 Changes(Parameter.AlongChanges), isMeasure);
 

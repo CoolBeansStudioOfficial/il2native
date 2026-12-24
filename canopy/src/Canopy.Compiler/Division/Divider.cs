@@ -58,13 +58,13 @@ sealed partial class Divider
     {
         (this.plan, this.target, isGpu, this.bodies, this.divided, this.isMerged, this.isLeftOut) = (plan, target, target != Target.Cpu, bodies, divided, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
-        layouts = new(plan.Contents);
+        layouts = new(plan.Contents, divided.Columns);
         recorder = new KernelRecorder(bodies, layouts, storage, target);
         cpu = new(recorder, depth);
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
-        uses = divided.UsesOf(plan, isGpu);
+        uses = divided.UsesOf(plan, target);
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>

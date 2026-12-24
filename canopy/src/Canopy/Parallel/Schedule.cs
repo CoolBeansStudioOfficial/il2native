@@ -207,7 +207,9 @@ public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, in
 /// <param name="Measure">The kernel that only finds what rows do to what is carried, or -1 if nothing is.</param>
 /// <param name="States">Every state that could be carried to a block of rows, each as the values it is made of.</param>
 /// <param name="Totals">How many totals are carried after the state.</param>
-public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[] Counts, long[][] States, int Totals, AlongResult[] Results, int[] Changes) : Command;
+/// <param name="Class">The column of bytes that a table finds the state from, or -1 if the kernel carries it itself.</param>
+/// <param name="Before">The column for the state before each row, which is filled from that table before the kernel runs.</param>
+public sealed record Along(int Kernel, int Measure, int Rows, int[] Reads, int[] Counts, long[][] States, int Totals, AlongResult[] Results, int[] Changes, int Class = -1, int Before = -1) : Command;
 
 /// <summary>What one rule makes in <see cref="Along"/>.</summary>
 /// <param name="Rows">The row count, or the number of bytes.</param>
