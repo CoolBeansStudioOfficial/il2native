@@ -182,4 +182,6 @@ sealed partial class Passes
     static bool IsHolder(NodeKind kind) => kind is NodeKind.Emit or NodeKind.WriteBytes or NodeKind.FixedPiece or NodeKind.LebPiece or NodeKind.RangePiece;
 
     PlanType TypeOf(Term term) => formulas.TypeOf(term);
+
+    Ref<Typed> TypeOf(PlanType type) => formulas.TypeOf(type);
 }
