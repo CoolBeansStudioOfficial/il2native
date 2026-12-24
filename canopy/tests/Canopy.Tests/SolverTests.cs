@@ -170,7 +170,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             {
                 var given = input(run);
                 var expected = Agreement.Run(pipeline, given, Device.Scalar);
-                foreach (var device in Devices.References.Concat(Devices.On(null))) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
+                foreach (var device in Devices.References.Concat(Devices.Parallel)) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
             }
         }
     }
@@ -283,13 +283,17 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         var ops = input.Op.AddRange([.. Enumerable.Range(0, 100).Select(i => new Op((OpKind)(i % 3)))]);
         input.Method.Add(new(default, ops));
         var solved = Encoded.Run(input, Device.SingleCore);
-        var cost = Assert.Single(solved.Costs);
+        var cost = Assert.Single(solved.Costs, c => c.Rows >= 0);
         Assert.Equal((100, 2, 1200), (cost.Rows, cost.States, cost.Memory));
+
+        // What was solved away is listed, with what took it in.
+        Assert.Equal(3, solved.Costs.Count);
+        Assert.All(solved.Costs.Where(c => c.Rows < 0), c => Assert.Equal((cost.Operation, TimeSpan.Zero), (c.Operation, c.Time)));
         Assert.All(solved.Operations, o => Assert.Equal(Standing.Proven, o.Standing));
         Assert.Contains(solved.Operations, o => o.Name == "Along");
 
         var unsolved = Encoded.Run(input, Device.SingleCore, new() { Unsolved = true });
-        Assert.Equal(3, unsolved.Costs.Count);
+        Assert.Equal(3, unsolved.Costs.Count(c => !c.Rule.Contains(' ')));
 
         // Every command that looks at rows says how good it is.
         string[] books = ["Carry", "Break", "Tally", "MustEqual", "Cover", "Quotient", "Either", "Unsupported"];
@@ -302,7 +306,29 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
                 var limit = Limits.Of(command, backend);
                 Assert.True(limit is not null, $"{type.Name} has no limit.");
                 Assert.True(limit.Value.Standing == Standing.Proven || limit.Value.Source is not null, $"Nothing says that {type.Name} is the best that is known.");
+                Assert.False(string.IsNullOrEmpty(limit.Value.Depth), $"{type.Name} has no depth.");
+
+                // On cards, hash tables and radix sort rest on an assumption or on what was measured, and so are not proven.
+                if (backend != Backend.Cpu && command is Canopy.Parallel.Sort or Canopy.Parallel.Merge) Assert.Equal(Standing.BestKnown, limit.Value.Standing);
             }
         }
+    }
+
+    /// <summary>Section 3.3: one step and one kernel at a time. The test there is leaves out the graphics cards.</summary>
+    [Theory]
+    [Trait("Needs", "Cards")]
+    [InlineData(6000, false)]
+    [InlineData(6001, true)]
+    public void A_kernel_for_each_step_agrees_on_cards(int seed, bool flat)
+    {
+        var (pipeline, input) = RandomPrograms.Load(seed, flat, isMerged: false);
+        Devices.WithOwn(library =>
+        {
+            foreach (var run in (int[])[1, 4])
+            {
+                var expected = Agreement.Run(pipeline, input(run), Device.Scalar);
+                foreach (var device in Devices.On(library).Where(d => d.Backend != Backend.Cpu)) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input(run), device), $"seed {seed}, run {run}, {device.Name}");
+            }
+        });
     }
 }

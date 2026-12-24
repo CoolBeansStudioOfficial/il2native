@@ -18,20 +18,20 @@ static class Build
 
     const string Usings = "global using System; global using System.Numerics; global using Canopy;";
 
-    /// <summary>The options of a project that turns merging off.</summary>
-    sealed class Unmerged : AnalyzerConfigOptionsProvider
+    /// <summary>The options of a project that sets some properties.</summary>
+    sealed class Properties(params (string Name, string Value)[] set) : AnalyzerConfigOptionsProvider
     {
-        sealed class Options(bool isGlobal) : AnalyzerConfigOptions
+        sealed class Options(IEnumerable<(string Name, string Value)> set) : AnalyzerConfigOptions
         {
             public override bool TryGetValue(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? value) =>
-                (value = isGlobal && key == "build_property.CanopyMerging" ? "false" : null) is not null;
+                (value = set.Where(p => key == $"build_property.{p.Name}").Select(p => p.Value).FirstOrDefault()) is not null;
         }
 
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(true);
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(set);
 
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(false);
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options([]);
 
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(false);
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options([]);
     }
 
     public static (Compilation Compilation, ImmutableArray<Diagnostic> Errors) Compile(string source, string name = "Program", params MetadataReference[] references) =>
@@ -44,10 +44,22 @@ static class Build
             name, [CSharpSyntaxTree.ParseText(source, options), CSharpSyntaxTree.ParseText(Usings, options)],
             [.. References, .. references],
             new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
-        CSharpGeneratorDriver.Create([new CanopyGenerator().AsSourceGenerator()], parseOptions: options, optionsProvider: isMerged ? null : new Unmerged())
+        CSharpGeneratorDriver.Create([new CanopyGenerator().AsSourceGenerator()], parseOptions: options, optionsProvider: isMerged ? null : new Properties(("CanopyMerging", "false")))
             .RunGeneratorsAndUpdateCompilation(compilation, out var generated, out var failures);
         var found = generated.WithAnalyzers([new CanopyAnalyzer()]).GetAllDiagnosticsAsync().GetAwaiter().GetResult();
         return (generated, [.. failures.Concat(found).Where(d => d.Severity >= DiagnosticSeverity.Warning && !d.IsSuppressed)]);
+    }
+
+    /// <summary>What the generator itself says of a project with these properties.</summary>
+    public static ImmutableArray<Diagnostic> Reported(string source, params (string Name, string Value)[] properties)
+    {
+        var options = new CSharpParseOptions(LanguageVersion.CSharp14);
+        var compilation = CSharpCompilation.Create(
+            "Program", [CSharpSyntaxTree.ParseText(source, options), CSharpSyntaxTree.ParseText(Usings, options)], References,
+            new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        CSharpGeneratorDriver.Create([new CanopyGenerator().AsSourceGenerator()], parseOptions: options, optionsProvider: new Properties(properties))
+            .RunGeneratorsAndUpdateCompilation(compilation, out _, out var reported);
+        return reported;
     }
 
     public static byte[] Emit(Compilation compilation)
@@ -59,10 +71,13 @@ static class Build
     }
 
     /// <param name="isMerged">Whether steps are merged into larger kernels, and programs solved.</param>
-    public static Assembly Load(string source, bool isMerged = true)
+    public static Assembly Load(string source, bool isMerged = true) => Assembly.Load(Image(source, isMerged));
+
+    /// <summary>A program that must compile, as an assembly.</summary>
+    public static byte[] Image(string source, bool isMerged = true)
     {
         var (compilation, errors) = Compile(source, "Program", isMerged, []);
         Assert.True(errors.IsEmpty, string.Join("\n", errors.Select(e => $"{e}\n  {e.Location.SourceTree?.GetText().Lines.GetLineFromPosition(e.Location.SourceSpan.Start)}")));
-        return Assembly.Load(Emit(compilation));
+        return Emit(compilation);
     }
 }

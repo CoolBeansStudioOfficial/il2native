@@ -12,7 +12,13 @@ public abstract class Device
     {
     }
 
-    /// <summary>One processor core, running the rules as the C# they are written in.</summary>
+    /// <summary>
+    /// One processor core, running the rules as the C# they are written in. In a browser that C# is run by Mono, whose
+    /// conversions from <see cref="float"/> and <see cref="double"/> to whole numbers give other results than .NET elsewhere when
+    /// the number is out of range or NaN, and to 8 and 16 bits also below zero, and from a <see cref="long"/> or
+    /// <see cref="ulong"/> to a <see cref="float"/> some large numbers are rounded the other way. So scalar gives other bytes
+    /// there for rules that convert such numbers. Every other device gives .NET's.
+    /// </summary>
     public static Device Scalar { get; } = new ScalarDevice();
 
     /// <summary>Every processor core, running generated C# over whole columns.</summary>
@@ -50,6 +56,17 @@ public abstract class Device
 
     internal abstract DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options);
 
+    /// <summary>The same without blocking. Only a graphics card in a browser has to wait for another that way.</summary>
+    internal virtual ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options) => new(Run(program, input, options));
+
+    /// <summary>Translates a program's kernels for the device, and says how long it took. Processors run what is built.</summary>
+    internal virtual TimeSpan Prepare(ParallelProgram program) => default;
+
+    internal virtual ValueTask<TimeSpan> PrepareAsync(ParallelProgram program) => new(Prepare(program));
+
+    /// <summary>What preparing is expected to take before the next run of a program. Zero if it is prepared.</summary>
+    internal virtual TimeSpan ExpectedPreparation(ParallelProgram program) => default;
+
     sealed class ScalarDevice : Device
     {
         public override string Name => "scalar";
@@ -78,6 +95,12 @@ public sealed record RunOptions
     /// <summary>Keeps every table, so that <see cref="RunResult{O}.Table{T}"/> can show it.</summary>
     public bool Capture { get; init; }
 
+    /// <summary>
+    /// Takes the time of each rule, for <see cref="RunResult{O}.Costs"/>, and of the computation. That is not free: a graphics card
+    /// then does the work of each rule by itself.
+    /// </summary>
+    public bool TimeRules { get; init; }
+
     /// <summary>Records which rule and rows produced each fact, for <see cref="RunResult{O}.Why{T}"/>.</summary>
     public bool Why { get; init; }
 }
@@ -100,7 +123,10 @@ public enum RunStatus
     Defect,
 }
 
-/// <summary>What one rule cost.</summary>
+/// <summary>
+/// What one rule cost. Work that is for no rule by itself, such as combining a fact's rows, is listed by the name of its repeat or
+/// fact, which has a space in it.
+/// </summary>
 /// <param name="Rule">The rule's name.</param>
 /// <param name="Rows">The rows it produced, over every round, or -1 if only an unsolved run would count them.</param>
 /// <param name="Rounds">How many times it ran.</param>
@@ -122,12 +148,13 @@ public sealed class RunResult<O> where O : class
 {
     readonly Store? store;
     readonly RunOptions options;
+    readonly IReadOnlyList<RuleCost> costs;
 
     internal RunResult(
         RunStatus status, O? output, string? problem, long memory, IReadOnlyList<RuleCost> costs, Store? store,
         RunOptions options)
     {
-        (Status, Output, Problem, MemoryNeeded, Costs) = (status, output, problem, memory, costs);
+        (Status, Output, Problem, MemoryNeeded, this.costs) = (status, output, problem, memory, costs);
         (this.store, this.options) = (store, options);
     }
 
@@ -149,14 +176,30 @@ public sealed class RunResult<O> where O : class
     public long MemoryNeeded { get; }
 
     /// <summary>
-    /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell.
+    /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell, and on WebGPU
+    /// without <see cref="RunOptions.TimeRules"/>.
     /// </summary>
     public TimeSpan Computation { get; internal init; }
 
     /// <summary>
-    /// What each rule cost. In a solved program, a rule whose facts were solved away is not there, because it was never run.
+    /// How often the work was given to the device before this result was there: more than once if a guess of the memory or the rounds
+    /// was too small, or the outputs were larger than what comes back with the run. Nobody can know the size of an answer before it.
     /// </summary>
-    public IReadOnlyList<RuleCost> Costs { get; }
+    public int Submissions { get; internal init; } = 1;
+
+    /// <summary>
+    /// How long kernels were translated for the device before this run could use them. Zero once they are, and on processors.
+    /// </summary>
+    public TimeSpan Preparation { get; internal init; }
+
+    /// <summary>
+    /// What each rule cost. In a solved program, a rule whose facts were solved away has no rows and no time of its own, and its
+    /// <see cref="RuleCost.Operation"/> says what took it in.
+    /// </summary>
+    public IReadOnlyList<RuleCost> Costs => field ??= FindCosts is null ? costs : FindCosts(costs);
+
+    /// <summary>Completes what the run counted, if anyone asks.</summary>
+    internal Func<IReadOnlyList<RuleCost>, IReadOnlyList<RuleCost>>? FindCosts { get; set; }
 
     /// <summary>
     /// The operations the run was made of, and how close each is to the least work that could do it. Empty for scalar, which

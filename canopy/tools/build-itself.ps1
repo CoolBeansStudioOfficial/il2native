@@ -27,6 +27,9 @@ function Get-Sums([string]$Folder) {
 }
 
 $first = Build-With $seed 'first'
+# What the rules of this compiler read of its frames goes into those that are built from here on.
+dotnet run "$PSScriptRoot\write-frames.cs" -- "$first\Canopy.Compiler.dll" "$project\Rules\Frames.bin" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw 'The frames could not be read.' }
 $second = Build-With $first 'second'
 $third = Build-With $second 'third'
 if ((Get-Sums $second) -ne (Get-Sums $third)) { throw 'The Canopy that was built writes something else than the one that built it.' }

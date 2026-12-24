@@ -1,6 +1,7 @@
 using Canopy;
 using Canopy.Examples.Coverage;
 using Canopy.WebGpu;
+using Canopy.Cuda;
 
 namespace CanopyTests;
 
@@ -112,10 +113,67 @@ public class FailureTests
             Assert.Equal(1, device.Submissions);
 
             // Every rule has its own costs only as long as rules are not solved.
-            var unsolved = Flat.Run(Input(60), device, new() { Unsolved = true });
+            var unsolved = Flat.Run(Input(60), device, new() { Unsolved = true, TimeRules = true });
             Assert.Equal(1, device.Submissions);
-            Assert.Equal(Flat.Run(Input(60), Device.Scalar).Costs.Select(c => (c.Rule, c.Rows)), unsolved.Costs.Select(c => (c.Rule, c.Rows)));
+            Assert.Equal(Flat.Run(Input(60), Device.Scalar).Costs.Select(c => (c.Rule, c.Rows)), unsolved.Costs.Where(c => !c.Rule.Contains(' ')).Select(c => (c.Rule, c.Rows)));
             Assert.Contains(unsolved.Costs, c => c.Time > TimeSpan.Zero);
+        }
+    }
+
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void A_card_taken_away_through_CUDA()
+    {
+        using var driver = CudaDriver.Open();
+        var input = Input(60);
+        foreach (var device in driver.Devices.Cast<CudaDevice>())
+        {
+            var before = Flat.Run(input, device);
+            Assert.Equal(RunStatus.Done, before.Status);
+            device.AfterSubmit = device.Lose;
+            var lost = Flat.Run(input, device);
+            Assert.Equal(RunStatus.DeviceLost, lost.Status);
+            Assert.Null(lost.Output);
+            Assert.NotEmpty(lost.Problem!);
+            device.AfterSubmit = null;
+            var after = Flat.Run(input, device);
+            Assert.True(after.Status == RunStatus.Done, after.Problem);
+            Assert.True(before.Output!.Text.Span.SequenceEqual(after.Output!.Text.Span));
+        }
+    }
+
+    /// <summary>
+    /// Section 4.1: after a failure the remaining kernels do nothing. A rule that reads what the failing one makes, and would make a row for each of
+    /// its input's, makes none. Kernels that did not have to wait for the failing one may go on beside it.
+    /// </summary>
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(100_000)]
+    public void After_a_failure_nothing_more_is_done(int size)
+    {
+        var program = Build.Load("""
+            using System.Linq;
+            [Table] public readonly partial record struct N(int X);
+            [Fact(Combine.Only)] public readonly partial record struct One(int Key, int V);
+            [Fact(Combine.Only)] public readonly partial record struct Later(Ref<N> N, int V);
+            [Stage(Reads = [typeof(N)])] public static class First { [Rule] static Facts<One> A(Table<N> ns) => from n in ns.Rows select new One(n.X / 2, n.X); }
+            [Stage(Reads = [typeof(N), typeof(One)])] public static class Second { [Rule] static Facts<Later> B(Table<N> ns, Table<One> ones) => from n in ns.Rows join o in ones on n.X / 2 equals o.Key select new Later(n, o.V); }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(First), typeof(Second)], Outputs = [typeof(One), typeof(Later)])] public static partial class P;
+            public static class Host
+            {
+                public static (RunStatus, long) Run(Device device, int size)
+                {
+                    var input = new P.Input();
+                    for (var i = 0; i < size; i++) input.N.Add(new(i));
+                    var result = P.Run(input, device, new RunOptions { Unsolved = true });
+                    return (result.Status, result.Costs.Where(c => c.Rule.EndsWith(".B")).Sum(c => Math.Max(c.Rows, 0L)));
+                }
+            }
+            """).GetType("Host")!.GetMethod("Run")!;
+        foreach (var device in Devices.Parallel)
+        {
+            var (status, rows) = ((RunStatus, long))program.Invoke(null, [device, size])!;
+            Assert.True(status == RunStatus.Defect && rows == 0, $"{device.Name}: {status}, and {rows} rows of the later rule");
         }
     }
 }

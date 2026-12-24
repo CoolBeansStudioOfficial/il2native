@@ -101,7 +101,9 @@ sealed partial class Divider
     KernelReads CountParts(int partition, Label body, int numbers, int rows, Func<KernelWriter, IReadOnlyList<PlanDivision.Does>, IReadOnlyList<int>, IReadOnlyList<Leaf>> run)
     {
         var parts = divided!.Counted[(partition, body.Of)].Select((part, i) =>
-            (NumberOf(partition, part.Rows), (Action<KernelWriter>)(w => w.CountRow(run(w, [.. divided.Bodies[(partition, part.Body)]], [.. divided.Handed[(partition, part.Body)].Select(l => NumberOf(partition, l))])[0], numbers, i)))).ToList();
+            (NumberOf(partition, part.Rows), (Action<KernelWriter>)(w => w.CountRow(
+                (divided.Tells.GetValueOrDefault((partition, part.Body)) is { } told ? Tell(w, partition, told) : run(w, [.. divided.Bodies[(partition, part.Body)]], [.. divided.Handed[(partition, part.Body)].Select(l => NumberOf(partition, l))]))[0],
+                numbers, i)))).ToList();
         return isGpu ? card.AddCount(parts, numbers, rows) : cpu.AddSweep(parts, [numbers], isCount: true);
     }
 
@@ -137,13 +139,5 @@ sealed partial class Divider
         var set = ((FactOf)members.Set).Fact;
         var member = new Source(members.Member.Type, layouts.Tables[set].Columns[((FactTable)layouts.Tables[set].Table).Keys]);
         w.Define(members.Member.Id, isAtOnce ? w.Read(member) : w.ReadAt(member, w.Column(news[set].New)));
-    }
-
-    /// <summary>The fact that is about the row at hand, if there is one.</summary>
-    IEnumerable<Leaf> FactInOrder(KernelWriter w, string fact)
-    {
-        var layout = layouts.Tables[fact];
-        w.Require(IsRow(w, w.Column(layout.Index)));
-        return layout.Columns.SelectMany(c => c).Select(c => w.ColumnAt(c, w.Column(layout.Index), storage[c] == 'w' ? Primitive.I64 : Primitive.I32));
     }
 }

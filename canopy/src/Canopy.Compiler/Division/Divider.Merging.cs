@@ -204,18 +204,13 @@ sealed partial class Divider
             isList && fact.Limit == 0 ? w => w.Evaluate(members.Set).Leaves[0] : null, layout.Next);
     }
 
-    /// <summary>
-    /// For members that are only put into a set with a limit: one more than the limit. So many of an unknown set are enough
-    /// to make that set unknown too.
-    /// </summary>
+    /// <summary>For the members that <see cref="CutAt"/> names, how many are enough.</summary>
     readonly Dictionary<int, int> enough = [];
 
-    void FindEnough(Rule step, FactTable fact)
+    void FindEnough(Rule step)
     {
         enough.Clear();
-        if (fact.Limit == 0 || ((Emit)step.Output).Columns[fact.Keys] is not Local member) return;
-        if (Nodes.All(step.Rows).Concat(((Emit)step.Output).Columns.Take(fact.Keys).SelectMany(Nodes.All)).Count(n => member.Equals(n)) == 1
-            && Nodes.All(step.Rows).OfType<Members>().Any(m => m.Member.Equals(member))) enough[member.Id] = fact.Limit + 1;
+        foreach (var (member, most) in divided.Cuts[step]) enough[member] = most;
     }
 
     /// <summary>The fact that an expression's set belongs to.</summary>

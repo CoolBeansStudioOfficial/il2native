@@ -11,28 +11,6 @@ sealed partial class Divider
     /// <param name="Read">How it reads it, or null if it goes through the facts themselves.</param>
     sealed record Wait(string Fact, FactOf? Read);
 
-    /// <summary>What each rule waits for, or null if a rule must know one growing fact to find out which other it needs.</summary>
-    static Dictionary<Rule, IReadOnlyList<Wait>>? WaitsOf(Repeat repeat, Dictionary<string, Growing> growing)
-    {
-        var all = new Dictionary<Rule, IReadOnlyList<Wait>>();
-        foreach (var step in repeat.Rules)
-        {
-            if (Reads(step.Output, growing)) return null;
-            var (from, steps) = StepsOf(step.Rows, growing)!.Value;
-            List<Wait> waits = from is Scan scan && growing.ContainsKey(scan.Table) ? [new(scan.Table, null)] : [];
-            var open = OpenVariables(steps, growing);
-            foreach (var read in Nodes.All(step.Rows).OfType<FactOf>().Where(f => growing.ContainsKey(f.Fact)).Distinct())
-            {
-                if (IsOpen(read.Row, open, growing)) return null;
-                waits.Add(new(read.Fact, read));
-            }
-
-            all.Add(step, waits);
-        }
-
-        return all;
-    }
-
     static bool IsOpen(object part, HashSet<int> open, Dictionary<string, Growing> growing) => Reads(part, growing) || VariablesOf([part]).Overlaps(open);
 
     /// <summary>The variables whose value depends on growing facts.</summary>
@@ -274,7 +252,7 @@ sealed partial class Divider
         switch (what)
         {
             case Unite.From or Unite.To:
-                var there = step.Rules.Select(r => HandingOf(r.Rule, fact.Name)).OfType<Handing>().First();
+                var there = HandingOf(step.There!, fact.Name);
 
                 // A link that does not count has no ends.
                 var type = new OptionalType((what == Unite.From ? there.From : there.To).Type);

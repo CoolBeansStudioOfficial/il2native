@@ -669,6 +669,9 @@ sealed class GpuRecording
         Flush();
         var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
+
+        // Where the new rows of each fact are put, and how many of its rows have been gone over. There may be more of them than one round takes.
+        var (writeFirst, done) = (NewCounts(facts.Length), NewCounts(facts.Length));
         var grows = Array.ConvertAll(facts, _ => NewCount());
         var known = Array.ConvertAll(facts, f => Rows(f.Rows));
         var (logged, loggedBefore, nothing) = (NewCount(), NewCount(), NewCount());
@@ -756,7 +759,7 @@ sealed class GpuRecording
         Settle(isFirst: false);
         Flush();
         Enlarge();
-        Run(null, all, [all, stride, claimed, placed, begins, first, log, records.Count, .. lists], own);
+        Run(null, all, [all, stride, claimed, placed, begins, writeFirst, log, records.Count, .. lists], own);
         finished.AddRange([claimed, .. records.Select(r => r.Slot)]);
         Flush();
         Repeat(start, RoundsHere(), 1);
@@ -800,7 +803,7 @@ sealed class GpuRecording
         void Settle(bool isFirst) => Run(
             GpuAdvancing.Settle, one,
             [
-                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources,
+                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, done, Allowed,
                 .. facts.SelectMany((f, i) => new[] { advance.Uses[i], known[i], grows[i], Slot(f.Columns[0]), WordsPerRow(f.Columns[0]) }),
                 .. advance.Given.SelectMany((g, i) => new[] { advance.Uses[facts.Length + i], Rows(g), 0, 0, 0 }),
             ], group: 1);
@@ -1110,6 +1113,22 @@ sealed class GpuRecording
                 var entries = Enumerable.Range(0, apply.Writes.Length).Select(apply.ScaleOf).Distinct().ToDictionary(s => s, s => s == 1 ? Rows(apply.Rows) : Scaled(Rows(apply.Rows), s));
                 for (var i = 0; i < apply.Writes.Length; i++) PlaceColumn(apply.Writes[i], entries[apply.ScaleOf(i)]);
                 Run(null, Rows(apply.Rows), [], apply.Kernel);
+                break;
+            }
+
+            case Keep keep when ReferenceEquals(digits, GpuCommands.WideDigits):
+            {
+                var (said, words, blocks) = (NewSlot(), NewCount(), NewCount());
+                Add(Step.Divide, blocks, Rows(keep.Rows), GpuCommands.RowsAtOnce);
+                Add(Step.Scale, words, blocks, 2, 2);
+                Place(said, words);
+                Run(GpuCommands.Fill, words, [words, said, 0]);
+                yield return default;
+                PlaceColumn(keep.Index, Rows(keep.Rows));
+                Run(GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said, Slot(keep.Index)], group: GpuCommands.RowsAtOnce);
+                yield return default;
+                finished.Add(said);
+                Add(Step.Read, Rows(keep.Kept), said, Rows(Schedule.One));
                 break;
             }
 

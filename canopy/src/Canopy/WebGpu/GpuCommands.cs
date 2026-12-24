@@ -965,6 +965,124 @@ static class GpuCommands
         }
         """;
 
+    /// <summary>How many rows one workgroup of <see cref="AtOnce"/> has.</summary>
+    public const int RowsAtOnce = 4096;
+
+    /// <summary>
+    /// A kernel that finds the total of the amounts before each row and uses it in the same pass. Each workgroup says what its rows have together,
+    /// and adds up what those before it said until one says what all before it have. No device promises that a workgroup goes on while another
+    /// waits for it. So whoever waits too long finds out itself what the other's rows have (Smith, Levien and Owens, "Decoupled Fallback", 2025).
+    /// The first numbers of its script are where the row count, the amounts and what workgroups say are, which is zero at first: how many have
+    /// begun, the total of all, and then two words for each. A word has half of a sum, and above it 1 if that is of its own rows, or 2 if it is
+    /// of all rows up to them. Whoever writes one of them writes the same, so the larger is always right.
+    /// </summary>
+    /// <param name="body">What to do with a <c>row</c> that has an <c>amount</c>, with the total <c>place</c> before it.</param>
+    static string AtOnce(string body) => (Subgroups + Common + $$"""
+        var<workgroup> tile_: u32;
+        var<workgroup> parts: array<u32, 32>;
+        var<workgroup> before: u32;
+        var<workgroup> looks_at: u32;
+        var<workgroup> stalls: u32;
+        var<workgroup> found: atomic<u32>;
+
+        fn amount_of(row: u32, rows: u32) -> u32 {
+            if (row >= rows) { return 0u; }
+            return atomicLoad(&heap[at(1u) + row]);
+        }
+
+        fn say(tile: u32, sum: u32, kind: u32) {
+            let place = at(2u) + 2u + 2u * tile;
+            atomicMax(&heap[place], (sum & 0xffffu) | (kind << 16u));
+            atomicMax(&heap[place + 1u], (sum >> 16u) | (kind << 16u));
+        }
+
+        @compute @workgroup_size(256)
+        fn main(
+            @builtin(local_invocation_index) member: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32,
+            @builtin(subgroup_id) subgroup: u32) {
+            let rows = at(0u);
+            if (member == 0u) {
+                tile_ = atomicAdd(&heap[at(2u)], 1u);
+                if (tile_ * {{RowsAtOnce}}u >= rows) { tile_ = 0xffffffffu; }
+            }
+            let tile = workgroupUniformLoad(&tile_);
+            if (tile == 0xffffffffu) { return; }
+            let first = tile * {{RowsAtOnce}}u + subgroup * 16u * lanes + lane;
+            var amounts: array<u32, 16>;
+            var places: array<u32, 16>;
+            var sum = 0u;
+            for (var i = 0u; i < 16u; i++) {
+                let amount = amount_of(first + i * lanes, rows);
+                amounts[i] = amount;
+                places[i] = sum + subgroupExclusiveAdd(amount);
+                sum += subgroupAdd(amount);
+            }
+            if (lane == 0u) { parts[subgroup] = sum; }
+            workgroupBarrier();
+            var place_ = 0u;
+            var all = 0u;
+            for (var i = 0u; i < 256u / lanes; i++) {
+                if (i == subgroup) { place_ = all; }
+                all += parts[i];
+            }
+            if (member == 0u) {
+                before = 0u;
+                looks_at = tile;
+                say(tile, all, select(1u, 2u, tile == 0u));
+            }
+            loop {
+                if (member == 0u) {
+                    var spins = 0u;
+                    while (looks_at > 0u && spins < 8u) {
+                        let place = at(2u) + 2u * looks_at;
+                        let low = atomicLoad(&heap[place]);
+                        let high = atomicLoad(&heap[place + 1u]);
+                        if (low < 0x10000u || (low >> 16u) != (high >> 16u)) {
+                            spins++;
+                            continue;
+                        }
+                        before += (low & 0xffffu) | (high << 16u);
+                        spins = 0u;
+                        looks_at = select(looks_at - 1u, 0u, low >= 0x20000u);
+                    }
+                    stalls = looks_at;
+                    atomicStore(&found, 0u);
+                }
+                let stalled = workgroupUniformLoad(&stalls);
+                if (stalled == 0u) { break; }
+
+                // Nobody knows whether that workgroup ever goes on.
+                let theirs = (stalled - 1u) * {{RowsAtOnce}}u + member;
+                var own = 0u;
+                for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }
+                let whole = subgroupAdd(own);
+                if (lane == 0u) { atomicAdd(&found, whole); }
+                workgroupBarrier();
+                if (member == 0u) {
+                    let whole_ = atomicLoad(&found);
+                    say(stalled - 1u, whole_, select(1u, 2u, stalled == 1u));
+                    before += whole_;
+                    looks_at = stalled - 1u;
+                }
+                workgroupBarrier();
+            }
+            let ahead = workgroupUniformLoad(&before);
+            if (member == 0u) {
+                say(tile, ahead + all, 2u);
+                if ((tile + 1u) * {{RowsAtOnce}}u >= rows) { atomicStore(&heap[at(2u) + 1u], ahead + all); }
+            }
+            for (var i = 0u; i < 16u; i++) {
+                let row = first + i * lanes;
+                let amount = amounts[i];
+                let place = ahead + place_ + places[i];
+                {{body}}
+            }
+        }
+        """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+
+    // Rows, flags, what workgroups say, index.
+    public static readonly string KeepAtOnce = AtOnce("if (amount != 0u) { atomicStore(&heap[at(3u) + place], row); }");
+
     // Rows, flags, places, index.
     public static readonly string Keep = Placed("heap[at(3u) + place] = row;");
 
@@ -1343,7 +1461,7 @@ static class GpuCommands
         """);
 
     /// <summary>What there is besides on a device with subgroups.</summary>
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =

@@ -701,6 +701,81 @@ public class RoundTests
         }
     }
 
+    static readonly Lazy<System.Reflection.Assembly> Along = new(() => Build.Load("""
+        using Canopy;
+        using System.Linq;
+        [Table] public readonly partial record struct Edge(int From, int To);
+        [Fact(Combine.Any)] public readonly partial record struct Path(int From, int To);
+        [Fact(Combine.Any)] public readonly partial record struct Into(int To, int From);
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Going
+        {
+            [Rule] static Facts<Path> First(Table<Edge> edges) => from edge in edges select new Path(edge.From, edge.To);
+            [Rule] static Facts<Path> Further(Table<Path> paths, Table<Edge> edges) => from path in paths join edge in edges on path.To equals edge.From select new Path(path.From, edge.To);
+        }
+
+        // The start is the second column here.
+        [Repeat(BoundedBy = "the longest path")]
+        static class Coming
+        {
+            [Rule] static Facts<Into> First(Table<Edge> edges) => from edge in edges select new Into(edge.To, edge.From);
+            [Rule] static Facts<Into> Further(Table<Into> paths, Table<Edge> edges) => from edge in edges join path in paths on edge.From equals path.To select new Into(edge.To, path.From);
+        }
+
+        [Stage(Reads = [typeof(Edge)], Rules = [typeof(Going)])] public static class S;
+        [Stage(Reads = [typeof(Edge)], Rules = [typeof(Coming)])] public static class T;
+        [Pipeline(Inputs = [typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Path)])] public static partial class Forward;
+        [Pipeline(Inputs = [typeof(Edge)], Stages = [typeof(T)], Outputs = [typeof(Into)])] public static partial class Backward;
+        public static class Host
+        {
+            public static object Forwards((int From, int To)[] edges)
+            {
+                var input = new Forward.Input();
+                foreach (var (from, to) in edges) input.Edge.Add(new(from, to));
+                return input;
+            }
+
+            public static object Backwards((int From, int To)[] edges)
+            {
+                var input = new Backward.Input();
+                foreach (var (from, to) in edges) input.Edge.Add(new(from, to));
+                return input;
+            }
+        }
+        """));
+
+    /// <summary>
+    /// Closures of one link at a time, which a card finds as rows of bits if there are several links for each place and many places, and in lists otherwise: dense ones, where
+    /// nearly everything reaches everything, small ones, and sparse ones, whose rows of bits would be nearly empty. All give the facts of the simple version, in its order.
+    /// </summary>
+    [Theory]
+    [InlineData("dense")]
+    [InlineData("dense with circles and negative numbers")]
+    [InlineData("sparse")]
+    [InlineData("dense but small")]
+    [InlineData("sparse and too large for bits")]
+    public void Closures_along_links_agree_on_dense_and_sparse_graphs(string shape)
+    {
+        var random = new Random(9);
+        (int From, int To)[] edges = shape switch
+        {
+            "dense" => [.. Enumerable.Range(0, 16000).Select(_ => (random.Next(1500), random.Next(1500))).Where(e => e.Item1 < e.Item2)],
+            "dense with circles and negative numbers" => [.. Enumerable.Range(0, 6000).Select(_ => (random.Next(-550, 550), random.Next(-550, 550)))],
+            "dense but small" => [.. Enumerable.Range(0, 6000).Select(_ => (random.Next(200), random.Next(200)))],
+            "sparse" => [.. Enumerable.Range(0, 3000).Where(i => i % 4 != 3).Select(i => (i * 977, (i + 1) * 977))],
+            _ => [.. Enumerable.Range(0, 90_000).Where(i => i % 3 != 2).Select(i => (i, i + 1))],
+        };
+        foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
+        {
+            var type = Along.Value.GetType(pipeline)!;
+            var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.Parallel)
+                Agreement.SameSolved(type, input, expected, device, $"{shape}, {pipeline}, {device.Name}");
+        }
+    }
+
     static readonly Lazy<System.Reflection.Assembly> Improving = new(() => Build.Load("""
         using Canopy;
         using System;

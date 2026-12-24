@@ -149,27 +149,6 @@ public class ExampleTests
         Assert.Throws<ArgumentException>(() => Specification.Run(unfilled, Device.Scalar));
     }
 
-    internal static CoverageRun.Input Forest(int seed, int size)
-    {
-        var random = new Random(seed);
-        var input = new CoverageRun.Input();
-        var nodes = input.Node.Reserve(size);
-        var names = random.GetItems("aeiouXYZAE"u8, size * 4);
-        for (var i = 0; i < size; i++)
-        {
-            var name = input.Bytes.AddRange(names.AsSpan(i * 4, random.Next(5)));
-            input.Node[nodes[i]] = new(
-                random.Next(4) == 0 ? null : nodes.At(random.Next(-1, i)), (Kind)random.Next(3), random.Next(-5, 16), name);
-        }
-
-        for (var i = 0; i < size * 2; i++)
-            input.Edge.Add(new(nodes[random.Next(size)], nodes[random.Next(size)], random.Next(-1, 9)));
-        var steps = input.Step.Reserve(size);
-        for (var i = 0; i < size; i++)
-            input.Step[steps[i]] = new(steps.At(i + random.Next(1, 4)), random.Next(6) == 0);
-        return input;
-    }
-
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -181,7 +160,7 @@ public class ExampleTests
     {
         for (var seed = 0; seed < 8; seed++)
         {
-            var result = CoverageRun.Run(size == 0 ? new() : Forest(seed, size), Device.Scalar, Everything);
+            var result = CoverageRun.Run(size == 0 ? new() : Inputs.Forest(seed, size), Device.Scalar, Everything);
             Assert.True(result.Status == RunStatus.Done, result.Problem);
             Agreement.Check(typeof(CoverageRun), result, seed);
         }
@@ -197,7 +176,7 @@ public class ExampleTests
     {
         for (var seed = 0; seed < 2; seed++)
         {
-            var input = size == 0 ? new() : Forest(seed, size);
+            var input = size == 0 ? new() : Inputs.Forest(seed, size);
             var expected = Agreement.Run(typeof(CoverageRun), input, Device.Scalar);
             foreach (var device in Devices.For(10 * size))
                 {
@@ -216,15 +195,7 @@ public class ExampleTests
     {
         for (var seed = 0; seed < 4; seed++)
         {
-            var input = new Flat.Input();
-            var nodes = input.Node.Reserve(size);
-            var letters = input.Bytes.AddRange([.. Enumerable.Range(0, 256).Select(i => (byte)i)]);
-            var random = new Random(seed);
-            for (var i = 0; i < size; i++)
-                input.Node[nodes[i]] = new(
-                    nodes.At(random.Next(-1, size)), (Kind)random.Next(3), random.Next(-5, 16),
-                    random.Next(3) > 0 ? input.Bytes.AddRange("canopy"u8[random.Next(6)..]) : letters);
-            for (var i = 0; i < size * 2; i++) input.Edge.Add(new(nodes[random.Next(size)], nodes[random.Next(size)], random.Next(-1, 9)));
+            var input = Inputs.Rows(seed, size);
             var expected = Agreement.Run(typeof(Flat), input, Device.Scalar);
             if (size <= 7) Agreement.Check(typeof(Flat), expected, seed);
             foreach (var device in Devices.For(size))
@@ -301,5 +272,59 @@ public class ExampleTests
         Assert.Equal([0x40], Write.Signed(-64).Content.ToArray());
         Assert.Equal(10, Write.Unsigned(ulong.MaxValue).Content.Length);
         Assert.Equal("ab"u8.ToArray(), (Write.Byte(97) + Write.Nothing + Write.Byte(98)).Content.ToArray());
+    }
+
+    /// <summary>Methods with a few operations each, called in a tree from the second of them.</summary>
+    static Specification.Input Methods(int methods)
+    {
+        var input = new Specification.Input();
+        var all = input.Method.Reserve(methods);
+        for (var i = 0; i < methods; i++)
+            input.Method[all[i]] = new(new(0, i), input.Op.AddRange([.. Enumerable.Range(0, i % 5).Select(j => new Op((OpKind)((i + j) % 3)))]));
+        for (var i = 1; i < methods; i++) input.Call.Add(new(all[i / 3], all[i]));
+        input.Root.Add(new(all[1]));
+        input.Local.AddRange(new(TypeKind.Double), new(TypeKind.Int32), new(TypeKind.Pointer));
+        return input;
+    }
+
+    /// <summary>Section 2: the document's own examples, on every device and not only on scalar.</summary>
+    [Fact]
+    public void The_examples_agree_on_every_device()
+    {
+        var linked = new Linked.Input();
+        var methods = linked.Method.Reserve(5);
+        for (var i = 0; i < 5; i++) linked.Method[methods[i]] = new(new(0, i), i == 1 ? linked.Op.AddRange(new(), new(), new(), new()) : Range<Op>.Empty);
+        foreach (var (caller, target) in ((int, int)[])[(0, 1), (1, 2), (2, 1), (2, 3), (4, 4)]) linked.Call.Add(new(methods[caller], methods[target]));
+        var number = linked.Definition.Add(new(IsGeneric: false));
+        var list = linked.Definition.Add(new(IsGeneric: true));
+        linked.Makes.AddRange(new(number, list), new(list, list));
+        linked.Symbol.AddRange(new(linked.Bytes.AddRange([.. "main"u8]), true), new(Range<byte>.Empty, false));
+        foreach (var (type, input) in new (Type, object)[] { (typeof(Linked), linked), (typeof(Specification), Methods(70)) })
+        {
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(70))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+                Agreement.SameSolved(type, input, expected, device, device.Name);
+            }
+        }
+    }
+
+    /// <summary>Section 6: why a fact holds, asked of every device.</summary>
+    [Fact]
+    public void Every_device_says_why()
+    {
+        var input = Methods(20);
+        string Why(Device device)
+        {
+            RunResult<Specification.Output> result;
+            do result = Specification.Run(input, device, new() { Why = true });
+            while (result.Status == RunStatus.NeedsMoreRounds);
+            return string.Join("\n", result.Output!.Live.Select(l => result.Why(l)!.ToString()).Concat(result.Output.Protected.Select(p => result.Why(p)!.ToString())));
+        }
+
+        var expected = Why(Device.Scalar);
+        Assert.Contains("by Canopy.Examples.Reachability.CallsReach", expected);
+        foreach (var device in Devices.For(20)) Assert.True(expected == Why(device), device.Name);
     }
 }
