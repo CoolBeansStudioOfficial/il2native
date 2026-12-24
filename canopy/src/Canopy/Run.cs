@@ -50,6 +50,12 @@ public abstract class Device
 
     internal abstract DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options);
 
+    /// <summary>Translates a program's kernels for the device, and says how long it took. Processors run what is built.</summary>
+    internal virtual TimeSpan Prepare(ParallelProgram program) => default;
+
+    /// <summary>What preparing is expected to take before the next run of a program. Zero if it is prepared.</summary>
+    internal virtual TimeSpan ExpectedPreparation(ParallelProgram program) => default;
+
     sealed class ScalarDevice : Device
     {
         public override string Name => "scalar";
@@ -156,6 +162,11 @@ public sealed class RunResult<O> where O : class
     /// The time from the first step to the last, without moving inputs and outputs. Zero if the device cannot tell.
     /// </summary>
     public TimeSpan Computation { get; internal init; }
+
+    /// <summary>
+    /// How long kernels were translated for the device before this run could use them. Zero once they are, and on processors.
+    /// </summary>
+    public TimeSpan Preparation { get; internal init; }
 
     /// <summary>
     /// What each rule cost. In a solved program, a rule whose facts were solved away has no rows and no time of its own, and its
