@@ -1540,7 +1540,7 @@ static class GpuCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
+        Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
         Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All,
     ];
 }

@@ -500,7 +500,7 @@ public partial class CommandTests
                 new PickBest([table[2]], order, rows, start, count, true, last),
             ],
             [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
-            devices: Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), memory: 1L << 30));
+            devices: Devices.On(library), memory: 1L << 30));
     }
 
     [Theory, MemberData(nameof(Sizes))]
