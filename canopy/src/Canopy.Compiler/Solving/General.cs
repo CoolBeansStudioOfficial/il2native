@@ -140,8 +140,6 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         _ => [],
     };
 
-    public static Expr And(Expr left, Expr right) => left.Equals(True) ? right : right.Equals(True) ? left : new Binary(Bool, BinaryKind.And, left, right);
-
     /// <summary>An expression over the variables of the rows alone.</summary>
     Expr Inline(Expr expr)
     {

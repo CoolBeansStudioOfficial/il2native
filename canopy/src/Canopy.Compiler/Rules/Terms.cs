@@ -615,6 +615,20 @@ static class Simplifying
 /// <summary>What is computed once and has a name.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsNamed(Ref<Merged> In, Ref<Term> Term);
 
+/// <summary>What a term of a pass is written as in a plan.</summary>
+public enum WrittenAs { Total, StateBefore, StateAfter, Tree, Named }
+
+/// <summary>The first term of a pass that says of the same state what it says of.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstState(Ref<Merged> In, Ref<Term> Start, Ref<Term> Next, int Number, Ref<Term> Term);
+
+/// <summary>The first term of a pass that is a value of the same tree or graph.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstValue(Ref<Merged> In, int Tree, Ref<Term> Term);
+
+/// <summary>What a term is written as, and with which other it is written as one part.</summary>
+/// <param name="States">For a state: what it may be, and whether it begins anew in each range.</param>
+/// <param name="Tree">For a tree or a graph: which, and which of its values.</param>
+[Fact(Combine.Only)] public readonly partial record struct WritesAs(Ref<Merged> In, Ref<Term> Term, WrittenAs As, Ref<Term> First, int States, bool Restarts, int Tree, int Value);
+
 /// <summary>Finds what the rules of a pass share.</summary>
 [Stage(
     Reads = [
@@ -714,6 +728,43 @@ public static class Sharing
     static Facts<IsNamed> Shared(Table<Uses> uses) => from one in uses where one.Times > 1 && IsValue(one.Term.Kind) && !one.Term.IsOpen select new IsNamed(one.In, one.Term);
 
     [Rule] static Facts<IsNamed> Optional(Table<IsIn> all) => from one in all select new IsNamed(one.Making.In, one.Optional);
+
+    // What is written. The two numbers of a state and of a tree's value are as Defining puts them.
+
+    static bool IsState(NodeKind kind) => kind is NodeKind.StateBefore or NodeKind.StateAfter;
+
+    [Rule]
+    static Facts<FirstState> FirstStates(Table<IsUsed> used) =>
+        from one in used where IsState(one.Term.Kind) from start in one.Term.A from next in one.Term.B select new FirstState(one.In, start, next, one.Term.Number, one.Term);
+
+    [Rule]
+    static Facts<FirstValue> FirstValues(Table<IsUsed> used) =>
+        from one in used where one.Term.Kind == NodeKind.Climbed select new FirstValue(one.In, one.Term.Number / Defining.MostValues, one.Term);
+
+    [Rule]
+    static Facts<WritesAs> Totals(Table<IsUsed> used) =>
+        from one in used where one.Term.Kind == NodeKind.CarriedTotal select new WritesAs(one.In, one.Term, WrittenAs.Total, one.Term, 0, false, 0, 0);
+
+    [Rule]
+    static Facts<WritesAs> States(Table<IsUsed> used, Table<FirstState> firsts) =>
+        from one in used
+        where IsState(one.Term.Kind)
+        from start in one.Term.A from next in one.Term.B
+        join first in firsts on new { one.In, Start = start, Next = next, one.Term.Number } equals new { first.In, first.Start, first.Next, first.Number }
+        select new WritesAs(one.In, one.Term, one.Term.Kind == NodeKind.StateBefore ? WrittenAs.StateBefore : WrittenAs.StateAfter, first.Term, one.Term.Number / 2, one.Term.Number % 2 == 1, 0, 0);
+
+    [Rule]
+    static Facts<WritesAs> Trees(Table<IsUsed> used, Table<FirstValue> firsts) =>
+        from one in used
+        where one.Term.Kind == NodeKind.Climbed
+        join first in firsts on new { one.In, Tree = one.Term.Number / Defining.MostValues } equals new { first.In, first.Tree }
+        select new WritesAs(one.In, one.Term, WrittenAs.Tree, first.Term, 0, false, first.Tree, one.Term.Number % Defining.MostValues);
+
+    [Rule]
+    static Facts<WritesAs> Names(Table<IsNamed> all) =>
+        from one in all
+        where one.Term.Kind != NodeKind.CarriedTotal && one.Term.Kind != NodeKind.Climbed && !IsState(one.Term.Kind)
+        select new WritesAs(one.In, one.Term, WrittenAs.Named, one.Term, 0, false, 0, 0);
 }
 
 [Repeat(BoundedBy = "how deep expressions are")]
@@ -779,5 +830,5 @@ static class MakingDirectly
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Formula), typeof(Meaning), typeof(Merged), typeof(Route), typeof(Law), typeof(LawColumn), typeof(Placeholder), typeof(Removable), typeof(ValueStep),
         typeof(Keeping), typeof(Making), typeof(byte)],
     Stages = [typeof(Weighing), typeof(TermMaking), typeof(Sharing)],
-    Outputs = [typeof(Term), typeof(ConditionIs), typeof(OutputIs), typeof(IsUsed), typeof(IsNamed), typeof(IsIn), typeof(Along), typeof(IsDissolved), typeof(ComputesOften)])]
+    Outputs = [typeof(Term), typeof(ConditionIs), typeof(OutputIs), typeof(IsUsed), typeof(IsNamed), typeof(IsIn), typeof(Along), typeof(IsDissolved), typeof(ComputesOften), typeof(WritesAs)])]
 public static partial class RuleMerging;
