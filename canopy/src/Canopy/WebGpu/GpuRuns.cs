@@ -113,6 +113,9 @@ sealed partial class GpuSession
                 return result;
     }
 
+    string WhyOneWindow =>
+        seesWindows == false ? $" On this card a run has at most {4L << windowBits} bytes: its driver computed a kernel wrong that saw more through several bindings." : "";
+
     async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
     {
         var schedule = program.WebGpuSchedule;
@@ -122,7 +125,13 @@ sealed partial class GpuSession
         var room = Math.Min(
             allowed,
             Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess))));
-        if (words > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.", words * 4, []);
+        if (WindowsOf(room) > 1 && !await SeesWindows())
+        {
+            allowed = Math.Min(allowed, 1L << windowBits);
+            room = Math.Min(room, allowed);
+        }
+
+        if (words > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.{WhyOneWindow}", words * 4, []);
         var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom);
         var recording = prepared.Recording;
 
@@ -156,7 +165,7 @@ sealed partial class GpuSession
             var needed = (long)final[GpuState.Detail];
             learned[program] = needed * 2.0 / Math.Max(words, 1);
             if (room < allowed) return new(null);
-            return new(new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed * 4} bytes, and had {room * 4}.", needed * 4, costs) { Computation = computation });
+            return new(new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed * 4} bytes, and had {room * 4}.{WhyOneWindow}", needed * 4, costs) { Computation = computation });
         }
 
         var most = (long)final[GpuState.Most];
