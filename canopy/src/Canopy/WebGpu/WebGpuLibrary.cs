@@ -12,6 +12,9 @@ public sealed class WebGpuLibrary : IDisposable
     readonly nint instance;
     readonly List<GpuDevice> devices = [];
 
+    /// <summary>What callbacks are given that may still come.</summary>
+    readonly List<GCHandle> pending = [];
+
     unsafe WebGpuLibrary(string path, bool isChecked, string? cache)
     {
         IsChecked = isChecked;
@@ -69,31 +72,55 @@ public sealed class WebGpuLibrary : IDisposable
     {
         const int Core = 2;
         var options = new Native.RequestAdapterOptions { FeatureLevel = Core, PowerPreference = choice.PowerPreference, BackendType = choice.Backend };
-        var completions = new Native.Completion[1];
+        var asked = &options;
+        var completion = Complete(1, handle => Wait(native.InstanceRequestAdapter(instance, asked, Native.Gives(handle, 0))))[0];
+        return completion.Status == Native.Success ? completion.Handle : 0;
+    }
+
+    /// <summary>Asks for something, waits for it, and says what callbacks were given.</summary>
+    internal Native.Completion[] Complete(int count, Action<GCHandle> start)
+    {
+        var completions = new Native.Completion[count];
         var handle = GCHandle.Alloc(completions);
         try
         {
-            Wait(native.InstanceRequestAdapter(instance, &options, Native.Gives(handle, 0)));
+            start(handle);
         }
-        finally
+        catch
         {
-            handle.Free();
+            FreeLater(handle);
+            throw;
         }
 
-        return completions[0].Status == Native.Success ? completions[0].Handle : 0;
+        handle.Free();
+        return completions;
     }
+
+    /// <summary>
+    /// Keeps something that a callback is given until none can come any more. If waiting fails, the library still calls back, at the latest
+    /// when it ends.
+    /// </summary>
+    internal void FreeLater(GCHandle handle)
+    {
+        lock (pending) pending.Add(handle);
+    }
+
+    /// <summary>Is called before each wait, so that a test can let one fail.</summary>
+    internal Action? BeforeWait { get; set; }
 
     internal unsafe void Wait(ulong future)
     {
+        BeforeWait?.Invoke();
         var info = new Native.FutureWaitInfo { Future = future };
-        if (native.InstanceWaitAny(instance, 1, &info, ulong.MaxValue) != Native.Success || info.Completed == 0)
-            throw new InvalidOperationException("WebGPU could not wait for its device.");
+        var status = native.InstanceWaitAny(instance, 1, &info, ulong.MaxValue);
+        if (status != Native.Success || info.Completed == 0) throw new InvalidOperationException($"WebGPU could not wait for its device (status {status}).");
     }
 
     public unsafe void Dispose()
     {
         foreach (var device in devices) device.Dispose();
         native.InstanceRelease(instance);
+        foreach (var handle in pending) handle.Free();
         native.Dispose();
         Cache?.Dispose();
     }
