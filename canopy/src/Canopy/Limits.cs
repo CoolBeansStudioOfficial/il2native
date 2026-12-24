@@ -57,6 +57,13 @@ static class Limits
             Along => Proven("n on one core. On p cores a pass over n/p rows, p steps that carry over what the cores found, and a second pass over n/p rows", EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
             Fold when on == Backend.Cuda => Proven("n/2,048 tiles one after another, of 8 rows for each thread", EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries, and the same again if so much memory is in use that its results find no room", "Merrill and Garland, NVR-2016-002"),
             Fold => Proven("2 passes of at most 4 rows for each thread, and between them n/262,144 steps, one for each 1,024 rows shared by 256 threads", EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
+            Mark { Swept: >= 0 } when on != Backend.Cpu => BestKnown(
+                "a constant number for what is so from the start. Then at most 16 passes over the rows of all rules, one after another, before the lists are built",
+                "look at each row and each link that counts once",
+                "where rows of rules are at least 8 for each row of the fact, all of them are gone over in their order, again and again, while that finds much that is new or ever less, so that no list is built and nothing is looked up. If that stops before all is found, the lists and the queue do the rest",
+                "Roy, Mihailovic and Zwaenepoel, SOSP 2013, for passes over links as they lie, where building the reversed lists that direction reversal needs took 7 to 8 times as long as their whole run. "
+                + "Beamer, Asanovic and Patterson, SC 2012, look from the rows not reached as well, which on a web graph of a million rows and 16 M links looks at 0.9 M links in place of 16 M, counted level by level. It needs the lists of both directions, "
+                + "and those of one took 4 to 9 ms here, while four passes over all links found all that is reached, 4.7 ms in all on a laptop card in place of 14.1"),
             Apply or Count or Mark => Proven(Constant, EachRow, "one look at each row"),
             Produce => BestKnown(
                 "m, the most matches that one row leads to, which one thread goes over",

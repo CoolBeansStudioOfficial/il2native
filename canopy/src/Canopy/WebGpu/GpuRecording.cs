@@ -497,6 +497,58 @@ sealed class GpuRecording
     /// </summary>
     const int RoundsBeforeShortcuts = 8;
 
+    /// <summary>
+    /// Goes over the rows of all rules again while that finds much that is new, or ever less, before anyone builds the lists of those that wait, as
+    /// CUDA does it.
+    /// </summary>
+    void Sweep(Mark mark)
+    {
+        const int Passes = 16, Dense = 8, Much = 64, Less = 8;
+        var (rows, factRows, one) = (Rows(mark.Rows), Rows(mark.SweptRows), Rows(Schedule.One));
+        var (words, few, isDense, before, found, previous, none) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        var total = NewSlot();
+        Flush();
+        Add(Step.Divide, words, factRows, 32);
+        Add(Step.IfAtMost, few, rows, Scaled(factRows, Dense), one);
+        Add(Step.IfNot, isDense, one, few);
+        foreach (var zero in new[] { before, previous }) Add(Step.Subtract, zero, one, one);
+
+        // Not to have looked is not to have found all. Where this is a part of a loop already, it is left to the queue.
+        Add(Step.Scale, found, one, 1);
+        if (!isInLoop)
+        {
+            Place(total, one);
+            Run(GpuCommands.Fill, one, [one, total, 0]);
+            Flush();
+            isInLoop = true;
+            var first = steps.Count;
+            var (bar, isLittle, isMuch, isMore, isLess, goes) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+            Add(Step.Break, isDense);
+            Run(GpuComponents.Marked, words, [words, Slot(mark.Swept), total]);
+            Flush();
+            var all = NewCount();
+            Add(Step.Hear, all, total);
+            Add(Step.Subtract, found, all, before);
+            Add(Step.Scale, before, all, 1);
+            Add(Step.Divide, bar, factRows, Much);
+            Add(Step.IfAtMost, isLittle, found, bar, one);
+            Add(Step.IfNot, isMuch, one, isLittle);
+            Add(Step.IfAtMost, isMore, Scaled(found, Less), previous, found);
+            Add(Step.Add, goes, isMuch, isMore);
+            Add(Step.Scale, previous, found, 1);
+            Add(Step.Break, goes);
+            Run(null, rows, [], mark.Kernel);
+            Flush();
+            Repeat(first, Passes, 0);
+            finished.Add(total);
+        }
+
+        Add(Step.Scale, Rows(mark.Left), found, 1);
+        Add(Step.IfNot, none, words, found);
+        Run(GpuCommands.Fill, none, [none, Slot(mark.Unspread), 0]);
+        Flush();
+    }
+
     /// <summary>For the shortcuts of the loop being recorded: how many there are, where those of each row begin, all of them, and the numbers of the facts' first rows.</summary>
     (int Made, int Starts, int All, int[] Firsts) shortcuts;
 
@@ -1360,7 +1412,10 @@ sealed class GpuRecording
 
             case Either either: Add(Step.If, Rows(either.Result), Rows(either.Rows), Rows(either.Condition)); break;
 
-            case Mark mark: Run(null, Rows(mark.Rows), [], mark.Kernel); break;
+            case Mark mark:
+                Run(null, Rows(mark.Rows), [], mark.Kernel);
+                if (mark.Swept >= 0) Sweep(mark);
+                break;
 
             case MustEqual equal:
                 Add(Step.MustEqual, Rows(equal.Expected), Rows(equal.Actual), promises.Count);

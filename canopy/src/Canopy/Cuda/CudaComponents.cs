@@ -84,6 +84,12 @@ static class CudaComponents
         write(group + row, first);
         """);
 
+    /// <summary>Words, bits, where it says how many bits are set, which was zero.</summary>
+    public static readonly string Marked = "own uint found_;\n" + CudaLibrary.ForEach("found_ += (uint)popc(words(1u)[row]);", after: """
+        found_ = shuffle(warp_sum(found_), 31u);
+        if (lane == 0u && found_ != 0u) { atomicAdd(&state[arg(2u)], (ulong)found_); }
+        """);
+
     /// <summary>Rows, group.</summary>
     public static readonly string Alone = CudaLibrary.ForEach("words(1u)[row] = row;");
 
@@ -433,5 +439,5 @@ static class CudaComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("words(1u)[row] = words(2u)[row_of(words(1u)[row])];");
 
-    public static IReadOnlyList<string> All { get; } = [Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Marked, Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
 }
