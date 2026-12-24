@@ -106,6 +106,9 @@ sealed class CudaRecording
         script.AddRange(new uint[PtxWriter.NumbersGiven]);
     }
 
+    /// <summary>How many places a list of rows with better values has, besides two for each row that there is room for.</summary>
+    const int MoreInList = 1024;
+
     const int MostTemporarySlots = 2048;
 
     int FirstSlot => CudaState.FirstCount + schedule.Counts;
@@ -433,6 +436,21 @@ sealed class CudaRecording
                 Widen(fact.Ready, all, 0);
                 foreach (var first in fact.Firsts) Widen(first, places[i], -1);
                 if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);
+                if (fact.List >= 0)
+                {
+                    // The list is made again of the rows that say so. It has room for each of them, and for as many again.
+                    Widen(fact.Pending, all, 0);
+                    var (capacity, counters) = (Scaled(all, 2, MoreInList), CudaFlowing.LineOf(i, 0) * CudaFlowing.Line);
+                    Add(Step.Release, Slot(fact.List));
+                    Place(Slot(fact.List), capacity);
+                    Run(CudaCommands.Fill, [capacity, Slot(fact.List), -1, 4]);
+                    lists.Add(() =>
+                    {
+                        chain = own;
+                        Run(CudaFlowing.List, [known, Slot(fact.List), Slot(fact.Pending), control, counters]);
+                    });
+                }
+
 
                 // Lists get more places and stay as they are otherwise.
                 var twice = Scaled(all, 2);
@@ -491,8 +509,15 @@ sealed class CudaRecording
             Flush();
             Run(null, [picked, tasks, put, jobs, team, Longest], flow.Kernel);
             Flush();
+            for (var i = 0; i < facts; i++)
+            {
+                if (flow.Facts[i].List < 0) continue;
+                Run(CudaFlowing.Unlist, [Scaled(rooms[i], 2, MoreInList), Slot(flow.Facts[i].List), Slot(flow.Facts[i].Pending), control, CudaFlowing.LineOf(i, 0) * CudaFlowing.Line]);
+                Flush();
+            }
+
             Add(Step.Gap, left);
-            Run(CudaFlowing.Mend, [left, control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]) })], isAlone: true);
+            Run(CudaFlowing.Mend, [left, control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]), flow.Facts[i].List < 0 ? 0 : 1 })], isAlone: true);
             Flush();
             Add(Step.Exchange, picked, put, one);
             Add(Step.Release, put);
@@ -538,9 +563,9 @@ sealed class CudaRecording
         rule = -1;
 
         // A row's bytes in columns that are copied when they get longer, and in the table that is made again.
-        int CopiedOf(FlowTable fact) => fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0);
+        int CopiedOf(FlowTable fact) => fact.Columns.Sum(SizeOf) + 4 + 8 * fact.Indexes.Length + (fact.IsKeyed ? 16 : 0) + (fact.List < 0 ? 0 : 4);
 
-        int RenewedOf(FlowTable fact) => fact.Slots < 0 || fact.IsKeyed ? 0 : 16;
+        int RenewedOf(FlowTable fact) => (fact.Slots < 0 || fact.IsKeyed ? 0 : 16) + (fact.List < 0 ? 0 : 8);
 
         void Fill(int column, int rows, int value)
         {
@@ -1038,24 +1063,12 @@ sealed class CudaRecording
         Place(mates, rows);
         Place(changed, one);
         Run(CudaComponents.Alone, [rows, mates]);
-        var taken = NewCount();
-        Add(Step.Subtract, taken, one, one);
         Repeat(0, () =>
         {
-            var (isLate, near, far) = (NewCount(), NewCount(), NewCount());
-            Add(Step.IfMore, isLate, taken, CudaComponents.RoundsAlone - 1, one);
-            Add(Step.IfNot, near, busy, isLate);
-            Add(Step.If, far, busy, isLate);
-            Add(Step.Add, taken, taken, one);
             Add(Step.If, vertices, rows, ends);
             Run(CudaComponents.Begin, [vertices, learned, group]);
             Run(CudaCommands.Fill, [one, changed, 0, 4]);
-            for (var i = 0; i < 4; i++)
-            {
-                Run(CudaComponents.Spread, [near, left, from, to, learned, changed]);
-                Run(CudaComponents.SpreadFar, [far, left, from, to, learned, changed, mates]);
-            }
-
+            for (var i = 0; i < 4; i++) Run(CudaComponents.Spread, [busy, left, from, to, learned, changed, mates]);
             Flush();
             var (news, active, kept) = (NewCount(), NewCount(), NewCount());
             Add(Step.Hear, news, changed);

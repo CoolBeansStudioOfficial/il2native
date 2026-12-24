@@ -20,10 +20,17 @@ sealed record FlowIndex(IReadOnlyList<int> Columns, int Heads, int Next, Func<Ke
 /// <param name="Keys">Instead of them, all columns that are no more than what a rule gives, if what is stored tells facts apart. On CUDA they have no more than 64 bits together then.</param>
 /// <param name="KeyColumns">How many of its columns tell facts apart.</param>
 /// <param name="Ready">A column that says of which rows everything is written.</param>
+/// <param name="Better">How its value improves, or null if it stays what it is at first.</param>
 /// <param name="Uses">What each new one is for: the rules that read it.</param>
 sealed record FlowFact(
-    TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, IReadOnlyList<int> Held, int Identity, IReadOnlyList<int> Keys, int KeyColumns, int Ready, int Nesting,
+    TableLayout Layout, int Rows, (int Rows, IReadOnlyList<int> Columns) Candidates, IReadOnlyList<int> Known, IReadOnlyList<int> Held, int Identity, IReadOnlyList<int> Keys, int KeyColumns, int Ready, int Nesting, FlowBetter? Better,
     Func<KernelWriter, (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words)> Candidate, List<FlowIndex> Indexes, List<IReadOnlyList<FlowStage>> Uses);
+
+/// <summary>How a value improves: a number that one of the card's operations keeps the best of.</summary>
+/// <param name="Type">What the number is in the kernel.</param>
+/// <param name="Pending">A column that says which rows are in the list, or -1 if no rule reads the fact.</param>
+/// <param name="List">Rows that are new or have a better value.</param>
+sealed record FlowBetter(bool IsLeast, string Type, int Pending, int List);
 
 /// <summary>
 /// A part of a rule. Wherever a row meets several others, one part ends, and the next one is for each of them. So threads can share those.
@@ -69,7 +76,7 @@ sealed partial class Divider
                 Owners = columns[0][0],
                 Next = Of(FlowTables.Columns, FlowTables.NextAt),
                 Slots = Of(FlowTables.Slots),
-                Held = WordsHeld(),
+                Held = given[FlowTables.IsKeyed].Single().Value.Is == Giving.True ? [] : WordsHeld(),
                 Nesting = Of(FlowTables.Columns, FlowTables.DepthAt),
             });
         }
@@ -97,10 +104,13 @@ sealed partial class Divider
             var identity = fact.Columns.Take(fact.Combine == Combining.Union ? fact.Columns.Count : fact.Keys).ToList();
             List<int> known = [.. layout.Columns.SelectMany(c => c)];
             var keys = isKeyed ? known : [];
-            var held = isKeyed ? [] : cuda is null ? Enumerable.Repeat(-1, fact.Columns.Sum(c => WordCount(c.Type))).ToList() : layout.Held;
+            var words = identity.Sum(c => WordCount(c.Type));
+            var better = cuda is null || NumberOf(fact) is not { } type ? null : new FlowBetter(fact.Combine == Combining.Min, type, ColumnOf(FlowTables.Pending), ColumnOf(FlowTables.List));
+            var held = isKeyed ? [] : better is not null ? layout.Held.Take(words).ToList() : cuda is null ? Enumerable.Repeat(-1, fact.Columns.Sum(c => WordCount(c.Type))).ToList() : layout.Held;
             var part = new FlowFact(
-                layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], held, identity.Sum(c => WordCount(c.Type)), keys,
-                identity.Sum(c => layouts.Storage(c.Type).Length), cuda is null ? -1 : named[NameOf(given[(tables, item, FlowTables.Ready)].Single())], fact.Nesting, w => Made(w, fact, isKeyed, [.. sources.Select(w.Read)]), [], []);
+                layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], held, words, keys,
+                identity.Sum(c => layouts.Storage(c.Type).Length), cuda is null ? -1 : named[NameOf(given[(tables, item, FlowTables.Ready)].Single())], fact.Nesting, better, w => Made(w, fact, isKeyed, [.. sources.Select(w.Read)]), [], []);
+            int ColumnOf(int field) => given[(tables, item, field)].Single() is { Value.Is: Giving.NewColumn } made ? named[NameOf(made)] : -1;
 
             // Rows are put into lists by their words as they come.
             foreach (var chain in step.Commands.Where(c => c.Do == CommandKind.Chain && c.At.Inside > 0))
@@ -148,7 +158,15 @@ sealed partial class Divider
         }
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, IReadOnlyList<Value> values) => (
-            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], isKeyed ? [] : [.. values.SelectMany(v => w.Words(v))]);
+            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], isKeyed ? [] : [.. values.Take(cuda is null || NumberOf(fact) is null ? values.Count : fact.Keys).SelectMany(v => w.Words(v))]);
+    }
+
+    /// <summary>What a value that improves is in a kernel, if <see cref="Flowing.Improves"/> says that a card can keep the best of two in one step.</summary>
+    string? NumberOf(FactTable fact)
+    {
+        if (fact.Combine is not (Combining.Min or Combining.Max) || !fact.HasValue) return null;
+        return fact.Columns[fact.Keys].Type is RefType or OptionalType { Of: RefType } ? "int"
+            : layouts.Leaves(fact.Columns[fact.Keys].Type)[0] switch { Primitive.I32 => "int", Primitive.U32 => "uint", Primitive.I64 => "long", _ => "ulong" };
     }
 
     /// <summary>Ends a part of a rule: says for which rows the next one is, or puts in a fact.</summary>

@@ -29,7 +29,7 @@ static class Roles
         Role.Folding or Role.Carrying or Role.Finishing => ("rows rows, number states, number threads, number words, number group", "first, moved, made", ""),
         Role.Advance => ("number stage, number record, number uses, number sources", "", "begins, goes, gives"),
         Role.Adding or Role.Claiming or Role.Placing => ("number record, number facts", "first, count, others", ""),
-        Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers", "counts, awaits"),
+        Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers, usual", "counts, awaits, improves"),
         Role.Part => ("rows rows", "", ""),
         Role.Fact => ("column known, column words, rows rows, column next, column other", "", "awaited, valued, least"),
         Role.Use => ("column start, column members, number target, number to", "", "own, marks, itself"),
@@ -53,14 +53,15 @@ static class Roles
         Role.Array => ("", "name", ""),
         Role.Renamed => ("number name, number like", "", ""),
         Role.Branch => ("number label, number next, column after, number below", "", "shared, follows, leads, opens, turns, closes, alone"),
-        Role.Wait => ("column ready, number below", "", "opens, turns, closes, alone"),
+        Role.Better => ("column value, number given, column pending, sized list", "type", "awaited, least"),
+        Role.Wait => ("column ready, number below, column pending, column list", "", "opens, turns, closes, alone, listed"),
         Role.Told => ("number name, column column, sized length", "", "checked"),
         _ => ("", "", ""),
     };
 
     /// <summary>Whether a role has those of another, or else they are the kernel's.</summary>
     public static bool Has(Role outer, Role inner) => inner is Role.Name or Role.Size || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
-        or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index or Role.Found) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
+        or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index or Role.Found or Role.Better) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
 
     static string[] Split(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 

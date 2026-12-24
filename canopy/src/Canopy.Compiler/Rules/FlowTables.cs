@@ -57,14 +57,14 @@ public static class FlowTables
 {
     // The fields of a table's record, in their order.
 
-    internal const int Rows = 1, Candidates = 2, Columns = 3, Ready = 4, Slots = 5, Held = 6, IsKeyed = 7, Indexes = 8, Places = 9, Firsts = 10, Sizes = 11, Problem = 12, TooDeep = 13;
+    internal const int Rows = 1, Candidates = 2, Columns = 3, Ready = 4, Slots = 5, Held = 6, IsKeyed = 7, Indexes = 8, Places = 9, Firsts = 10, Sizes = 11, Problem = 12, TooDeep = 13, Pending = 14, List = 15;
 
     // The places in the list of all columns: those of the fact, how deep it is nested, the next member of its set, its words, and what other hashes find.
     internal const int DepthAt = (1 << 12) + 1, NextAt = DepthAt + 1, WordsAt = 1 << 13, IndexesAt = WordsAt + (1 << 12);
 
     static bool IsCuda(Ref<Partition> partition) => partition.Target == Target.Cuda;
 
-    static Time At(int step) => new(step, Repeating.Loop(), 0);
+    static Time At(int step) => new(step, Repeating.Loop(step), 0);
 
     static Parameter Of(Ref<Partition> partition, int number) => (IsCuda(partition) ? Parameter.FlowKernel : Parameter.AdvanceKernel) + number;
 
@@ -102,7 +102,7 @@ public static class FlowTables
     static Facts<IsFoundByColumns> ByColumns(Table<FlowFactOf> facts) =>
         from fact in facts.Rows
         where !fact.Fact.Fact.HasInexact
-            && (!IsCuda(fact.In) || (HasHash(fact) && fact.Fact.Fact.Combine != Combining.Only && WordsOf(fact.Fact.Fact) <= 2 && !fact.Fact.In.AsksForMembers))
+            && (!IsCuda(fact.In) || (HasHash(fact) && fact.Fact.Fact.Combine != Combining.Only && !Flowing.Improves(fact.Fact.Fact) && WordsOf(fact.Fact.Fact) <= 2 && !fact.Fact.In.AsksForMembers))
         select new IsFoundByColumns(fact);
 
     // Its record.
@@ -118,6 +118,7 @@ public static class FlowTables
         IsKeyed => Hand.Flag(fact.IsFoundByColumns),
         Places => AboutRowsOf(fact) is { } table ? Hand.Count(new Label(Parameter.TableRows, table.Number, 0)) : Hand.Column(Labels.RowNumber()),
         Sizes => AboutRowsOf(fact) is not null && IsSet(fact) ? Hand.NewColumn(Stored.Narrow) : Hand.Column(Labels.RowNumber()),
+        Pending or List => IsCuda(fact.In) && Flowing.Improves(fact.Fact.Fact) && fact.FlowUsesOf > 0 ? Hand.NewColumn(Stored.Narrow) : Hand.Column(Labels.RowNumber()),
         Problem => Hand.Said(fact.Fact.Fact.Combine == Combining.Only ? Giving.TwoValues : Giving.Null),
         _ => Hand.Said(fact.Fact.Fact.Nesting > 0 ? Giving.TooDeep : Giving.Null),
     };
@@ -125,7 +126,7 @@ public static class FlowTables
     [Rule]
     static Facts<Argument> Records(Table<FlowFactOf> facts) =>
         from fact in facts.Rows
-        from slot in fact.In.Slots.Part(0, 14).Rows
+        from slot in fact.In.Slots.Part(0, 16).Rows
         select new Argument(fact.In, At(fact.Step), Of(fact.In, Facts), fact.Item, slot.Number, 0, One(fact, slot.Number), fact.Fact.Fact);
 
     [Rule]
@@ -146,11 +147,11 @@ public static class FlowTables
 
     static int WordAt(Ref<TableColumn> column, int number) => WordPlace(column.Column, column.Leaf, number);
 
-    static Label InRecord(Ref<FlowFactOf> fact, int field, int place) => new(Of(fact.In, Facts), Repeating.Loop(), Labels.InRecord(fact.Item, field, place));
+    static Label InRecord(Ref<FlowFactOf> fact, int field, int place) => new(Of(fact.In, Facts), Repeating.Loop(fact.Step), Labels.InRecord(fact.Item, field, place));
 
-    /// <summary>Whether a word of a fact is compared once its hash is found. That of a row whose place is known is not.</summary>
+    /// <summary>Whether a word of a fact is compared once its hash is found. That of a row whose place is known is not, and neither is one of a value that can improve.</summary>
     static bool IsHeld(Ref<FlowFactOf> fact, Ref<TableColumn> column) =>
-        IsCuda(fact.In) && !fact.IsFoundByColumns && (HasHash(fact) || column.Column >= fact.Fact.Fact.Keys);
+        IsCuda(fact.In) && !fact.IsFoundByColumns && (column.Column < fact.Fact.Fact.Keys ? HasHash(fact) : !Flowing.Improves(fact.Fact.Fact));
 
     [Rule]
     static Facts<Argument> WordColumns(Table<FlowFactOf> facts, Table<TableColumn> columns) =>
@@ -345,11 +346,11 @@ public static class FlowTables
 
     static Handed OfRepeat(Ref<FlowRepeat> repeat, int number) => number switch
     {
-        0 => Hand.Kernel(KernelForm.AtOnce, new Label(Of(repeat.In, 0), Repeating.Loop(), 0)),
+        0 => Hand.Kernel(KernelForm.AtOnce, new Label(Of(repeat.In, 0), Repeating.Loop(repeat.Step), 0)),
         1 => Hand.ColumnsRead(),
         2 => Hand.CountsRead(),
         4 => IsCuda(repeat.In) ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
-        5 => IsCuda(repeat.In) ? Hand.Number(512 + (int)repeat.FlowRoom) : Hand.Nothing(),
+        5 => IsCuda(repeat.In) ? Hand.Number(512 + (int)repeat.FlowRoom + 2 * (repeat.MostParts ?? 0)) : Hand.Nothing(),
         6 => Hand.Number(IsCuda(repeat.In) ? 4 + Math.Max((repeat.MostParts ?? 0) - 2, 0) : (int)(repeat.MostWords ?? 0)),
         _ => Hand.Nothing(),
     };

@@ -83,9 +83,9 @@ sealed class ProgramReader
             foreach (var type in types.SelectMany(t => t.Attribute("StageAttribute")?.Types("Rules") ?? [])) needed.Add(type);
             holders = [.. types.Where(needed.Contains)];
             var methods = holders.Index().SelectMany(h => RulesIn(h.Item).Select(method => (Method: method, Holder: h.Index))).ToList();
-            foreach (var ((method, holder), (rule, order)) in methods.Zip(ReadRules([.. methods.Select(m => m.Method)])))
+            foreach (var ((method, holder), (rule, order)) in methods.Zip(RuleReading.Read(model, [.. methods.Select(m => m.Method)])))
             {
-                if (rule is not null) orders.AddRange(order.Select(o => (held.Count, o.Order, o.Fault.Diagnostic.Location)));
+                if (rule is not null) orders.AddRange(order.Select(o => (held.Count, o.Order, o.Place)));
                 held.Add((method, holder, rule));
             }
 
@@ -94,13 +94,6 @@ sealed class ProgramReader
                 if (type.Attribute("PipelineAttribute") is { } attribute)
                     pipelines.Add(new(type, attribute, TablesIn(attribute, "Inputs"), [.. attribute.Types("Stages").Select(StageAt)], TablesIn(attribute, "Outputs")));
         }
-
-        /// <summary>For each rule what was read of it, or null if it is wrong, and what it puts in an order.</summary>
-        List<(Rule? Rule, List<(Number Order, Rejected Fault)> Orders)> ReadRules(IReadOnlyList<IMethodSymbol> methods) => [.. methods.Select(method =>
-        {
-            var reader = new RuleReader(model, method);
-            return (model.Try(reader.ReadRule), reader.Orders);
-        })];
 
         /// <summary>The tables that an attribute names, or null if one of them could not be read.</summary>
         IReadOnlyList<string>? TablesIn(AttributeData attribute, string name)

@@ -19,10 +19,13 @@ sealed record Fill(Role Role, params IReadOnlyList<int> Numbers)
 
     public IReadOnlyList<CodeLine> Lines { get; init; } = [];
 
+    /// <summary>For a body: the columns whose size it needs besides those that its lines say.</summary>
+    public IReadOnlyCollection<int> Sizes { get; init; } = [];
+
     public IReadOnlyList<Fill> Inner { get; init; } = [];
 
     /// <summary>What a body does.</summary>
-    public static Fill Body(KernelWriter body, Role role = Role.Body, params IReadOnlyList<int> numbers) => new(role, numbers) { Lines = body.Lines.Code };
+    public static Fill Body(KernelWriter body, Role role = Role.Body, params IReadOnlyList<int> numbers) => new(role, numbers) { Lines = body.Lines.Code, Sizes = body.Sizes };
 
     /// <summary>A trait if something holds.</summary>
     public static Traits If(bool holds, Traits trait) => holds ? trait : Traits.None;
@@ -123,7 +126,8 @@ sealed class Kernels
             return new(
                 whole, fill.Role, place, fill.Traits | Fill.If(place == 0, Traits.First) | Fill.If(fill.Kind == Primitive.Bool, Traits.Truth) | Fill.If(Layouts.IsWide(fill.Kind), Traits.Wide),
                 Number(0), Number(1), Number(2), Number(3), Number(4), Number(5), columns, fill.Kind,
-                input.Operand.AddRange([.. fill.Texts.Select(t => new Operand(Bytes(t.Text), t.Kind))]), Lines(fill.Lines, bodies), inner, kernel);
+                input.Operand.AddRange([.. fill.Texts.Select(t => new Operand(Bytes(t.Text), t.Kind))]), Lines(fill.Lines, bodies),
+                input.NumberOf.AddRange([.. fill.Sizes.Select(c => new NumberOf(c))]), inner, kernel);
         }
 
         Ref<Frame> FrameOf(IReadOnlyList<ReadSpot> spots) => frames.TryGetValue(spots, out var known) ? known : frames[spots] = input.Frame.Add(new(input.Spot.AddRange(
