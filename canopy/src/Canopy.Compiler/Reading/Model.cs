@@ -295,7 +295,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     {
         foreach (var name in symbols.Keys.Where(n => !tables.ContainsKey(n)).ToList()) Try(() => Table(name));
         IEnumerable<T> InOrder<T>(Dictionary<string, T> all) => all.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => a.Value);
-        return new(InOrder(types).ToSeq(), InOrder(tables).ToSeq(), InOrder(functions).ToSeq(), InOrder(descriptions).ToSeq(), Seq<Stage>.Empty);
+        return new(InOrder(types).ToSeq(), InOrder(tables).ToSeq(), InOrder(functions).ToSeq(), InOrder(descriptions).ToSeq(), Seq<Stage>.Empty, Seq<Plan.Known>.Empty);
     }
 
     /// <summary>What a library or a pipeline has, by the names of its parts.</summary>
@@ -305,7 +305,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         List<string> called = [.. InOrder(usedFunctions)];
         return new(
             InOrder(usedTypes).Select(t => types[t]).ToSeq(), InOrder(usedTables).Select(Table).ToSeq(),
-            called.Where(f => !descriptions.ContainsKey(f)).Select(Function).ToSeq(), called.Where(descriptions.ContainsKey).Select(d => descriptions[d]).ToSeq(), stages.ToSeq());
+            called.Where(f => !descriptions.ContainsKey(f)).Select(Function).ToSeq(), called.Where(descriptions.ContainsKey).Select(d => descriptions[d]).ToSeq(), stages.ToSeq(), Seq<Plan.Known>.Empty);
     }
 
     public static IEnumerable<Rule> RulesOf(Stage stage) =>

@@ -11,8 +11,10 @@ static class Agreement
     public static void Check(Type pipeline, object result, int seed)
     {
         var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
-        var runner = new PlanRunner(plan, Inputs(pipeline, plan, result), seed);
+        var inputs = Inputs(pipeline, plan, result);
+        var runner = new PlanRunner(plan, inputs, seed);
         runner.Run();
+        CheckKnown(plan, inputs, seed);
         foreach (var fact in plan.Contents.Tables.OfType<FactTable>())
         {
             var actual = Captured(result, pipeline.Assembly, fact.Name);
@@ -32,6 +34,17 @@ static class Agreement
 
         foreach (var (rule, bytes) in runner.Written)
             Assert.Equal(bytes, ((ReadOnlyMemory<byte>)output.GetType().GetProperty(rule[(rule.LastIndexOf('.') + 1)..])!.GetValue(output)!).ToArray());
+    }
+
+    /// <summary>
+    /// Runs the plan, and its solution where that takes nothing for granted, to require what they say is known. Claims about the order of rows
+    /// are only looked at where rows are gone over in order.
+    /// </summary>
+    public static void CheckKnown(Pipeline plan, Dictionary<string, List<Cells>> inputs, int seed)
+    {
+        foreach (var one in new[] { plan, Canopy.Compiler.Solving.Solver.Solve(plan) })
+            if (one.Assumes.Count == 0 && one.Contents.Knows.Count > 0)
+                new PlanRunner(one, inputs, seed, inOrder: true).Run();
     }
 
     /// <summary>What a finished run that kept every table was given.</summary>

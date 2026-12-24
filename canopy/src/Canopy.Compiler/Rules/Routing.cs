@@ -475,9 +475,9 @@ public static class Routing
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(GrownFact),
         typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(CarriedCount), typeof(SolutionStates),
-        typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(byte)],
+        typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(OrdersPairs), typeof(byte)],
     Stages = [
-        typeof(OnceRows), typeof(PairOrder), typeof(Beginning), typeof(StateCounting), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
+        typeof(PairOrder), typeof(Beginning), typeof(StateCounting), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(AlongRows), typeof(SpreadDividing), typeof(SpreadTelling), typeof(SpreadForms), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
         typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(NestingOfBodies), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling), typeof(ClosingNames), typeof(Closing)],
     Outputs = [

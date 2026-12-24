@@ -49,7 +49,7 @@ public enum FinishingWay
 /// <param name="IsRead">Whether a rule asks for the fact of a row.</param>
 /// <param name="HasTable">Whether it is finished like this. A solution may store it at once where it is asked for.</param>
 [Table] public readonly partial record struct FactIn(
-    Ref<Partition> In, Ref<Declared> Fact, bool IsDirect, bool HasPlaces, bool IsOfOneRule, int First, int Last, int GrownAt, bool IsGrownInOrder, FinishingWay Way, bool IsRead, bool HasTable);
+    Ref<Partition> In, Ref<Declared> Fact, bool IsDirect, bool HasPlaces, bool IsOfOneRule, int First, int Last, int GrownAt, bool IsGrownInOrder, FinishingWay Way, bool IsRead, bool HasTable, bool IsSortedByOne, bool IsOfPairs);
 
 /// <summary>Rows that a rule, a solution or a repeat has made of a fact, which have not gone to its places.</summary>
 /// <param name="Number">Which of the results of the step it is.</param>
@@ -65,7 +65,7 @@ public enum FinishingWay
 /// <param name="Last">The step after which it is finished.</param>
 /// <param name="Parts">How many parts there are.</param>
 /// <param name="IsRead">Whether a rule asks for the fact of a row.</param>
-[Fact(Combine.Any)] public readonly partial record struct Finishing(Ref<Partition> In, int First, int Last, Ref<Declared> Fact, FinishingWay Way, int Parts, bool IsRead);
+[Fact(Combine.Any)] public readonly partial record struct Finishing(Ref<Partition> In, int First, int Last, Ref<Declared> Fact, FinishingWay Way, int Parts, bool IsRead, bool IsSortedByOne);
 
 /// <summary>A command with a kernel that goes over rows of a table that is made.</summary>
 [Fact(Combine.Any)] public readonly partial record struct TableRunning(Ref<Finishing> Of, int Step, int Number, CommandKind Do, KernelForm Form, Label Rows, Task Gives, int Part);
@@ -173,7 +173,7 @@ public static class Completing
         from fact in facts.Rows
         where fact.HasTable
         select new Finishing(
-            fact.In, fact.HasPlaces ? fact.First : fact.Last, fact.Last, fact.Fact, fact.PartsOfFact == 1 && (fact.HasFinalPart || fact.IsInOrder) ? FinishingWay.AsItIs : fact.Way, (int)fact.PartsOfFact, fact.IsRead);
+            fact.In, fact.HasPlaces ? fact.First : fact.Last, fact.Last, fact.Fact, fact.PartsOfFact == 1 && (fact.HasFinalPart || fact.IsInOrder) ? FinishingWay.AsItIs : fact.Way, (int)fact.PartsOfFact, fact.IsRead, fact.IsSortedByOne);
 
     [Rule]
     static Facts<FactColumn> Columns(Table<Finishing> all, Table<TableColumn> columns) =>
@@ -388,7 +388,7 @@ public static class Completing
     static Facts<TableArgument> SortsWords(Table<Finishing> all) =>
         from one in all.Rows
         where IsSorted(one.Way)
-        from slot in one.In.Slots.Part(FirstWord(one.Fact), WordsOf(one.Fact) + 1 - FirstWord(one.Fact)).Rows
+        from slot in one.In.Slots.Part(FirstWord(one.Fact), (one.IsSortedByOne ? 1 : WordsOf(one.Fact)) + 1 - FirstWord(one.Fact)).Rows
         select new TableArgument(one, one.Last, SortedAll, Parameter.SortWords, 0, slot.Number + 1, Hand.Column(WordOf(one, slot.Number)), false);
 
     [Rule]
