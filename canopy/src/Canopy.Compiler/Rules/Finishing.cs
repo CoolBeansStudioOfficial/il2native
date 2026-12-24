@@ -22,6 +22,12 @@ public enum FinishingWay
     /// <summary>There is at most one for each row, and the best goes to the place of its row.</summary>
     ByRow,
 
+    /// <summary>There is one for each row, so each value only goes to the place of its row.</summary>
+    Scattered,
+
+    /// <summary>There is at most one for each, so the values go to their places, and the rows that got none are left out.</summary>
+    ScatteredSome,
+
     /// <summary>Rows are put in an order, and those that are about the same are combined.</summary>
     Sorted,
 
@@ -80,6 +86,9 @@ public enum FinishingWay
 /// <summary>A part of a column of a table, with its place among all of them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FactColumn(Ref<Finishing> Of, int Part, Stored As, bool IsKey);
 
+/// <summary>How many columns a table has before one.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct ColumnsBeforeIn(Ref<FactColumn> Of, long Number);
+
 [Stage(Reads = [typeof(Partition), typeof(DividedRule), typeof(FactIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ResultAlong), typeof(FoldedResult), typeof(Folding), typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot)])]
 public static class Completing
 {
@@ -88,7 +97,7 @@ public static class Completing
 
     internal const int Started = 0, StartedValue = 1, UpdatedFrom = 100, Joined = 40, Deepened = 41, CountedDeep = 42, RequiredDeep = 43, Worded = 44, SortedAll = 45, DividedKeys = 46, DividedAll = 47, Required = 48,
         Picked = 49, Totalled = 50, TakenKeys = 51, DividedSets = 52, Sized = 53, ExpandedSets = 54, MembersOf = 55, TakenAll = 56, KeptUnknown = 57, StartsOfUnknown = 58, MembersOfUnknown = 59,
-        KeysOfUnknown = 60, BeforeSets = 61, Lists = 62, SettledAll = 63, MergedAll = 64, OrderedSizes = 65, Ordered = 66, Kept = 900, ReadAll = 901, Indexed = 1000, IndexedCounts = 1001;
+        KeysOfUnknown = 60, BeforeSets = 61, Lists = 62, SettledAll = 63, MergedAll = 64, OrderedSizes = 65, Ordered = 66, ScatteredFrom = 200, Kept = 900, ReadAll = 901, Indexed = 1000, IndexedCounts = 1001;
 
     /// <summary>The places that rules give something to are there before the first of them runs.</summary>
     internal static int PlaceOf(int table, int number) => number < Joined ? Times.BeforeNodes(table, number) : Times.OfTable(table, number);
@@ -724,7 +733,7 @@ public static class Completing
         select new TableArgument(
             command.Of, command.Step, command.Number, Parameter.MergeHeld, 0, slot.Number, slot.Number > command.Of.Fact.WordsOfKey ? Hand.NewColumn(Stored.Narrow) : Hand.Number(-1), false);
 
-    static bool IsOrdered(Ref<Finishing> of) => of.Way == FinishingWay.ByRow && of.In.Target != Target.Cpu;
+    static bool IsOrdered(Ref<Finishing> of) => (of.Way == FinishingWay.ByRow && of.In.Target != Target.Cpu) || of.Way == FinishingWay.ScatteredSome;
 
     [Rule]
     static Facts<TableRunning> Orders(Table<Finishing> all) =>
@@ -741,6 +750,59 @@ public static class Completing
 
     [Rule] static Facts<TableWrites> OrdersColumns(Table<FactColumn> columns) => from column in columns where IsOrdered(column.Of) select new TableWrites(column.Of, Ordered, column.Part, column.As);
 
+    // A value for each row goes to the place of its row, and nothing is looked at again. Where rows have none, the number of the part's row goes
+    // there instead, and -1 to the others, and the kernel that leaves those out takes each value from the part.
+
+    [Rule]
+    static Facts<ColumnsBeforeIn> Ranks(Table<FactColumn> columns, Table<FactColumn> others) =>
+        from column in columns.Rows where column.Of.Way == FinishingWay.Scattered join other in others.Rows on column.Of equals other.Of where other.Part < column.Part select new ColumnsBeforeIn(column, 1);
+
+    static int ScatteredAs(Ref<FactColumn> column) => ScatteredFrom + (int)column.ColumnsBeforeIn;
+
+    [Rule]
+    static Facts<TableCommand> Scatters(Table<FactColumn> columns) =>
+        from column in columns.Rows where column.Of.Way == FinishingWay.Scattered select new TableCommand(column.Of, column.Of.Last, ScatteredAs(column), CommandKind.Scatter);
+
+    /// <summary>The key is the row itself, so that column is the numbers of the rows.</summary>
+    static Handed ArgumentOfScatter(Ref<FactColumn> column, int number) => number switch
+    {
+        0 => Hand.Column(column.IsKey ? Labels.RowNumber() : ColumnOf(column.Of, Labels.PartOf(0, 0))),
+        1 => Hand.Column(column.IsKey ? Labels.RowNumber() : ColumnOf(column.Of, column.Part)),
+        2 or 3 => Hand.Count(KeyRows(column.Of)),
+        4 => Hand.NewColumn(column.As),
+        6 => Hand.Flag(true),
+        _ => Hand.Nothing(),
+    };
+
+    [Rule]
+    static Facts<TableArgument> ScattersBy(Table<FactColumn> columns) =>
+        from column in columns.Rows
+        where column.Of.Way == FinishingWay.Scattered
+        from slot in column.Of.In.Slots.Part(0, 7).Rows
+        let value = ArgumentOfScatter(column, slot.Number)
+        where value.Is != Giving.Nothing
+        select new TableArgument(column.Of, column.Of.Last, ScatteredAs(column), Parameter.ScatterAt + slot.Number, 0, 0, value, false);
+
+    [Rule] static Facts<TableCommand> Marks(Table<Finishing> all) => from one in all.Rows where one.Way == FinishingWay.ScatteredSome select new TableCommand(one, one.Last, MergedAll, CommandKind.Scatter);
+
+    static Handed ArgumentOfMark(Ref<Finishing> of, int number) => number switch
+    {
+        0 => Hand.Column(ColumnOf(of, Labels.PartOf(0, 0))),
+        1 => Hand.Column(Labels.RowNumber()),
+        2 => Hand.Count(RowsOf(of)),
+        3 => Hand.Count(KeyRows(of)),
+        4 => Hand.NewColumn(Stored.Narrow),
+        5 => Hand.Number(-1),
+        _ => Hand.Nothing(),
+    };
+
+    [Rule]
+    static Facts<TableArgument> MarksBy(Table<Finishing> all) =>
+        from one in all.Rows
+        where one.Way == FinishingWay.ScatteredSome
+        from slot in one.In.Slots.Part(0, 6).Rows
+        select new TableArgument(one, one.Last, MergedAll, Parameter.ScatterAt + slot.Number, 0, 0, ArgumentOfMark(one, slot.Number), false);
+
     // Where the table is.
 
     static Label RowsFinished(Ref<Finishing> of) => of.Way switch
@@ -748,17 +810,22 @@ public static class Completing
         FinishingWay.AsItIs => new(Parameter.PartRows, PartOf(of, 0), 0),
         FinishingWay.ByPlace => At(of, Parameter.KeepKept, Kept, 0),
         FinishingWay.InPlace => Labels.Never(),
-        FinishingWay.ByRow => of.In.Target == Target.Cpu ? At(of, Parameter.SettleMade, SettledAll, 0) : of.In.Target == Target.Cuda ? At(of, Parameter.CompactMade, Ordered, 0) : At(of, Parameter.EmplaceMade, Ordered, 0),
+        FinishingWay.ByRow when of.In.Target == Target.Cpu => At(of, Parameter.SettleMade, SettledAll, 0),
+        FinishingWay.ByRow or FinishingWay.ScatteredSome => MadeInOrder(of),
+        FinishingWay.Scattered => KeyRows(of),
         FinishingWay.Sorted => At(of, Parameter.DivideGroups, DividedKeys, 0),
         FinishingWay.SortedSet => At(of, Parameter.DivideGroups, DividedAll, 0),
         _ => At(of, Parameter.ExpandExpanded, ExpandedSets, 0),
     };
 
+    static Label MadeInOrder(Ref<Finishing> of) => At(of, of.In.Target == Target.WebGpu ? Parameter.EmplaceMade : of.In.Target == Target.Cuda ? Parameter.CompactMade : Parameter.ProduceMade, Ordered, 0);
+
     static Label ColumnFinished(Ref<Finishing> of, int part, bool isKey) => of.Way switch
     {
         FinishingWay.AsItIs => new(Parameter.PartColumn, PartOf(of, 0), part),
         FinishingWay.ByPlace => isKey ? At(of, Parameter.KeepIndex, Kept, 0) : At(of, Parameter.ApplyWrites, ReadAll, part),
-        FinishingWay.ByRow => of.In.Target == Target.Cpu ? At(of, Parameter.SettleTo, SettledAll, part) : of.In.Target == Target.Cuda ? At(of, Parameter.CompactWrites, Ordered, part) : At(of, Parameter.EmplaceWrites, Ordered, part),
+        FinishingWay.ByRow when of.In.Target == Target.Cpu => At(of, Parameter.SettleTo, SettledAll, part),
+        FinishingWay.ByRow or FinishingWay.ScatteredSome => At(of, of.In.Target == Target.WebGpu ? Parameter.EmplaceWrites : Parameter.CompactWrites, Ordered, part),
         _ => !isKey && IsSum(of) ? At(of, Parameter.GroupTotalTotal, Totalled, 0) : At(of, Parameter.TakeTo, TakenAll, part),
     };
 
@@ -766,7 +833,11 @@ public static class Completing
 
     [Rule]
     static Facts<AlsoCalled> ColumnsAre(Table<FactColumn> columns) =>
-        from column in columns where HasTable(column.Of) select new AlsoCalled(column.Of.In, new Label(Parameter.TableColumn, column.Of.Fact.Number, column.Part), ColumnFinished(column.Of, column.Part, column.IsKey));
+        from column in columns.Rows
+        where HasTable(column.Of)
+        select new AlsoCalled(
+            column.Of.In, new Label(Parameter.TableColumn, column.Of.Fact.Number, column.Part),
+            column.Of.Way == FinishingWay.Scattered ? At(column.Of, Parameter.ScatterResult, ScatteredAs(column), 0) : ColumnFinished(column.Of, column.Part, column.IsKey));
 
     [Rule]
     static Facts<AlsoCalled> DepthsAre(Table<Finishing> all) =>
@@ -810,10 +881,10 @@ public static class Completing
     [Rule]
     static Facts<AlsoCalled> IndexIs(Table<Finishing> all) =>
         from one in all.Rows
-        where IsIndexed(one) || (one.IsRead && one.Way == FinishingWay.ByRow)
+        where IsIndexed(one) || (one.IsRead && one.Way is FinishingWay.ByRow or FinishingWay.Scattered)
         select new AlsoCalled(
             one.In, new Label(IsSet(one.Way) ? Parameter.TableFirst : Parameter.TableIndex, one.Fact.Number, 0),
-            IsIndexed(one) ? At(one, Parameter.ScatterResult, Indexed, 0) : At(one, Parameter.SettleIndex, SettledAll, 0));
+            IsIndexed(one) ? At(one, Parameter.ScatterResult, Indexed, 0) : one.Way == FinishingWay.Scattered ? At(one, Parameter.ScatterResult, ScatteredFrom, 0) : At(one, Parameter.SettleIndex, SettledAll, 0));
 
     [Rule]
     static Facts<AlsoCalled> CountIs(Table<Finishing> all) =>

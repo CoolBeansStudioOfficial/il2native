@@ -369,6 +369,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     void Execute(Scatter scatter)
     {
         var isWide = Schedule.Columns[scatter.Result] == 'w';
+        if (scatter.IsWhole == true) New(scatter.Result, Counts[scatter.Places]);
         if (scatter.Rest is { } rest)
         {
             New(scatter.Result, Counts[scatter.Places]);

@@ -394,7 +394,7 @@ sealed partial class Divider
 
         void Place(FactTable fact, int number)
         {
-            int Of(Parameter parameter, int part = 0) => divided[partition, new(parameter, number, part)] is { } name && (name.As == Parameter.PartColumn || name.As == Parameter.PartRows || named.ContainsKey(name) || name.As == Parameter.Never) ? NumberOf(partition, name) : -1;
+            int Of(Parameter parameter, int part = 0) => divided[partition, new(parameter, number, part)] is { } name && (name.As is Parameter.PartColumn or Parameter.PartRows or Parameter.TableRows || named.ContainsKey(name) || name.As == Parameter.Never) ? NumberOf(partition, name) : -1;
             var isDirect = uses.Of(fact.Name).Way == FinishingWay.InPlace;
             List<int> columns = isDirect ? [.. ColumnsFor(fact).SelectMany(c => c)] : [.. ColumnsOf(fact, part => Of(Parameter.TableColumn, part))];
             var next = 0;
