@@ -37,6 +37,45 @@ public class WebGpuTests
         }
     }
 
+    /// <summary>
+    /// If waiting for a card fails, what was asked for still ends some time, at the latest when the library is closed. It must not write to what
+    /// is something else by then. That ended the whole process, and nobody saw what had failed.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void An_answer_can_come_after_waiting_for_it_has_failed()
+    {
+        var input = CollapseTests.Graph(60, Enumerable.Range(0, 90).Select(i => (i * 7 % 60, i * i % 60)), 1);
+        var others = new List<System.Runtime.InteropServices.GCHandle>();
+        for (var failing = 1; failing <= 6; failing++)
+        {
+            using var library = WebGpuLibrary.Open(Devices.LibraryPath);
+            var left = failing;
+            library.BeforeWait = () =>
+            {
+                if (--left == 0) throw new InvalidOperationException("no wait");
+            };
+            foreach (var device in library.Devices)
+            {
+                try
+                {
+                    Collapsed.Run(input, device);
+                }
+                catch (InvalidOperationException problem) when (problem.Message == "no wait")
+                {
+                    // Whatever is given out next must not be where the answer goes.
+                    for (var i = 0; i < 100; i++) others.Add(System.Runtime.InteropServices.GCHandle.Alloc("something else"));
+                }
+            }
+        }
+
+        foreach (var other in others)
+        {
+            Assert.Equal("something else", other.Target);
+            other.Free();
+        }
+    }
+
     /// <summary>What the library made of kernels is kept if the host says where, and a file that is damaged is made again.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
@@ -57,11 +96,17 @@ public class WebGpuTests
             Assert.Equal(times, Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc));
 
             var damaged = first.Keys.Order().First();
-            File.WriteAllBytes(damaged, [.. first[damaged].Select((b, i) => i == first[damaged].Length - 1 ? (byte)~b : b)]);
+            byte[] wrong = [.. first[damaged].Select((b, i) => i == first[damaged].Length - 1 ? (byte)~b : b)];
+            File.WriteAllBytes(damaged, wrong);
             File.WriteAllBytes(first.Keys.Order().Last(), []);
             Run();
-            Assert.Equal(first[damaged].Length, new FileInfo(damaged).Length);
+            Assert.NotEqual(wrong, File.ReadAllBytes(damaged));
             Assert.NotEqual(0, new FileInfo(first.Keys.Order().Last()).Length);
+
+            // What was made again is right, so it stays. A driver may write the same kernel in another number of bytes.
+            times = first.Keys.ToDictionary(f => f, File.GetLastWriteTimeUtc);
+            Run();
+            Assert.Equal(times, Directory.GetFiles(folder).ToDictionary(f => f, File.GetLastWriteTimeUtc));
 
             void Run()
             {

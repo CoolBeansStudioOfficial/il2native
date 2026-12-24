@@ -15,7 +15,7 @@ public enum CommandKind
 {
     Unsupported, Apply, Keep, Expand, Sort, Divide, Pick, PickBest, GroupTotal, RunningTotal, Take, Concat, Scatter, Collapse, Gather, Fold, Produce, Along, Climb,
     Ascend, Rise, Walk, Emplace, Chain, Compact, Settle, Merge, Cover, Prefer, Update, Either, Quotient, Push, Unpack, Count, Mark, Loop, Break, Carry, Tally, MustEqual,
-    WriteBytes,
+    WriteBytes, Flow, Advance,
 }
 
 /// <summary>
@@ -69,6 +69,8 @@ public enum Parameter
     MustEqualExpected = 32 * (int)CommandKind.MustEqual, MustEqualActual, MustEqualProblem,
     WriteBytesRows = 32 * (int)CommandKind.WriteBytes, WriteBytesPieces, WriteBytesLength, WriteBytesFirst, WriteBytesSecond, WriteBytesThird, WriteBytesInput,
     WriteBytesSize, WriteBytesOutput,
+    FlowKernel = 32 * (int)CommandKind.Flow, FlowReads, FlowCounts, FlowGiven, FlowControl, FlowTasks, FlowTaskWords, FlowFacts, FlowMade,
+    AdvanceKernel = 32 * (int)CommandKind.Advance, AdvanceReads, AdvanceCounts, AdvanceGiven, AdvanceUses, AdvanceParts, AdvanceRecordWords, AdvanceFacts, AdvanceMade,
 
     // What there is that no command makes, or that is known by something else than the command that does. After these a label has the number of
     // a table, or 0.

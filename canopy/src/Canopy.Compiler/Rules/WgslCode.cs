@@ -392,6 +392,15 @@ public static class WgslCode
         Act.AddTo => Write.Text("{ let place_ = ") + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text("); let low_ = atomicAdd(&heap[place_], ") + Wide(line, 1)
             + Write.Text(".x); atomicAdd(&heap[place_ + 1u], ") + Wide(line, 1) + Write.Text(".y + select(0u, 1u, low_ + ") + Wide(line, 1) + Write.Text(".x < ") + Wide(line, 1) + Write.Text(".x)); }"),
         Act.CountMade => Write.Text("made += 1u;"),
+
+        // The words of a value go into the record of a new fact, and what else a part of a rule leaves into variables of the thread.
+        Act.KeepMade => Write.Text("record[") + Number(line.A) + Write.Text("] = ") + (line.B == 0 ? Word(line, 0) + Write.Text(";")
+            : Of(line, 0) + Write.Text(".x; record[") + Number(line.A + 1) + Write.Text("] = ") + Of(line, 0) + Write.Text(".y;")),
+        Act.Go => Write.Text("next_first = ") + Word(line, 0) + Write.Text("; next_count = select(0u, ") + Word(line, 1) + Write.Text(", ") + Of(line, 1) + Write.Text(" > 0);"),
+        Act.Follow => Write.Text("next_first = ") + Word(line, 0) + Write.Text(";"),
+        Act.CountFor => Write.Text("record[0] = ") + Number(line.A + 1) + Write.Text("u << ") + Number(Canopy.WebGpu.GpuAdvancing.RuleAt) + Write.Text("u;"),
+        Act.Insert => Write.Text("record[0] |= ") + Number(line.A + 1) + Write.Text("u;"),
+        Act.TooDeep => Write.Text("if (bitcast<i32>(record[") + Number(line.A) + Write.Text("]) > ") + Number(line.B) + Write.Text(") { record[0] |= 0x80000000u; }"),
         Act.Reach => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("(bitcast<u32>(") + Of(line, 1) + Write.Text(")); }"),
         Act.SpreadLower => Write.Text("if (") + Of(line, 0) + Write.Text(") { mark") + Number(line.A) + Write.Text("(bitcast<u32>(") + Of(line, 1) + Write.Text("), ") + Word(line, 2) + Write.Text("); }"),
         Act.CountRow => Write.Text("if (") + Of(line, 0) + Write.Text(") { atomicAdd(&numbers[") + Number(line.B) + Write.Text("], 1u); }"),
