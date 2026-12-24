@@ -146,6 +146,21 @@ public class LoweringTests
         Assert.True(code.IndexOf("= F", StringComparison.Ordinal) > code.IndexOf("if (!", StringComparison.Ordinal), code);
     }
 
+    /// <summary>A kernel that only counts has such calls: what the other kernel stores is made of one, and nothing here has it.</summary>
+    [Fact]
+    public void A_call_that_nothing_has_does_not_hide_where_its_argument_is_needed()
+    {
+        var (code, _) = Kernel(w =>
+        {
+            var value = SlowOf(w, w.Column(3));
+            SlowOf(w, value);
+            w.When(w.Op(BinaryKind.Less, w.Column(0), w.Int(5)), () => w.Store(1, value));
+            w.When(w.Op(BinaryKind.Less, w.Column(2), w.Int(5)), () => w.Store(4, value));
+        });
+        Assert.Equal(2, Times(code, "= F"));
+        Assert.Equal(2, Times(code, " = true;"));
+    }
+
     [Fact]
     public void What_takes_long_and_only_branches_need_that_exclude_each_other_is_not_remembered()
     {
