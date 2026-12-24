@@ -58,6 +58,9 @@ sealed class KernelWriter
 
     public KernelRecorder Recorder => recorder;
 
+    /// <summary>For a function: its number among those of the same division. Those that it calls come before it.</summary>
+    public int Rank { get; set; }
+
     /// <summary>For a function: what it gives, and what its parameters are called.</summary>
     public IReadOnlyList<Primitive>? Results { get; }
 

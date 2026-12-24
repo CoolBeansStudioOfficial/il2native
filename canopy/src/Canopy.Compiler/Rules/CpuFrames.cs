@@ -1,0 +1,347 @@
+namespace Canopy.Compiler.Rules;
+
+/// <summary>The frames of the CPU's kernels, in C#. <see cref="FrameReader"/> says what places in them mean.</summary>
+static class CpuFrames
+{
+    public static string Of(Role kernel) => kernel switch
+    {
+        Role.Apply => Apply,
+        Role.Parts => Parts,
+        Role.Push => Push,
+        Role.Stream => Stream,
+        Role.Along => Along,
+        Role.Climb => Climb,
+        Role.Ascend => Ascend,
+        Role.Rise => Rise,
+        Role.Function => Function,
+        _ => Ending,
+    };
+
+    /// <summary>What tells apart what several divisions have.</summary>
+    const string Ending = "\0";
+
+    const string Kernel = """
+        static void K§number§(global::Canopy.Cpu.CpuColumns c, int from, int to, global::Canopy.Cpu.CpuRows o)
+        {
+                unchecked
+                {
+                    §names§
+
+        """;
+
+    const string End = """
+
+                }
+        }
+
+        """;
+
+    /// <summary>Does something for each row, for several at once if all that it does has a form for that.</summary>
+    const string Apply = Kernel + """
+                    §if prepares§
+                    §before body§
+                    §end§
+                    var i = from;
+                    §for vectors§
+                    for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)
+                    {
+                        §lines§
+                    }
+
+                    §end§
+                    for (; i < to; i++)
+                    {
+                        §lines body§
+                        §if stops§
+                        Next:;
+                        §end§
+                    }
+                    §if prepares§
+                    §after body§
+                    §end§
+        """ + End;
+
+    /// <summary>
+    /// Goes over the rows of several tables, one after another. It counts for each those that its body finds something true of, or marks what
+    /// is so before anything spreads.
+    /// </summary>
+    const string Parts = Kernel + """
+                    §for fact§
+                    var n§#known§ = §rows§;
+                    §end§
+                    var before = 0;
+                    int end;
+                    §if counts§
+                    var number = 0;
+                    §end§
+                    §for part§
+                    end = global::System.Math.Min(to - before, §rows§);
+                    for (var i = global::System.Math.Max(from - before, 0); i < end; i++)
+                    {
+                        §lines§
+                    }
+
+                    §if counts§
+                    if (number != 0) global::System.Threading.Interlocked.Add(ref §numbers§[§part§], number);
+                    number = 0;
+                    §end§
+                    before += §rows§;
+                    §end§
+        """ + End;
+
+    /// <summary>Goes on with one fact after another until none is left, or until it has looked at enough rows.</summary>
+    const string Push = Kernel + """
+                    §for fact§
+                    var n§#known§ = §rows§;
+                    §end§
+                    while (o.Spread.Left > 0 && o.Spread.Take(out var fact, out var row))
+                    {
+                        switch (fact)
+                        {
+                            §for fact§
+                            §if awaited§
+                            case §fact§:
+                            §end§
+                            §for use§
+                            §if own§
+                            {
+                                var at = row;
+                                o.Spread.Left--;
+                            §else§
+                            for (int at = §start§[row], end = §start§[row + 1]; at < end; at++)
+                            {
+                                o.Spread.Left--;
+                            §end§
+                                §if marks§
+                                o.Spread.Reach(c§#target§, n§#target§, §to§, §if itself§row§else§§members§[at]§end§);
+                                §else§
+                                var i = §if itself§row§else§§members§[at]§end§;
+                                §lines§
+                                §end§
+                            }
+
+                            §end§
+                            §if awaited§
+                            break;
+                            §end§
+                            §end§
+                        }
+                    }
+        """ + End;
+
+    /// <summary>Makes any number of rows from each, one after another.</summary>
+    const string Stream = Kernel + """
+                    §if prepares§
+                    §before body§
+                    §end§
+                    §for write§
+                    var o§write§ = o.§stored column§(§write§);
+                    §end§
+                    var made = 0;
+                    for (var i = from; i < to; i++)
+                    {
+                        §lines body§
+                    }
+
+                    o.Count = made;
+                    §if prepares§
+                    §after body§
+                    §end§
+        """ + End;
+
+    /// <summary>The general form: goes over rows with what is carried from one to the next, and makes several results.</summary>
+    const string Along = Kernel + """
+                    §if prepares§
+                    §before body§
+                    §end§
+                    §for result§
+                    §if writes§
+                    var w§result§ = o.Written[§result§];
+                    §end§
+                    §if stacked§
+                    var r§result§ = o.Results[§result§];
+                    var made§result§ = 0;
+                    §end§
+                    §for write§
+                    var r§result§_§write§ = r§result§.§stored column§(§write§);
+                    §end§
+                    §end§
+                    §for state§
+                    var s§state§ = §if truth§o.Carried[§state§] != 0§else§(§kind§)o.Carried[§state§]§end§;
+                    §end§
+                    §for start§
+                    if (from == 0)
+                    {
+                        §lines§
+                        §for given§
+                        s§given§ = §text§;
+                        §end§
+                    }
+
+                    §end§
+                    for (var i = from; i < to; i++)
+                    {
+                        §lines body§
+                    }
+
+                    §for state§
+                    o.Carried[§state§] = §if truth§s§state§ ? 1L : 0L§else§(long)s§state§§end§;
+                    §end§
+                    §for result§
+                    §if stacked§
+                    r§result§.Count = made§result§;
+                    §end§
+                    §end§
+                    §if prepares§
+                    §after body§
+                    §end§
+        """ + End;
+
+    /// <summary>
+    /// Solves rows from their parents'. Where parents come before all their children, or after them, one core goes over the rows once.
+    /// Otherwise it finds the way from a row to the first above it that is done, and comes back along it.
+    /// </summary>
+    const string Climb = Kernel + """
+                    §lines start§
+                    if (o.Direction != 0)
+                    {
+                        for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)
+                        {
+                            var up = §link§[i];
+                            §for state§
+                            var s§state§ = up < 0 ? §first§ : §unless truth§(§kind§)§end§§known§[up]§if truth§ != 0§end§;
+                            §end§
+                            §lines body§
+                        }
+
+                        return;
+                    }
+
+                    var path = new int[64];
+                    for (var start = from; start < to; start++)
+                    {
+                        var above = start;
+                        var length = 0;
+                        while (above >= 0 && global::System.Threading.Volatile.Read(ref §done§[above]) == 0)
+                        {
+                            if (length == path.Length)
+                            {
+                                if (length > §done§.Length) { o.Count = 1; return; }
+                                global::System.Array.Resize(ref path, 2 * length);
+                            }
+
+                            path[length++] = above;
+                            above = §link§[above];
+                            if (length < o.Furthest) continue;
+
+                            o.IsLeft = true;
+                            return;
+                        }
+
+                        if (length == 0) continue;
+                        §for state§
+                        var s§state§ = above < 0 ? §first§ : §unless truth§(§kind§)§end§§known§[above]§if truth§ != 0§end§;
+                        §end§
+                        while (length > 0)
+                        {
+                            var i = path[--length];
+                            §lines body§
+                            §for state§
+                            s§state§ = §next§;
+                            §end§
+                            global::System.Threading.Volatile.Write(ref §done§[i], 1);
+                        }
+                    }
+        """ + End;
+
+    /// <summary>
+    /// Solves rows from their children. It begins at rows without any and climbs, and whoever solves the last child of a row goes on with
+    /// that row.
+    /// </summary>
+    const string Ascend = Kernel + """
+                    §lines start§
+                    var solved = 0;
+                    for (var first = from; first < to; first++)
+                    {
+                        if (§start§[first] != §start§[first + 1]) continue;
+                        for (var i = first; i >= 0;)
+                        {
+                            §for state§
+                            var s§state§ = §first§;
+                            §end§
+                            for (var j = §start§[i]; j < §start§[i + 1]; j++)
+                            {
+                                var child = §members§[j];
+                                §for state§
+                                var a§state§ = §unless truth§(§kind§)§end§§known§[child]§if truth§ != 0§end§;
+                                §end§
+                                §lines fold§
+                                §for state§
+                                s§state§ = §next§;
+                                §end§
+                            }
+
+                            {
+                                §lines body§
+                            }
+
+                            solved++;
+                            i = §link§[i];
+                            if (i >= 0 && (o.IsShared ? global::System.Threading.Interlocked.Decrement(ref §waits§[i]) : --§waits§[i]) != 0) break;
+                        }
+                    }
+
+                    o.Count = solved;
+        """ + End;
+
+    /// <summary>
+    /// Solves rows from their children, whose states may be combined in any order. If parents come before or after all their children, one
+    /// core goes over the rows once. Otherwise it climbs from those without children.
+    /// </summary>
+    const string Rise = Kernel + """
+                    global::System.ReadOnlySpan<byte> combined = [§combined§];
+                    if (o.Direction != 0)
+                    {
+                        for (var (i, last) = o.Direction > 0 ? (from, to) : (to - 1, from - 1); i != last; i += o.Direction)
+                        {
+                            var state = §words§[i];
+                            §lines body§
+                            var up = §link§[i];
+                            if (up >= 0) §words§[up] = combined[§words§[up] << 3 | §next§];
+                        }
+
+                        return;
+                    }
+
+                    var rising = new global::Canopy.Cpu.Rising(§words§, combined, o.IsShared);
+                    var (first, solved) = (from, 0);
+                    while (true)
+                    {
+                        var i = rising.Take();
+                        if (i < 0)
+                        {
+                            while (first < to && §words§[first] != §begin§) first++;
+                            if (first < to) i = first++;
+                            else if (rising.Drain()) continue;
+                            else break;
+                        }
+
+                        var state = §words§[i] & 7;
+                        §lines body§
+                        solved++;
+                        if (§link§[i] >= 0) rising.Give(§link§[i], §next§);
+                    }
+
+                    o.Count = solved;
+        """ + End;
+
+    /// <summary>A row function. One without results writes the bytes that it describes.</summary>
+    const string Function = """
+        static §if writes§void§end§§if several§(§end§§for result§§unless first§, §end§§kind§§end§§if several§)§end§ F§number§(global::Canopy.Cpu.CpuColumns c§if writes§, global::Canopy.Cpu.CpuBytes w0§end§§for parameter§, §kind§ §text§§end§)
+        {
+                unchecked
+                {
+                    §names§
+                    §lines body§
+        """ + End;
+}

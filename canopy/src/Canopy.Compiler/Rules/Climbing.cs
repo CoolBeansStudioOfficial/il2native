@@ -213,11 +213,11 @@ static class Tree
 }
 
 /// <summary>Has the rows stored whose ranges a sequence goes over.</summary>
-[Stage(Reads = [typeof(DividedRule), typeof(Partition), typeof(Slot), typeof(Owner), typeof(Together), typeof(Node), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte)])]
+[Stage(Reads = [typeof(OwnerIn), typeof(Partition), typeof(Slot), typeof(Owner), typeof(Together), typeof(Node), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte)])]
 public static class StoringRanges
 {
     [Rule]
-    static Facts<Ending> Inputs(Table<DividedRule> rules) =>
+    static Facts<Ending> Inputs(Table<OwnerIn> rules) =>
         from one in rules.Rows
         from node in one.Rule.Nodes.Rows
         where node.Kind == NodeKind.SolveSequence
@@ -228,7 +228,7 @@ public static class StoringRanges
 
 /// <summary>Divides trees.</summary>
 [Stage(Reads = [
-    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TypeColumn),
+    typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TypeColumn),
     typeof(Slot), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree), typeof(Has), typeof(RowIs)])]
 public static class Climbing
 {
@@ -244,7 +244,7 @@ public static class Climbing
 
     internal static bool IsSolved(NodeKind kind) => Generalizing.IsTree(kind) || kind == NodeKind.SolveSequence;
 
-    [Rule] static Facts<TreeAt> InRules(Table<DividedRule> rules) => from one in rules.Rows from node in one.Rule.Nodes.Rows where IsSolved(node.Kind) select new TreeAt(one.In, node, one.Step);
+    [Rule] static Facts<TreeAt> InRules(Table<OwnerIn> rules) => from one in rules.Rows from node in one.Rule.Nodes.Rows where IsSolved(node.Kind) select new TreeAt(one.In, node, one.Step);
 
     [Rule] static Facts<TreeAt> InSolutions(Table<ClimbedBy> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
 

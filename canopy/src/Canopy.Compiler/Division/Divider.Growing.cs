@@ -169,33 +169,6 @@ sealed partial class Divider
         return (made, inOrder);
     }
 
-    /// <summary>
-    /// Finishes a fact about a row. Each candidate goes to the place of its row, where the best one stays. That takes one
-    /// look at each and needs no sorting.
-    /// </summary>
-    void FinishByRow(FactTable fact, int rows, IReadOnlyList<int> flat)
-    {
-        if (!isGpu)
-        {
-            var values = SourcesOf(fact, flat).Skip(fact.Keys).ToList();
-            var decides = fact.Combine == Combining.Only ? [.. flat.Skip(1)] : Words(new(rows, NoVariables), w => values.SelectMany(s => w.Words(w.Read(s))), values.Sum(s => WordCount(s.Type)));
-            List<int> final = [.. flat.Select(c => Column(storage[c]))];
-            var index = readThroughRow.Contains(fact.Name) ? Column() : -1;
-            var settled = Count();
-            Command(CommandKind.Settle, rows, flat, decides, CombineOf(fact), KeyRows(fact), settled, final, index, OnlyOne(fact));
-            Place(fact, settled, final).Index = index;
-            return;
-        }
-
-        var growing = new Growing(fact) { Known = (Count(), [.. flat.Select(c => Column(storage[c]))]), New = (Count(), Column()), Changed = (Count(), Column()), Candidates = (rows, flat) };
-        var layout = Layout(growing, [.. SourcesOf(fact, growing.Known.Columns).Select(s => s.Columns)]);
-        layouts.Tables.Add(fact.Name, layout);
-        Merge(growing);
-        layouts.Tables.Remove(fact.Name);
-        var (made, columns) = InOrder(fact, layout.Index, growing.Known.Columns);
-        Find(Place(fact, made, columns), columns[0]);
-    }
-
     /// <summary>A growing table, with whatever finds its facts.</summary>
     TableLayout Layout(Growing growing, IReadOnlyList<IReadOnlyList<int>> columns)
     {
