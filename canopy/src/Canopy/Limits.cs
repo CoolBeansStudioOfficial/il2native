@@ -118,12 +118,15 @@ static class Limits
                 "m/512, where m is the most that one row leads to, because its bits are put together 512 at a time and by one thread",
                 "look at each row of both sides once, and give each pair once",
                 "all that one row leads to is found together, as bits, so no pair is stored more often than it is given. Keys that lead to many have rows of bits, which are taken together 512 at a time. "
-                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven. It was not built or timed here",
+                + "In steps that is as many as there are rows that meet, divided by up to 512 where they are many. A method with fewer steps in the worst case is proven. It was not built here. Timed on a Ryzen 7 7800X3D, 2026-12-24, the pairs two links apart, 1 M links among 100,000 rows, on 16 threads and on one: "
+                + "SuiteSparse:GraphBLAS took 28 and 239 ms, Canopy 60 and 326, of which finding the pairs was 17 and 126 and the rest sorting and taking them again, though they are distinct already",
                 "Hu, arXiv 2406.05536, for the fewest steps. Deep, Hu and Koutris, SIGMOD 2020, for keys with many rows as matrices. Huang and Chen, PVLDB 15, 2022, for bits in place of numbers, which was faster"),
             Lookup => BestKnown(
                 "2 lg(places) for the totals. Rows of one place add to its count one after another, so at most the rows of the fullest place, which for keys that a hash spreads evenly is lg n / lg lg n with high probability (Pagh, Pagh and Ruzic)",
                 EachRow, "a count for each place, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves. Otherwise a hash gives the place, and the words of the key are kept with the row, "
-                + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together",
+                + "so that a look reads the count, the rows of one place, and nothing else. Where there are more places than the caches hold, rows whose places are near each other are first brought together. "
+                + "Keys of one word that no two rows share are found in one table of keys and rows, half of it empty, so that a look reads one place of memory: 10 M looks among 1 M keys on one core of a Ryzen 7 7800X3D took 41 to 62 ms so, and 57 to 125 with lists",
+                "Richter, Alvarez and Dittrich, PVLDB 9, 2015, for one table with keys tried one after another, which with most slots empty was the fastest where most looks find their key, and lists where most find nothing. Here the table was faster for both",
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for numbers, and still did well where only one of 20 was there. Birler, Schmidt, Fent and Neumann, DaMoN 2024, for rows next to each other, which was the fastest for hashes"),
             // Where the rows of a key must be in order, those of a short list are put in order by one thread, and a long list is sorted for. Of 10 M
             // rows joined with 10 M, on an RTX 4070 SUPER: four pairs for each row take 27.6 ms and 20.8 ms with skewed keys, where sorting the pairs again
@@ -196,7 +199,8 @@ static class Limits
                 + "Several cores begin such a sort with the highest bits, write whole lines past the caches, and then each sorts what fits in its own. Few rows are compared instead, which is faster for them. "
                 + "Where only what each group of equal rows has is wanted, and a sample shows that groups are at most a 32nd of the rows, a table finds them and only they are sorted: each core has its own, and these are put together at the end, by several cores where there are many. Keys whose values need up to 20 bits are places of an array themselves. "
                 + "Counted in steps that is a constant number for each row, which is the least. How often rows must go to memory and back is not known",
-                "Xue and Marcus, arXiv 2505.04153, for tables that each core has of its own where groups are few. Farhadi, Hajiaghayi, Larsen and Shi, arXiv 1811.01313, for what is not known. Liu, Arman and Loguinov, IEEE BigData 2025, for lines past the caches, which was the fastest they measured. Here it is faster on several cores only"),
+                "Xue and Marcus, arXiv 2505.04153, for tables that each core has of its own where groups are few. Farhadi, Hajiaghayi, Larsen and Shi, arXiv 1811.01313, for what is not known. Liu, Arman and Loguinov, IEEE BigData 2025, for lines past the caches, which was the fastest they measured. Here it is faster on several cores only. "
+                + "Timed on a Ryzen 7 7800X3D, 2026-12-24, 10 M rows with their numbers, keys of 32 and of 64 bits: on one core 75 and 184 ms, and vqsort 111 and 283; on 16 threads 20 and 79 ms, DuckDB 176 and 186, Polars 177 and 174. Their paper's figures for in-place sorting by scrambled slices are higher than these; it needs a right that was not given here"),
             Grouping grouping => Of(grouping.Sort, on),
             Sort when on == Backend.Cuda => BestKnown(
                 Passes + "In each, n/3,072 tiles one after another, of 12 rows for each thread",
