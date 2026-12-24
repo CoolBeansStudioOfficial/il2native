@@ -27,8 +27,14 @@ public enum Role
     /// <summary>A repeat without rounds.</summary>
     Flow,
 
-    /// <summary>A kernel that does nothing, and the end of what a division has.</summary>
-    Empty, Ending,
+    /// <summary>
+    /// Only on WebGPU: what counts or changes something for rows, what is carried to groups of rows, and the parts of rules, new rows, and what
+    /// claims places for them or puts them into a larger table, for a repeat whose rounds have the same few kernels for all rules.
+    /// </summary>
+    Stage, Carrying, Advance, Adding, Claiming, Placing,
+
+    /// <summary>The end of what a division has.</summary>
+    Ending,
 
     // What kernels have.
 
@@ -69,6 +75,9 @@ public enum Role
     /// <summary>A fact that rows are added to, what finds these, and the words that tell facts apart or must be the same then.</summary>
     Grown, Index, Word, Other,
 
+    /// <summary>The value of a fact that grows, if a better one takes its place.</summary>
+    Better,
+
     /// <summary>Where rows come from, a part of a rule, a row met before the one that it is for, and which rows the next part is told.</summary>
     Source, Task, Found, Passed,
 
@@ -77,6 +86,9 @@ public enum Role
 
     /// <summary>A step to one of several parts, or to the table whose row is awaited, and a column that a part is told.</summary>
     Branch, Wait, Told,
+
+    /// <summary>A function of the library that a back end has.</summary>
+    Library,
 
     // What rules find.
 
@@ -105,6 +117,12 @@ public enum Traits
     /// <summary>It counts something, or a fact must be awaited before its row is read.</summary>
     Counts = 32, Awaits = 64,
 
+    /// <summary>For a kernel: threads work with what others change, so all that it does with the heap is atomic.</summary>
+    Atomic = 1024,
+
+    /// <summary>For the parts of rules on WebGPU: they are the first ones, some have others after them, and some give new facts.</summary>
+    Gives = 2048,
+
     /// <summary>For a function: it writes bytes, or gives several values. Results may write bytes too, or have their rows one after another.</summary>
     Writes = 128, Several = 256, Stacked = 512,
 
@@ -119,6 +137,9 @@ public enum Traits
 
     /// <summary>For a fact that grows: how a row is found by what it says, whether that is two numbers, whether rows are in lists, and whether they are nested.</summary>
     Keyed = 16, Hashed = 32, Placed = 64, Paired = 128, Listed = 256, Nested = 512,
+
+    /// <summary>For a repeat without rounds: some of its facts have values that improve.</summary>
+    Improves = 128,
 
     /// <summary>For a source: it has a number of rows from the beginning.</summary>
     Stated = 8,
@@ -150,8 +171,8 @@ public enum Filling
     /// <summary>One of the filler's texts.</summary>
     Text,
 
-    /// <summary>How many values a column has, what points to it, and where the state says where columns begin.</summary>
-    Size, Pointer, Slots,
+    /// <summary>How many values a column has, what points to it, where it begins, and where the state says where columns begin.</summary>
+    Size, Pointer, Place, Slots,
 
     /// <summary>A line that gives a column its name, and one that finds where it is.</summary>
     Declare, Find,
@@ -179,9 +200,10 @@ public enum Filling
 /// <param name="Columns">A bit for each of A to F that is a column which gets a name, and 64 times that for those whose size has one.</param>
 /// <param name="Texts">What values are called, or anything else that is a text already.</param>
 /// <param name="Lines">For a body: what it does.</param>
+/// <param name="Sizes">For a body: the columns whose size it needs besides those that its lines say.</param>
 /// <param name="Whole">For what a kernel has: the filler that is the kernel itself.</param>
 [Table] public readonly partial record struct Filler(
-    Ref<Divided> In, Role Role, int Place, Traits Traits, int A, int B, int C, int D, int E, int F, int Columns, Primitive Kind, Range<Operand> Texts, Range<Instruction> Lines, Range<Filler> Inner, Ref<Filler>? Whole);
+    Ref<Divided> In, Role Role, int Place, Traits Traits, int A, int B, int C, int D, int E, int F, int Columns, Primitive Kind, Range<Operand> Texts, Range<Instruction> Lines, Range<NumberOf> Sizes, Range<Filler> Inner, Ref<Filler>? Whole);
 
 /// <param name="IsIndex">Whether numbers may find their place in this column of starts without a hash.</param>
 [Table] public readonly partial record struct StoredColumn(Primitive Kind, bool IsIndex);
@@ -225,9 +247,21 @@ public enum Filling
 /// <param name="Of">Whose value it is.</param>
 [Fact(Combine.Any)] public readonly partial record struct Filled(Ref<Kernel> Kernel, int Section, int Item, int Step, int Other, Ref<Spot> Spot, Ref<Filler>? Of, int Value);
 
+/// <param name="Filler">Its text, and the same for kernels in which threads work with what others change.</param>
+/// <param name="Needs">What it calls itself.</param>
+[Table] public readonly partial record struct LibraryText(LibraryPart Part, Ref<Filler> Filler, Range<LibraryNeed> Needs);
+
+[Table] public readonly partial record struct LibraryNeed(Ref<LibraryText> Of);
+
+/// <summary>That a kernel or a function calls something of the library.</summary>
+[Fact(Combine.Any)] public readonly partial record struct LibraryCall(Ref<Filler> By, LibraryPart Part);
+
+/// <summary>That a kernel needs something of the library, itself or through what it calls.</summary>
+[Fact(Combine.Any)] public readonly partial record struct NeedsText(Ref<Filler> Kernel, Ref<LibraryText> Text);
+
 [Stage(
-    Reads = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(byte)],
-    Rules = [typeof(Calling)])]
+    Reads = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte)],
+    Rules = [typeof(Calling), typeof(Needing)])]
 public static class Framing
 {
     // What bodies call, and which columns they name.
@@ -259,18 +293,23 @@ public static class Framing
     /// <summary>Whether a line asks how large that column is.</summary>
     static bool NamesSize(Ref<Instruction> line, Target target) => target != Target.Cpu && (line.Do is Act.HasBit or Act.OverChain || (line.Do == Act.Load && line.B != 0));
 
+    /// <summary>What a body's columns have their names in: its kernel, or on WebGPU itself.</summary>
+    static Ref<Filler> ScopeOf(Ref<Filler> body) => body.In.Target == Target.WebGpu ? body : body.Whole ?? body;
+
     // Names that stand for several columns are no columns.
     [Rule]
     static Facts<Mentions> Naming(Table<Filler> fillers) =>
-        from one in fillers.Rows from line in one.Lines.Rows where NamesFirst(line, one.In.Target) && line.A < one.In.Columns.Count select new Mentions(one.Whole ?? one, false, line.A);
+        from one in fillers.Rows from line in one.Lines.Rows where NamesFirst(line, one.In.Target) && line.A < one.In.Columns.Count select new Mentions(ScopeOf(one), false, line.A);
 
     [Rule]
     static Facts<Mentions> NamingSecond(Table<Filler> fillers) =>
-        from one in fillers.Rows from line in one.Lines.Rows where NamesSecond(line) select new Mentions(one.Whole ?? one, false, line.B);
+        from one in fillers.Rows from line in one.Lines.Rows where NamesSecond(line) select new Mentions(ScopeOf(one), false, line.B);
 
     [Rule]
     static Facts<Mentions> Sizing(Table<Filler> fillers) =>
-        from one in fillers.Rows from line in one.Lines.Rows where NamesSize(line, one.In.Target) && line.A < one.In.Columns.Count select new Mentions(one.Whole ?? one, true, line.A);
+        from one in fillers.Rows from line in one.Lines.Rows where NamesSize(line, one.In.Target) && line.A < one.In.Columns.Count select new Mentions(ScopeOf(one), true, line.A);
+
+    [Rule] static Facts<Mentions> SizingElsewhere(Table<Filler> fillers) => from one in fillers.Rows from size in one.Sizes.Rows select new Mentions(ScopeOf(one), true, size.Value);
 
     static int ValueOf(Ref<Filler>? of, int field, int place) => of is { } one ? field switch { 0 => one.A, 1 => one.B, 2 => one.C, 3 => one.D, 4 => one.E, 5 => one.F, _ => place } : place;
 
@@ -298,6 +337,13 @@ public static class Framing
     static Facts<HasName> NamesOfCalled(Table<Needs> needs, Table<Mentions> all) =>
         from need in needs where need.Kernel.In.Target == Target.Cuda join one in all on need.Function equals one.By select new HasName(need.Kernel, one.IsSize, one.Column);
 
+    static bool IsGeneral(Role kernel) => kernel is Role.Folding or Role.Carrying or Role.Finishing;
+
+    // The general form on WebGPU calls the columns of all its bodies by names.
+    [Rule]
+    static Facts<HasName> NamesOfAll(Table<Mentions> all) =>
+        from one in all from whole in one.By.Whole where whole.In.Target == Target.WebGpu && IsGeneral(whole.Role) select new HasName(whole, one.IsSize, one.Column);
+
     [Rule] static Facts<NameCount> Counting(Table<HasName> names) => from one in names where !one.IsSize select new NameCount(one.In, 1);
 
     [Rule] static Facts<LiveIn> Changing(Table<Filler> fillers) => from one in fillers.Rows where one.Role == Role.Live from kernel in one.Whole select new LiveIn(kernel, one.A);
@@ -309,6 +355,31 @@ public static class Framing
     [Rule] static Facts<Repeated> Named(Table<HasName> named) => from one in named select new Repeated(one.In, one.IsSize ? Role.Size : Role.Name, one.Column, null);
 
     [Rule] static Facts<Repeated> Called(Table<Needs> needs) => from need in needs where need.Kernel.In.Target != Target.Cpu select new Repeated(need.Kernel, need.Function.Role, need.Function.Place, need.Function);
+
+    // The library of WebGPU.
+
+    [Rule]
+    static Facts<LibraryCall> InLines(Table<Filler> fillers) =>
+        from one in fillers.Rows where one.In.Target == Target.WebGpu from line in one.Lines.Rows let part = WgslUses.Main(line) where part != LibraryPart.None select new LibraryCall(one.Whole ?? one, part);
+
+    [Rule]
+    static Facts<LibraryCall> ForOperands(Table<Filler> fillers) =>
+        from one in fillers.Rows where one.In.Target == Target.WebGpu from line in one.Lines.Rows let part = WgslUses.ForOperands(line) where part != LibraryPart.None select new LibraryCall(one.Whole ?? one, part);
+
+    [Rule]
+    static Facts<LibraryCall> AfterLines(Table<Filler> fillers) =>
+        from one in fillers.Rows where one.In.Target == Target.WebGpu from line in one.Lines.Rows where WgslUses.IsRounded(line) select new LibraryCall(one.Whole ?? one, LibraryPart.F32FromF64);
+
+    // The frame of a set finds a place by a hash, and totals with 64 bits are added up.
+    [Rule]
+    static Facts<LibraryCall> InFrames(Table<Filler> fillers) =>
+        from one in fillers.Rows
+        where one.In.Target == Target.WebGpu && (one.Role == Role.Set || (one.Role == Role.Total && Has(one.Traits, Traits.Wide)))
+        select new LibraryCall(one.Whole ?? one, one.Role == Role.Set ? LibraryPart.HashWord : LibraryPart.Add64);
+
+    static bool Has(Traits all, Traits one) => ((int)all & (int)one) != 0;
+
+    [Rule] static Facts<Repeated> Library(Table<NeedsText> needs) => from need in needs select new Repeated(need.Kernel, Role.Library, need.Text.Filler.Place, need.Text.Filler);
 
     // Frames.
 
@@ -372,6 +443,14 @@ public static class Framing
          from line in LinesOf(one).Rows
          orderby one, line
          select new { one, line }).WriteBytes(row => CudaCode.Text(row.one, row.line));
+
+    [Rule]
+    static Bytes WebGpu(Table<Filled> all) =>
+        (from one in all.Rows
+         where one.Kernel.In.Target == Target.WebGpu
+         from line in LinesOf(one).Rows
+         orderby one, line
+         select new { one, line }).WriteBytes(row => WgslCode.Text(row.one, row.line));
 }
 
 [Repeat(BoundedBy = "how functions call each other")]
@@ -382,8 +461,22 @@ static class Calling
     [Rule] static Facts<Needs> Further(Table<Needs> needs, Table<CallsOf> calls) => from need in needs join call in calls on need.Function equals call.By select new Needs(need.Kernel, call.Function);
 }
 
+[Repeat(BoundedBy = "how the library's functions call each other")]
+static class Needing
+{
+    [Rule]
+    static Facts<NeedsText> Itself(Table<LibraryCall> calls, Table<LibraryText> texts) =>
+        from call in calls where call.By.Role is not (Role.Function or Role.Set) join text in texts.Rows on call.Part equals text.Part select new NeedsText(call.By, text);
+
+    [Rule]
+    static Facts<NeedsText> ByCalled(Table<Needs> needs, Table<LibraryCall> calls, Table<LibraryText> texts) =>
+        from need in needs join call in calls on need.Function equals call.By join text in texts.Rows on call.Part equals text.Part select new NeedsText(need.Kernel, text);
+
+    [Rule] static Facts<NeedsText> Further(Table<NeedsText> needs) => from need in needs from other in need.Text.Needs.Rows select new NeedsText(need.Kernel, other.Of);
+}
+
 /// <summary>Writes all kernels of a program.</summary>
 [Pipeline(
-    Inputs = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(byte)],
+    Inputs = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte)],
     Stages = [typeof(Framing)], Outputs = [])]
 public static partial class KernelWriting;

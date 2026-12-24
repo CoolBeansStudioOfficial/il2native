@@ -44,7 +44,7 @@ static class Limits
         return command switch
         {
             Along => Proven(EachRow, "one pass on one core, and on several a second one that first finds what is carried to each core's rows"),
-            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries, and the same again if more results come out of it than one for every fourth row", "Merrill and Garland, NVR-2016-002"),
+            Fold when on == Backend.Cuda => Proven(EachRow, "one pass for every state at once, in which each tile of rows waits for what the one before it carries, and the same again if so much memory is in use that its results find no room", "Merrill and Garland, NVR-2016-002"),
             Fold => Proven(EachRow, "two passes, each for every state at once, and one step for each 1,024 rows shared by 256 threads"),
             Apply or Count or Mark => Proven(EachRow, "one look at each row"),
             Produce => BestKnown(
@@ -99,7 +99,7 @@ static class Limits
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. Slota, Rajamanickam and Madduri, IPDPS 2014, for several. " + FewerRounds + LocalSearch),
             Collapse when on == Backend.Cuda => BestKnown(
-                "look at each row and each link once", "rows in no circle are peeled off, and where long chains leave few of them ready, all rows of the chains learn over doubling distances whether they are. Then all that one row leads to and that leads to it is found, or less if few rows are ready. What is left learns through its links in rounds, and after a few of them rows that lead to each other learn as one",
+                "look at each row and each link once", "rows in no circle are peeled off, and where long chains leave few of them ready, all rows of the chains learn over doubling distances whether they are. Then all that one row leads to and that leads to it is found, or less if few rows are ready. What is left learns through its links in rounds, and rows that lead to each other learn as one",
                 "Slota, Rajamanickam and Madduri, IPDPS 2014, for the first two. Alabandi, Sands, Biros and Burtscher, SC 2023, for the rest, where it was the fastest on graphics cards. " + FewerRounds),
             Collapse => BestKnown(
                 "look at each row and each link once", "every link in every round until nobody learns more. If that takes many rounds, rows of long chains learn over doubling distances whether they are in a circle, threads go over links near each other several times in a round, and rows that lead to each other learn as one",

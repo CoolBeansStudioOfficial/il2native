@@ -119,6 +119,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         {
             Traits = Fill.If(use.Start < 0, Traits.Own) | Fill.If(use.Members < 0, Traits.Itself) | Fill.If(use.Target >= 0, Traits.Marks),
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
+            Sizes = use.Target >= 0 ? [] : writers[use].Sizes,
         };
     }
 

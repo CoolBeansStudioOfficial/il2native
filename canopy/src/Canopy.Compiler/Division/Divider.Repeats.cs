@@ -1,13 +1,11 @@
-using System.Runtime.CompilerServices;
 using Canopy.Compiler.Plan;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
 /// <summary>
-/// What repeats need however they are divided. Each round first combines what the last one produced with what was known,
-/// which leaves the facts that are new. Then each rule runs once for each place where it reads a growing fact, with only the
-/// new facts there. When nothing was new, the repeat is finished.
+/// Which repeats there are: those whose facts are the same for all rows that are linked, those that spread as bits, and all others, whose facts are tables
+/// that get longer. Rules divide these.
 /// </summary>
 sealed partial class Divider
 {
@@ -18,31 +16,7 @@ sealed partial class Divider
 
         /// <summary>Whether it only says that something is so of a row.</summary>
         public bool IsFlag => fact.AtMostOnePerRow && fact.Combine == Combining.Any && fact.Columns.Count == fact.Keys;
-
-        /// <summary>What rules produced since the last time it was combined.</summary>
-        public (int Rows, IReadOnlyList<int> Columns) Candidates { get; set; }
-
-        /// <summary>What is known.</summary>
-        public (int Rows, IReadOnlyList<int> Columns) Known { get; set; }
-
-        /// <summary>The new facts, as places in the table.</summary>
-        public (int Rows, int Place) New { get; set; }
-
-        /// <summary>The rows whose fact is new, once each.</summary>
-        public (int Rows, int Row) Changed { get; set; }
-
-        public List<(int Rows, IReadOnlyList<int> Columns)> Parts { get; } = [];
     }
-
-    sealed class SameObject : IEqualityComparer<Relation>
-    {
-        public bool Equals(Relation? x, Relation? y) => ReferenceEquals(x, y);
-
-        public int GetHashCode(Relation relation) => RuntimeHelpers.GetHashCode(relation);
-    }
-
-    /// <summary>Relations whose rows are known already, or that are to give only some of their rows.</summary>
-    readonly Dictionary<Relation, Frame> ready = new(new SameObject());
 
     void Run(Repeat repeat)
     {

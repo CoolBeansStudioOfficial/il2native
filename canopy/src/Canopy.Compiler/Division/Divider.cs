@@ -64,7 +64,7 @@ sealed partial class Divider
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
-        uses = new(plan, layouts, isGpu);
+        uses = divided.UsesOf(plan, isGpu);
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
@@ -414,7 +414,6 @@ sealed partial class Divider
     /// <summary>Divides a relation, and gives at least the variables that are needed after it.</summary>
     Frame Rows(Relation relation, HashSet<int> needed)
     {
-        if (ready.TryGetValue(relation, out var known)) return known;
         if (isMerged && IsRoute(relation)) return Merged(relation, needed);
         switch (relation)
         {

@@ -87,8 +87,8 @@ public class ProgramTests
     }
 
     /// <summary>
-    /// What is made of a sequence has room for a part of its rows at first. One rule here makes something of nearly every row, one of very
-    /// few, one writes several pieces for some, and in between their numbers change from run to run of the same program.
+    /// One rule here makes something of nearly every row of a sequence, one of very few, one writes several pieces for some, and in between
+    /// their numbers change from run to run of the same program.
     /// </summary>
     [Fact]
     public void Sequences_with_any_number_of_results_agree()
@@ -126,6 +126,61 @@ public class ProgramTests
             foreach (var device in Devices.On(library))
                 foreach (var (input, expected) in inputs)
                     Agreement.Same(type, expected, Agreement.Run(type, input, device), device.Name);
+        });
+    }
+
+    /// <summary>
+    /// On CUDA what is made of a sequence has whatever is free, until it is known how much it is. Here about half of the rows make something, and each
+    /// run has a little less memory, until one says that it needs more. So before that some results find no room at first.
+    /// </summary>
+    [Fact]
+    public void Sequences_whose_results_find_no_room_at_first_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            public enum Four { A, B, C, D }
+            [Table] public readonly partial record struct Sound(int Level);
+            [Fact(Combine.Any)] public readonly partial record struct Heard(Ref<Sound> Sound);
+            static class Rules
+            {
+                [Rule] static Facts<Heard> Hears(Table<Sound> all) => from s in all.SolveSequence(Four.A, (Sound s, Four was) => s.Level == 34 ? (was == Four.A ? Four.B : Four.A) : s.Level == 10 ? Four.C : was == Four.C ? Four.D : was) where s.After == Four.D select new Heard(s.Row);
+            }
+            [Stage(Reads = [typeof(Sound)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Sound)], Stages = [typeof(S)], Outputs = [typeof(Heard)])] public static partial class Sounds;
+            public static class Host
+            {
+                public static object Fill(int rows, int seed)
+                {
+                    var (input, random) = (new Sounds.Input(), new System.Random(seed));
+                    for (var i = 0; i < rows; i++) input.Sound.Add(new(random.Next(9, 70)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Sounds")!;
+        object Of(object run, string name) => run.GetType().GetProperty(name)!.GetValue(run)!;
+        object Fill(int rows, int seed) => program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows, seed])!;
+        IReadOnlyList<string> Heard(object run) => [.. ((System.Collections.IEnumerable)Of(Of(run, "Output"), "Heard")).Cast<object>().Select(h => h.ToString()!)];
+        object Run(object input, Device device, long? memory) => type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Memory = memory }])!;
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library).Where(d => d.Backend == Backend.Cuda))
+                foreach (var rows in (int[])[20_000, 300_000])
+                {
+                    var (input, other) = (Fill(rows, 1), Fill(rows, 2));
+                    var expected = Heard(Run(input, Device.Scalar, null));
+                    var run = Run(input, device, null);
+                    var runs = 0;
+                    for (var memory = (long)Of(run, "MemoryNeeded"); RunStatus.Done.Equals(Of(run, "Status")); memory -= memory / 100, runs++)
+                    {
+                        // Something else is in the memory before each run, or it would find what the last one left.
+                        Assert.Equal(expected, Heard(run));
+                        Run(other, device, null);
+                        run = Run(input, device, memory);
+                    }
+
+                    Assert.True(runs > 1 && RunStatus.NeedsMoreRoom.Equals(Of(run, "Status")), $"{runs} runs, {Of(run, "Status")}");
+                }
         });
     }
 

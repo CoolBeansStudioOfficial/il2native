@@ -472,9 +472,11 @@ public static class Routing
         typeof(PiecesIn), typeof(LoneTree), typeof(byte)],
     Stages = [
         typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
-        typeof(Collecting), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting), typeof(Arrivals), typeof(Untelling), typeof(BodyTelling)],
+        typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(Guarding), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
+        typeof(Arrivals), typeof(Untelling), typeof(BodyTelling)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList),
-        typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(IsUntold), typeof(MadeTable), typeof(HandedTo)])]
+        typeof(MadeTable), typeof(HandedTo), typeof(GuardedBy), typeof(IsSpared), typeof(Reckoning), typeof(Binding),
+        typeof(Happens), typeof(IsUntold)])]
 public static partial class RuleDividing;
