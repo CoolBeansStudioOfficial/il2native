@@ -1,7 +1,9 @@
-﻿using System.Text;
+﻿using System.Reflection;
+using System.Text;
 using Canopy;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Solving;
+using Canopy.Parallel;
 
 namespace CanopyTests;
 
@@ -259,6 +261,72 @@ public class JoinTests
         // A P has one Z at most if the fact is Only, and as many as rules give it if it is Any.
         Assert.NotEqual(0, Composed(Combine.Any));
         Assert.Equal(0, Composed(Combine.Only));
+    }
+
+    /// <summary>
+    /// A set of pairs of rows of a join is in the order of the first and then the second row without being sorted, where the card puts the rows
+    /// of each key in order. Keys occur once, twice, never or many more times than are put in order one by one, and some rows are left out.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(100, 2)]
+    [InlineData(300000, 2)]
+    [InlineData(300000, 64)]
+    [InlineData(300000, 500)]
+    public void Pairs_of_a_join_come_in_order(int rows, int most)
+    {
+        const string Source = """
+            [Table] public readonly partial record struct P(int Key, bool IsLeftOut);
+            [Table] public readonly partial record struct Q(int Key, bool IsLeftOut);
+            [Fact(Combine.Any)] public readonly partial record struct Pairs(Ref<P> P, Ref<Q> Q);
+            static class Rules
+            {
+                [Rule] static Facts<Pairs> Each(Table<P> ps, Table<Q> qs) =>
+                    from p in ps.Rows where !p.IsLeftOut join q in qs.Rows on p.Key equals q.Key where !q.IsLeftOut select new Pairs(p, q);
+            }
+            [Stage(Reads = [typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(Pairs)])] public static partial class Joined;
+            public static class Host
+            {
+                public static object Fill(int rows, int most)
+                {
+                    var random = new System.Random(rows + most);
+                    var input = new Joined.Input();
+                    var keys = System.Math.Max(rows / 3, 1);
+
+                    // The first keys of Q occur as often as asked, and every fifth key of the others never.
+                    for (var key = 0; input.Q.Count < rows; key++)
+                    {
+                        var times = key < 4 ? most : key % 5 == 0 ? 0 : 1 + random.Next(2);
+                        for (var i = 0; i < times && input.Q.Count < rows; i++) input.Q.Add(new(key * 1234567, random.Next(10) == 0));
+                    }
+
+                    // Shuffled, so that the rows of a key are far apart.
+                    for (var i = 0; i < rows; i++) input.P.Add(new(random.Next(keys) * 1234567, random.Next(10) == 0));
+                    return input;
+                }
+
+                public static string Read(object input, Device device)
+                {
+                    var result = Joined.Run((Joined.Input)input, device);
+                    var text = new System.Text.StringBuilder();
+                    foreach (var pair in result.Output!.Pairs) text.Append(pair.P.GetHashCode()).Append(' ').Append(pair.Q.GetHashCode()).Append(';');
+                    return result.Status + " " + text;
+                }
+            }
+            """;
+        var assembly = Build.Load(Source);
+
+        // Nothing is sorted, and the card is asked for the rows of each key in order.
+        var property = assembly.GetType("Joined")!.GetProperty("Solution", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+        var commands = ((Func<ParallelProgram>)property.GetValue(null)!)().CudaSchedule.Commands;
+        Assert.Empty(commands.OfType<Sort>());
+        Assert.True(Assert.Single(commands.OfType<Gather>()).InOrder);
+
+        var host = assembly.GetType("Host")!;
+        var input = host.GetMethod("Fill")!.Invoke(null, [rows, most])!;
+        var expected = (string)host.GetMethod("Read")!.Invoke(null, [input, Device.Scalar])!;
+        foreach (var device in Devices.For(rows)) Assert.Equal(expected, (string)host.GetMethod("Read")!.Invoke(null, [input, device])!);
     }
 
     [Fact]

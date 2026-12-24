@@ -21,8 +21,6 @@ sealed class Solver
 
         /// <summary>Whether it is a repeat that finds no values, so that others may see what it has found so far.</summary>
         public bool MayShare { get; init; }
-
-        public int Level { get; set; }
     }
 
     readonly Pipeline plan;
@@ -303,9 +301,8 @@ sealed class Solver
             [.. steps.Index().Where(s => s.Item.General is not null).Select(s => (s.Index, ruleNames.IndexOf(s.Item.General!.Rule))).Where(r => r.Item2 >= 0)],
             [.. steps.Index().SelectMany(s => Produces(s.Item).Select(f => (s.Index, factNames.IndexOf(f)))).Where(f => f.Item2 >= 0)],
             [.. again.Select(a => (ruleNames.IndexOf(a.Rule), factNames.IndexOf(a.Fact)))]);
-        var (levels, toRead, with) = Fused.Levels([.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations);
+        var (_, order, toRead, with) = Fused.Levels([.. over.Zip(needs, (rows, others) => (rows, (IReadOnlyList<int>)others))], computations);
         atHand = [.. toRead.Select(i => again[i])];
-        for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
         var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum, (Seq<string>?)null))], plan.Contents, name => functions[name])
@@ -314,14 +311,24 @@ sealed class Solver
         var ordered = new Queue<Rule>(Joins.Plan([.. repeats.SelectMany(s => RulesOf(s.Plan).Select(r => (r, true, (Seq<string>?)((Repeat)s.Plan).Grows)))], plan.Contents, name => functions[name]).Select(r => r.Single()));
         foreach (var step in repeats) step.Plan = (Repeat)step.Plan with { Rules = ((Repeat)step.Plan).Rules.Select(_ => ordered.Dequeue()).ToSeq() };
 
-        // Steps that are no pass stay what they are, and come before the passes of their level.
+        // Steps that are no pass stay what they are.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
-        foreach (var level in steps.Zip(with, (step, first) => (Step: step, With: first)).GroupBy(s => s.Step.Level).OrderBy(g => g.Key))
+        foreach (var i in order)
         {
-            foreach (var (step, _) in level.Where(s => s.Step.General is null)) solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
-            var groups = level.Where(s => s.Step.General is not null).GroupBy(s => s.With, s => s.Step.General!).Select(g => g.ToList()).ToList();
-            passes.AddRange(groups);
-            solved.AddRange(groups.Select(_ => (PlanStep?)null));
+            var step = steps[i];
+            if (step.General is null)
+            {
+                solved.AddRange(joined.TryGetValue(step, out var rules) ? rules.Select(r => new RunRule(r)) : [step.Plan]);
+            }
+            else if (with[i] == i)
+            {
+                passes.Add([step.General]);
+                solved.Add(null);
+            }
+            else
+            {
+                passes[^1].Add(step.General);
+            }
         }
 
         var together = new Queue<Solved>(Passes.Together(passes, plan.Contents));
