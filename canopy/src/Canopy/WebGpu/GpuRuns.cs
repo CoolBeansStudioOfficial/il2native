@@ -14,6 +14,15 @@ sealed partial class GpuSession
     /// <summary>The fewest words that are kept ready for the outputs, if the allowance has them.</summary>
     const long FewestResults = 1 << 16;
 
+    /// <summary>
+    /// What a run gets after one without room, if the host allows it: several times what that one knew to be needed, and no fewer
+    /// words than this. A card clears what it is asked for, which takes seconds for some gigabytes.
+    /// </summary>
+    const long Margin = 4, AfterLack = 1 << 28;
+
+    /// <summary>How many times as many rounds a program is given after a run that had too few.</summary>
+    const int MoreRounds = 8;
+
     /// <summary>What every browser provides, in bytes.</summary>
     const long UsualRoom = 128 << 20;
 
@@ -35,8 +44,11 @@ sealed partial class GpuSession
 
     readonly Dictionary<(ParallelProgram, bool, string, int, int, int, int, int), Prepared> programs = [];
 
-    /// <summary>The programs whose last run had too little memory.</summary>
-    readonly HashSet<ParallelProgram> lacked = [];
+    /// <summary>
+    /// The programs whose last runs had too little memory: how many words the latest of them knew to be needed, and how many
+    /// there were in a row.
+    /// </summary>
+    readonly Dictionary<ParallelProgram, (long Words, int Runs)> lacked = [];
 
     /// <summary>How many words the outputs of the last run that finished had, and its input.</summary>
     readonly Dictionary<(ParallelProgram, bool), (long Words, long Input)> answered = [];
@@ -148,6 +160,18 @@ sealed partial class GpuSession
     string WhyOneWindow =>
         seesWindows == false ? $" On this card a run has at most {4L << windowBits} bytes: its driver computed a kernel wrong that saw more through several bindings." : "";
 
+    /// <summary>The most words that this card can give a run's tables, whatever the host allows.</summary>
+    long MostOfCard => seesWindows == false ? Math.Min(mostWords, 1L << windowBits) : mostWords;
+
+    /// <summary>A run without room. If it needs more than the card has, it says so, and that another run would end the same way.</summary>
+    /// <param name="words">What is known to be needed, in words.</param>
+    DeviceResult NoRoom(string what, long words, long needed, IReadOnlyList<RuleCost> costs, bool isBeyond = false)
+    {
+        isBeyond |= words > MostOfCard;
+        var advice = isBeyond ? " This device cannot hold the run, and another run on it would not either." : "";
+        return new(RunStatus.NeedsMoreRoom, $"{what}{advice}{WhyOneWindow}", needed, costs) { IsBeyondDevice = isBeyond };
+    }
+
     /// <summary>
     /// One submission and one wait. What a run lacks of memory or rounds ends it, and it says what it needs as far as it knows.
     /// What is learned here lets the next one fit.
@@ -160,11 +184,13 @@ sealed partial class GpuSession
         var words = WordsOf(schedule, input);
         var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
 
-        // A program whose last run lacked memory gets all that the host allows: nobody knows what lies beyond the first table that
-        // had no place, and so one more run is enough.
-        var guess = lacked.Contains(program) ? allowed : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
+        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
+        // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
+        var guess = lacked.TryGetValue(program, out var lack)
+            ? lack.Runs > 1 ? allowed : Math.Max(Margin * lack.Words, AfterLack)
+            : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
-        if (words > allowed) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.{WhyOneWindow}", words * 4, []);
+        if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);
         var room = Math.Min(guess, allowed);
 
         // A card cannot say how much a copy takes, so how much of the outputs is read back is decided now. All of them have their
@@ -174,11 +200,12 @@ sealed partial class GpuSession
         if (answered.TryGetValue((program, options.Capture), out var last))
         {
             var expected = (long)(last.Words * Math.Max(1, words / (double)Math.Max(last.Input, 1)));
-            given = Math.Min((long)BitOperations.RoundUpToPowerOf2((ulong)Math.Max(expected + expected / 8, FewestResults)), Math.Max(room, expected));
+            // A little to spare for an answer that grows. Every word of it is copied, so not much.
+            given = Math.Min(Math.Max(expected + expected / 16, FewestResults), Math.Max(room, expected));
         }
         else
         {
-            given = lacked.Contains(program) ? Math.Min(room, Math.Max(UsualRoom / 4, 4 * words)) : room;
+            given = lacked.ContainsKey(program) ? Math.Min(room, Math.Max(UsualRoom / 2, 4 * words)) : room;
         }
 
         given = Math.Max(Math.Min(given, largest), 1);
@@ -215,9 +242,9 @@ sealed partial class GpuSession
         if (final[GpuState.Failure] == GpuState.NoRoom)
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
-            var needed = (long)final[GpuState.Detail] * 4;
-            lacked.Add(program);
-            return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room * 4} for its tables.{WhyOneWindow}", needed, costs) { Computation = computation };
+            var lacking = (long)final[GpuState.Detail];
+            lacked[program] = (lacking, lacked.GetValueOrDefault(program).Runs + 1);
+            return NoRoom($"The run needs at least {lacking * 4} bytes, and had {room * 4} for its tables.", lacking, lacking * 4, costs) with { Computation = computation };
         }
 
         var most = (long)final[GpuState.Most];
@@ -226,9 +253,10 @@ sealed partial class GpuSession
         if (final[GpuState.Failure] == GpuState.NoRounds)
         {
             // Loops may take more rounds than the last time without asking the host, up to what it has allowed. If one had fewer
-            // than that, the next run has all of it, and otherwise twice as many.
+            // than that, the next run has all of it, and otherwise many times as many, so that one more run is mostly enough:
+            // rounds with no work cost almost nothing, and nobody can know how many a repeat still has ahead.
             var had = granted.GetValueOrDefault(program, firstRounds);
-            if (!(rounds.Remove(program, out var recorded) && recorded.Any(r => r < had))) granted[program] = had * 2;
+            if (!(rounds.Remove(program, out var recorded) && recorded.Any(r => r < had))) granted[program] = had * MoreRounds;
             return new(RunStatus.NeedsMoreRounds, $"A repeat was not finished within its recorded rounds. The next run has {granted.GetValueOrDefault(program, firstRounds)}.", most * 4, costs) { Computation = computation };
         }
 
@@ -241,7 +269,7 @@ sealed partial class GpuSession
         foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
         answered[(program, options.Capture)] = (size, words);
         if (final[GpuState.Published] == 0)
-            return new(RunStatus.NeedsMoreRoom, $"The answer takes {size * 4} bytes, more than was kept ready to read it back.{WhyOneWindow}", most * 4, costs) { Computation = computation };
+            return NoRoom($"The answer takes {size * 4} bytes, more than was kept ready to read it back.", most, most * 4, costs, size > (long)Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4) with { Computation = computation };
         var done = new DeviceResult(RunStatus.Done, null, most * 4, costs) { Computation = computation };
         return Given(schedule, options, done, Outputs(schedule, recording, final, (nint)outputs));
     }

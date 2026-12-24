@@ -67,11 +67,17 @@ sealed unsafe class CudaSession : IDisposable
     void* published;
     ulong publishedSize;
 
-    /// <summary>How much of it a run has whatever is known of its answer, if it has that much room.</summary>
+    /// <summary>The fewest bytes that a run gets after one without room, if the host allows them.</summary>
+    const ulong AfterLack = 1 << 30;
+
+    /// <summary>How much of it a run has that lacked memory the last time and of whose answer nothing is known.</summary>
     const ulong MostReadAtOnce = 1 << 28;
 
-    /// <summary>The programs whose last run had too little memory.</summary>
-    readonly HashSet<ParallelProgram> lacked = [];
+    /// <summary>
+    /// The programs whose last runs had too little memory: how many bytes the latest of them knew to be needed, and how many
+    /// there were in a row.
+    /// </summary>
+    readonly Dictionary<ParallelProgram, (ulong Bytes, int Runs)> lacked = [];
 
     /// <summary>How many bytes the answer of the last run that finished had.</summary>
     readonly Dictionary<(ParallelProgram, bool), ulong> answered = [];
@@ -239,6 +245,13 @@ sealed unsafe class CudaSession : IDisposable
         Check(Driver.Allocate(&address, (nuint)bytes));
         (memory.Address, memory.Size) = (address, bytes);
         return true;
+    }
+
+    /// <summary>A run without room. If it needs more than the card has, it says so, and that another run would end the same way.</summary>
+    DeviceResult NoRoom(string what, ulong needed, IReadOnlyList<RuleCost> costs)
+    {
+        var advice = needed > mostRoom ? " This device cannot hold the run, and another run on it would not either." : "";
+        return new(RunStatus.NeedsMoreRoom, what + advice, (long)needed, costs) { IsBeyondDevice = needed > mostRoom };
     }
 
     /// <summary>Memory of the host that kernels can write, and that the host reads at once.</summary>
@@ -452,10 +465,12 @@ sealed unsafe class CudaSession : IDisposable
 
         (Submissions, Waits) = (0, 0);
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
-        // A program whose last run lacked memory gets all that the host allows: nobody knows what lies beyond the first table that
-        // had no place, and so one more run is enough.
-        var room = lacked.Contains(program) ? allowed : Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
-        if (used > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {used} bytes.", (long)used, []);
+        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
+        // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
+        var room = Math.Min(allowed, lacked.TryGetValue(program, out var lack)
+            ? lack.Runs > 1 ? allowed : Math.Max(4 * lack.Bytes, AfterLack)
+            : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
+        if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
         var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
         var recording = prepared.Recording;
 
@@ -471,10 +486,12 @@ sealed unsafe class CudaSession : IDisposable
             epoch = 1;
         }
 
-        // The outputs are all in the heap at the end, and take no more room in the host's memory than they do there. The host's
-        // memory cannot be moved, so a large run keeps much of it from everyone: beyond so much, as much as answers have taken.
+        // The outputs are all in the heap at the end, and take no more room in the host's memory than they do there, so as much as
+        // the tables have is always enough. That memory cannot be moved, and so keeps much from everyone: once a run has shown how
+        // large answers are, it is less, and after a run that lacked memory, which gets all there is, no more than so much.
         var expected = answered.GetValueOrDefault((program, options.Capture));
-        ReserveOnHost(Math.Min(room, Math.Max(MostReadAtOnce, 2 * expected)));
+        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : lacked.ContainsKey(program) ? MostReadAtOnce : room;
+        ReserveOnHost(Math.Min(room, kept));
         Connect(prepared, program);
 
         // What a kernel reads that nobody wrote is often right by chance. So checked runs begin with something else each time.
@@ -561,9 +578,9 @@ sealed unsafe class CudaSession : IDisposable
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var needed = final[CudaState.Detail];
-            lacked.Add(program);
+            lacked[program] = (needed, lacked.GetValueOrDefault(program).Runs + 1);
 
-            return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs) { Computation = computation };
+            return NoRoom($"The run needs at least {needed} bytes, and had {room}.", needed, costs) with { Computation = computation };
         }
 
         if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs) { Computation = computation };

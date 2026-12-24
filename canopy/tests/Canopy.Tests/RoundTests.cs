@@ -275,7 +275,8 @@ public class RoundTests
             while (statuses[^1] == RunStatus.NeedsMoreRounds);
 
             Assert.Equal(RunStatus.Done, statuses[^1]);
-            Assert.InRange(statuses.Count, 4, 6);
+            // Each run that had too few gets many times as many, from 4: the second or the third has enough.
+            Assert.InRange(statuses.Count, 2, 3);
             Agreement.Same(type, Agreement.Run(type, input, Device.Scalar), result, device.Name);
         }
     }
