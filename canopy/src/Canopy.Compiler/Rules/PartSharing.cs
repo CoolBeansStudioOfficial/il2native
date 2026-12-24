@@ -153,8 +153,8 @@ public static class PartSharing
     [Rule]
     static Facts<CalledInstead> Calling(Table<ToldLine> lines, Table<ToldColumn> columns) =>
         from line in lines.Rows
-        from with in line.ToldWith
-        join column in columns.Rows on new { line.Part, Line = with } equals new { column.Part, column.Line }
+        from first in line.ToldWith
+        join column in columns.Rows on new { line.Part, Line = first } equals new { column.Part, column.Line }
         from name in column.ToldAs
         from code in line.Part.Lines.At(line.Line)
         select new CalledInstead(code, name);
@@ -162,10 +162,10 @@ public static class PartSharing
     [Rule]
     static Facts<IsToldSize> Sizes(Table<ToldLine> lines, Table<ToldColumn> columns) =>
         from line in lines.Rows
-        from with in line.ToldWith
+        from first in line.ToldWith
         from code in line.Part.Lines.At(line.Line)
         where code.B != 0
-        join column in columns.Rows on new { line.Part, Line = with } equals new { column.Part, column.Line }
+        join column in columns.Rows on new { line.Part, Line = first } equals new { column.Part, column.Line }
         select new IsToldSize(column);
 
     [Rule]

@@ -403,9 +403,9 @@ public static class Framing
         where filler.Role is Role.Step or Role.Table
         from kernel in filler.Whole
         join one in choices on new { Kernel = kernel, filler.Role, From = filler.Place, Count = 1 } equals new { one.Kernel, one.Role, one.From, one.Count }
-        let by = filler.StoodForBy ?? filler
+        let leader = filler.StoodForBy ?? filler
         select new Repeated(
-            one.Kernel, ChosenAs(one.Role), 64 * one.From + 63, filler, one.Role == Role.Table ? (int)filler.Traits : by.StandsForOthers ? Told(by) : (int)Traits.Alone, one.Role == Role.Table ? filler.A : by.A, filler.B, filler.C, filler.D);
+            one.Kernel, ChosenAs(one.Role), 64 * one.From + 63, filler, one.Role == Role.Table ? (int)filler.Traits : leader.StandsForOthers ? Told(leader) : (int)Traits.Alone, one.Role == Role.Table ? filler.A : leader.A, filler.B, filler.C, filler.D);
 
     [Rule] static Facts<Repeated> Named(Table<HasName> named) => from one in named select new Repeated(one.In, one.IsSize ? Role.Size : Role.Name, one.Column, null, 0, one.Column, -1, -1, -1);
 
