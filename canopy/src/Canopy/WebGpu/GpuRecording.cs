@@ -669,6 +669,9 @@ sealed class GpuRecording
         Flush();
         var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
+
+        // Where the new rows of each fact are put, and how many of its rows have been gone over. There may be more of them than one round takes.
+        var (writeFirst, done) = (NewCounts(facts.Length), NewCounts(facts.Length));
         var grows = Array.ConvertAll(facts, _ => NewCount());
         var known = Array.ConvertAll(facts, f => Rows(f.Rows));
         var (logged, loggedBefore, nothing) = (NewCount(), NewCount(), NewCount());
@@ -756,7 +759,7 @@ sealed class GpuRecording
         Settle(isFirst: false);
         Flush();
         Enlarge();
-        Run(null, all, [all, stride, claimed, placed, begins, first, log, records.Count, .. lists], own);
+        Run(null, all, [all, stride, claimed, placed, begins, writeFirst, log, records.Count, .. lists], own);
         finished.AddRange([claimed, .. records.Select(r => r.Slot)]);
         Flush();
         Repeat(start, RoundsHere(), 1);
@@ -800,7 +803,7 @@ sealed class GpuRecording
         void Settle(bool isFirst) => Run(
             GpuAdvancing.Settle, one,
             [
-                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources,
+                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources, writeFirst, done, Allowed,
                 .. facts.SelectMany((f, i) => new[] { advance.Uses[i], known[i], grows[i], Slot(f.Columns[0]), WordsPerRow(f.Columns[0]) }),
                 .. advance.Given.SelectMany((g, i) => new[] { advance.Uses[facts.Length + i], Rows(g), 0, 0, 0 }),
             ], group: 1);
