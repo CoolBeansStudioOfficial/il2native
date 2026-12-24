@@ -84,9 +84,6 @@ sealed partial class Divider
         }
     }
 
-    Frame Table(string table, params Local[] rows) =>
-        new(layouts.Tables[table].Rows, rows.ToDictionary(r => r.Id, r => new Source(r.Type, [])));
-
     int Links(Frame rows, Expr next)
     {
         var link = Column();
@@ -94,41 +91,10 @@ sealed partial class Divider
         return link;
     }
 
-    void Loop(int limit, Rounds rounds, Action body)
-    {
-        var before = commands;
-        (commands, outside) = ([], before);
-        body();
-        var round = commands;
-        (commands, outside) = (before, null);
-        commands.Add(new(CommandKind.Loop, -1, now, [limit, rounds], round));
-    }
-
-    /// <summary>How many rows have a flag that is true of them.</summary>
-    int CountOf(int rows, Func<KernelWriter, Leaf> flag)
-    {
-        return CountOf([(rows, w => flag(w))])[0];
-    }
-
     /// <summary>The same for several parts at once.</summary>
-    IReadOnlyList<int> CountOf(IReadOnlyList<(int Rows, Func<KernelWriter, Leaf> Flag)> parts)
-    {
-        // A workgroup has 64 members to add up its numbers.
-        if (parts.Count > 64) return [.. CountOf([.. parts.Take(64)]), .. CountOf([.. parts.Skip(64)])];
-        var (all, numbers, results) = (parts.Count == 1 ? parts[0].Rows : Count(), Column(), parts.Select(_ => Count()).ToList());
-        if (parts.Count > 1)
-            foreach (var part in parts) Command(CommandKind.Tally, all, part.Rows);
-        var bodies = parts.Select((p, i) => (p.Rows, (Action<KernelWriter>)(w => w.CountRow(p.Flag(w), numbers, i)))).ToList();
-        var (reads, looked) = isGpu ? card.AddCount(bodies, numbers, all) : cpu.AddSweep(bodies, [numbers], isCount: true);
-        Command(CommandKind.Count, kernels++, all, reads, looked, numbers, results);
-        return results;
-    }
-
     static Leaf IsRow(KernelWriter w, Leaf row) => w.Op(BinaryKind.GreaterOrEqual, row, w.Int(0));
 
     static string FormsLoop(string table) => $"References between rows of {Reading.ProgramReader.LastName(table)} form a loop.";
-
-    void RequireNone(int rows, Func<KernelWriter, Leaf> isBroken, string problem) => Command(CommandKind.MustEqual, never, CountOf(rows, isBroken), problem);
 
     static Leaf Entry(KernelWriter w, Leaf row, int scale, Leaf state) =>
         w.Op(BinaryKind.Add, w.Op(BinaryKind.Multiply, row, w.Int(scale)), state);
