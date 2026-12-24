@@ -627,6 +627,12 @@ class CpuRun
     void Execute(Produce produce)
     {
         var rows = counts[produce.Rows];
+        if (produce.Into >= 0)
+        {
+            Claim(produce, rows);
+            return;
+        }
+
         var parts = new CpuRows[workers.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
@@ -635,6 +641,24 @@ class CpuRun
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
         Collect(parts, produce.Made, produce.Writes);
+    }
+
+    /// <summary>Makes rows that are facts, which their table takes as they come.</summary>
+    protected virtual void Claim(Produce produce, int rows)
+    {
+        var table = (Grown)columns.Grown[produce.Into];
+        var (kernel, parts) = (program.Cpu[produce.Kernel], workers.PartsOf(rows));
+        table.BeginClaims(program.Cpu[produce.Words], parts);
+        var made = new long[parts];
+        workers.For(rows, (part, from, to) =>
+        {
+            if (from == to) return;
+            var claimer = table.ClaimerOf(part);
+            var into = new CpuRows(claimer);
+            kernel(columns, from, to, into);
+            made[part] = claimer.End(into);
+        });
+        counts[produce.Made] = (int)Math.Min(made.Sum(), int.MaxValue);
     }
 
     /// <summary>Puts the rows that several cores made one after another.</summary>
