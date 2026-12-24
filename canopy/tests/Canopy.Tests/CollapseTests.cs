@@ -36,6 +36,13 @@ public class CollapseTests
     [InlineData("chain in any order")]
     [InlineData("ring in any order")]
     [InlineData("many rings")]
+    [InlineData("chain both ways")]
+    [InlineData("ladder both ways in any order")]
+    [InlineData("ladder both ways")]
+    [InlineData("comb both ways")]
+    [InlineData("comb")]
+    [InlineData("groups along a chain")]
+    [InlineData("groups along a chain in any order")]
     public void Large_graphs_agree(string shape)
     {
         const int Nodes = 100_000;
@@ -47,8 +54,21 @@ public class CollapseTests
             "sparse" => Enumerable.Range(0, Nodes * 5 / 4).Select(_ => (random.Next(Nodes), random.Next(Nodes))),
             "dense" => Enumerable.Range(0, Nodes * 4).Select(_ => (random.Next(Nodes), random.Next(Nodes))),
             "many rings" => Enumerable.Range(0, Nodes * 3 / 2).Select(i => i < Nodes ? (i, i % 7 == 6 ? i - 6 : Math.Min(i + 1, Nodes - 1)) : (random.Next(Nodes / 2), Nodes / 2 + random.Next(Nodes / 2))),
+            _ when shape.StartsWith("ladder", StringComparison.Ordinal) => Enumerable.Range(0, Nodes - 2).SelectMany(i => i % 2 == 0 ? new[] { (order[i], order[i + 1]), (order[i], order[i + 2]) } : [(order[i], order[i + 2])]),
+
+            // Of 50 rows ten are a ring, four are linked both ways, one leads nowhere, and the others only lead on.
+            _ when shape.StartsWith("groups", StringComparison.Ordinal) => Enumerable.Range(0, Nodes - 1).SelectMany(i => (i % 50) switch
+            {
+                9 => new[] { (order[i], order[i - 9]), (order[i], order[i + 1]) },
+                20 or 21 or 22 => [(order[i], order[i + 1]), (order[i + 1], order[i])],
+                30 => [(order[i], order[i + 1]), (order[i], order[i + 2])],
+                31 => [],
+                _ => [(order[i], order[i + 1])],
+            }),
+            _ when shape.StartsWith("comb", StringComparison.Ordinal) => Enumerable.Range(0, Nodes - 4).Select(i => i % 4 == 3 ? (i - 3, i + 1) : (i, i + 1)),
             _ => Enumerable.Range(0, shape[0] == 'r' ? Nodes : Nodes - 1).Select(i => (order[i], order[(i + 1) % Nodes])),
         };
+        if (shape.Contains("both ways")) links = links.SelectMany(l => new[] { l, (l.Item2, l.Item1) }).ToList();
         var input = Graph(Nodes, links, 2);
         var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
         foreach (var device in Devices.Parallel.Append(Device.Cores)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"{shape}, {device.Name}");

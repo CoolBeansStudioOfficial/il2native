@@ -104,6 +104,7 @@ sealed unsafe partial class GpuSession
         var initial = new uint[recording.StateSize];
         PlaceInputs(schedule, recording, input, initial);
         initial[GpuState.Room] = (uint)room;
+        initial[recording.Allowed] = (uint)allowed;
 
         var finished = Execute(prepared, schedule, input, initial, room, afterSubmit, (final, passes, times, outputs) =>
         {

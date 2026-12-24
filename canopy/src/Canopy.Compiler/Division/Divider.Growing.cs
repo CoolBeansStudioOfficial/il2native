@@ -1,4 +1,7 @@
 using Canopy.Compiler.Plan;
+using CommandKind = Canopy.Compiler.Rules.CommandKind;
+using GrownCombine = Canopy.Parallel.GrownCombine;
+using Rounds = Canopy.Parallel.Rounds;
 
 namespace Canopy.Compiler.Division;
 
@@ -67,7 +70,7 @@ sealed partial class Divider
                 }
 
                 var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
-                Command("Concat", new List<int> { fact.Known.Rows }, new List<IReadOnlyList<int>> { fact.Known.Columns }, rows, columns);
+                Command(CommandKind.Concat, new List<int> { fact.Known.Rows }, new List<IReadOnlyList<int>> { fact.Known.Columns }, rows, columns);
                 produced[fact.Fact.Name] = [(rows, columns)];
             }
         }
@@ -87,7 +90,7 @@ sealed partial class Divider
         foreach (var fact in growing.Values)
         {
             fact.Candidates = (never, [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command("Concat", new List<int>(), new List<IReadOnlyList<int>>(), Count(), fact.Candidates.Columns);
+            Command(CommandKind.Concat, new List<int>(), new List<IReadOnlyList<int>>(), Count(), fact.Candidates.Columns);
         }
 
         Merge();
@@ -106,21 +109,21 @@ sealed partial class Divider
             // Rules outside the repeat may have produced some too.
             fact.Parts.AddRange(produced[fact.Fact.Name]);
             fact.Candidates = (Count(), [.. ColumnsFor(fact.Fact).SelectMany(c => c)]);
-            Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
+            Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), fact.Candidates.Rows, fact.Candidates.Columns);
             fact.Parts.Clear();
         }
 
         var preferred = isGpu ? null : PreferenceOf(repeat, growing);
         List<int> from = [], to = [], countsFrom = [], countsTo = [];
-        Loop(0, "Waits", () =>
+        Loop(0, Rounds.Waits, () =>
         {
             Merge();
-            if (preferred is var (isLargest, improving)) Command("Prefer", growing.Values.Select(f => layouts.Tables[f.Fact.Name].Grown), isLargest, improving, growing.Values.SelectMany(f => IsAboutRow(f.Fact) ? new[] { f.New.Place, f.Changed.Row } : [f.New.Place]));
-            Command("Break", growing.Values.Select(f => f.New.Rows));
+            if (preferred is var (isLargest, improving)) Command(CommandKind.Prefer, growing.Values.Select(f => layouts.Tables[f.Fact.Name].Grown), isLargest, improving, growing.Values.SelectMany(f => IsAboutRow(f.Fact) ? new[] { f.New.Place, f.Changed.Row } : [f.New.Place]));
+            Command(CommandKind.Break, growing.Values.Select(f => f.New.Rows));
             foreach (var step in repeat.Rules)
             {
                 rule = numbers[step];
-                if (drives[step].Count > 0 && rule >= 0) Command("Tally", rules[rule].Rounds, One);
+                if (drives[step].Count > 0 && rule >= 0) Command(CommandKind.Tally, rules[rule].Rounds, One);
                 foreach (var begin in drives[step])
                 {
                     drive = begin.Leaf is null ? null : begin;
@@ -134,7 +137,7 @@ sealed partial class Divider
             foreach (var fact in growing.Values)
             {
                 var (rows, columns) = (Count(), ColumnsFor(fact.Fact).SelectMany(c => c).ToList());
-                Command("Concat", fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), rows, columns);
+                Command(CommandKind.Concat, fact.Parts.Select(p => p.Rows), fact.Parts.Select(p => p.Columns), rows, columns);
                 from.AddRange(columns);
                 to.AddRange(fact.Candidates.Columns);
                 countsFrom.Add(rows);
@@ -142,7 +145,7 @@ sealed partial class Divider
                 fact.Parts.Clear();
             }
 
-            Command("Carry", from, to, countsFrom, countsTo);
+            Command(CommandKind.Carry, from, to, countsFrom, countsTo);
         });
 
         void Merge()
@@ -152,7 +155,7 @@ sealed partial class Divider
             // Merging may have added rows that facts merged before can be about.
             foreach (var fact in growing.Values)
                 if (IsAboutRow(fact.Fact) && growing.ContainsKey(((RefType)fact.Fact.Columns[0].Type).Table))
-                    Command("Cover", layouts.Tables[fact.Fact.Name].Grown, KeyRows(fact.Fact), PlacesOf(fact.Fact));
+                    Command(CommandKind.Cover, layouts.Tables[fact.Fact.Name].Grown, KeyRows(fact.Fact), PlacesOf(fact.Fact));
         }
     }
 
@@ -179,7 +182,7 @@ sealed partial class Divider
             List<int> final = [.. flat.Select(c => Column(storage[c]))];
             var index = readThroughRow.Contains(fact.Name) ? Column() : -1;
             var settled = Count();
-            Command("Settle", rows, flat, decides, CombineOf(fact), KeyRows(fact), settled, final, index, OnlyOne(fact));
+            Command(CommandKind.Settle, rows, flat, decides, CombineOf(fact), KeyRows(fact), settled, final, index, OnlyOne(fact));
             Place(fact, settled, final).Index = index;
             return;
         }
@@ -226,16 +229,16 @@ sealed partial class Divider
     IReadOnlyList<int> PlacesOf(FactTable fact) =>
         layouts.Tables[fact.Name] is var layout && fact.Combine == Combining.Union ? [.. new[] { layout.First, layout.Count, layout.Stamps }.Where(c => c >= 0)] : [layout.Index];
 
-    static string CombineOf(FactTable fact) => "global::Canopy.Parallel.GrownCombine." + fact.Combine switch
+    static GrownCombine CombineOf(FactTable fact) => fact.Combine switch
     {
-        Combining.Union => "Union",
-        Combining.Only => "Only",
-        _ when !fact.HasValue => "None",
-        Combining.Any or Combining.Max => "Largest",
-        _ => "Smallest",
+        Combining.Union => GrownCombine.Union,
+        Combining.Only => GrownCombine.Only,
+        _ when !fact.HasValue => GrownCombine.None,
+        Combining.Any or Combining.Max => GrownCombine.Largest,
+        _ => GrownCombine.Smallest,
     };
 
-    static string OnlyOne(FactTable fact) => $"\"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.\"";
+    static string OnlyOne(FactTable fact) => $"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.";
 
     void Merge(Growing growing)
     {
@@ -255,13 +258,12 @@ sealed partial class Divider
         var words = Words(new(rows, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type)));
         var keyWords = sources.Take(fact.Keys).Sum(s => WordCount(s.Type));
         var isAboutRow = IsAboutRow(fact);
-        Command(
-            "Merge", layout.Grown, keyWords, words.Count - keyWords, CombineOf(fact), fact.Limit, fact.Nesting,
+        Command(CommandKind.Merge, layout.Grown, keyWords, words.Count - keyWords, CombineOf(fact), fact.Limit, fact.Nesting,
             isAboutRow ? KeyRows(fact) : RowNumber, rows, words, from, growing.Known.Rows, growing.Known.Columns,
             layout.Index, layout.First, layout.Count, layout.Next,
             growing.New.Rows, growing.New.Place, isAboutRow ? growing.Changed.Rows : 0, isAboutRow ? growing.Changed.Row : RowNumber,
             OnlyOne(fact),
-            $"\"{TooDeep(fact)}\"",
+            TooDeep(fact),
             layout.Slots, layout.Held, layout.Stamps);
     }
 
@@ -295,7 +297,7 @@ sealed partial class Divider
         var next = nested.ToDictionary(f => f.Fact.Name, _ => Count());
         foreach (var fact in nested) Fill(places[fact.Fact.Name], fact.Known.Rows, -1);
         var depth = Count();
-        Loop(nested.Max(f => f.Fact.Nesting) + 1, "Waits", () =>
+        Loop(nested.Max(f => f.Fact.Nesting) + 1, Rounds.Waits, () =>
         {
             var found = nested.ConvertAll(fact =>
             {
@@ -306,7 +308,7 @@ sealed partial class Divider
             });
 
             // A row is nested one deeper than some row that it refers to, so where there is none at a depth there are none below.
-            Command("Break", found.Select(f => f.Rows));
+            Command(CommandKind.Break, found.Select(f => f.Rows));
             foreach (var (fact, (kept, index)) in nested.Zip(found))
             {
                 var (rows, known) = fact.Known;
@@ -316,11 +318,11 @@ sealed partial class Divider
                 var sorted = Take(order, kept, [index])[0];
                 var place = Column();
                 Apply(new(kept, NoVariables), [place], w => w.Store(place, w.Op(BinaryKind.Add, w.RowCount(next[fact.Fact.Name]), w.Here)));
-                Command("Scatter", sorted, place, kept, rows, places[fact.Fact.Name], "null");
-                Command("Tally", next[fact.Fact.Name], kept);
+                Command(CommandKind.Scatter, sorted, place, kept, rows, places[fact.Fact.Name], null);
+                Command(CommandKind.Tally, next[fact.Fact.Name], kept);
             }
 
-            Command("Tally", depth, One);
+            Command(CommandKind.Tally, depth, One);
         });
         foreach (var fact in growing.Values)
         {
@@ -329,13 +331,13 @@ sealed partial class Divider
             {
                 var all = Count();
                 var copied = ColumnsFor(fact.Fact).SelectMany(c => c).ToList();
-                Command("Concat", new List<int> { rows }, new List<IReadOnlyList<int>> { known }, all, copied);
+                Command(CommandKind.Concat, new List<int> { rows }, new List<IReadOnlyList<int>> { known }, all, copied);
                 produced[fact.Fact.Name] = [(all, Final(fact.Fact, all, copied, places))];
                 continue;
             }
 
             var inOrder = Column();
-            Command("Scatter", place, RowNumber, rows, rows, inOrder, 0);
+            Command(CommandKind.Scatter, place, RowNumber, rows, rows, inOrder, 0);
             var moved = Take(inOrder, rows, known);
             produced[fact.Fact.Name] = [(rows, Final(fact.Fact, rows, [.. moved.Take(moved.Count - 1)], places))];
             nestings[fact.Fact.Name] = moved[moved.Count - 1];

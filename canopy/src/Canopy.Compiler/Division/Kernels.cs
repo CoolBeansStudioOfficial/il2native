@@ -132,7 +132,7 @@ sealed class DividedKernels(KernelRecorder recorder, int depth)
     public KernelReads Add(Func<Fill> kernel, IEnumerable<KernelWriter> bodies, params IEnumerable<int> counts)
     {
         kernels.Add(kernel);
-        return Bodies.ReadsOf(bodies, counts);
+        return recorder.Bodies.ReadsOf(bodies, counts);
     }
 
     public IEnumerable<Fill> All() => kernels.Select(k => k());

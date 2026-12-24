@@ -74,7 +74,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
             Begin();
             kernel();
         });
-        return Bodies.ReadsOf(parts, counts);
+        return recorder.Bodies.ReadsOf(parts, counts);
     }
 
     /// <summary>Finishes a kernel: declares where its columns are, and finds that once for each thread.</summary>

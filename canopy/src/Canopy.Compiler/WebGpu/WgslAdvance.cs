@@ -48,7 +48,7 @@ sealed partial class WgslKernels
         for (var p = 0; p < most; p++) AddPart(p);
         AddRows();
         AddClaims(words);
-        return Bodies.ReadsOf([.. stages.SelectMany(s => s), .. indexes.SelectMany(i => i)], given);
+        return recorder.Bodies.ReadsOf([.. stages.SelectMany(s => s), .. indexes.SelectMany(i => i)], given);
 
         void Kernel(Func<CardText> text, bool isShared = false) => kernels.Add(() => (text(), isShared));
 
