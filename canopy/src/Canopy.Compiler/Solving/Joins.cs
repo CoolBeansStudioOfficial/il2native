@@ -110,7 +110,7 @@ sealed class Joins(Func<string, RowFunction> functions)
             };
         }
 
-        var at = input.Walk.Add(new(inside, isReduced, mayAsk, mayTurn, grows is not null));
+        var at = input.Walk.Add(new(inside, isReduced, mayAsk, mayTurn, grows is not null, ReadsGrowing([relation], grows)));
         foreach (var variable in GivenBy(relation)) variables[variable] = input.WalkVariable.Add(new(at, null));
         var rows = new Rows(at, FirstOf(relation), []);
         while (steps.TryPop(out var step)) rows.Steps.Add(Add(step, at, rows.Steps.Count, variables, grows));
@@ -136,6 +136,10 @@ sealed class Joins(Func<string, RowFunction> functions)
         }
     }
 
+    /// <summary>Whether something reads what becomes more. How deep a row is nested never changes, so asking for that is no such thing.</summary>
+    bool ReadsGrowing(IEnumerable<object> parts, Seq<string>? grows) => grows is not null
+        && parts.SelectMany(part => Nodes.AllCalled(part, functions)).Any(node => ((node as FactOf)?.Fact ?? (node as Scan)?.Table) is { } read && grows.Contains(read));
+
     Link Add(Relation step, Ref<Walk> of, int number, Dictionary<int, Ref<WalkVariable>> variables, Seq<string>? grows)
     {
         var place = input.WalkStep.Reserve(1)[0];
@@ -157,8 +161,7 @@ sealed class Joins(Func<string, RowFunction> functions)
             var join => ((Join)join).LeftKeys,
         };
         var used = VariablesOf(own).Where(variables.ContainsKey).ToList();
-        var readsGrowing = grows is not null && (step is Join { Right: var looked } ? own.Append(looked) : own).SelectMany(part => Nodes.AllCalled(part, functions))
-            .Any(node => ((node as FactOf)?.Fact ?? (node as NestingOf)?.Fact ?? (node as Scan)?.Table) is { } read && grows.Contains(read));
+        var readsGrowing = ReadsGrowing(step is Join { Right: var looked } ? own.Append(looked) : own, grows);
         for (var i = 0; i < used.Count; i++) input.StepUse.Add(new(place, i, variables[used[i]]));
         if (step is Join { LeftKeys: var keys })
             for (var k = 0; k < keys.Count; k++) input.KeyUse.AddRange([.. VariablesOf(keys[k]).Where(variables.ContainsKey).Select(v => new KeyUse(place, k, variables[v]))]);
