@@ -153,6 +153,23 @@ static class CudaPreparing
     /// <summary>Says in a script where the lists are, which is known when all are written.</summary>
     public static void Complete(List<uint> script, int at, int places, int times) => (script[at + PlacesAt], script[at + TimesAt]) = ((uint)places, (uint)times);
 
+    /// <summary>For tests: where a script says that commands fetch a number of the state, as the first of them that name it find it, or -1.</summary>
+    internal static int FetchedFor(uint[] script, int number)
+    {
+        var (end, launches) = (script.Length - Ending, (int)script[4]);
+        var (many, first) = ((int)script[end + 1], end - (int)script[end + 1]);
+        for (var i = 0; i < launches && many > 0; i++)
+        {
+            var record = first - InLaunch * (launches - i);
+            var (arguments, count) = ((int)script[record + 7], (int)script[record + 8]);
+            for (var n = 0; n < count; n++)
+                if (script[arguments + n] == number)
+                    return first + (int)script[arguments + count + n];
+        }
+
+        return -1;
+    }
+
     /// <summary>Says in a script which preparation follows it, and which node that is.</summary>
     public static void Follow(List<uint> script, int at, int next, int node)
     {
@@ -212,8 +229,9 @@ static class CudaPreparing
         var arguments = new List<int>();
         if (isFew)
         {
-            var named = launches.SelectMany(l => l.Numbers).Where(n => n >= Fixed && n < end).Distinct().ToList();
+            // Some numbers are no places in the state at all, and only look like one. A slot has two places, so its number is even from the first on.
             bool IsSlot(int number) => number >= slots.Start.Value && number < slots.End.Value;
+            var named = launches.SelectMany(l => l.Numbers).Where(n => n >= Fixed && n < end && !(IsSlot(n) && (n - slots.Start.Value) % 2 != 0)).Distinct().ToList();
             few.AddRange(named.Where(n => !IsSlot(n)).Select(n => (uint)n));
             changedInFew = few.Count;
             foreach (var slot in named.Where(IsSlot)) few.AddRange([(uint)slot, (uint)slot + 1]);
@@ -304,7 +322,7 @@ static class CudaPreparing
 
     /// <param name="isNear">Whether the list of places is near by.</param>
     /// <param name="leavesOut">Whether the driver lets a kernel say which others are launched.</param>
-    static string Preparing(bool isNear, bool leavesOut) => InList(isNear, $$"""
+    static string Preparing(bool isNear, bool leavesOut) => $$"""
         shared uint orders[{{MostWords}}];
         shared ulong near[{{MostNumbers}}];
         shared uint found[2];
@@ -313,7 +331,33 @@ static class CudaPreparing
         shared ulong timed;
 
         // What has a place, in the order of the places: where the state has its address, the address and the bytes.
-        {{(isNear ? $"shared uint slots[{MostPlaces}]; shared ulong starts[{MostPlaces}]; shared ulong sizes[{MostPlaces}];" : "own ulong* list;")}}
+        {{(isNear ? $$"""
+        shared uint near_slots[{{MostPlaces}}];
+        shared ulong near_starts[{{MostPlaces}}];
+        shared ulong near_sizes[{{MostPlaces}}];
+        uint place_slot(uint i) { return near_slots[i]; }
+        ulong place_start(uint i) { return near_starts[i]; }
+        ulong place_size(uint i) { return near_sizes[i]; }
+        void set_place_slot(uint i, uint slot) { near_slots[i] = slot; }
+        void set_place_size(uint i, ulong size) { near_sizes[i] = size; }
+        void set_place(uint i, uint slot, ulong start, ulong size) {
+            near_slots[i] = slot;
+            near_starts[i] = start;
+            near_sizes[i] = size;
+        }
+        """ : """
+        own ulong* list;
+        uint place_slot(uint i) { return (uint)list[3u * i]; }
+        ulong place_start(uint i) { return list[3u * i + 1u]; }
+        ulong place_size(uint i) { return list[3u * i + 2u]; }
+        void set_place_slot(uint i, uint slot) { list[3u * i] = slot; }
+        void set_place_size(uint i, ulong size) { list[3u * i + 2u] = size; }
+        void set_place(uint i, uint slot, ulong start, ulong size) {
+            list[3u * i] = slot;
+            list[3u * i + 1u] = start;
+            list[3u * i + 2u] = size;
+        }
+        """)}}
         const uint NUMBERS = {{Beginning}}u;
         ulong taken(ulong size) { return (size + 15ul) & ~15ul; }
         uint slot_of(uint number) { return orders[NUMBERS + number - {{Fixed}}u]; }
@@ -325,7 +369,7 @@ static class CudaPreparing
             if (tid < 2u) { found[tid] = none; }
             sync();
             for (uint i = tid; i < count; i += 256u) {
-                var slot = (uint)slots[i];
+                var slot = place_slot(i);
                 if (slot == a) { found[0] = i; }
                 if (slot == b) { found[1] = i; }
             }
@@ -341,16 +385,12 @@ static class CudaPreparing
                 ulong start = 0ul;
                 ulong size = 0ul;
                 if (isMoved) {
-                    slot = (uint)slots[i + 1u];
-                    start = starts[i + 1u];
-                    size = sizes[i + 1u];
+                    slot = place_slot(i + 1u);
+                    start = place_start(i + 1u);
+                    size = place_size(i + 1u);
                 }
                 sync();
-                if (isMoved) {
-                    slots[i] = slot;
-                    starts[i] = start;
-                    sizes[i] = size;
-                }
+                if (isMoved) { set_place(i, slot, start, size); }
                 sync();
                 if (i - tid + 257u >= count) { break; }
             }
@@ -364,16 +404,12 @@ static class CudaPreparing
                 ulong size = 0ul;
                 var from = at_ + left - 1u - tid;
                 if (tid < left) {
-                    slot = (uint)slots[from];
-                    start = starts[from];
-                    size = sizes[from];
+                    slot = place_slot(from);
+                    start = place_start(from);
+                    size = place_size(from);
                 }
                 sync();
-                if (tid < left) {
-                    slots[from + 1u] = slot;
-                    starts[from + 1u] = start;
-                    sizes[from + 1u] = size;
-                }
+                if (tid < left) { set_place(from + 1u, slot, start, size); }
                 sync();
             }
             if (tid == 0u) { near[5] = count + 1u; }
@@ -400,16 +436,16 @@ static class CudaPreparing
             sync();
             for (uint i = tid; i <= count; i += 256u) {
                 var start = near[7];
-                if (i > 0u) { start = starts[i - 1u] + taken(sizes[i - 1u]); }
+                if (i > 0u) { start = place_start(i - 1u) + taken(place_size(i - 1u)); }
                 var end = near[7] + near[4];
-                if (i < count) { end = starts[i]; }
+                if (i < count) { end = place_start(i); }
                 if (end - start >= needs) { atomicMin(&found[0], i); }
             }
             sync();
             var at_ = found[0];
             var used = near[2];
             var start = near[7];
-            if (at_ != none && at_ > 0u) { start = starts[at_ - 1u] + taken(sizes[at_ - 1u]); }
+            if (at_ != none && at_ > 0u) { start = place_start(at_ - 1u) + taken(place_size(at_ - 1u)); }
             sync();
             if (at_ != none) { make_room(at_); }
             if (tid == 0u) {
@@ -420,9 +456,7 @@ static class CudaPreparing
                     near[0] = 1ul;
                     near[6] = used + needs <= near[4] ? near[4] + needs : used + needs;
                 } else {
-                    slots[at_] = slot_of(column);
-                    starts[at_] = start;
-                    sizes[at_] = size;
+                    set_place(at_, slot_of(column), start, size);
                     near[2] = used + needs;
                 }
             }
@@ -484,8 +518,8 @@ static class CudaPreparing
             if (step == {{(int)Step.Exchange}}u) {
                 locate(slot_of(a), slot_of(b));
                 if (tid == 0u) {
-                    if (found[0] != none) { slots[found[0]] = slot_of(b); }
-                    if (found[1] != none) { slots[found[1]] = slot_of(a); }
+                    if (found[0] != none) { set_place_slot(found[0], slot_of(b)); }
+                    if (found[1] != none) { set_place_slot(found[1], slot_of(a)); }
                     var start = near[a];
                     var size = near[a + 1u];
                     near[a] = near[b];
@@ -517,7 +551,7 @@ static class CudaPreparing
                 if (tid == 0u) {
                     near[2] -= taken(had) - taken(size);
                     near[a + 1u] = size;
-                    sizes[found[0]] = size;
+                    set_place_size(found[0], size);
                 }
                 sync();
                 return;
@@ -545,7 +579,7 @@ static class CudaPreparing
             if (tid == 0u) {
                 near[a] = near[b];
                 near[a + 1u] = near[b + 1u];
-                if (found[0] != none) { slots[found[0]] = slot_of(a); }
+                if (found[0] != none) { set_place_slot(found[0], slot_of(a)); }
                 near[b + 1u] = 0ul;
             }
             sync();
@@ -621,9 +655,7 @@ static class CudaPreparing
             if (tid < {{Fixed}}u) { near[tid] = fixed_; }
             if (tid < numbers && tid < {{NamedAtOnce}}u) { near[{{Fixed}}u + tid] = number_; }
             {{(isNear ? """
-            slots[tid] = (uint)slot_;
-            starts[tid] = start_;
-            sizes[tid] = size_;
+            set_place(tid, (uint)slot_, start_, size_);
             """ : "")}}
             if (tid == 0u) { timed = 0ul; }
             sync();
@@ -639,11 +671,7 @@ static class CudaPreparing
             }
             {{(isNear ? """
             if (hasPlaces && near[5] > 256ul) {
-                for (uint i = tid + 256u; i < (uint)near[5]; i += 256u) {
-                    slots[i] = (uint)list[3u * i];
-                    starts[i] = list[3u * i + 1u];
-                    sizes[i] = list[3u * i + 2u];
-                }
+                for (uint i = tid + 256u; i < (uint)near[5]; i += 256u) { set_place(i, (uint)list[3u * i], list[3u * i + 1u], list[3u * i + 2u]); }
                 sync();
             }
             """ : "")}}
@@ -776,14 +804,14 @@ static class CudaPreparing
             {{(isNear ? """
             if (hasPlaces) {
                 for (uint i = tid; i < (uint)near[5]; i += 256u) {
-                    list[3u * i] = slots[i];
-                    list[3u * i + 1u] = starts[i];
-                    list[3u * i + 2u] = sizes[i];
+                    list[3u * i] = place_slot(i);
+                    list[3u * i + 1u] = place_start(i);
+                    list[3u * i + 2u] = place_size(i);
                 }
             }
             """ : "")}}
         }
-        """);
+        """;
 
     /// <summary>The functions that leave kernels out, and those that carry out commands with few rows.</summary>
     static string CarryingOut() => $$"""
@@ -858,21 +886,6 @@ static class CudaPreparing
                 }
 
                 """);
-    }
-
-    /// <summary>Has the text use the list where it is, if that is not near by.</summary>
-    static string InList(bool isNear, string text)
-    {
-        if (isNear) return text;
-        foreach (var (name, number) in new[] { ("slots[", 0), ("starts[", 1), ("sizes[", 2) })
-            for (var at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at, StringComparison.Ordinal))
-            {
-                var (first, end, depth) = (at + name.Length, at + name.Length, 1);
-                for (; depth > 0; end++) depth += text[end] switch { '[' => 1, ']' => -1, _ => 0 };
-                text = $"{text[..at]}list[3u * ({text[first..(end - 1)]}) + {number}u]{text[end..]}";
-            }
-
-        return text;
     }
 
     static readonly string Near = Preparing(true, false), Far = Preparing(false, false), NearLeaving = Preparing(true, true), FarLeaving = Preparing(false, true);

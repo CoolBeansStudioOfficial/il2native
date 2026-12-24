@@ -40,7 +40,9 @@ sealed unsafe class CudaSession : IDisposable
         public ulong Script => script;
 
         public nint Graph, Run;
-        public (ulong, ulong, ulong) Memory;
+
+        /// <summary>What the graph was made for: where the state, the counters and the status are, and how large the status is, which chains have parts of.</summary>
+        public (ulong State, ulong Counters, ulong Status, ulong StatusSize) Memory;
         public long LastUse;
     }
 
@@ -247,7 +249,7 @@ sealed unsafe class CudaSession : IDisposable
     /// </summary>
     void Connect(Prepared prepared, ParallelProgram program)
     {
-        var memory = (state.Address, counters.Address, status.Address);
+        var memory = (state.Address, counters.Address, status.Address, status.Size);
         if (prepared.Run != 0 && prepared.Memory == memory) return;
         Disconnect(prepared);
         nint made, run;
