@@ -25,9 +25,13 @@ sealed partial class Divider
     /// The number of something that rules name. What is said of a table is where the table is now, whoever made it. So rules read what C# makes
     /// by the names that a table has, and C# reads what rules make through the same layouts.
     /// </summary>
-    int NumberOf(int partition, Label label) => label.As == Parameter.RelationRows && foreign.TryGetValue(label.Of, out var rows) ? rows.Rows : divided![partition, label] is { } other ? NumberOf(partition, other) : label.As switch
+    int NumberOf(int partition, Label label) =>
+        label.As == Parameter.RelationRows && foreign.TryGetValue(label.Of, out var rows) ? rows.Rows
+
+        // A table that grows is where its repeat has it, and not yet what it becomes.
+        : label.As == Parameter.TableRows && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var table) ? table.Rows
+        : divided[partition, label] is { } other ? NumberOf(partition, other) : label.As switch
     {
-        Parameter.RelationRows when foreign.TryGetValue(label.Of, out var known) => known.Rows,
         Parameter.One => One,
         Parameter.Never => never,
         Parameter.RowNumber => RowNumber,
@@ -378,6 +382,7 @@ sealed partial class Divider
             foreach (var (task, node, of, number) in tasks)
                 switch (task)
                 {
+                    case var _ when node is FactTable fact: GiveOfFact(w, partition, fact, of, task, number, given); break;
                     case Task.BindNew: BindNew(w, node, of); break;
                     case Task.HandOn: HandOn(w, GoesOf(partition, node, of, number)); break;
                     case Task.PutIn: PutIn(w, (Emit)node, of); break;
@@ -397,7 +402,6 @@ sealed partial class Divider
                         break;
                     case Task.GiveInOrder: given.AddRange(FactInOrder(w, ((Emit)node).Fact)); break;
                     case Task.GiveReference: given.Add(ReferenceOf(w, partition, (Expr)node, of)); break;
-                    case var _ when node is FactTable fact: GiveOfFact(w, partition, fact, of, task, number, given); break;
                     case Task.Bind: w.Bind(FrameOf(partition, of).Variables); break;
                     case Task.Run: StepOf(partition, (Relation)node, of).Run!(w); break;
                     case Task.Define: StepOf(partition, (Relation)node, of).Define!(w); break;
