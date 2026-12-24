@@ -233,6 +233,14 @@ public static class PipelineCode
         + Texts.Begin(Inside(pipe))
         + Texts.Indent(Inside(pipe) + 1) + Write.Text("return global::Canopy.Parallel.PipelineRun.Estimate(input, device, options, Program, Solution, past);\n")
         + Texts.End(Inside(pipe)) + Write.Text("\n")
+        + Texts.Indent(Inside(pipe)) + Write.Text("/// <summary>Prepares a device's kernels without running, and says how long that took. A run on another device may go on meanwhile.</summary>\n")
+        + Texts.Indent(Inside(pipe)) + Write.Text("public static global::System.TimeSpan Prepare(global::Canopy.Device device, global::Canopy.RunOptions? options = null)") + Texts.Begin(Inside(pipe))
+        + Texts.Indent(Inside(pipe) + 1) + Write.Text("return global::Canopy.Parallel.PipelineRun.Prepare(device, options, Program, Solution);\n")
+        + Texts.End(Inside(pipe)) + Write.Text("\n")
+        + Texts.Indent(Inside(pipe)) + Write.Text("/// <summary>The same without blocking, which is how a graphics card in a browser is prepared.</summary>\n")
+        + Texts.Indent(Inside(pipe)) + Write.Text("public static global::System.Threading.Tasks.ValueTask<global::System.TimeSpan> PrepareAsync(global::Canopy.Device device, global::Canopy.RunOptions? options = null)") + Texts.Begin(Inside(pipe))
+        + Texts.Indent(Inside(pipe) + 1) + Write.Text("return global::Canopy.Parallel.PipelineRun.PrepareAsync(device, options, Program, Solution);\n")
+        + Texts.End(Inside(pipe)) + Write.Text("\n")
         + Texts.Indent(Inside(pipe)) + Write.Text("static void Schedule(global::Canopy.Scalar.ScalarRun run)") + Texts.Begin(Inside(pipe));
 
     static Write OfTable(Ref<Pipe> pipe, Ref<Declared> table, PipeLineKind line) => line switch

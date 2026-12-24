@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Canopy.Parallel;
@@ -33,6 +35,68 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
     /// <summary>For tests: takes the device away.</summary>
     internal void Lose() => session!.Destroy();
+
+    /// <summary>For tests: called while the card's kernels are being prepared.</summary>
+    internal Action? WhilePreparing { get; set; }
+
+    /// <summary>What the card's own kernels take to prepare, and what each character of a program's takes, as measured on one computer.</summary>
+    const double SecondsToOpen = 1.5, SecondsPerCharacter = 4e-6;
+
+    /// <summary>Which programs are prepared. Read without waiting for a turn.</summary>
+    readonly ConcurrentDictionary<ParallelProgram, bool> ready = new();
+
+    internal override TimeSpan ExpectedPreparation(ParallelProgram program) =>
+        ready.ContainsKey(program) ? default : TimeSpan.FromSeconds((ready.IsEmpty ? SecondsToOpen : 0) + program.WebGpu.Sum(k => (long)k.Length) * SecondsPerCharacter);
+
+    internal override TimeSpan Prepare(ParallelProgram program)
+    {
+        if (!blocks) throw new InvalidOperationException("A browser cannot wait for its graphics card. Call PrepareAsync.");
+        turn.Wait();
+        try
+        {
+            WhilePreparing?.Invoke();
+
+            // A native library has finished what it is asked for when it returns.
+            return Preparing(program).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            turn.Release();
+        }
+    }
+
+    internal override async ValueTask<TimeSpan> PrepareAsync(ParallelProgram program)
+    {
+        await turn.WaitAsync();
+        try
+        {
+            WhilePreparing?.Invoke();
+            return await Preparing(program);
+        }
+        finally
+        {
+            turn.Release();
+        }
+    }
+
+    async ValueTask<TimeSpan> Preparing(ParallelProgram program)
+    {
+        var start = Stopwatch.GetTimestamp();
+        Renew();
+        session ??= await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits);
+        await session.Translated(program);
+        ready[program] = true;
+        return Stopwatch.GetElapsedTime(start);
+    }
+
+    /// <summary>A device that was lost is given up, with what was prepared on it.</summary>
+    void Renew()
+    {
+        if (session is not { IsLost: true }) return;
+        session.Dispose();
+        session = null;
+        ready.Clear();
+    }
 
     internal override Backend Backend => Backend.WebGpu;
 
@@ -70,18 +134,22 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
 
     async ValueTask<DeviceResult> Running(ParallelProgram program, InputColumns input, RunOptions options)
     {
-        if (session is { IsLost: true })
-        {
-            session.Dispose();
-            session = null;
-        }
-
+        Renew();
         try
         {
-            session ??= await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits);
+            var opened = TimeSpan.Zero;
+            if (session is null)
+            {
+                var start = Stopwatch.GetTimestamp();
+                session = await GpuSession.OpenAsync(await open(), FirstRounds, WindowBits);
+                opened = Stopwatch.GetElapsedTime(start);
+            }
+
+            session.Preparing = default;
             var result = await session.RunAsync(program, input, options, DigitsFrom, AfterSubmit);
             Submissions = session.Submissions;
-            return result;
+            ready[program] = true;
+            return result with { Preparation = opened + session.Preparing };
         }
         catch (DeviceLostException lost)
         {
@@ -175,6 +243,16 @@ sealed partial class GpuSession : IDisposable
 
     /// <summary>Through how many bindings kernels see a heap of so many words.</summary>
     int WindowsOf(long room) => (int)((room + (1L << windowBits) - 1) >> windowBits);
+
+    /// <summary>How long the last run had kernels translated and recordings made.</summary>
+    public TimeSpan Preparing { get; set; }
+
+    /// <summary>Has a program's kernels translated for a heap that one window covers, if they are not.</summary>
+    public async ValueTask Translated(ParallelProgram program)
+    {
+        var view = await ViewsOf(1);
+        if (!kernels.ContainsKey((program, 1))) kernels[(program, 1)] = await Pipelines([.. program.WebGpu], 1, view.PipelineLayout);
+    }
 
     async ValueTask<Loaded> Make(ParallelProgram program, GpuRecording recording, int windows)
     {

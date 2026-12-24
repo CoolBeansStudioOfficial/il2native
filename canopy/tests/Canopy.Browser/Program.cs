@@ -74,6 +74,14 @@ try
     foreach (var (name, pipeline, input) in Cases.All(programs))
         await Check(name, pipeline, input(), name.StartsWith("numbers", StringComparison.Ordinal) ? cards : [.. cards, Device.SingleCore]);
 
+    // Preparing does not block either, takes time the first time, and leaves less for the run.
+    foreach (var card in cards)
+    {
+        var prepared = await Nested.PrepareAsync(card);
+        var run = await Nested.RunAsync(Inputs.Shapes(1), card);
+        Require(prepared > TimeSpan.Zero && run.Preparation < prepared, $"preparing took {prepared}, and the run then {run.Preparation}");
+    }
+
     // A heap seen through several bindings, memory that the host does not allow, and a card that is lost.
     var graph = Cases.Windows();
     foreach (var card in cards) card.WindowBits = 18;
