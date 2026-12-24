@@ -37,11 +37,14 @@ public abstract class RandomPrograms
     /// <summary>Runs smaller programs, without trees, on every parallel device, and on larger tables.</summary>
     static void RunFlat(int first) => RunSomeFlat(first, 6);
 
-    static void RunSomeFlat(int first, int count)
+    /// <summary>The same, with rules of the further kinds besides.</summary>
+    static void RunFurther(int first) => RunSomeFlat(first, 6, further: true);
+
+    static void RunSomeFlat(int first, int count, bool further = false)
     {
         for (var seed = first; seed < first + count; seed++)
         {
-            var assembly = Build.Load(new Writer(new Random(seed), flat: true).Program());
+            var assembly = Build.Load(new Writer(new Random(seed), flat: true, further).Program());
             var pipeline = assembly.GetType("P")!;
             Devices.WithOwn(library =>
             {
@@ -68,6 +71,11 @@ public abstract class RandomPrograms
     public class FlatF { [Fact] public void Agree() => RunFlat(1500); }
     public class FlatG { [Fact] public void Agree() => RunFlat(1600); }
     public class FlatH { [Fact] public void Agree() => RunFlat(1700); }
+
+    public class FurtherA { [Fact] public void Agree() => RunFurther(2000); }
+    public class FurtherB { [Fact] public void Agree() => RunFurther(2100); }
+    public class FurtherC { [Fact] public void Agree() => RunFurther(2200); }
+    public class FurtherD { [Fact] public void Agree() => RunFurther(2300); }
 
     /// <summary>A rule of a repeat looks in several tables that grow. Once kernels on CUDA read the places of such a table as numbers of 32 bits, and never found an empty one.</summary>
     public class LookingInTables { [Fact] public void Agree() => RunSomeFlat(220000, 1); }
@@ -97,13 +105,13 @@ public abstract class RandomPrograms
     }
 
     /// <param name="flat">Leaves out trees, and has only one repeat.</param>
-    sealed class Writer(Random random, bool flat = false)
+    sealed class Writer(Random random, bool flat = false, bool further = false)
     {
         const string Tables = """
             public enum Color : byte { Red, Green = 3, Blue }
             public enum Mood { Calm, Busy, Lost }
             public readonly record struct Pair(short Low, ulong High);
-            [Table] public readonly partial record struct N(Ref<N>? Next, int X, long Y, Color Color, Pair Pair, Range<M> Items, double D);
+            [Table] public readonly partial record struct N(Ref<N>? Next, int X, long Y, Color Color, Pair Pair, Range<M> Items, double D, float F);
             [Table] public readonly partial record struct M(sbyte K, uint U, Ref<N>? Home);
             [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To, int W);
 
@@ -114,14 +122,15 @@ public abstract class RandomPrograms
                     long[] edge = [0, 1, -1, int.MaxValue, int.MinValue, long.MaxValue, long.MinValue, 255, 256];
                     long Any() => random.Next(3) == 0 ? edge[random.Next(edge.Length)] : random.Next(-6, 7);
                     var nodes = input.N.Reserve(size);
+                    float[] floats = [0, -0f, 1, -1.5f, 0.1f, 1f / 3, 16777216f, 3e9f, -3e9f, float.MaxValue, float.Epsilon, float.PositiveInfinity, float.NegativeInfinity, float.NaN];
                     for (var i = 0; i < size; i++)
                     {
                         var items = input.M.Reserve(random.Next(4));
                         for (var j = 0; j < items.Count; j++)
                             input.M[items[j]] = new((sbyte)Any(), (uint)Any(), nodes.At(random.Next(-1, size)));
-                        input.N[nodes[i]] = new(
-                            nodes.At(i + random.Next(1, 5)), (int)Any(), Any(), random.GetItems([Color.Red, Color.Green, Color.Blue], 1)[0],
-                            new((short)Any(), (ulong)Any()), items, Any() * 0.25);
+                        var (next, x, y, color, pair) = (nodes.At(i + random.Next(1, 5)), (int)Any(), Any(), random.GetItems([Color.Red, Color.Green, Color.Blue], 1)[0], new Pair((short)Any(), (ulong)Any()));
+                        var d = Any() * 0.25;
+                        input.N[nodes[i]] = new(next, x, y, color, pair, items, d, floats[((uint)(x * 31 + (int)y) + (uint)i) % floats.Length]);
                     }
 
                     for (var i = 0; i < size * 3 / 2; i++)
@@ -154,6 +163,7 @@ public abstract class RandomPrograms
             for (var i = 0; i < 2; i++) Spread();
             for (var i = 0; i < 8; i++) Rule(late);
             for (var i = 0; i < 2; i++) late.Add(Writing());
+            if (further) Further();
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
 
             // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
@@ -362,6 +372,93 @@ public abstract class RandomPrograms
             random.Shuffle(written);
             repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {New("Loop")} {{ {string.Concat(written.Take(random.Next(2, 5)).Select(r => $"[Rule] static {r};\n"))} }}");
             finished.Add($"n.{got}");
+        }
+
+        // What the other kinds of program do not use: positions in a range and parts of one, groups of links that lead to each other, rows that refer to rows of their own table, and numbers of 32 bits with a point.
+
+        string Position() => $"((n.X & 7) - {random.Next(4)})";
+
+        string Float(int depth) => depth == 0
+            ? Pick("n.F", "n.F", "(float)n.X", "(float)n.Y", "(float)n.D", "0.1f", "(float)n.Pair.High", "(float)(uint)n.X")
+            : random.Next(8) switch
+            {
+                0 => $"({Float(depth - 1)} + {Float(depth - 1)})",
+                1 => $"({Float(depth - 1)} - {Float(depth - 1)})",
+                2 => $"({Float(depth - 1)} * {Float(depth - 1)})",
+                3 => $"({Float(depth - 1)} / {Float(depth - 1)})",
+                4 or 5 => $"({Float(0)} {Pick("<", ">=")} {Float(0)} ? {Float(depth - 1)} : {Float(depth - 1)})",
+                6 => $"(-{Float(depth - 1)})",
+                _ => $"(float)((double){Paren(Float(depth - 1))} * n.D)",
+            };
+
+        string OfFloat() => Pick($"(int){Paren(Float(2))}", $"(int)(long){Paren(Float(2))}", $"({Float(2)} {Pick("<", "<=", "==", "!=", ">")} {Float(1)} ? 1 : 0)", "(n.F != n.F ? 1 : 0)");
+
+        string OfRange()
+        {
+            var (row, found) = (New("v"), New("v"));
+            return random.Next(5) switch
+            {
+                0 => $"(n.Items.At({Position()}) is {{ }} {found} ? {found}.K : -7)",
+                1 => $"n.Items.Part({Position()}, {Position()}).Count",
+                2 => $"(n.Next is {{ }} {row} && {row}.Items.At({Position()}) is {{ }} {found} ? n.Items.IndexOf({found}) ?? -1 : -2)",
+                3 => $"(n.Items.At({Position()}) is {{ }} {found} ? n.Items.Part({Position()}, 2).IndexOf({found}) ?? -3 : -4)",
+                _ => $"(n.Items.Part({Position()}, 3).At({random.Next(3)}) is {{ }} {found} ? (int){found}.U + (n.Items.IndexOf({found}) ?? -5) : -6)",
+            };
+        }
+
+        void Further()
+        {
+            for (var i = 0; i < 6; i++) Extra();
+        }
+
+        void Extra()
+        {
+            var where = Chance(2) ? $" where {Bool(2)}" : "";
+            string fact, rule, tables = "Table<N> ns, Table<M> ms, Table<L> ls", type;
+            switch (random.Next(9))
+            {
+                case 0: fact = type = Fact("Only", "Ref<N> N, int V, int W"); rule = $"from n in ns.Rows{where} select new {fact}(n, {OfRange()}, {OfRange()})"; break;
+                case 1:
+                    fact = type = Fact("Any", "Ref<N> N, Ref<M> M, int V");
+                    rule = $"from n in ns.Rows{where} from m in n.Items.Part({Position()}, {Position()}).Rows select new {fact}(n, m, n.Items.IndexOf(m) ?? -1)"; break;
+                case 2:
+                    fact = type = Fact("Only", "Ref<N> N, int V, bool B");
+                    rule = $"from n in ns.Rows{where} select new {fact}(n, {OfFloat()}, {OfFloat()} > 0)"; break;
+                case 3:
+                    fact = type = Fact("Only", "Ref<N> N, float V");
+                    rule = $"from n in ns.Rows{where} select new {fact}(n, {Float(3)})"; break;
+                case 4:
+                    fact = type = Fact("Only", "Color C, int Least, int Most");
+                    rule = $"from n in ns.Rows{where} group n by n.Color into g select new {fact}(g.Key, g.Min(n => (int){Paren(Float(2))}), g.Max(n => (int)(long){Paren(Float(2))}))"; break;
+                case 5:
+                    fact = type = Fact("Only", "Ref<N> N, Ref<N> G");
+                    var end = Pick("l.From", "l.W > 0 ? l.From : null", "l.From.Next");
+                    rule = $"from c in ls.Collapse(l => {end}, l => {Pick("l.To", "l.W < 3 ? l.To : null")}) select new {fact}(c.Row, c.Group)"; break;
+                case 6: // Groups of what rules made, and what is totalled over each.
+                    var link = Fact("Any", "Ref<N> A, Ref<N> B");
+                    late.Add($"[Rule] static Facts<{link}> R{link}(Table<L> ls) => from l in ls let n = l.From{where} select new {link}(n, l.To);");
+                    var group = Fact("Only", "Ref<N> N, Ref<N> G");
+                    late.Add($"[Rule] static Facts<{group}> R{group}(Table<{link}> links) => from c in links.Collapse(k => k.A, k => k.B) select new {group}(c.Row, c.Group);");
+                    fact = type = Fact("Sum", "Ref<N> G, long V");
+                    tables = $"Table<{group}> groups";
+                    rule = $"from g in groups select new {fact}(g.G, g.N.Y)"; break;
+                case 7: // Rows that refer to rows of their own table.
+                    var most = random.Next(1, 5);
+                    var made = Fact("Any", "Ref<N> N, Ref<{0}>? A", $", Nesting = {most}");
+                    facts[^1] = facts[^1].Replace("{0}", made);
+                    var loop = New("Loop");
+                    repeats.Add($"[Repeat(BoundedBy = \"the nesting\")] static class {loop} {{ "
+                        + $"[Rule] static Facts<{made}> A(Table<N> ns) => from n in ns.Rows where {Bool(1)} select new {made}(n, null); "
+                        + $"[Rule] static Facts<{made}> B(Table<{made}> all, Table<L> ls) => from t in all.Rows join l in ls on t.N equals l.From where t.Nesting < {most} && l.W {Pick("> 0", "< 2", "== 1")} select new {made}(l.To, t); }}");
+                    fact = type = Fact("Sum", "Ref<N> N, int D, int V");
+                    tables = $"Table<{made}> all";
+                    rule = $"from t in all.Rows select new {fact}(t.N, t.Nesting, t.A is {{ }} before ? before.N.X + before.Nesting : -1)"; break;
+                default:
+                    fact = type = Fact("Sum", "Ref<N> N, long V");
+                    rule = $"from n in ns.Rows{where} from m in n.Items.Part({Position()}, 2).Rows select new {fact}(n, (n.Items.IndexOf(m) ?? 9) + m.K)"; break;
+            }
+
+            late.Add($"[Rule] static Facts<{type}> R{type}({tables}) => {rule};");
         }
 
         string Writing() => $"""
