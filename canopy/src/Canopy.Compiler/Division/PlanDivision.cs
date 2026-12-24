@@ -26,6 +26,9 @@ sealed class PlanDivision
         /// <summary>How it is divided.</summary>
         public RepeatWay Way { get; init; }
 
+        /// <summary>If rows that are linked are put in groups: the rule that hands the fact on along the links.</summary>
+        public Rule? There { get; init; }
+
         /// <summary>The facts that it makes, by their numbers in <see cref="Grown"/>.</summary>
         public IReadOnlyList<int> Grows { get; init; } = [];
 
@@ -340,12 +343,13 @@ sealed class PlanDivision
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)]));
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
-        var (united, spreading) = (output.UnitedRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet(), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
+        var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
         foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
             this.steps.Add(step.Key, new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. results[step.Key].OrderBy(r => r.Number)], [.. OwnersFor(step.Key).SelectMany(o => searched[o]).Distinct()])
             {
                 Rules = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. OwnersOf(dividedRepeats[step.Key]).Select(o => (o, ruleNodes[o], (Rule)flat.Owners[o], helpers.ContainsKey(((Emit)((Rule)flat.Owners[o]).Output).Fact)))],
-                Way = united.Contains(step.Key) ? RepeatWay.Unites : spreading.Contains(step.Key) ? RepeatWay.Spreads : RepeatWay.Grows,
+                There = united.GetValueOrDefault(step.Key),
+                Way = united.ContainsKey(step.Key) ? RepeatWay.Unites : spreading.Contains(step.Key) ? RepeatWay.Spreads : RepeatWay.Grows,
                 Grows = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
                 Flows = [.. flows[step.Key]],
                 Left = [.. left[step.Key]],

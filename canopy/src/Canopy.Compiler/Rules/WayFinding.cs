@@ -59,7 +59,7 @@ public enum Said { IsThere, IfAny, Value }
 [Fact(Combine.Only)] public readonly partial record struct HandsToRow(Ref<Owner> Rule, Ref<Node> Row);
 
 /// <summary>The table whose rows are the links.</summary>
-[Fact(Combine.Only)] public readonly partial record struct GoesAlong(Ref<Owner> Rule, Ref<Node> Scan);
+[Fact(Combine.Max)] public readonly partial record struct GoesAlong(Ref<Owner> Rule, Ref<Node> Scan);
 
 /// <summary>Two rules of a repeat that read what grows, the first one first.</summary>
 [Fact(Combine.Any)] public readonly partial record struct TwoRules(Ref<Owner> One, Ref<Owner> Other);

@@ -13,13 +13,13 @@ sealed partial class Divider
     /// <summary>A rule that hands a value on along the rows of a table.</summary>
     sealed record Handing(string Links, Local Link, Expr From, Expr To, IReadOnlyList<Expr> Conditions);
 
-    /// <summary>What a rule does if it only hands a fact on to other rows, or null.</summary>
-    static Handing? HandingOf(Rule rule, string fact)
+    /// <summary>The parts of a rule that hands a fact on. That it does nothing else, rules have said.</summary>
+    static Handing HandingOf(Rule rule, string fact)
     {
         var steps = new Stack<Relation>();
         var rows = rule.Rows;
         for (; rows is Filter or Let or Present; rows = rows switch { Filter filter => filter.Input, Let let => let.Input, _ => ((Present)rows).Input }) steps.Push(rows);
-        if (rows is not Scan scan) return null;
+        var scan = (Scan)rows;
 
         // Every name is replaced by what it stands for.
         var (names, conditions) = (new Dictionary<int, Expr>(), new List<Expr>());
@@ -35,12 +35,9 @@ sealed partial class Divider
             }
 
         var emit = ((Emit)rule.Output).Columns.Select(In).ToList();
-        if (conditions.Where(c => c is FactOf of && of.Fact == fact || c is HasValue { Optional: FactOf valued } && valued.Fact == fact).Distinct().ToList() is not [var known]) return null;
+        var known = conditions.First(c => c is FactOf of && of.Fact == fact || c is HasValue { Optional: FactOf valued } && valued.Fact == fact);
         var read = known as FactOf ?? (FactOf)((HasValue)known).Optional;
-        if (known is HasValue && (emit[1] is not ValueOf { Optional: FactOf handed } || !handed.Equals(read))) return null;
-        var others = conditions.Where(c => !c.Equals(known)).Distinct().ToList();
-        var all = others.Append(read.Row).Append(emit[0]).SelectMany(Nodes.All).ToList();
-        return all.Any(n => n is FactOf of && of.Fact == fact) || all.OfType<Local>().Any(l => !l.Equals(scan.Row)) ? null : new(scan.Table, scan.Row, read.Row, emit[0], others);
+        return new(scan.Table, scan.Row, read.Row, emit[0], [.. conditions.Where(c => !c.Equals(known)).Distinct()]);
 
         Expr In(Expr expr) => Nodes.Replace(expr, names);
 

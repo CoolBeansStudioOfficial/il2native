@@ -252,7 +252,7 @@ sealed partial class Divider
         switch (what)
         {
             case Unite.From or Unite.To:
-                var there = step.Rules.Select(r => HandingOf(r.Rule, fact.Name)).OfType<Handing>().First();
+                var there = HandingOf(step.There!, fact.Name);
 
                 // A link that does not count has no ends.
                 var type = new OptionalType((what == Unite.From ? there.From : there.To).Type);
