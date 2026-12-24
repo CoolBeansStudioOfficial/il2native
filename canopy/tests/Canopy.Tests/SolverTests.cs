@@ -306,6 +306,10 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
                 var limit = Limits.Of(command, backend);
                 Assert.True(limit is not null, $"{type.Name} has no limit.");
                 Assert.True(limit.Value.Standing == Standing.Proven || limit.Value.Source is not null, $"Nothing says that {type.Name} is the best that is known.");
+                Assert.False(string.IsNullOrEmpty(limit.Value.Depth), $"{type.Name} has no depth.");
+
+                // On cards, hash tables and radix sort rest on an assumption or on what was measured, and so are not proven.
+                if (backend != Backend.Cpu && command is Canopy.Parallel.Sort or Canopy.Parallel.Merge) Assert.Equal(Standing.BestKnown, limit.Value.Standing);
             }
         }
     }
