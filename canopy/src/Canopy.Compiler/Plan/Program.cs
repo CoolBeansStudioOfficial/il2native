@@ -36,6 +36,38 @@ public sealed record Description(string Name, Seq<Local> Parameters, Seq<Piece> 
     public string SizeName => SizeOf(Name);
 
     public static string SizeOf(string description) => description + ".Size";
+
+    /// <summary>How many bytes pieces are.</summary>
+    public static Expr SizeOf(Seq<Piece> pieces)
+    {
+        var type = new PrimitiveType(Primitive.I32);
+        Expr Of(BinaryKind kind, Expr left, Expr right) => new Binary(type, kind, left, right);
+        Const Number(int value) => new(type, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        // A byte for each seven bits that are used, or that say more than the sign.
+        Expr Leb(LebPiece leb)
+        {
+            var value = leb.Signed
+                ? new Binary(leb.Value.Type, BinaryKind.Xor, leb.Value, new Binary(leb.Value.Type, BinaryKind.ShiftRight, leb.Value, Number(63)))
+                : leb.Value;
+            var used = Of(BinaryKind.Subtract, Number(64), new Unary(type, UnaryKind.LeadingZeros, value));
+            return leb.Signed
+                ? Of(BinaryKind.Add, Of(BinaryKind.Divide, used, Number(7)), Number(1))
+                : Of(BinaryKind.Max, Of(BinaryKind.Divide, Of(BinaryKind.Add, used, Number(6)), Number(7)), Number(1));
+        }
+
+        var constant = pieces.Sum(p => p is FixedPiece number ? number.Size : p is TextPiece text ? System.Text.Encoding.UTF8.GetByteCount(text.Text) : 0);
+        var sizes = pieces.Where(p => p is not (FixedPiece or TextPiece)).Select(piece => piece switch
+        {
+            LebPiece leb => Leb(leb),
+            RangePiece range => new RangeCount(type, range.Bytes),
+            CallPiece call => new Call(type, Description.SizeOf(call.Description), call.Arguments),
+            ChoosePiece choose => new Choose(type, choose.Condition, SizeOf(choose.IfTrue), SizeOf(choose.IfFalse)),
+            _ => throw new NotSupportedException(piece.GetType().Name),
+        }).ToList();
+        if (constant > 0 || sizes.Count == 0) sizes.Add(Number(constant));
+        return sizes.Aggregate((a, b) => Of(BinaryKind.Add, a, b));
+    }
 }
 
 /// <param name="Reads">Every table whose rows the rule looks at.</param>

@@ -111,142 +111,42 @@ sealed record ReadSpot(string Text, Filling Filling, int Depth, Role Outer, Role
 /// </list>
 /// A line that has nothing but words that write nothing is not there, and neither is anything else of a line of lines.
 /// </summary>
-sealed class FrameReader
+static class FrameReader
 {
-    const char Sign = '§';
+    /// <summary>A frame that is asked for: the kernel that it is for, its text, and how deep all of it is in blocks.</summary>
+    public readonly record struct Asked(Role Kernel, string Text, int Depth);
 
-    readonly Role kernel;
-    readonly List<ReadSpot> spots = [];
-    readonly StringBuilder text = new();
+    static long CodeOf(string word) => word.Select((letter, i) => (letter == '_' ? 27L : letter & 31L) << (5 * i)).Sum();
 
-    /// <summary>What is repeated here, and which traits have to hold. A block that repeats something has a role.</summary>
-    readonly Stack<(Role Role, int Shift, long Mask, long Value)> blocks = new();
-    readonly List<Role> repeated = [];
-    long mask, value;
-    int section, step, last;
+    /// <summary>What words mean, which is the same for every frame.</summary>
+    static readonly IReadOnlyList<FrameTerm> terms =
+    [
+        .. Enum.GetValues<FrameWord>().Skip(1).Select(w => new FrameTerm(TermKind.Word, Role.None, CodeOf(Lower(w)), default, (int)w)),
+        .. Enum.GetValues<Role>().Skip(1).Select(r => new FrameTerm(TermKind.Role, Role.None, CodeOf(Lower(r)), default, (int)r)),
+        .. Enum.GetValues<Role>().Skip(1).SelectMany(role => Roles.FieldsOf(role).Select(f => new FrameTerm(TermKind.Field, role, CodeOf(f.Key), f.Value.Filling, f.Value.Field))),
+        .. Enum.GetValues<Role>().Where(Roles.HasKind).Select(role => new FrameTerm(TermKind.Field, role, CodeOf("kind"), Filling.Kind, 0)),
+        .. Enum.GetValues<Role>().Where(r => r is > Role.None and < Role.Body).SelectMany(role => ((string, Filling)[])[("slots", Filling.Slots), ("number", Filling.Kernel)], (role, word) => (role, word))
+            .Where(p => !Roles.FieldsOf(p.role).ContainsKey(p.word.Item1)).Select(p => new FrameTerm(TermKind.Field, p.role, CodeOf(p.word.Item1), p.word.Item2, Roles.Index)),
+        .. Enum.GetValues<Role>().Skip(1).SelectMany(_ => Enum.GetNames<Traits>().Skip(1), (role, trait) => (role, trait: trait.ToLowerInvariant())).Where(p => Roles.MayBe(p.role, p.trait))
+            .Select(p => new FrameTerm(TermKind.Trait, p.role, CodeOf(p.trait), default, System.Numerics.BitOperations.TrailingZeroCount((int)Enum.Parse<Traits>(p.trait, ignoreCase: true)))),
+    ];
 
-    FrameReader(Role kernel) => this.kernel = kernel;
+    static string Lower(object word) => word.ToString()!.ToLowerInvariant();
 
-    /// <param name="depth">How deep all of it is in blocks.</param>
-    public static IReadOnlyList<ReadSpot> Read(Role kernel, string frame, int depth)
+    /// <summary>The places of each frame, in their order.</summary>
+    public static IReadOnlyList<IReadOnlyList<ReadSpot>> Read(IReadOnlyList<Asked> frames)
     {
-        var reader = new FrameReader(kernel);
-        foreach (var line in frame.Replace("\r", "").TrimEnd('\n').Split('\n'))
-        {
-            var parts = line.Split(Sign);
-            var isPlain = parts.Where((_, i) => i % 2 == 0).Any(p => p.Trim(' ').Length > 0);
-            var words = parts.Where((_, i) => i % 2 == 1).ToList();
-            if (!isPlain && words.Count > 0 && words.All(w => IsSilent(w) || IsLines(w)))
-            {
-                foreach (var word in words) reader.Take(word, depth + line.TakeWhile(c => c == ' ').Count() / 4);
-                continue;
-            }
-
-            if (line.Length > 0) reader.text.Append(' ', 4 * depth);
-            for (var i = 0; i < parts.Length; i++)
-                if (i % 2 == 0) reader.text.Append(parts[i]);
-                else reader.Take(parts[i], 0);
-            reader.text.Append('\n');
-        }
-
-        reader.Flush();
-        if (reader.blocks.Count > 0) throw new FormatException($"The frame of {kernel} has a block without an end.");
-        return reader.spots;
-    }
-
-    static bool IsSilent(string word) => word.Split(' ')[0] is "for" or "if" or "unless" or "else" or "end";
-
-    static bool IsLines(string word) => word is "lines" or "names" or "sizes" || (word.Contains(' ') && word.Split(' ')[0] is ("lines" or "before" or "after" or "find"));
-
-    void Flush()
-    {
-        if (text.Length > 0) Add(Filling.Nothing, 0, 0);
-    }
-
-    void Add(Filling form, int level, int field, int depth = 0)
-    {
-        if (repeated.Count == 0) section = ++last;
-        if (repeated.Count == 1) step = ++last;
-        var outer = repeated.Count > 0 ? repeated[0] : Role.None;
-        var inner = repeated.Count > 1 ? repeated[1] : Role.None;
-        spots.Add(new(text.ToString(), form, depth, outer, inner, inner != Role.None && !Roles.Has(outer, inner), section, repeated.Count == 0 ? 0 : step, level, field, mask, value));
-        text.Clear();
-    }
-
-    void Open(string role)
-    {
-        if (repeated.Count == 2) throw new FormatException($"The frame of {kernel} repeats {role} too deep.");
-        if (repeated.Count == 0) section = ++last;
-        if (repeated.Count == 1) step = ++last;
-        repeated.Add(Enum.Parse<Role>(role, ignoreCase: true));
-    }
-
-    void Take(string word, int depth)
-    {
-        var parts = word.Split(' ');
-        switch (parts[0])
-        {
-            case "for":
-                Flush();
-                blocks.Push((Enum.Parse<Role>(parts[1], ignoreCase: true), 0, mask, value));
-                Open(parts[1]);
-                break;
-            case "if" or "unless":
-                Flush();
-                var shift = ShiftOf(parts[1]);
-                blocks.Push((Role.None, shift, mask, value));
-                mask |= 1L << shift;
-                if (parts[0] == "if") value |= 1L << shift;
-                break;
-            case "else":
-                Flush();
-                value ^= 1L << blocks.Peek().Shift;
-                break;
-            case "end":
-                Flush();
-                var ended = blocks.Pop();
-                (mask, value) = (ended.Mask, ended.Value);
-                if (ended.Role != Role.None) repeated.RemoveAt(repeated.Count - 1);
-                break;
-            case "names" or "sizes" or "find":
-                Flush();
-                Open(parts[^1].TrimEnd('s'));
-                Add(parts[0] == "find" ? Filling.Find : Filling.Declare, repeated.Count, Roles.Index, depth);
-                repeated.RemoveAt(repeated.Count - 1);
-                break;
-            case "lines" or "before" or "after" when word != "after":
-                Flush();
-                if (parts.Length > 1) Open(parts[1]);
-                Add(Enum.Parse<Filling>(parts[0], ignoreCase: true), repeated.Count, 0, depth);
-                if (parts.Length > 1) repeated.RemoveAt(repeated.Count - 1);
-                break;
-            case "number" when !Roles.FieldsOf(kernel).ContainsKey("number"): Add(Filling.Kernel, 0, Roles.Index); break;
-            case "kind": Add(Filling.Kind, Enumerable.Range(1, repeated.Count).Last(level => Roles.HasKind(RoleAt(level))), 0); break;
-            case "slots": Add(Filling.Slots, 0, Roles.Index); break;
-            case "stored" or "size" or "pointer" or "place" when parts.Length > 1: Place(parts[1], Enum.Parse<Filling>(parts[0], ignoreCase: true)); break;
-            default: Place(word.TrimStart('#'), word[0] == '#' ? Filling.Number : null); break;
-        }
-    }
-
-    Role RoleAt(int level) => level == 0 ? kernel : repeated[level - 1];
-
-    void Place(string name, Filling? form)
-    {
-        for (var level = repeated.Count; level >= 0; level--)
-            if (Roles.FieldsOf(RoleAt(level)).TryGetValue(name, out var found))
-            {
-                Add(form ?? found.Filling, level, found.Field);
-                return;
-            }
-
-        throw new FormatException($"Nothing in the frame of {kernel} is called {name}.");
-    }
-
-    /// <summary>Where a trait is among those of all levels. It is that of the innermost level that may have it.</summary>
-    int ShiftOf(string trait)
-    {
-        for (var level = repeated.Count; level >= 0; level--)
-            if (Roles.MayBe(RoleAt(level), trait)) return 20 * level + System.Numerics.BitOperations.TrailingZeroCount((int)Enum.Parse<Traits>(trait, ignoreCase: true));
-        throw new FormatException($"Nothing in the frame of {kernel} can be {trait}.");
+        var input = new FrameFinding.Input();
+        var texts = frames.Select(f => Encoding.UTF8.GetBytes("\n" + string.Join('\n', f.Text.Replace("\r", "").TrimEnd('\n').Split('\n').Select(l => l.Length == 0 ? l : new string(' ', 4 * f.Depth) + l)).Replace('§', (char)FrameReading.Sign) + "\n")).ToList();
+        var depths = input.LevelNumber.AddRange([.. Enumerable.Range(0, 12).Select(i => new LevelNumber(i))]);
+        for (var i = 0; i < frames.Count; i++) input.FrameText.Add(new(frames[i].Kernel, input.Bytes.AddRange(texts[i]), depths));
+        input.FrameTerm.AddRange([.. terms]);
+        var result = FrameFinding.Run(input, Device.SingleCore);
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        foreach (var fault in output.FrameFault)
+            throw new FormatException($"The frame of {frames[fault.In.Index].Kernel} has a word without a meaning, or a block without an end: {Encoding.UTF8.GetString(texts[fault.In.Index], fault.From + 1, fault.To - fault.From - 1)}");
+        var spots = output.FoundSpot.ToLookup(s => s.In.Index);
+        return [.. frames.Select((_, i) => (IReadOnlyList<ReadSpot>)[.. spots[i].Select(s => new ReadSpot(
+            Encoding.UTF8.GetString(texts[i], s.From, s.Count), s.Filling, s.Depth, s.Outer, s.Inner, s.Inner != Role.None && !Roles.Has(s.Outer, s.Inner), s.Section, s.Step, s.Level, s.Field, s.Mask, s.Value))])];
     }
 }

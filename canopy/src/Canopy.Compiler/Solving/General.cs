@@ -28,23 +28,6 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
     /// <summary>The same as a step of a plan.</summary>
     public Solved AsSolution() => new(Rule, Rows, Parts.ToSeq(), Seq.Of(new Result(Rule, Condition, Output)));
 
-    public static bool DependsOnTotal(IReadOnlyList<Part> parts, Expr expr)
-    {
-        var from = new Dictionary<int, Part>();
-        foreach (var part in parts)
-            foreach (var variable in Defined(part)) from[variable.Id] = part;
-        var (seen, waiting) = (new HashSet<Part>(), new Stack<object>([expr]));
-        while (waiting.Count > 0)
-            foreach (var local in Nodes.All(waiting.Pop()).OfType<Local>())
-            {
-                if (!from.TryGetValue(local.Id, out var part) || !seen.Add(part)) continue;
-                if (part is CarriedTotal) return true;
-                waiting.Push(part);
-            }
-
-        return false;
-    }
-
     /// <summary>The variables of the rows, the outer one first.</summary>
     public IReadOnlyList<Local> RowVariables => VariablesOf(Rows);
 
