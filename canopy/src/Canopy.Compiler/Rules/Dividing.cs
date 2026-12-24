@@ -7,7 +7,7 @@ namespace Canopy.Compiler.Rules;
 //
 // Every kind of relation has rules of its own. They say
 //   - which variables its input must have (NeededAfter, from the output of a rule down to what it goes over),
-//   - where its rows are (Frame, and KeptAt for each variable that is needed after it), if they are stored or are those of a table,
+//   - where its rows are, if they are stored (AlsoCalled for how many there are, and KeptAt for each variable that is needed after it),
 //   - which commands make them (Command and Argument), and
 //   - what the kernels of these do (Doing).
 // All facts have the partition that they are for, because back ends may do something in different ways. What is the same for all of them needs
@@ -39,10 +39,6 @@ namespace Canopy.Compiler.Rules;
 
 // Where rows are.
 
-/// <summary>Where the rows of a relation are once they are stored, or once something can go over them without that.</summary>
-/// <param name="Rows">How many there are.</param>
-[Fact(Combine.Only)] public readonly partial record struct Frame(Ref<Partition> In, Ref<Node> Relation, Label Rows);
-
 /// <summary>How a variable of some rows is kept.</summary>
 public enum Located
 {
@@ -59,14 +55,17 @@ public enum Located
 /// <summary>Where a variable of the rows of a relation is.</summary>
 [Fact(Combine.Any)] public readonly partial record struct KeptAt(Ref<Partition> In, Ref<Node> Relation, Ref<Node> Variable, Located As, Label First);
 
-/// <summary>That what goes by one name is what another one names. Such are the columns of a table, which some command makes under its own name.</summary>
+/// <summary>
+/// That what goes by one name is what another one names. The rows of a relation go by its number, and with this whoever stores them says how
+/// many they are, so that nobody who goes over them needs to know what stores them.
+/// </summary>
 [Fact(Combine.Any)] public readonly partial record struct AlsoCalled(Ref<Partition> In, Label Name, Label Is);
 
 // Commands.
 
 /// <summary>A command, without its arguments. A loop is one too, and those that are in it have its time but for <see cref="Time.Inside"/>.</summary>
 /// <param name="Rule">The rule whose cost it is part of.</param>
-[Fact(Combine.Any)] public readonly partial record struct Command(Ref<Partition> In, Time At, CommandKind Do, Ref<Name>? Rule);
+[Fact(Combine.Any)] public readonly partial record struct Command(Ref<Partition> In, Time At, CommandKind Do, Ref<Owner>? Rule);
 
 /// <summary>How a column is stored.</summary>
 public enum Stored { Narrow, Wide, Small, Text }
@@ -143,6 +142,9 @@ static class Hand
 
     public static Handed Number(int number) => new(Giving.Number, Labels.One(), Stored.Narrow, number);
 
+    /// <summary>Says that the command has its last argument, which is a list.</summary>
+    public static Handed LastList() => new(Giving.LastList, Labels.One(), Stored.Narrow, 0);
+
     public static Handed Flag(bool isSo) => new(isSo ? Giving.True : Giving.False, Labels.One(), Stored.Narrow, 0);
 }
 
@@ -156,6 +158,9 @@ public enum KernelForm
 
     /// <summary>Each row may stop early or go over others. If it does not store anything, there is a zero.</summary>
     Stage,
+
+    /// <summary>Each row stores something in its own place. The last column gets -1 for those that are left out.</summary>
+    Some,
 
     /// <summary>Rows change something in columns that are there already, and only there.</summary>
     Change,
@@ -181,6 +186,9 @@ public enum KernelForm
     /// <summary>Goes along rows with what is carried to each, and makes the results of the general form, or only finds what is carried on.</summary>
     Along, Measure,
 
+    /// <summary>The three kernels of a fold.</summary>
+    Fold,
+
     /// <summary>Goes along chains, where what a row gets depends on others.</summary>
     Tree,
 }
@@ -201,8 +209,9 @@ public enum Task
     GoOver,
 
     /// <summary>
-    /// The row at hand is one of those that the step gives another one, which its command Expand has put next to each other. The other one is
-    /// at hand from then on. Enter does with it what is done with rows that are gone over, and At only gives variables what they mean.
+    /// The row at hand is one of those that the step gives another one, which a command Expand has put next to each other. The number is the place
+    /// of that command. The other one is at hand from then on. Enter does with it what is done with rows that are gone over, and At only gives
+    /// variables what they mean.
     /// </summary>
     Enter, At,
 
@@ -215,14 +224,24 @@ public enum Task
     /// <summary>Does what the solution that is the node does for a row, with what is carried to it.</summary>
     Carry,
 
+    /// <summary>Does what the command with a number does for the solution that is the node, on a graphics card. See <see cref="FoldDividing"/>.</summary>
+    Fold,
+
     /// <summary>Does what the command with a number does for the tree that is the node. See <see cref="Climbing"/>.</summary>
     Solve,
+
+    /// <summary>Gives the variable that the node is, for the relation that has the number. There is one for each that is stored.</summary>
+    GiveVariable,
+
+    /// <summary>Gives the words of the keys that the node, a step, looks for rows by, and their bucket after them. The number says which rows.</summary>
+    GiveKeys,
 }
 
 /// <summary>What the body of a kernel does.</summary>
 /// <param name="Body">The label of the body: the command that it is for, and the parameter that has the kernel.</param>
 /// <param name="Place">When it does it. What is less comes first. For a step that is the number of the node.</param>
-[Fact(Combine.Any)] public readonly partial record struct Doing(Ref<Partition> In, Label Body, int Place, Task Do, Ref<Node> Node);
+/// <param name="Number">Which of several things of the node it is for, or what <see cref="Task"/> says.</param>
+[Fact(Combine.Any)] public readonly partial record struct Doing(Ref<Partition> In, Label Body, int Place, Task Do, Ref<Node> Node, int Number);
 
 // Between rules and C#, for as long as there is some of both.
 
@@ -234,5 +253,6 @@ public enum Task
 [Table] public readonly partial record struct TableColumn(Ref<Declared> Table, int Column, int Leaf, Stored As);
 
 /// <summary>What a rule has made of its fact, before that is combined.</summary>
+/// <param name="At">The command that did. In a round there is one for each time that the rule runs.</param>
 /// <param name="First">The label of its columns, but for the part. That is <see cref="Labels.PartOf"/> the column and the leaf.</param>
-[Fact(Combine.Any)] public readonly partial record struct MadeFacts(Ref<Partition> In, int Step, Label Rows, Label First);
+[Fact(Combine.Any)] public readonly partial record struct MadeFacts(Ref<Partition> In, Time At, Ref<Node> Output, Label Rows, Label First);

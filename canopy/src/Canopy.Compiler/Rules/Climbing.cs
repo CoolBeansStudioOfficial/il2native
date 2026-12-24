@@ -23,12 +23,12 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Step">The first step of the plan that needs it.</param>
 [Fact(Combine.Min)] public readonly partial record struct TreeAt(Ref<Partition> In, Ref<Node> Tree, int Step);
 
-/// <summary>How many values the state of a tree has.</summary>
-[Fact(Combine.Only)] public readonly partial record struct StatesOf(Ref<Node> Tree, int Number);
+/// <summary>How many values the state of a tree has, or all that is carried in a solution together.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StatesOf(Ref<Node> Node, int Number);
 
 /// <summary>That something needs a value that a tree gives each row.</summary>
 /// <param name="Value">Its place among those that it gives.</param>
-[Fact(Combine.Any)] public readonly partial record struct NeedsValue(Ref<Node> Tree, int Value);
+[Fact(Combine.Union)] public readonly partial record struct NeedsValue(Ref<Node> Tree, int Value);
 
 /// <summary>One of the commands of a tree.</summary>
 /// <param name="At">When it comes. What is in a loop has the time of the loop, and its own number after that.</param>
@@ -37,6 +37,10 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That the states of children may be put together in any order and grouping.</summary>
 /// <param name="Start">The number of the state that they begin with.</param>
 [Table] public readonly partial record struct AnyOrderOf(Ref<Node> Tree, int Start);
+
+/// <summary>A tree in a step that is not divided by rules yet. All that it gives is asked for.</summary>
+/// <param name="Step">A number below zero that nothing else has.</param>
+[Table] public readonly partial record struct LoneTree(Ref<Partition> In, int Step, Ref<Node> Tree);
 
 [Fact(Combine.Only)] public readonly partial record struct IsFree(Ref<Node> Tree, int Start);
 
@@ -181,13 +185,11 @@ static class Tree
 /// <summary>Divides trees.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TypeColumn),
-    typeof(Slot), typeof(AnyOrderOf), typeof(ClimbedBy)])]
+    typeof(Slot), typeof(AnyOrderOf), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree)])]
 public static class Climbing
 {
-    static bool IsTree(NodeKind kind) => kind is NodeKind.SolveDown or NodeKind.SolveUp or NodeKind.Follow or NodeKind.Collapse or NodeKind.Visit;
-
     /// <summary>Which value of its rows a part of a tree is, or -1.</summary>
-    static int ValueAt(NodeKind kind, int role) => kind switch
+    internal static int ValueAt(NodeKind kind, int role) => kind switch
     {
         NodeKind.SolveDown => role is 5 or 6 ? role - 5 : -1,
         NodeKind.SolveUp => role is 8 or 9 ? role - 8 : -1,
@@ -196,11 +198,22 @@ public static class Climbing
         _ => -1,
     };
 
-    [Rule] static Facts<TreeAt> InRules(Table<DividedRule> rules) => from one in rules.Rows from node in one.Rule.Nodes.Rows where IsTree(node.Kind) select new TreeAt(one.In, node, one.Step);
+    [Rule] static Facts<TreeAt> InRules(Table<DividedRule> rules) => from one in rules.Rows from node in one.Rule.Nodes.Rows where Generalizing.IsTree(node.Kind) select new TreeAt(one.In, node, one.Step);
 
     [Rule] static Facts<TreeAt> InSolutions(Table<ClimbedBy> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
 
-    [Rule] static Facts<StatesOf> States(Table<Inside> parts) => from part in parts.Rows where IsTree(part.Of.Kind) && part.Part.Kind == NodeKind.Transition select new StatesOf(part.Of, part.Part.Operator);
+    [Rule] static Facts<TreeAt> Alone(Table<LoneTree> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
+
+    [Rule] static Facts<StatesOf> States(Table<Inside> parts) => from part in parts.Rows where Generalizing.IsTree(part.Of.Kind) && part.Part.Kind == NodeKind.Transition select new StatesOf(part.Of, part.Part.Operator);
+
+    [Rule]
+    static Facts<NeedsValue> ByRules(Table<Inside> parts) =>
+        from part in parts.Rows
+        let value = ValueAt(part.Of.Kind, part.Role)
+        where value >= 0 && part.Of.NeededAfter.Contains(part.Part)
+        select new NeedsValue(part.Of, value);
+
+    [Rule] static Facts<NeedsValue> ByOthers(Table<LoneTree> all) => from one in all.Rows from slot in one.In.Slots.Part(0, 2).Rows select new NeedsValue(one.Tree, slot.Number);
 
     // Something uses a variable if it is a part of anything else than what gives it.
     [Rule]
@@ -210,6 +223,8 @@ public static class Climbing
         join use in uses.Rows on value.Part equals use.Part
         where use.Of != one.Climbed
         select new NeedsValue(one.Tree, value.Place);
+
+    [Rule] static Facts<StatesOf> StatesTogether(Table<StatesIn> all) => from one in all select new StatesOf(one.Solution, one.Number);
 
     [Rule] static Facts<IsFree> Free(Table<AnyOrderOf> all) => from one in all select new IsFree(one.Tree, one.Start);
 
@@ -290,7 +305,7 @@ public static class Climbing
     [Rule] static Facts<Command> Commands(Table<TreeCommand> all) => from one in all select new Command(one.Tree.In, one.At, one.Do, RuleOf(one.Tree.Tree));
 
     /// <summary>What a tree costs is part of the rule that has it. Solutions share theirs.</summary>
-    static Ref<Name>? RuleOf(Ref<Node> tree) => tree.Owner.Kind == OwnerKind.Rule ? tree.Owner.Name : null;
+    static Ref<Owner>? RuleOf(Ref<Node> tree) => tree.Owner.Kind == OwnerKind.Rule ? tree.Owner : null;
 
     // Rows.
 
@@ -448,7 +463,7 @@ public static class Climbing
             },
             CommandKind.Collapse => number switch
             {
-                0 => Hand.Column(Tree.Links(n)), 1 => Hand.Column(Tree.Column(n, Tree.Second, 1)), 2 => Hand.Count(CountOf(tree.Tree.Declared)), 3 => Hand.Count(RowsOfTree(tree.Tree)), 4 => Hand.NewColumn(Stored.Narrow), _ => Hand.Nothing(),
+                0 => Hand.Column(Tree.Links(n)), 1 => Hand.Column(Tree.Column(n, Tree.Second, 1)), 2 => Hand.Count(CountOf(tree.Tree.Declared)), 3 => Hand.Count(RowsOfTree(tree.Tree)), 4 => Hand.NewColumn(Stored.Narrow), 5 => Hand.Flag(false), _ => Hand.Nothing(),
             },
             _ => Hand.Nothing(),
         };
@@ -645,9 +660,13 @@ public static class Climbing
         where IsRowOf(part.Of.Kind, part.Role)
         select new KeptAt(tree.In, tree.Tree, part.Part, part.Of.Kind == NodeKind.Visit ? Located.Columns : Located.Row, Tree.Index(part.Of.Number, Tree.Visited));
 
+    [Rule]
+    static Facts<AlsoCalled> HowMany(Table<TreeAt> trees) =>
+        from tree in trees.Rows select new AlsoCalled(tree.In, Labels.RowsOf(tree.Tree), tree.Tree.Kind == NodeKind.Visit ? Tree.Kept(tree.Tree.Number, Tree.Visited) : RowsOfTree(tree.Tree));
+
     // What kernels do.
 
     [Rule]
     static Facts<Doing> Bodies(Table<TreeCommand> all) =>
-        from one in all where HasKernel(one.Do) select new Doing(one.Tree.In, new Label(Parameter.ApplyKernel, Times.Of(one.Tree.Tree.Number, one.Number), 0), one.Number, Task.Solve, one.Tree.Tree);
+        from one in all where HasKernel(one.Do) select new Doing(one.Tree.In, new Label(Parameter.ApplyKernel, Times.Of(one.Tree.Tree.Number, one.Number), 0), 0, Task.Solve, one.Tree.Tree, one.Number);
 }

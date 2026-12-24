@@ -8,6 +8,15 @@ namespace Canopy.Compiler.Division;
 /// <summary>What the kernels of trees do, by the numbers that <see cref="Climbing"/> gives them. The columns that they use have the names that it gave them.</summary>
 sealed partial class Divider
 {
+    /// <summary>
+    /// How far a row climbs before it gives up. For a climb to be longer by chance is less likely than a fault of the
+    /// machine. If one is, or if links form a loop, every row is solved by doubling instead.
+    /// </summary>
+    const int Furthest = 4096;
+
+    /// <summary>How many rows of its way a thread remembers. A longer way is done in parts.</summary>
+    const int Remembered = 64;
+
     /// <summary>Adds the kernel of a command of a tree.</summary>
     /// <param name="n">The number of the tree among all nodes.</param>
     /// <param name="number">That of the command.</param>
@@ -25,6 +34,22 @@ sealed partial class Divider
             CommandKind.Rise => kernel.AddRise(writes),
             _ => throw new NotSupportedException(command.ToString()),
         };
+    }
+
+    /// <summary>The trees that were solved for steps which rules do not divide yet.</summary>
+    readonly Dictionary<int, Frame> solvedTrees = [];
+
+    /// <summary>The rows of a tree in such a step. It is solved where it is first asked for.</summary>
+    Frame TreeRows(Relation relation)
+    {
+        var (made, tree) = divided![plan, target, relation];
+        if (!solvedTrees.ContainsKey(tree))
+        {
+            Take(made);
+            solvedTrees.Add(tree, FrameOf(made.Partition, tree));
+        }
+
+        return solvedTrees[tree] with { Variables = new(solvedTrees[tree].Variables) };
     }
 
     /// <summary>What the kernel of one command does.</summary>

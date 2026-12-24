@@ -9,51 +9,6 @@ namespace Canopy.Compiler.Division;
 /// <summary>The CPU back end's division of the general form: one kernel that goes over the rows once, for all its rules.</summary>
 sealed partial class Divider
 {
-    void Run(Solved solved)
-    {
-        var owner = (Scan)(solved.Rows is Expand expand ? expand.Input : solved.Rows);
-        var given = Climb(solved);
-        var row = RowOf(solved);
-        var (puts, made) = (new List<(Landing Goes, IReadOnlyList<int> Columns)>(), new List<AlongResult>());
-        foreach (var result in solved.Results)
-        {
-            var count = Count();
-            if (result.Output is not Emit emit)
-            {
-                puts.Add((Landing.Bytes, []));
-                made.Add(new(count, [], Column('b'), -1));
-                continue;
-            }
-
-            var fact = Fact(emit.Fact);
-            var isOnce = IsOnlyRule(emit.Fact) && emit.Columns[0].Equals(row);
-            if (IsDirect(fact) || (GoesToPlaces(fact) && !isOnce))
-            {
-                puts.Add((isOnce ? Landing.OwnPlace : Landing.Place, []));
-                made.Add(new(count, [], -1, One));
-                continue;
-            }
-
-            int[] columns = [.. ColumnsFor(fact).SelectMany(c => c)];
-            var isEvery = row is not null && result.Condition.Equals(General.True) && emit.Columns[0].Equals(row);
-            puts.Add((isEvery ? Landing.Every : Landing.Next, columns));
-            made.Add(new(count, columns, -1, isEvery ? layouts.Tables[((RefType)row!.Type).Table].Rows : -1));
-        }
-
-        List<int> changes = [.. solved.Results.Zip(puts).Where(r => r.Second.Goes is Landing.Place or Landing.OwnPlace).SelectMany(r => ReducedOf(Fact(((Emit)r.First.Output).Fact)) is var (isThere, places) ? ChangedBy(isThere, places) : [])];
-        var (reads, looked) = AddAlong(solved, puts, given, changes, isMeasure: false);
-        var (kernel, measure) = (kernels++, -1);
-        if (solved.Parts.Any(p => p is CarriedTotal or CarriedState { Restarts: false }))
-        {
-            var (more, others) = AddAlong(solved, puts, given, changes, isMeasure: true);
-            (reads, looked, measure) = (reads.With(more), looked.With(others), kernels++);
-        }
-
-        Command(CommandKind.Along, kernel, measure, layouts.Tables[owner.Table].Rows, reads, looked, ValuesOf(solved), solved.Parts.OfType<CarriedTotal>().Count(), made, changes);
-        for (var i = 0; i < puts.Count; i++)
-            Keep(solved.Results[i], puts[i].Goes, made[i].Rows, puts[i].Goes == Landing.Bytes ? made[i].Bytes : RowNumber, puts[i].Columns, row is not null && solved.Results[i].Output is Emit emit && emit.Columns[0].Equals(row) && IsOnlyRule(emit.Fact) && Fact(emit.Fact).Combine != Combining.Union);
-    }
-
     /// <summary>Remembers where a result of the general form is.</summary>
     /// <param name="isFinal">Whether its facts are in their order, and nothing else makes any.</param>
     void Keep(Result result, Landing goes, int count, int bytes, IReadOnlyList<int> columns, bool isFinal)
@@ -117,43 +72,6 @@ sealed partial class Divider
             },
             isMeasure ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
             isMeasure ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes]);
-    }
-
-    /// <summary>What each tree or graph gave the rows of its table. Several steps may use one.</summary>
-    readonly Dictionary<Relation, IReadOnlyDictionary<int, Source>> climbed = [];
-
-    /// <summary>What the trees and graphs of a solved step give each row.</summary>
-    Dictionary<int, Source> Climb(Solved solved)
-    {
-        var known = new Dictionary<int, Source>();
-        foreach (var part in solved.Parts.OfType<Climbed>())
-        {
-            var isVisit = part.From is Visit;
-            var values = General.ValuesOf(part.From);
-            if (!climbed.TryGetValue(part.From, out var given)) climbed.Add(part.From, given = isVisit ? Visited((Visit)part.From) : Rows(part.From, NeededOf(part.From)).Variables);
-            for (var i = 0; i < part.Values.Count; i++)
-                if (given.TryGetValue(isVisit ? 0 : values[i].Id, out var source))
-                    known.Add(part.Values[i].Id, source);
-        }
-
-        return known;
-
-        Dictionary<int, Source> Visited(Visit visit) => new() { [0] = new(new PrimitiveType(Primitive.Bool), [Marks(visit, Table(visit.Table, visit.From, visit.Row))]) };
-
-        // What any step needs of it.
-        HashSet<int> NeededOf(Relation from)
-        {
-            var values = General.ValuesOf(from);
-            var needed = new HashSet<int>();
-            foreach (var step in plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>())
-            {
-                var used = VariablesOf([.. step.Parts.Where(p => p is not Climbed), .. step.Results]);
-                foreach (var part in step.Parts.OfType<Climbed>().Where(p => p.From.Equals(from)))
-                    needed.UnionWith(values.Where((_, i) => used.Contains(part.Values[i].Id)).Select(v => v.Id));
-            }
-
-            return needed;
-        }
     }
 
     Local? RowOf(Solved solved) => uses.RowOf(solved);

@@ -18,7 +18,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The variable that goes through each row of a table once and in order, if there is one.</summary>
 [Fact(Combine.Only)] public readonly partial record struct RowOfAll(Ref<Node> Solved, Ref<Node> Row);
 
-[Fact(Combine.Sum)] public readonly partial record struct TotalsOf(Ref<Node> Solved, int Number);
+[Fact(Combine.Sum)] public readonly partial record struct TotalsOf(Ref<Node> Solved, long Number);
 
 /// <summary>That something is carried from one block of rows to the next. A state that begins again with each range never is.</summary>
 [Fact(Combine.Any)] public readonly partial record struct Carries(Ref<Node> Solved);
@@ -101,7 +101,7 @@ public static class Carrying
         where output.Kind == NodeKind.WriteBytes
         select new ResultAlong(one.In, one.At, part.Place, part.Part, Landing.Bytes, false);
 
-    static bool IsAlways(Ref<Node>? condition) => condition is { } known && known.Kind == NodeKind.Const && known.Operator == 1;
+    internal static bool IsAlways(Ref<Node>? condition) => condition is { } known && known.Kind == NodeKind.Const && known.Operator == 1;
 
     static Landing PlaceOf(Ref<FactIn> fact, bool isOwn, Ref<Node> result) =>
         fact.IsDirect || (fact.HasPlaces && !(isOwn && fact.IsOfOneRule)) ? (isOwn && fact.IsOfOneRule ? Landing.OwnPlace : Landing.Place)
@@ -131,7 +131,7 @@ public static class Carrying
         3 => Hand.ColumnsRead(),
         4 => Hand.CountsRead(),
         5 => Hand.States(),
-        6 => Hand.Number(one.Solved.TotalsOf ?? 0),
+        6 => Hand.Number((int)one.Solved.TotalsOf),
         _ => Hand.Nothing(),
     };
 
@@ -141,7 +141,8 @@ public static class Carrying
         from slot in one.In.Slots.Part(0, 7).Rows
         select new Argument(one.In, one.At, Parameter.AlongKernel + slot.Number, 0, 0, 0, ArgumentOf(one, slot.Number), null);
 
-    static Label RowsThrough(Ref<Node> solved) => solved.RowOfAll is { } row && row.Type is { } type && type.Declared is { } table ? new Label(Parameter.TableRows, table.Number, 0) : Labels.One();
+    /// <summary>The rows of the table that a solution goes through.</summary>
+    internal static Label RowsThrough(Ref<Node> solved) => solved.RowOfAll is { } row && row.Type is { } type && type.Declared is { } table ? new Label(Parameter.TableRows, table.Number, 0) : Labels.One();
 
     /// <summary>A field of what the command is told of a result: its row count, its columns, its bytes, and how many rows have one if all have.</summary>
     static Handed FieldOf(Ref<ResultAlong> one, Label rows, int field) => field switch
@@ -169,33 +170,19 @@ public static class Carrying
         join column in columns.Rows on fact equals column.Table
         select new Argument(one.In, one.At, Parameter.AlongResults, one.Number, 2, Labels.PartOf(column.Column, column.Leaf), Hand.NewColumn(column.As), null);
 
-    // What is changed at the places of rows: the value, and what says that there is one. A reference says that itself.
-
     [Rule]
-    static Facts<Argument> ChangedValues(Table<ResultAlong> results, Table<TableColumn> columns) =>
+    static Facts<ChangesPlaces> Changed(Table<ResultAlong> results) =>
         from one in results.Rows
         where one.Goes is Landing.Place or Landing.OwnPlace
         from output in one.Result.Second
         from fact in output.Declared
-        join column in columns.Rows on new { Table = fact, Column = fact.Keys } equals new { column.Table, column.Column }
-        select new Argument(one.In, one.At, Parameter.AlongChanges, 0, 0, Labels.PartOf(one.Number, column.Leaf), Hand.Column(new Label(Parameter.PlaceValue, fact.Number, column.Leaf)), null);
-
-    static bool SaysItself(Ref<Declared> fact) => fact.Combine == Combining.Only && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Ref;
-
-    [Rule]
-    static Facts<Argument> ChangedMarks(Table<ResultAlong> results) =>
-        from one in results.Rows
-        where one.Goes is Landing.Place or Landing.OwnPlace
-        from output in one.Result.Second
-        from fact in output.Declared
-        where !SaysItself(fact)
-        select new Argument(one.In, one.At, Parameter.AlongChanges, 0, 0, Labels.PartOf(one.Number, 63), Hand.Column(new Label(Parameter.PlaceIsThere, fact.Number, 0)), null);
+        select new ChangesPlaces(one.In, one.At, Parameter.AlongChanges, one.Number, fact);
 
     // What its kernels do.
 
     [Rule]
-    static Facts<Doing> Whole(Table<GoingAlong> all) => from one in all select new Doing(one.In, new Label(Parameter.AlongKernel, one.At.At, 0), -1, Task.Carry, one.Solved);
+    static Facts<Doing> Whole(Table<GoingAlong> all) => from one in all select new Doing(one.In, new Label(Parameter.AlongKernel, one.At.At, 0), -1, Task.Carry, one.Solved, 0);
 
     [Rule]
-    static Facts<Doing> Measured(Table<GoingAlong> all) => from one in all where one.Solved.Carries select new Doing(one.In, new Label(Parameter.AlongMeasure, one.At.At, 0), -1, Task.Carry, one.Solved);
+    static Facts<Doing> Measured(Table<GoingAlong> all) => from one in all where one.Solved.Carries select new Doing(one.In, new Label(Parameter.AlongMeasure, one.At.At, 0), -1, Task.Carry, one.Solved, 0);
 }

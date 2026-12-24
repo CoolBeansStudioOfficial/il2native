@@ -114,9 +114,9 @@ sealed partial class Divider
             }
             else if (step is Solved solved)
             {
-                if (divided?[plan, target, number] is { } made) Take(made, solved);
-                else if (isGpu) Fold(solved);
-                else Run(solved);
+                var made = divided![plan, target, number]!;
+                if (isGpu) Take(made, solved, divided.Folds[(made.Partition, now)]);
+                else Take(made, solved);
             }
             else
             {
@@ -209,6 +209,19 @@ sealed partial class Divider
         var (reads, looked) = isGpu ? card.Add(Bound, writes, rows.Rows) : cpu.Add(Bound, writes);
         if (scales?.Any(s => s != scale) == true) Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes, scales);
         else Command(CommandKind.Apply, kernels++, rows.Rows, scale, reads, looked, writes);
+    }
+
+    /// <summary>Adds a kernel that changes columns in place, and gives the parts of its command.</summary>
+    object[] AddUpdate(Frame rows, IReadOnlyList<int> changes, Action<KernelWriter> body, bool isShared = false)
+    {
+        void Bound(KernelWriter w)
+        {
+            w.Bind(rows.Variables);
+            body(w);
+        }
+
+        var (reads, looked) = isGpu ? card.AddStage(Bound, [], rows.Rows, changes, isShared) : cpu.Add(Bound, changes, isUpdate: true);
+        return [kernels++, rows.Rows, reads, looked, changes];
     }
 
     static readonly Dictionary<int, Source> NoVariables = [];
@@ -305,7 +318,7 @@ sealed partial class Divider
                 return;
             }
 
-            var part = divided?[plan, target, (now - 1) / 2] is { } made ? Take(made, fact) : Emitted(step, emit);
+            var part = divided?[plan, target, (now - 1) / 2] is { } made ? Take(made, step, fact) : Emitted(step, emit);
             produced[emit.Fact].Add(part);
             rules.Add((step.Name, part.Rows, RowNumber, One));
             return;
@@ -328,7 +341,7 @@ sealed partial class Divider
             return;
         }
 
-        var pieces = PiecesOf(write);
+        var pieces = PiecesOf(layouts, write);
         var parts = Enumerable.Range(0, 4).Select(_ => Column()).ToList();
         Apply(sorted, parts, w =>
         {
@@ -342,7 +355,7 @@ sealed partial class Divider
     }
 
     /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
-    sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
+    internal sealed record Slot(Piece? Piece, Expr? Condition = null, Slot? IfTrue = null, Slot? IfFalse = null)
     {
         public bool HasRange => Piece is RangePiece or TextPiece || IfTrue?.HasRange == true || IfFalse?.HasRange == true;
     }
@@ -351,7 +364,7 @@ sealed partial class Divider
     /// The places for the pieces that a row writes, at least one. Pieces that exclude each other share one, so there are as many as the
     /// longest row needs.
     /// </summary>
-    IReadOnlyList<Slot> PiecesOf(WriteBytes write)
+    internal static IReadOnlyList<Slot> PiecesOf(Layouts layouts, WriteBytes write)
     {
         var all = Of(write.Pieces);
         return all.Count > 0 ? all : [new(null)];
@@ -539,21 +552,7 @@ sealed partial class Divider
 
             case Group group: return Divide(group, needed);
             case SolveSequence sequence: return Divide(sequence, needed);
-            case SolveDown down: return Divide(down, needed);
-            case SolveUp up: return Divide(up, needed);
-            case Follow follow: return Divide(follow, needed);
-            case Collapse collapse:
-            {
-                var links = Table(collapse.Links, collapse.Link);
-                var (from, to, group) = (Links(links, collapse.From), Links(links, collapse.To), Column());
-                var rows = Table(collapse.Table, collapse.Row);
-                Command(CommandKind.Collapse, from, to, links.Rows, rows.Rows, group);
-                rows.Variables[collapse.Group.Id] = new(collapse.Group.Type, [group]);
-                return rows;
-            }
-
-            case Visit visit: return Divide(visit, needed);
-
+            case SolveDown or SolveUp or Follow or Collapse or Visit: return TreeRows(relation);
             case Number number:
             {
                 var rows = InOrder(Rows(number.Input, With(needed, [.. number.Order])), number.Order, needed);
