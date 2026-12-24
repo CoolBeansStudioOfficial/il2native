@@ -40,6 +40,9 @@ public enum Purpose
 
     /// <summary>What they have in the end, for the rows that have anything.</summary>
     Totals,
+
+    /// <summary>What one side of a join says: the words of the key, and one column of the fact. See <see cref="Composing"/>.</summary>
+    Pairs,
 }
 
 /// <summary>Something that a route ends in: the output of a rule, or a relation whose rows are stored.</summary>
@@ -66,7 +69,7 @@ public enum Purpose
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
         typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
-        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup)])]
+        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup), typeof(IsComposed)])]
 public static class Routing
 {
     // The numbers of the commands for one node. Those of the rows that a step looks for come first: two for each of up to two sides.
@@ -80,7 +83,7 @@ public static class Routing
 
     [Rule]
     static Facts<Ending> ByRules(Table<DividedRule> rules) =>
-        from one in rules.Rows from output in one.Rule.Root.Second where output.Kind == NodeKind.Emit from relation in one.Rule.Root.First
+        from one in rules.Rows where !one.IsComposed from output in one.Rule.Root.Second where output.Kind == NodeKind.Emit from relation in one.Rule.Root.First
         select new Ending(one.In, one.Step, 0, 0, one.GoesToPlaces ? Purpose.Places : Purpose.Fact, output, relation);
 
     [Rule]
@@ -132,7 +135,7 @@ public static class Routing
         : !relation.LeavesOutLast ? CommandKind.Apply
         : target == Target.Cuda ? CommandKind.Compact : CommandKind.Emplace;
 
-    static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, CommandKind.Update => KernelForm.SharedChange, _ => KernelForm.Storing };
+    internal static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, CommandKind.Update => KernelForm.SharedChange, _ => KernelForm.Storing };
 
     /// <summary>The parameter that has the first kernel of a command.</summary>
     internal static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
@@ -227,6 +230,7 @@ public static class Routing
         Purpose.Amount => Task.GiveAmount,
         Purpose.Start => Task.GiveStart,
         Purpose.Totals => Task.GiveTotals,
+        Purpose.Pairs => Task.GiveSide,
         _ => Task.GiveFact,
     };
 
@@ -431,7 +435,7 @@ public static class Routing
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(TypeColumn),
         typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn), typeof(PiecesIn),
         typeof(LoneTree), typeof(byte)],
-    Stages = [typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Routing), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting)],
+    Stages = [typeof(Shaping), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Routing), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing)])]

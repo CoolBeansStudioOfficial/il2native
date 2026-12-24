@@ -390,6 +390,10 @@ sealed partial class Divider
                         var place = w.Column(named[new(Parameter.KeepIndex, Times.Of(of, Arranging.KeptBy), 0)]);
                         given.AddRange(PlacesOf(of).Values.SelectMany(p => w.Parts(Read(w, p, place))));
                         break;
+                    case Task.GiveSide:
+                        var both = (Join)node;
+                        given.AddRange([.. WordsOf(w, number % 2 == 0 ? both.LeftKeys : both.RightKeys), .. w.Parts(w.Evaluate(((Emit)divided.Parts[number / 4]).Columns[number / 2 % 2]))]);
+                        break;
                     case Task.GiveKeys:
                         var keys = node switch { Join join => join.RightKeys, Exists exists => exists.OtherKeys, _ => number == 0 ? ((Fewer)node).KeysOfOne : ((Fewer)node).KeysOfTwo };
                         var side = SideOf(partition, of, number, keys);

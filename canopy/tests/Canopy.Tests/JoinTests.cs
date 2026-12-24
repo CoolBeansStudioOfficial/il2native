@@ -170,6 +170,68 @@ public class JoinTests
         }
     }
 
+    /// <summary>
+    /// Pairs of what two sides of a join say, without what they were joined by: few keys that lead to many, many that lead to few, both, and
+    /// numbers that are too far apart for a bit each. Each side may be a set, leave out rows or go over others.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 1, 1)]
+    [InlineData(5, 3, 4)]
+    [InlineData(400, 30, 40)]
+    [InlineData(1000, 700, 12)]
+    [InlineData(3000, 20, 3000)]
+    [InlineData(6000, 900, 700)]
+    public void Pairs_that_several_keys_lead_to_are_there_once(int size, int ends, int middles)
+    {
+        var assembly = Build.Load("""
+            [Table] public readonly partial record struct N(int X);
+            [Table] public readonly partial record struct P(Ref<N> A, int B, long C, bool D);
+            [Table] public readonly partial record struct Q(int B, long C, Ref<N> A, Range<N> Some);
+            [Fact(Combine.Any)] public readonly partial record struct Refs(Ref<N> A, Ref<N> Z);
+            [Fact(Combine.Any)] public readonly partial record struct Turned(Ref<N> Z, Ref<N> A);
+            [Fact(Combine.Any)] public readonly partial record struct Ints(int A, int Z);
+            [Fact(Combine.Any)] public readonly partial record struct Far(int A, int Z);
+            [Fact(Combine.Any)] public readonly partial record struct Wide(Ref<N> A, Ref<N> Z);
+            [Fact(Combine.Any)] public readonly partial record struct Some(Ref<N> A, Ref<N> Z);
+            [Fact(Combine.Any)] public readonly partial record struct More(Ref<N> A, Ref<N> Z);
+            [Fact(Combine.Any)] public readonly partial record struct Twice(Ref<N> A, Ref<N> Z);
+            static class Rules
+            {
+                [Rule] static Facts<Refs> ByInt(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.B equals q.B select new Refs(p.A, q.A);
+                [Rule] static Facts<Turned> Back(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.B equals q.B select new Turned(q.A, p.A);
+                [Rule] static Facts<Ints> OfInts(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.B equals q.B select new Ints(p.A.X - 7, 3 - q.A.X);
+                [Rule] static Facts<Far> Apart(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.B equals q.B select new Far(p.A.X * 1_000_003, q.A.X * 77_777_777);
+                [Rule] static Facts<Wide> ByWords(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on new { p.B, p.C } equals new { q.B, q.C } select new Wide(p.A, q.A);
+                [Rule] static Facts<Some> OfSome(Table<P> ps, Table<Q> qs) => from p in ps.Rows where p.D join q in qs.Rows on p.C equals q.C where q.A.X != 1 select new Some(p.A, q.A);
+                [Rule] static Facts<More> OfMore(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.B equals q.B from n in q.Some.Rows select new More(p.A, n);
+                [Rule] static Facts<Twice> One(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.B equals q.B where p.D select new Twice(p.A, q.A);
+                [Rule] static Facts<Twice> Two(Table<P> ps, Table<Q> qs) => from q in qs.Rows join p in ps.Rows on q.C equals p.C select new Twice(q.A, p.A);
+            }
+            [Stage(Reads = [typeof(N), typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N), typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(Refs), typeof(Turned), typeof(Ints), typeof(Far), typeof(Wide), typeof(Some), typeof(More), typeof(Twice)])] public static partial class Pairs;
+            public static class Host
+            {
+                public static object Fill(int size, int ends, int middles)
+                {
+                    var random = new Random(size + ends);
+                    var input = new Pairs.Input();
+                    var ns = input.N.Reserve(ends);
+                    for (var i = 0; i < ends; i++) input.N[ns[i]] = new(random.Next(ends));
+
+                    // Half of the rows have one of a few keys.
+                    int Middle() => random.Next(2) == 0 ? random.Next(middles) : random.Next(middles / 20 + 1);
+                    for (var i = 0; i < size; i++) input.P.Add(new(ns[random.Next(ends)], Middle(), Middle() * 1_000_000_007L, random.Next(3) == 0));
+                    for (var i = 0; i < size; i++) input.Q.Add(new(Middle(), Middle() * 1_000_000_007L, ns[random.Next(ends)], ns.Part(random.Next(ends), random.Next(3))));
+                    return input;
+                }
+            }
+            """);
+        var pipeline = assembly.GetType("Pairs")!;
+        var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size, ends, middles])!;
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {device.Name}");
+    }
+
     [Fact]
     public void Joins_go_over_no_more_than_they_must()
     {

@@ -119,12 +119,13 @@ public sealed class CpuRows
     public void Grow() => Grow(Size);
 
     /// <summary>The same when it has only so many rows, but no room for as many as a kernel makes at once.</summary>
-    public void Grow(int made)
+    /// <param name="more">How many that are, if it is more than a vector has.</param>
+    public void Grow(int made, int more = 0)
     {
         Count = made;
         if (IsSet && Size >= nextLook) LeaveOut();
-        if (Count <= Size / 2) return;
-        var larger = checked(2 * Size);
+        if (Count <= Size / 2 && Count <= Size - more) return;
+        var larger = Math.Max(checked(2 * Size), checked(Count + more));
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];

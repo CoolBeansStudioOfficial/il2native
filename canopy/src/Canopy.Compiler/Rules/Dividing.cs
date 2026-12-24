@@ -282,6 +282,12 @@ public enum Task
 
     /// <summary>Gives the words of the keys that the node, a step, looks for rows by, and their bucket after them. The number says which rows.</summary>
     GiveKeys,
+
+    /// <summary>
+    /// Gives what one side of the node, a join, says: the words of its keys and one column of an output. The number is four times that of the
+    /// output, and two more for its second column, and one more for the right side.
+    /// </summary>
+    GiveSide,
 }
 
 /// <summary>What the body of a kernel does.</summary>
