@@ -17,9 +17,6 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     /// <summary>The methods, named K0, K1 and so on.</summary>
     public string Finish() => string.Concat(kernels.Texts);
 
-    /// <summary>Whether a body has arrays or sums, which are made before the first row.</summary>
-    static Traits Prepares(KernelWriter body) => If(body.Lines.Code.Any(l => l.Do is Act.NewArray or Act.AddTo), Traits.Prepares);
-
     static Traits If(bool holds, Traits trait) => Fill.If(holds, trait);
 
     /// <summary>What a body does for several rows at a time, if it can.</summary>
@@ -32,7 +29,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
         var writer = recorder.Record(body, isUpdate ? writes : null, mayBeVectors: !isUpdate);
         return kernels.Add(() => new(Role.Apply)
         {
-            Traits = If(writer.CanStop, Traits.Stops) | Prepares(writer),
+            Traits = If(writer.CanStop, Traits.Stops),
             Inner = [Fill.Body(writer), .. VectorsOf(writer)],
         }, [writer]);
     }
@@ -69,7 +66,6 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
 
         Fill UseOf(Waiting use) => new(Role.Use, use.Start, use.Members, use.Target, use.Target >= 0 ? spreads[use.Target].Fact : 0)
         {
-            Traits = If(use.Start < 0, Traits.Own) | If(use.Members < 0, Traits.Itself) | If(use.Target >= 0, Traits.Marks),
             Lines = use.Target >= 0 ? [] : writers[use].Lines.Code,
         };
     }
@@ -81,7 +77,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     public KernelReads AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
     {
         var writer = recorder.Record(w => w.Make(-1, body(w), writes), changes, mayBeVectors: changes.Count == 0);
-        return kernels.Add(() => new(Role.Stream) { Traits = Prepares(writer), Inner = [Fill.Body(writer), .. VectorsOf(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
+        return kernels.Add(() => new(Role.Stream) { Inner = [Fill.Body(writer), .. VectorsOf(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
     }
 
     /// <summary>
@@ -100,7 +96,6 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
         var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored, mayBeVectors);
         return kernels.Add(() => new(Role.Along)
         {
-            Traits = Prepares(writer),
             Inner =
             [
                 Fill.Body(writer), .. VectorsOf(writer), .. carried.Select(kind => new Fill(Role.State) { Kind = kind }),

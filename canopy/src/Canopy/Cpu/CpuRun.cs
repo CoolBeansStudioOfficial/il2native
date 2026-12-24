@@ -71,7 +71,7 @@ class CpuRun
     }
 
     /// <summary>Runs commands in order. The answer is false if one of them ended the loop they are in.</summary>
-    bool Execute(IReadOnlyList<Command> commands, Liveness ends, CpuRound? round = null)
+    protected bool Execute(IReadOnlyList<Command> commands, Liveness ends, CpuRound? round = null)
     {
         for (var i = 0; i < commands.Count; i++)
         {
@@ -471,8 +471,9 @@ class CpuRun
     }
 
     /// <summary>
-    /// The same for facts with values. What a round finds waits for the next one, in which the best of it is gone on with, or
-    /// all of it if better values may still come of worse ones.
+    /// The same for facts with values. Where a value only gets worse along a link, one core goes in order, and several go on
+    /// together without rounds (<see cref="BestTogether"/>). Where better values may still come of worse ones, what a round
+    /// finds waits for the next one.
     /// </summary>
     void Improve(Push push)
     {
@@ -501,6 +502,26 @@ class CpuRun
                 columns.Frontier = [];
                 return;
             }
+        }
+
+        // Where a value only gets worse along a link, several cores need no rounds: whatever one does before its turn, it does again at most.
+        if (isOrdered && workers.Count > 1 && BestTogether.Of(words, [.. facts.Select(f => counts[f.Rows])], isLargest, [.. facts.Select((_, f) => Joined(f).ToList())], workers.Count) is { } together)
+        {
+            counts[push.Rounds]++;
+            workers.Each(workers.Count, i =>
+            {
+                try
+                {
+                    kernel(columns, 0, 0, new("") { Spread = new() { IsShared = true, Left = int.MaxValue, Order = together.Join(i) } });
+                }
+                catch
+                {
+                    together.Stop();
+                    throw;
+                }
+            });
+            columns.Frontier = [];
+            return;
         }
 
         var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, isOrdered, workers);
@@ -547,7 +568,7 @@ class CpuRun
     }
 
     /// <summary>From how many places on several cores are faster than one that goes in order.</summary>
-    const int ManyInOrder = 1 << 15;
+    const int ManyInOrder = 1 << 8;
 
     /// <summary>
     /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
