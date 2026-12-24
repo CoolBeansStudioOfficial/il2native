@@ -21,7 +21,7 @@ sealed record GpuOutput(int Column, int Slot, int Rows, int WordsPerRow);
 /// </summary>
 sealed class GpuRecording
 {
-    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap }
+    enum Step { End, Work, Release, Scale, Add, Divide, Read, Place, MustEqual, Publish, Move, Break, EndLoop, Hear, Exchange, Digit, Only, Grow, Adopt, Renew, Subtract, If, IfNot, Leap, Skip, Double }
 
     readonly Schedule schedule;
     readonly int alignment;
@@ -35,6 +35,7 @@ sealed class GpuRecording
     readonly int mostRounds;
     readonly int doublings;
     readonly int digitsFrom;
+    readonly GpuCommands.Digits digits;
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
@@ -55,10 +56,11 @@ sealed class GpuRecording
     /// <param name="rounds">How many rounds are recorded of each loop that has no limit of its own.</param>
     /// <param name="mostRounds">The same for those that nothing is known of yet.</param>
     /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
+    /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits)
     {
-        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom);
+        (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom, digits);
 
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
 
@@ -72,9 +74,10 @@ sealed class GpuRecording
         {
             var ended = Enumerable.Range(position, level.Count).SelectMany(liveness.LastUsedBy);
             position += level.Count;
-            if (level is [Loop or Collapse])
+            if (level is [Loop or Collapse or Advance])
             {
                 if (level[0] is Loop loop) Record(loop);
+                else if (level[0] is Advance advance) Record(advance);
                 else Record((Collapse)level[0]);
                 finished.AddRange(ended.Select(Slot));
                 ReleaseFinished();
@@ -114,7 +117,7 @@ sealed class GpuRecording
     }
 
     // The temporary places come before the temporary counts, and there is room for every one a pipeline can need.
-    const int MostTemporarySlots = 512;
+    const int MostTemporarySlots = 1024;
 
     /// <summary>How many rows of a fact one workgroup of <see cref="Push"/> looks at. The generator's <c>WgslKernels</c> has the same number.</summary>
     const int RowsInPush = 512;
@@ -223,7 +226,7 @@ sealed class GpuRecording
         {
             var (step, slot) = ((Step)preparation[i], (int)preparation[i + 1]);
             if (step == Step.Release) placed.Remove(slot);
-            if (step is not (Step.Place or Step.Grow or Step.Adopt or Step.Renew or Step.Move)) continue;
+            if (step is not (Step.Place or Step.Grow or Step.Double or Step.Adopt or Step.Renew or Step.Move)) continue;
             placed.Add(slot);
             if (isInLoop) placedInLoop.Add(slot);
             mostPlaced = Math.Max(mostPlaced, placed.Count + placedInLoop.Count);
@@ -274,60 +277,14 @@ sealed class GpuRecording
     /// <summary>Below so many doublings merging takes so few passes that it is faster than going by digits.</summary>
     public const int UsualDigitsFrom = 20;
 
-    /// <summary>
-    /// Sorts by 4 bits at a time, from the last word to the first. Digits that do not differ take no time. A kernel always
-    /// reads from the same slots, and slots exchange what they have after each digit that was sorted by.
-    /// </summary>
-    IEnumerable<Pause> SortByDigits(IReadOnlyList<int> words, int rows, int order)
-    {
-        var (few, many) = (NewCount(), NewCount());
-        Add(Step.Only, few, rows, GpuCommands.RowsInRun);
-        Add(Step.Only, many, rows, GpuCommands.RowsInRun, 1);
-        var (spare, keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
-        Place(spare, rows);
-        int[] list = [words.Count, .. words.Select(Slot)];
-        Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
-        var blocks = NewCount();
-        Add(Step.Divide, blocks, many, GpuCommands.RowsInDigits);
-        Place(keys, many);
-        Place(nextKeys, many);
-        Place(counts_, blocks, 16);
-        var difference = NewSlot();
-        Place(difference, Rows(Schedule.One));
-        Run(GpuCommands.Number, many, [many, order]);
-        foreach (var word in words.Reverse())
-        {
-            Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), difference, 0]);
-            Run(GpuCommands.SortLoad, many, [many, Slot(word), order, keys, difference], group: 256);
-            yield return default;
-            var differs = NewCount();
-            Add(Step.Hear, differs, difference);
-            for (var shift = 0; shift < 32; shift += 4)
-            {
-                var (active, places) = (NewCount(), NewCount());
-                Add(Step.Digit, active, many, differs, shift);
-                Add(Step.Divide, blocks, active, GpuCommands.RowsInDigits);
-                Add(Step.Scale, places, blocks, 16);
-                Run(GpuCommands.SortCount, active, [active, keys, counts_, shift], group: GpuCommands.RowsInDigits);
-                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
-                Run(GpuCommands.SortScatter, active, [active, keys, order, counts_, nextKeys, spare, shift], group: GpuCommands.RowsInDigits);
-                yield return default;
-                Add(Step.Exchange, keys, nextKeys, differs, shift);
-                Add(Step.Exchange, order, spare, differs, shift);
-            }
-        }
-
-        finished.AddRange([spare, keys, nextKeys, counts_, difference]);
-    }
-
-    IEnumerable<Pause> SortInto(IReadOnlyList<int> words, int rows, int order)
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order)
     {
         if (doublings >= digitsFrom) return SortByDigits(words, rows, order);
-        Sort(words, rows, order);
+        Merge(words, rows, order);
         return [];
     }
 
-    void Sort(IReadOnlyList<int> words, int rows, int order)
+    void Merge(IReadOnlyList<int> words, int rows, int order)
     {
         var spare = NewSlot();
         Place(spare, rows);
@@ -336,6 +293,68 @@ sealed class GpuRecording
         for (var i = 0; i < merges; i++)
             Run(GpuCommands.SortMerge, rows, [rows, order, spare, i, .. list], group: GpuCommands.RowsInRun, above: GpuCommands.RowsInRun << i);
         finished.Add(spare);
+    }
+
+    /// <summary>
+    /// Sorts by some bits at a time, from the end of the number that the words of a row make to its beginning. Some rows show whether it is worth it
+    /// to look at all. Then that number has no more bits than the values need, and rows that are in order by it stay where they are. Digits that do not
+    /// differ take no time. A kernel always reads from the same slots, and slots exchange what they have after each digit that was sorted by.
+    /// </summary>
+    IEnumerable<Pause> SortByDigits(IReadOnlyList<int> words, int rows, int order)
+    {
+        var (one, few, many, some) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
+        Add(Step.Only, few, rows, GpuCommands.RowsInRun);
+        Add(Step.Only, many, rows, GpuCommands.RowsInRun, 1);
+        var (spare, ranges, difference, known) = (NewSlot(), NewSlot(), NewSlot(), GpuCommands.WordsOfRanges(words.Count));
+        Place(spare, rows);
+        Place(ranges, one, known);
+        Place(difference, one);
+        int[] list = [words.Count, .. words.Select(Slot)];
+        Run(GpuCommands.SortRuns, few, [few, order, spare, .. list], group: GpuCommands.RowsInRun);
+        Add(Step.If, some, one, many);
+        Run(GpuCommands.SortSample, some, [many, ranges, digits.Bits, .. list], group: 1);
+        Run(GpuCommands.Fill, one, [one, difference, 0]);
+        Run(GpuCommands.Number, many, [many, order]);
+        yield return default;
+        var (isWorth, looked) = (NewCount(), NewCount());
+        Add(Step.Hear, isWorth, ranges, known - 1);
+        Add(Step.If, looked, many, isWorth);
+        Run(GpuCommands.SortRange, looked, [looked, ranges, .. list], group: GpuCommands.RowsInRun);
+        yield return default;
+        var (isSorted, active, blocks, values) = (NewCount(), NewCount(), NewCount(), 1 << digits.Bits);
+        Add(Step.Hear, isSorted, ranges, known - 3);
+        Add(Step.IfNot, active, many, isSorted);
+        Add(Step.Divide, blocks, active, digits.Rows);
+        var (keys, nextKeys, counts_) = (NewSlot(), NewSlot(), NewSlot());
+        Place(keys, active);
+        Place(nextKeys, active);
+        Place(counts_, blocks, values);
+        for (var part = 0; part < words.Count; part++)
+        {
+            Run(GpuCommands.SortKey, active, [active, order, keys, difference, part, ranges, .. list], group: GpuCommands.RowsInRun);
+            yield return default;
+            var (differs, isMore, next) = (NewCount(), NewCount(), NewCount());
+            Add(Step.Hear, differs, difference);
+            Add(Step.Hear, isMore, ranges, known - 2);
+            Add(Step.If, next, active, isMore);
+            for (var shift = 0; shift < 32; shift += digits.Bits)
+            {
+                var (moved, places) = (NewCount(), NewCount());
+                Add(Step.Digit, moved, active, differs, shift, values - 1);
+                Add(Step.Divide, blocks, moved, digits.Rows);
+                Add(Step.Scale, places, blocks, values);
+                Run(digits.Count, moved, [moved, keys, counts_, shift], group: digits.Rows);
+                Total(counts_, 0, places, counts_, isWide: false, hasTotal: false);
+                Run(digits.Scatter, moved, [moved, keys, order, counts_, nextKeys, spare, shift], group: digits.Rows);
+                yield return default;
+                Add(Step.Exchange, keys, nextKeys, differs, shift, values - 1);
+                Add(Step.Exchange, order, spare, differs, shift, values - 1);
+            }
+
+            active = next;
+        }
+
+        finished.AddRange([spare, ranges, difference, keys, nextKeys, counts_]);
     }
 
     /// <summary>Places for the totals of a column of small numbers, one entry more than there are rows.</summary>
@@ -571,6 +590,208 @@ sealed class GpuRecording
     }
 
     /// <summary>
+    /// Records a repeat whose rules are all in the same kernels. What is new of all facts is one list of items, and so is what they lead to. The state has
+    /// some numbers for each source of rows, one after another, so that kernels find them.
+    /// </summary>
+    void Record(Advance advance)
+    {
+        rule = advance.Rule;
+        Flush();
+        var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
+        var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
+        var grows = Array.ConvertAll(facts, _ => NewCount());
+        var known = Array.ConvertAll(facts, f => Rows(f.Rows));
+        var (logged, loggedBefore, nothing) = (NewCount(), NewCount(), NewCount());
+        foreach (var count in known.Append(logged).Append(nothing)) Add(Step.Subtract, count, one, one);
+        var (added, placed, begins, wrong, made, log, table) = (NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        foreach (var (slot, size) in new[] { (added, facts.Length), (placed, facts.Length), (begins, facts.Length), (wrong, facts.Length), (made, Math.Max(advance.Made.Length, 1)) })
+        {
+            var words = Scaled(one, size);
+            Place(slot, words);
+            Run(GpuCommands.Fill, words, [words, slot, 0]);
+        }
+
+        // What finds facts by rows of a table that is finished has a place for each of them from the beginning.
+        foreach (var fact in facts.Where(f => f.Places >= 0 && !facts.Any(g => g.Rows == f.Places)))
+            foreach (var (column, value) in PlacesOf(fact))
+            {
+                PlaceColumn(column, Rows(fact.Places));
+                Run(GpuCommands.Fill, Rows(fact.Places), [Rows(fact.Places), Slot(column), value]);
+            }
+
+        Settle(isFirst: true);
+        Flush();
+        Enlarge();
+        Flush();
+        isInLoop = true;
+        var start = steps.Count;
+
+        // Every part of rules goes over what the one before it has found, which is counted first.
+        var (items, owner, member, nexts) = (NewCount(), 0, 0, 0);
+        Add(Step.Scale, items, before + sources, 1);
+        Add(Step.Break, items);
+        var records = new List<(int Count, int Slot)>();
+        for (var p = 0; p < advance.Parts.Length; p++)
+        {
+            var part = advance.Parts[p];
+            var (firsts, counted, next, record) = (0, 0, 0, 0);
+            if (part.GoesOn)
+            {
+                (firsts, counted, next) = (NewSlot(), NewSlot(), NewSlot());
+                Place(firsts, items);
+                Place(counted, items);
+                Place(next, items, p + 3);
+            }
+
+            if (part.HasFacts)
+            {
+                records.Add((items, record = NewSlot()));
+                Place(record, items, stride);
+            }
+
+            Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources], advance.Kernel + p);
+            if (p > 0) finished.AddRange([nexts, owner, member]);
+            if (!part.GoesOn) break;
+            var places = TotalsOf(counted, items);
+            Flush();
+            finished.Add(counted);
+            var (found, total, shares) = (NewCount(), NewCount(), NewCount());
+            Add(Step.Read, found, places, items);
+            (owner, member) = (NewSlot(), NewSlot());
+            Place(owner, found);
+            Place(member, found);
+            Add(Step.Add, total, items, found);
+            Add(Step.Divide, shares, total, GpuCommands.StepsInShare);
+            Run(GpuCommands.Expand, shares, [shares, items, places, firsts, owner, member, total]);
+            if (part.HasLists) Run(GpuAdvancing.Walk, items, [items, places, firsts, next, p + 3, member]);
+            finished.AddRange([firsts, places]);
+            (items, nexts) = (found, next);
+        }
+
+        Flush();
+
+        // Every record could need a place of its own, and at most half of the places are used.
+        var (all, most, renewed, again, claimed) = (NewCount(), NewCount(), NewCount(), NewCount(), NewSlot());
+        Add(Step.Scale, all, records[0].Count, 1);
+        foreach (var (count, _) in records.Skip(1)) Add(Step.Add, all, all, count);
+        Add(Step.Add, most, logged, all);
+        Add(Step.Renew, table, most, 2, renewed);
+        Add(Step.If, again, logged, renewed);
+        Place(claimed, all);
+        var lists = records.SelectMany(r => new[] { r.Count, r.Slot });
+        Run(GpuCommands.Fill, renewed, [renewed, table, -1]);
+        var own = advance.Kernel + advance.Parts.Length;
+        Run(null, again, [again, table, log], own + 2);
+        Run(null, all, [all, table, log, claimed, added, made, advance.Made.Length, wrong, .. lists], own + 1);
+        Settle(isFirst: false);
+        Flush();
+        Enlarge();
+        Run(null, all, [all, stride, claimed, placed, begins, first, log, records.Count, .. lists], own);
+        finished.AddRange([claimed, .. records.Select(r => r.Slot)]);
+        Flush();
+        Repeat(start, RoundsHere(), 1);
+        finished.AddRange([added, placed, begins, log, table]);
+        for (var i = 0; i < advance.Made.Length; i++) Add(Step.Hear, Rows(advance.Made[i]), made, i);
+        for (var i = 0; i < facts.Length; i++)
+        {
+            if (facts[i].Problem is null && facts[i].TooDeep is null) continue;
+
+            // Which of the two it was says what the number is.
+            var (what, isDeep) = (NewCount(), NewCount());
+            Add(Step.Hear, what, wrong, i);
+            if (facts[i].TooDeep is { } deep)
+            {
+                Add(Step.Only, isDeep, what, 1, 1);
+                Promise(isDeep, deep);
+            }
+
+            if (facts[i].Problem is { } problem) Promise(what, problem);
+        }
+
+        finished.AddRange([wrong, made]);
+        Flush();
+        rule = -1;
+
+        int NewCounts(int count)
+        {
+            var result = NewCount();
+            for (var i = 1; i < count; i++) NewCount();
+            return result;
+        }
+
+        void Promise(int count, string problem)
+        {
+            Add(Step.MustEqual, nothing, count, promises.Count);
+            promises.Add(problem);
+        }
+
+        static IEnumerable<(int Column, int Value)> PlacesOf(FlowTable fact) => fact.Firsts.Select(f => (f, -1)).Concat(fact.Sizes < 0 ? [] : [(fact.Sizes, 0)]);
+
+        void Settle(bool isFirst) => Run(
+            GpuAdvancing.Settle, one,
+            [
+                isFirst ? 1 : 0, added, placed, begins, logged, loggedBefore, before, first, rows, facts.Length, sources,
+                .. facts.SelectMany((f, i) => new[] { advance.Uses[i], known[i], grows[i], Slot(f.Columns[0]), WordsPerRow(f.Columns[0]) }),
+                .. advance.Given.SelectMany((g, i) => new[] { advance.Uses[facts.Length + i], Rows(g), 0, 0, 0 }),
+            ], group: 1);
+
+        // Tables whose rows have no room get larger, and with them what has a place for each of their rows.
+        void Enlarge()
+        {
+            var larger = new List<(int Old, int New, int How)>[facts.Length + 1];
+            var total = NewCount();
+            Add(Step.Subtract, total, one, one);
+            for (var i = 0; i <= facts.Length; i++)
+            {
+                var mine = larger[i] = [];
+                if (i == facts.Length)
+                {
+                    Grow(log, logged, stride, 0);
+                    continue;
+                }
+
+                var skip = preparation.Count;
+                Add(Step.Skip, grows[i]);
+                foreach (var column in facts[i].Columns) Grow(Slot(column), known[i], WordsPerRow(column), 0);
+                foreach (var heads in facts[i].Indexes)
+                {
+                    var spare = NewSlot();
+                    Add(Step.Double, spare, Slot(heads), known[i], 2);
+                    Add(Step.Add, total, total, spare + 1);
+                    mine.Add((Slot(heads), spare, GpuAdvancing.Again));
+                }
+
+                foreach (var other in facts.Where(f => f.Places == facts[i].Rows))
+                    foreach (var (column, value) in PlacesOf(other)) Grow(Slot(column), known[i], 1, value);
+                preparation[skip + 2] = (uint)((preparation.Count - skip) / 6 - 1);
+
+                void Grow(int column, int needed, int words, int how) => GrowInto(mine, column, needed, words, how);
+            }
+
+            var entries = larger.SelectMany(l => l).ToList();
+            Run(GpuAdvancing.Enlarge, total, [total, entries.Count, .. entries.SelectMany(e => new[] { e.Old, e.New, e.How })]);
+            Flush();
+            for (var i = 0; i <= facts.Length; i++)
+            {
+                if (i < facts.Length) Add(Step.Skip, grows[i], larger[i].Count);
+                foreach (var (old, spare, _) in larger[i])
+                {
+                    Add(Step.Adopt, old, spare);
+                    freeSlots.Push(spare);
+                }
+            }
+
+            void GrowInto(List<(int, int, int)> list, int column, int needed, int words, int how)
+            {
+                var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
+                Add(Step.Grow, spare, column, needed, words, size);
+                Add(Step.Add, total, total, spare + 1);
+                list.Add((column, spare, how));
+            }
+        }
+    }
+
+    /// <summary>
     /// Lets every row learn from one that may be far away, if that is due. It takes about as long as the rounds after which it is,
     /// so both together never take more than about twice as long as the better one.
     /// </summary>
@@ -624,6 +845,19 @@ sealed class GpuRecording
         }
     }
 
+    /// <summary>Combines what the rows of each group have. Workgroups list what they have of groups that go on in others.</summary>
+    void OverGroups((string All, string Others) kernels, int rows, int start, int groups, int order, int result, int[] numbers)
+    {
+        var (blocks, listed, list) = (NewCount(), NewCount(), NewSlot());
+        Add(Step.Divide, blocks, rows, GpuCommands.RowsInTotal);
+        Add(Step.Scale, listed, blocks, 2);
+        Place(list, blocks, 6);
+        numbers = [Slot(start), groups, SlotOrNone(order), Slot(result), list, .. numbers];
+        Run(kernels.All, rows, [rows, .. numbers], group: GpuCommands.RowsInTotal);
+        Run(kernels.Others, listed, [listed, .. numbers]);
+        finished.Add(list);
+    }
+
     int SlotOrNone(int column) => column < 0 ? 0 : Slot(column);
 
     /// <summary>Adds the kernels of a command, pausing wherever one needs what another wrote.</summary>
@@ -657,7 +891,7 @@ sealed class GpuRecording
 
             case Sort sort:
                 PlaceColumn(sort.Order, Rows(sort.Rows));
-                foreach (var pause in SortInto(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
+                foreach (var pause in Sort(sort.Words, Rows(sort.Rows), Slot(sort.Order))) yield return pause;
                 break;
 
             case Divide divide:
@@ -684,22 +918,15 @@ sealed class GpuRecording
             case PickBest best:
                 PlaceColumn(best.Row, Rows(best.Groups));
                 Run(GpuCommands.Fill, Rows(best.Groups), [Rows(best.Groups), Slot(best.Row), -1]);
-                Run(
-                    GpuCommands.PickBest, Rows(best.Rows),
-                    [Rows(best.Rows), Slot(best.Start), Rows(best.Groups), SlotOrNone(best.Order), Slot(best.Row), best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)],
-                    group: GpuCommands.RowsInTotal);
+                OverGroups(GpuCommands.PickBest, Rows(best.Rows), best.Start, Rows(best.Groups), best.Order, best.Row, [best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)]);
                 break;
 
             case GroupTotal total:
             {
-                var rows = Rows(total.Rows);
-                var before = NewSlot();
-                Place(before, rows, 2, 2);
-                Total(Slot(total.Value), SlotOrNone(total.Order), rows, before, isWide: true);
-                yield return default;
-                finished.Add(before);
                 PlaceColumn(total.Total, Rows(total.Groups));
-                Run(GpuCommands.GroupTotal, Rows(total.Groups), [Rows(total.Groups), before, Slot(total.Start), Slot(total.Total)]);
+                var words = Scaled(Rows(total.Groups), 2);
+                Run(GpuCommands.Fill, words, [words, Slot(total.Total), 0]);
+                OverGroups(GpuCommands.GroupTotal, Rows(total.Rows), total.Start, Rows(total.Groups), total.Order, total.Total, [Slot(total.Value)]);
                 break;
             }
 

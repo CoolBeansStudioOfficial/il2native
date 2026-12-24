@@ -275,14 +275,50 @@ public class CommandTests
             }
     }
 
-    [Theory, MemberData(nameof(Sizes))]
+    /// <summary>Rows by keys that are places, also where most rows have one key, and where some keys are no places.</summary>
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    public void Lists(int size)
+    {
+        var random = new Random(size);
+        foreach (var word in Keys(random, size))
+            foreach (var places in (int[])[1, Math.Max(size / 3, 2)])
+                foreach (var isNumbered in (bool[])[false, true])
+                {
+                    var bench = new Bench();
+                    var keys = word.Select(k => random.Next(20) == 0 ? -1 : k).ToArray();
+                    var values = Numbers(random, size, 0, 1 << 20);
+                    var (rows, table) = bench.Input(keys, values);
+                    var (count, _) = bench.Input(new int[places]);
+                    int start = bench.Column(), members = bench.Column(), own = bench.Column(), order = bench.Column(), sorted = bench.Column(), place = bench.Column(), begin = bench.Column(), taken = bench.Column();
+
+                    // Cards put the rows of a key in any order, so each is compared once the lists are sorted.
+                    var (kept, index, flags) = (bench.Count(), bench.Column(), keys.Select(k => (uint)k < (uint)places ? 1 : 0).ToArray());
+                    var (all, given) = bench.Input(flags);
+                    var expected = Enumerable.Range(0, size).Where(i => flags[i] != 0).OrderBy(i => keys[i]).ThenBy(i => isNumbered ? i : values[i]).ToList();
+                    bench.Output(kept, own, sorted);
+                    var starts = new int[places + 1];
+                    foreach (var i in expected) starts[keys[i] + 1]++;
+                    for (var i = 0; i < places; i++) starts[i + 1] += starts[i];
+                    bench.Output(count, begin);
+                    bench.Check(
+                        [
+                            new Gather(table[0], isNumbered ? Schedule.RowNumber : table[1], rows, count, start, members),
+                            new Keep(given[0], all, kept, index),
+                            new Take(index, kept, [table[0]], [taken]), new Sort([taken], kept, order), new Take(order, kept, [taken], [own]),
+                            new Sort([own, members], kept, place), new Take(place, kept, [members], [sorted]),
+                            new Scatter(Schedule.RowNumber, start, count, count, begin, 0),
+                        ],
+                        [[expected.Select(i => keys[i]).ToArray(), expected.Select(i => isNumbered ? i : values[i]).ToArray()], [starts[..places]]]);
+                }
+    }
+
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
     public void Groups(int size)
     {
         var random = new Random(size);
-        foreach (var kinds in (int[])[1, 3, Math.Max(size / 2, 1)])
+        foreach (var word in Keys(random, size))
         {
             var bench = new Bench();
-            var word = Numbers(random, size, 0, kinds);
             var values = Enumerable.Range(0, size).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
             var order = Sorted(size, word);
             var (rows, table) = bench.Input(word, order, values);
@@ -350,6 +386,68 @@ public class CommandTests
 
                 int Compare(int[] words, int a, int b) => words.Select(w => ((uint)values[w][a]).CompareTo((uint)values[w][b])).FirstOrDefault(c => c != 0, a.CompareTo(b));
             }
+    }
+
+    /// <summary>
+    /// So many rows that cards may group them by a hash table, which is given up if a sample was wrong about how many groups there are. What the totals
+    /// are of is computed after the rows are sorted, and the rows of groups are looked up before their best ones are found. WebGPU only sorts them, which
+    /// other tests cover, and some of its cards cannot have so much memory at once.
+    /// </summary>
+    [Theory]
+    [InlineData(100, 0)]
+    [InlineData(40_000, 0)]
+    [InlineData(500_000, 0)]
+    [InlineData(1_000, 2_500_000)]
+    [InlineData(4_000_000, 0)]
+    public void Groups_of_many_rows(int groups, int alone)
+    {
+        const int Size = (1 << 22) + 1;
+        var random = new Random(groups);
+        int[] low = new int[Size], high = new int[Size], value = Numbers(random, Size, int.MinValue, int.MaxValue);
+        for (var i = 0; i < Size; i++)
+        {
+            // Some groups may have many rows, and all the others one, at the end where a few looks do not tell.
+            var group = i < Size - alone ? random.Next(groups) : groups + i;
+            (low[i], high[i]) = (group * 7919, group % 3);
+        }
+
+        var bench = new Bench();
+        var (rows, table) = bench.Input(high, low, value);
+        var (count, order, start) = (bench.Count(), bench.Column(), bench.Column());
+        int first = bench.Column(), last = bench.Column(), least = bench.Column(), before = bench.Column('w'), total = bench.Column('w'), key = bench.Column();
+        bench.Output(count, first, key, least, last, total);
+        var names = new Dictionary<(int, int), int>();
+        var (firsts, leasts, lasts, totals) = (new List<int>(), new List<int>(), new List<int>(), new List<long>());
+        for (var i = 0; i < Size; i++)
+        {
+            if (names.TryAdd((high[i], low[i]), firsts.Count))
+            {
+                firsts.Add(i);
+                leasts.Add(i);
+                lasts.Add(i);
+                totals.Add(i);
+                continue;
+            }
+
+            var group = names[(high[i], low[i])];
+            if ((uint)value[i] < (uint)value[leasts[group]]) leasts[group] = i;
+            if ((uint)value[i] >= (uint)value[lasts[group]]) lasts[group] = i;
+            totals[group] += i;
+        }
+
+        var sorted = names.OrderBy(n => n.Key.Item1).ThenBy(n => (uint)n.Key.Item2).Select(n => n.Value).ToArray();
+        long[] ones = new long[Size];
+        Array.Fill(ones, 1);
+        var (_, given) = bench.Input(ones);
+        Devices.WithOwn(library => bench.Check(
+            [
+                new Sort([table[0], table[1]], rows, order), new Divide([table[0], table[1]], order, rows, count, start), new Pick(order, start, count, false, first),
+                new Take(first, count, [table[1]], [key]), new PickBest([table[2]], order, rows, start, count, false, least),
+                new Canopy.Parallel.RunningTotal(given[0], rows, before), new GroupTotal(before, order, rows, start, count, total),
+                new PickBest([table[2]], order, rows, start, count, true, last),
+            ],
+            [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
+            devices: Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), memory: 1L << 30));
     }
 
     [Theory, MemberData(nameof(Sizes))]

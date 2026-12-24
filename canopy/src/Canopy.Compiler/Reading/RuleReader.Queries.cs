@@ -402,7 +402,7 @@ sealed partial class RuleReader
                 var arguments = call.Arguments.OrderBy(a => a.Parameter!.Ordinal)
                     .Select(a => ReadAs(model.Type(a.Parameter!.Type, a.Syntax.GetLocation()), a.Value)).ToList();
                 if (Nodes.All(described).Count() > Small) return Seq.Of<Piece>(new CallPiece(described.Name, arguments.ToSeq()));
-                return Settled(Nodes.Replace(described.Pieces, described.Parameters.Select((p, i) => (p.Id, Value: arguments[i])).ToDictionary(p => p.Id, p => p.Value)));
+                return Nodes.Replace(described.Pieces, described.Parameters.Select((p, i) => (p.Id, Value: arguments[i])).ToDictionary(p => p.Id, p => p.Value));
             case ISwitchExpressionOperation choice: return ((Written)ReadSwitch(choice)).Pieces;
             case ILocalReferenceOperation local when Lookup(local.Local, operation) is Written known: return known.Pieces;
             case IParameterReferenceOperation parameter when Lookup(parameter.Parameter, operation) is Written known: return known.Pieces;
@@ -416,9 +416,6 @@ sealed partial class RuleReader
 
     /// <summary>How many nodes a description may have to be put where it is called, so that what it reads can be solved with the rest.</summary>
     const int Small = 32;
-
-    /// <summary>The pieces of a function for these arguments, some of which may decide a choice.</summary>
-    static Seq<Piece> Settled(Seq<Piece> pieces) => Solving.Simplify.Pieces(Solving.Simplify.All(pieces));
 
     /// <summary>How many bytes a description is.</summary>
     internal static Expr SizeOf(Seq<Piece> pieces)
