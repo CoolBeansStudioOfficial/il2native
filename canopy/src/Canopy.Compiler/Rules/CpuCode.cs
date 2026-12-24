@@ -269,7 +269,7 @@ public static class CpuCode
         Act.GrowColumn => ResultColumn(line) + Write.Text(" = ") + ResultName(line) + Write.Text(".") + Storage(line.From) + Write.Text("(") + Number(line.B) + Write.Text("); "),
         Act.EndOfGrow => Write.Text("}\n"),
         Act.StoreMade => Texts.Indent(line.Depth) + ResultColumn(line) + Write.Text("[made") + ResultNumber(line) + Write.Text("] = ") + AsStored(line, 0, line.From == Primitive.I64) + Write.Text(";\n"),
-        _ => Texts.Indent(line.Depth) + Write.Text("made") + ResultNumber(line) + Write.Text("++;\n"),
+        _ => Texts.Indent(line.Depth) + Write.Text("made") + ResultNumber(line) + (line.Operands.At(0) is null ? Write.Text("++;\n") : Write.Text(" += ") + Of(line, 0) + Write.Text(" ? 1 : 0;\n")),
     };
 
     static Write Spread(Ref<Instruction> line) => Column(line.A) + Write.Text(", n") + Number(line.A) + Write.Text(", ") + Number(line.B) + Write.Text(", ") + Of(line, 1);
@@ -308,11 +308,15 @@ public static class CpuCode
     {
         Act.VectorAll => Write.Text("var kept = global::System.Numerics.Vector<int>.AllBitsSet;\n"),
         Act.VectorKeep => Write.Text("kept &= ") + Of(line, 0) + Write.Text(";\n"),
-        Act.VectorGrow => Write.Text("if (made > o.Size - global::System.Numerics.Vector<int>.Count) { o.Grow(made); made = o.Count; "),
-        Act.VectorPut => Write.Text("global::Canopy.Cpu.Compacting.Put(o") + Number(line.B) + Write.Text(", made, ") + Of(line, 0)
-            + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, kept);\n") : Write.Text(", kept);\n")),
-        _ => Write.Text("made += global::Canopy.Cpu.Compacting.CountOf(kept);\n"),
+        Act.VectorGrow => Write.Text("if (made") + ResultNumber(line) + Write.Text(" > ") + ResultName(line) + Write.Text(".Size - global::System.Numerics.Vector<int>.Count) { ") + ResultName(line) + Write.Text(".Grow(made") + ResultNumber(line)
+            + Write.Text("); made") + ResultNumber(line) + Write.Text(" = ") + ResultName(line) + Write.Text(".Count; "),
+        Act.VectorPut => Write.Text("global::Canopy.Cpu.Compacting.Put(") + ResultColumn(line) + Write.Text(", made") + ResultNumber(line) + Write.Text(", ") + Of(line, 0)
+            + (line.Kind == Primitive.Bool ? Write.Text(" & global::System.Numerics.Vector<int>.One, ") : Write.Text(", ")) + Kept(line, 1) + Write.Text(");\n"),
+        _ => Write.Text("made") + ResultNumber(line) + Write.Text(" += global::Canopy.Cpu.Compacting.CountOf(") + Kept(line, 0) + Write.Text(");\n"),
     };
+
+    /// <summary>Which rows are kept: those that an operand says, or that all conditions so far do.</summary>
+    static Write Kept(Ref<Instruction> line, int operand) => line.Operands.At(operand) is null ? Write.Text("kept") : Of(line, operand);
 
     static Write VectorValue(Ref<Instruction> line) => line.Do switch
     {

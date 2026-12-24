@@ -182,6 +182,24 @@ sealed class CSharpKernels(KernelRecorder recorder)
         return reads with { Columns = [.. reads.Columns, .. lists.Distinct()] };
     }
 
+    /// <summary>Goes over all rows, several at a time as far as that is possible.</summary>
+    void OverRows(KernelWriter writer)
+    {
+        if (writer.Lines.Vectors is { } lines)
+        {
+            Do(2, Act.FromFirst);
+            Do(2, Act.OverVectors);
+            if (lines.Any(l => l.Do == Act.VectorMade && l.Operands.Count == 0)) Do(3, Act.VectorAll);
+            Add(3, lines);
+            EndBlock(2);
+            Do(2, Act.OverRest);
+        }
+        else Do(2, Act.OverAll);
+
+        Add(3, writer);
+        EndBlock(2);
+    }
+
     /// <summary>
     /// Adds a merged kernel. Its body makes rows by giving a list of values for the columns that are written, inside
     /// whatever loops it began.
@@ -196,19 +214,7 @@ sealed class CSharpKernels(KernelRecorder recorder)
             AddBefore(writer);
             for (var i = 0; i < writes.Count; i++) Do(2, Act.NameOnly, 0, i, from: recorder.StoredAs(writes[i]));
             Do(2, Act.NoneMade);
-            if (writer.Lines.Vectors is { } lines)
-            {
-                Do(2, Act.FromFirst);
-                Do(2, Act.OverVectors);
-                Do(3, Act.VectorAll);
-                Add(3, lines);
-                EndBlock(2);
-                Do(2, Act.OverRest);
-            }
-            else Do(2, Act.OverAll);
-
-            Add(3, writer);
-            EndBlock(2);
+            OverRows(writer);
             Do(2, Act.GiveMade);
             AddAfter(writer);
             Do(0, Act.EndOfKernel);
@@ -222,11 +228,13 @@ sealed class CSharpKernels(KernelRecorder recorder)
     /// <param name="carried">The kinds of what is carried from outside, and how each begins at the very first row.</param>
     /// <param name="writes">The columns of each result, null for one that writes bytes, or none for one that stores its rows itself.</param>
     /// <param name="stored">The columns that results store themselves.</param>
+    /// <param name="mayBeVectors">Whether it may go over several rows at a time.</param>
     public KernelReads AddAlong(
-        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored)
+        IReadOnlyList<Primitive> carried, Func<KernelWriter, IReadOnlyList<Leaf>> begin, Action<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<IReadOnlyList<int>?> writes, IReadOnlyCollection<int> stored,
+        bool mayBeVectors = false)
     {
         var starts = recorder.Record(begin);
-        var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored);
+        var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored, mayBeVectors);
         return Later(() =>
         {
             Do(0, Act.Kernel, count++);
@@ -255,9 +263,7 @@ sealed class CSharpKernels(KernelRecorder recorder)
                 EndBlock(2);
             }
 
-            Do(2, Act.OverAll);
-            Add(3, writer);
-            EndBlock(2);
+            OverRows(writer);
             for (var i = 0; i < carried.Count; i++) Do(2, Act.GiveCarried, i, kind: carried[i], operands: $"s{i}");
             for (var r = 0; r < writes.Count; r++)
                 if (writes[r] is { Count: > 0 })

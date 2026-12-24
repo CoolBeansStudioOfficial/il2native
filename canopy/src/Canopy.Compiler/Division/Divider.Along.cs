@@ -69,6 +69,10 @@ sealed partial class Divider
             (reads, looked, measure) = ([.. reads.Concat(more).Distinct()], [.. looked.Concat(others).Distinct()], kernels++);
         }
 
+        // Whether all that is done for a row is quick, and only with what the row itself has.
+        bool ArePlain(IReadOnlyList<Result> results) => along is null && kinds.Count == 0 && inPlace.Count == 0 && toPlaces.Count == 0
+            && results.All(r => r.Output is Emit emit && ArePlainIn(owner.Row, solved, [r.Condition, .. emit.Columns]));
+
         var all = states.Aggregate(new List<string> { "" }, (before, state) =>
         {
             var values = new States(layouts, state.Before.Type).Values;
@@ -95,10 +99,25 @@ sealed partial class Divider
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
                     ? own
                     : [.. carried.Skip(states.TakeWhile(s => s != state).Sum(s => layouts.Leaves(s.Before.Type).Count)).Take(layouts.Leaves(state.Before.Type).Count)],
-                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, row);
+                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, row, ArePlain(results));
             },
             results.Count == 0 ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
-            results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes]);
+            results.Count == 0 ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes], ArePlain(results));
+    }
+
+    /// <summary>Whether expressions are made only of small numbers that a row has, and of what is quick to do with them.</summary>
+    bool ArePlainIn(Local row, Solved solved, IEnumerable<Expr> values)
+    {
+        var definitions = solved.Parts.OfType<Named>().ToDictionary(n => n.Variable.Id, n => n.Value);
+        return values.All(IsPlain);
+
+        bool IsPlain(Expr value) => layouts.Leaves(value.Type).All(k => !Layouts.IsWide(k) && k != Primitive.F32) && value switch
+        {
+            Local local => local.Equals(row) || (definitions.TryGetValue(local.Id, out var definition) && IsPlain(definition)),
+            ColumnOf column => column.Row.Equals(row),
+            Const or Unary or Binary or Plan.Convert or Choose or HasValue or ValueOf or Some or None => Nodes.Children(value).All(c => IsPlain((Expr)c)),
+            _ => false,
+        };
     }
 
     /// <summary>What each tree or graph gave the rows of its table. Several steps may use one.</summary>
@@ -152,9 +171,9 @@ sealed partial class Divider
 
     static void Write(
         KernelWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
-        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row)
+        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row, bool arePlain)
     {
-        var guard = Guard.Of(parts, results);
+        var guard = arePlain ? null : Guard.Of(parts, results);
         bool IsInside(object item) => guard?.Inside.Contains(item) == true;
         var outside = Needed(parts.Cast<object>().Concat(results).Where(i => i is not (Named or Climbed) && !IsInside(i)));
         foreach (var named in parts.OfType<Named>()) w.DefineLater(named.Variable.Id, named.Value);
@@ -196,6 +215,12 @@ sealed partial class Divider
             {
                 var (result, number) = (results[i], i);
                 if (IsInside(result) != isInside) continue;
+                if (arePlain)
+                {
+                    w.MakeIf(w.Evaluate(result.Condition).Only, number, [.. ((Emit)result.Output).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], writes[number]!);
+                    continue;
+                }
+
                 w.When(w.Evaluate(result.Condition).Only, () =>
                 {
                     if (inPlace.Contains(number)) w.StoreAt(writes[number]!, [.. ((Emit)result.Output).Columns.SelectMany(c => w.Parts(w.Evaluate(c)))], w.Evaluate(row!).Only);

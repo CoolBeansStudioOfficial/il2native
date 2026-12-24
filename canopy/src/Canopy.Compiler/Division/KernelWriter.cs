@@ -34,6 +34,9 @@ sealed class KernelWriter
     readonly Dictionary<Ref<Quantity>, Ref<Quantity>> looked = [];
     readonly Stack<Ref<Block>> loops = new();
 
+    /// <summary>The conditions of what the kernel does now.</summary>
+    readonly Stack<Ref<Quantity>> holding = new();
+
     /// <summary>The blocks that end with what they are in.</summary>
     readonly HashSet<Ref<Block>> rests = [];
     Ref<Block> block;
@@ -530,10 +533,19 @@ sealed class KernelWriter
             return;
         }
 
+        // What is asked again inside is known.
         var asked = Of(condition);
+        if (holding.Contains(asked))
+        {
+            then();
+            return;
+        }
+
         var from = effects;
         Do(Act.If, operands: asked);
+        holding.Push(asked);
         Inside(then);
+        holding.Pop();
         if (otherwise is null) return;
         Do(Act.Else);
         Inside(otherwise);
@@ -725,6 +737,21 @@ sealed class KernelWriter
         Do(Act.EndOfGrow, head: head);
         for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: made[i]);
         Do(Act.CountMade, x: result);
+    }
+
+    /// <summary>
+    /// The same if a condition holds. The row is stored in any case, and the next one over it if it does not, because whether it does cannot
+    /// be foreseen. Only for values that are quick to compute.
+    /// </summary>
+    public void MakeIf(Leaf condition, int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
+    {
+        List<Ref<Quantity>> made = [.. values.Select(Of)];
+        var (kept, head) = (Of(condition), effects);
+        Do(Act.Grow, x: result);
+        for (var i = 0; i < writes.Count; i++) Do(Act.GrowColumn, from: recorder.StoredAs(writes[i]), x: result, y: i, head: head);
+        Do(Act.EndOfGrow, head: head);
+        for (var i = 0; i < writes.Count; i++) Do(Act.StoreMade, values[i].Kind, recorder.StoredAs(writes[i]), result, i, operands: [made[i], kept]);
+        Do(Act.CountMade, x: result, operands: kept);
     }
 
     /// <summary>Writes pieces of bytes to one result of the general form.</summary>
