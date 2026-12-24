@@ -103,10 +103,37 @@ static class CudaCommands
         "at(1u)", "return popc(words(2u)[row]);",
         """
         var bits = words(2u)[row];
-        while (bits != 0u) {
-            words(3u)[place] = row * 32u + ctz(bits);
-            place += 1u;
-            bits = bits & (bits - 1u);
+        var out_ = words(3u);
+        var start = 0u;
+        var end = 0u;
+        if (row - lane + 32u <= (uint)at(1u)) {
+            start = shuffle(place, 0u);
+            end = shuffle(place + value, 31u);
+        }
+        if (end - start < 128u) {
+            while (bits != 0u) {
+                out_[place] = row * 32u + ctz(bits);
+                place += 1u;
+                bits = bits & (bits - 1u);
+            }
+        } else {
+            // Where many bits are set, a warp stores 32 numbers next to each other at a time, whichever of its words they are from.
+            for (uint first = start; first < end; first += 32u) {
+                var target = first + lane;
+                uint from = 0u;
+                for (uint far = 16u; far != 0u; far >>= 1u) {
+                    if (shuffle(place, from + far) <= target) { from += far; }
+                }
+                var word = shuffle(bits, from);
+                var rank = target - shuffle(place, from);
+                var source = shuffle(row, from);
+                uint bit = 0u;
+                for (uint wide = 16u; wide != 0u; wide >>= 1u) {
+                    var below = popc((word >> bit) & ((1u << wide) - 1u));
+                    if (rank >= below) { rank -= below; bit += wide; }
+                }
+                if (target < end) { out_[target] = source * 32u + bit; }
+            }
         }
         """,
         "state[arg(4u)] = total;", each: 4);
