@@ -313,11 +313,11 @@ static class CircleWays
 
     [Rule]
     static Facts<WayUpTo> Early(Table<WayUpTo> all, Table<CircleCount> counts) =>
-        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number >= 0 && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number);
 
     [Rule]
     static Facts<WayUpTo> Late(Table<WayUpTo> all, Table<CircleCount> counts) =>
-        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
+        from one in all join count in counts on one.Walk equals count.Walk where one.Circles < Splitting.Most && one.Circles < count.Number && one.Number >= 0 && one.Number < MostWays select new WayUpTo(one.Walk, one.Circles + 1, 2 * one.Number + 1);
 
     [Rule]
     static Facts<WayTake> Takes(Table<WayUpTo> all, Table<CircleCount> counts, Table<Circle> circles) =>
