@@ -324,6 +324,9 @@ sealed class CudaRecording
 
     // Commands.
 
+    /// <summary>Columns that the command which reads them now may do with as it likes.</summary>
+    HashSet<int> given = [];
+
     /// <summary>Where a command waits for the kernels it has added, before it adds more.</summary>
     readonly record struct Pause;
 
@@ -341,6 +344,8 @@ sealed class CudaRecording
             commands = commands.Except(folds);
         }
 
+        // What only one of the commands reads, and nobody after them.
+        given = [.. ended.Intersect(commands.SelectMany(c => Liveness.ColumnsOf(c).Distinct()).GroupBy(c => c).Where(c => c.Count() == 1).Select(c => c.Key))];
         var (withTiles, others) = (0, CudaSession.ChainsAside);
         var running = commands.Select(c => (c.Rule, Chain: ChainOf(c), Steps: Record(c).GetEnumerator())).ToList();
         while (true)
@@ -1390,6 +1395,40 @@ sealed class CudaRecording
                 foreach (var column in take.To) PlaceColumn(column, Rows(take.Rows));
                 RunCopy(CudaCommands.Take, Rows(take.Rows), Slot(take.Index), Copies(take.From, take.To));
                 break;
+
+            // If all rows are in one of the tables, and nobody needs that any more, its columns are the result. Others have no rows then.
+            case Concat { Rows.Length: < 5 } concat when concat.From.SelectMany(c => c).ToList() is var sources && sources.All(given.Contains) && sources.Distinct().Count() == sources.Count:
+            {
+                var (put, alone) = (NewCount(), concat.Rows.Select(_ => NewCount()).ToList());
+                Add(Step.Subtract, Rows(concat.Total), Rows(Schedule.One), Rows(Schedule.One));
+                foreach (var rows in concat.Rows) Add(Step.Add, Rows(concat.Total), Rows(concat.Total), Rows(rows));
+                Add(Step.Scale, put, Rows(concat.Total), 1);
+                foreach (var (rows, isAlone) in concat.Rows.Zip(alone))
+                {
+                    var others = NewCount();
+                    Add(Step.Subtract, others, Rows(concat.Total), Rows(rows));
+                    Add(Step.IfNot, isAlone, Rows(rows), others);
+                    Add(Step.Subtract, put, put, isAlone);
+                }
+
+                foreach (var column in concat.To) PlaceColumn(column, put);
+                var at = NewCount();
+                Add(Step.Subtract, at, Rows(Schedule.One), Rows(Schedule.One));
+                for (var i = 0; i < concat.Rows.Length; i++)
+                {
+                    var (copied, next) = (NewCount(), NewCount());
+                    Add(Step.Subtract, copied, Rows(concat.Rows[i]), alone[i]);
+                    RunCopy(CudaCommands.Append, copied, at, Copies(concat.From[i], concat.To));
+                    Add(Step.Add, next, at, Rows(concat.Rows[i]));
+                    at = next;
+                }
+
+                yield return default;
+                for (var i = 0; i < concat.Rows.Length; i++)
+                    foreach (var (source, to) in concat.From[i].Zip(concat.To))
+                        Add(Step.Exchange, Slot(to), Slot(source), alone[i]);
+                break;
+            }
 
             case Concat concat:
             {
