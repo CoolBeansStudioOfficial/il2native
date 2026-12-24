@@ -31,7 +31,8 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That what a relation has are rows of a table, whoever needs them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOfTable(Ref<Node> Relation);
 
-[Fact(Combine.Min)] public readonly partial record struct FirstSameSide(int Rows, Ref<SideOfStep> Side);
+/// <param name="ByBuckets">Whether they must be put into buckets even if they are in the order of their table. See <see cref="Meeting.MustHaveBuckets"/>.</param>
+[Fact(Combine.Min)] public readonly partial record struct FirstSameSide(int Rows, bool ByBuckets, Ref<SideOfStep> Side);
 
 /// <summary>That a step looks for the same rows by the same keys as one before it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SameSide(Ref<Node> User, int Number, Ref<Node> First, int FirstNumber);
@@ -65,7 +66,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(Reads = [
     typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SideOfStep), typeof(Slot),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(ComesFrom), typeof(ComesFromSecond)], Rules = [typeof(OfTables)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(RunsInRounds), typeof(ComesFrom), typeof(ComesFromSecond)], Rules = [typeof(OfTables)])]
 public static class Meeting
 {
     /// <summary>Which side a part of a step is, or -1.</summary>
@@ -120,17 +121,23 @@ public static class Meeting
         where side.KeysOfSide <= MostKeys(table)
         select new IsSearched(side);
 
+    /// <summary>Rows that meet conditions are found in the order of their table by all but those who only ask whether there are any. So these share with each other alone.</summary>
+    internal static bool MustHaveBuckets(Ref<Seek> side) => side.User.Kind == NodeKind.Exists && side.Relation.Kind != NodeKind.Scan;
+
     [Rule]
     static Facts<FirstSameSide> FirstOfSame(Table<SideOfStep> all, Table<Seek> sides) =>
-        from one in all.Rows join side in sides on new { one.User, one.Number } equals new { side.User, side.Number } where side.Relation.IsOfTable select new FirstSameSide(one.Rows, one);
+        from one in all.Rows
+        join side in sides.Rows on new { one.User, one.Number } equals new { side.User, side.Number }
+        where side.Relation.IsOfTable
+        select new FirstSameSide(one.Rows, MustHaveBuckets(side), one);
 
     [Rule]
     static Facts<SameSide> Same(Table<SideOfStep> all, Table<FirstSameSide> firsts, Table<Seek> sides) =>
         from one in all.Rows
-        join first in firsts on one.Rows equals first.Rows
-        where first.Side != one
-        join side in sides on new { one.User, one.Number } equals new { side.User, side.Number }
+        join side in sides.Rows on new { one.User, one.Number } equals new { side.User, side.Number }
         where side.Relation.IsOfTable
+        join first in firsts on new { one.Rows, ByBuckets = MustHaveBuckets(side) } equals new { first.Rows, first.ByBuckets }
+        where first.Side != one
         select new SameSide(one.User, one.Number, first.Side.User, first.Side.Number);
 
     [Rule]
@@ -173,7 +180,7 @@ public static class Meeting
     static Facts<Bucketing> Buckets(Table<OwnerIn> rules, Table<Seek> sides) =>
         from one in rules.Rows
         join side in sides.Rows on one.Rule equals side.User.Owner
-        where !side.IsSearched && !side.IsSharedSide && (!one.Rule.In.IsRepeat || side.User.IsInForeign)
+        where !side.IsSearched && !side.IsSharedSide && (!one.Rule.In.RunsInRounds || side.User.IsInForeign)
         from first in side.Relation.RouteFrom
         select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
 

@@ -11,6 +11,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
     readonly KernelLine[] lines = [.. output.KernelLine];
     readonly Quantity[] quantities = [.. output.Quantity];
     readonly Deed[] steps = [.. output.Deed];
+    readonly Effect[] effects = [.. output.Effect];
     readonly LineOperand[] operands = [.. output.LineOperand];
 
     /// <summary>What each line's value is called.</summary>
@@ -95,7 +96,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         {
             var line = lines[placed.Line.Index];
             var step = line.Step is { } s ? steps[s.Index] : (Deed?)null;
-            var effect = line.Effect is { } e ? bodies[e] : (Effect?)null;
+            var effect = line.Effect is { } e ? effects[e.Index] : (Effect?)null;
 
             // All pieces of a line have the name of the first.
             var name = names[placed.Line.Index - line.Piece];

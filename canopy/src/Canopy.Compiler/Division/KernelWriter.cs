@@ -32,14 +32,14 @@ sealed class KernelWriter
     /// <summary>What changes while the kernel runs, and what each was when it was last looked at.</summary>
     readonly HashSet<Ref<Recorded>> changing = [];
     readonly Dictionary<Ref<Recorded>, Ref<Recorded>> looked = [];
-    readonly Stack<Ref<Block>> loops = new();
+    readonly Stack<Ref<SaidBlock>> loops = new();
 
     /// <summary>The conditions of what the kernel does now.</summary>
     readonly Stack<Ref<Recorded>> holding = new();
 
     /// <summary>The blocks that end with what they are in.</summary>
-    readonly HashSet<Ref<Block>> rests = [];
-    Ref<Block> block;
+    readonly HashSet<Ref<SaidBlock>> rests = [];
+    Ref<SaidBlock> block;
     int effects;
 
     /// <param name="results">What a function gives. A kernel has none.</param>
@@ -47,11 +47,11 @@ sealed class KernelWriter
     {
         (this.recorder, bodies, layouts, this.changes, this.spreads, Results) = (recorder, recorder.Bodies, recorder.Layouts, [.. changes ?? []], spreads, results);
         (Body, Number) = bodies.Add(this, recorder.Target, results is not null, mayBeVectors);
-        block = bodies.Blocks.Add(new(Body, null, 0, 0, 0));
+        block = bodies.Blocks.Add(new(Body, bodies.Blocks.Count, null, 0, 0, 0));
         Current = Only(QuantityKind.Row, Primitive.I32);
     }
 
-    public Ref<Body> Body { get; }
+    public Ref<SaidBody> Body { get; }
 
     /// <summary>What the names of this part of a kernel begin with, if other parts share its scope.</summary>
     public string Prefix { get; set; } = "t";
@@ -139,10 +139,10 @@ sealed class KernelWriter
 
     // Effects.
 
-    Ref<Effect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<Block>? opens = null, int head = -1, params Ref<Recorded>?[] operands)
+    Ref<SaidEffect> Do(Act act, Primitive kind = default, Primitive from = default, int x = 0, int y = 0, int z = 0, Ref<SaidBlock>? opens = null, int head = -1, params Ref<Recorded>?[] operands)
     {
         var number = effects++;
-        return bodies.Add(new Effect(
+        return bodies.Add(new SaidEffect(
             block, number, head < 0 ? number : head, act, kind, from, x, y, z, opens, operands.ElementAtOrDefault(0), operands.ElementAtOrDefault(1), operands.ElementAtOrDefault(2), operands.ElementAtOrDefault(3)));
     }
 
@@ -154,7 +154,7 @@ sealed class KernelWriter
 
     /// <summary>Adds a block after an effect that begins it.</summary>
     /// <param name="from">The number of the effect before which everything comes that is computed for the block and is there before it.</param>
-    Ref<Block> Inner(int from, bool isLoop) => bodies.Blocks[block] is var outer ? bodies.Blocks.Add(new(Body, block, from, outer.Loops + (isLoop ? 1 : 0), outer.Depth + 1)) : throw new InvalidOperationException();
+    Ref<SaidBlock> Inner(int from, bool isLoop) => bodies.Blocks[block] is var outer ? bodies.Blocks.Add(new(Body, bodies.Blocks.Count, block, from, outer.Loops + (isLoop ? 1 : 0), outer.Depth + 1)) : throw new InvalidOperationException();
 
     void Begin(int from, bool isLoop, Act act = Act.Begin)
     {

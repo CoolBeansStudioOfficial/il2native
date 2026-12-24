@@ -80,8 +80,6 @@ sealed partial class Divider
 
     Local? RowOf(Solved solved) => uses.RowOf(solved);
 
-    bool IsOnlyRule(string fact) => uses.IsOnlyRule(fact);
-
     static void Write(
         KernelWriter w, Solved solved, IReadOnlyList<(AlongPhase Phase, object Node)> order, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
         IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row, bool arePlain)
