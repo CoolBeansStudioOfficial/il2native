@@ -11,7 +11,7 @@ namespace Canopy.Cuda;
 /// </remarks>
 static class CudaCommands
 {
-    /// <summary>Its part of an epoch, rows, input, order or 0, result, where the total goes or 0, whether it goes after the last row too.</summary>
+   /// <summary>Its part of an epoch, rows, input, order or 0, result, where the total goes or 0, whether it goes after the last row too.</summary>
     public static readonly string Total = CudaLibrary.Chain(
         "at(1u)",
         "return arg(3u) == 0u ? words(2u)[row] : words(2u)[words(3u)[row]];",
@@ -480,6 +480,6 @@ static class CudaCommands
     public static IReadOnlyList<string> All { get; } =
     [
         Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
-        CudaSorting.Sort, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All,
+        CudaSorting.Sort, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }

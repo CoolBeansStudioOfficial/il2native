@@ -83,14 +83,18 @@ static class Limits
             Rise => Proven(EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),
             Ascend => Proven(EachRow, "each row is solved once, after its children"),
             Walk => Proven(EachRow, "each row is marked once, by whichever core comes first"),
+            Collapse { IsEitherWay: true } => BestKnown(
+                "look at each row and each link once",
+                "every row knows one before it that is in its group. Each link brings two of these together, and whoever looks for the first of a group halves the way there, so a look takes a few steps however long the chains are",
+                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards"),
             Collapse when on == Backend.Cpu => BestKnown(
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. Slota, Rajamanickam and Madduri, IPDPS 2014, for several. " + FewerRounds + LocalSearch),
             Collapse when on == Backend.Cuda => BestKnown(
-                "look at each row and each link once", "rows in no circle are peeled off, then all that one row leads to and that leads to it is found, each with one look at every link, or less if long chains leave few rows ready. What is left learns through its links in rounds",
+                "look at each row and each link once", "rows in no circle are peeled off, and where long chains leave few of them ready, all rows of the chains learn over doubling distances whether they are. Then all that one row leads to and that leads to it is found, or less if few rows are ready. What is left learns through its links in rounds, and rows that lead to each other learn as one",
                 "Slota, Rajamanickam and Madduri, IPDPS 2014, for the first two. Alabandi, Sands, Biros and Burtscher, SC 2023, for the rest, where it was the fastest on graphics cards. " + FewerRounds),
             Collapse => BestKnown(
-                "look at each row and each link once", "every link in every round until nobody learns more",
+                "look at each row and each link once", "every link in every round until nobody learns more. Threads go over links near each other several times in a round, and rows that lead to each other learn as one",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
             Sort when on == Backend.Cpu => Proven(EachRow, "nothing more if rows are in order. Otherwise the words become numbers of 64 bits with no more of them than the values need, and a pass for each 11 of those bits puts them in order. Few rows are compared instead, which is faster for them"),
             Sort when on == Backend.Cuda => Proven(
@@ -98,8 +102,9 @@ static class Limits
                 "Adinets and Merrill, arXiv 2206.01784, for the passes"),
             Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
-                "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
-                "Wang, Fussell and Lin, PPoPP 2021, where it was the fastest on graphics cards. " + FewerRounds),
+                "go on with each row once, when its value is final",
+                "near values first, up to a limit that rises when nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
+                "Wang, Fussell and Lin, PPoPP 2021. Queues for threads, warps and the whole card together are faster, 1.9 to 2.7 times on average, by the card: Hu and others, arXiv 2602.10080. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",

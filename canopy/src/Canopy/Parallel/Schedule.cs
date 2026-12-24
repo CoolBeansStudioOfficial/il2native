@@ -135,7 +135,8 @@ public sealed record Scatter(int At, int Value, int Rows, int Places, int Result
 /// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
-public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
+/// <param name="IsEitherWay">Whether each link leads both ways.</param>
+public sealed record Collapse(int From, int To, int Links, int Rows, int Group, bool IsEitherWay = false) : Command;
 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
@@ -325,14 +326,20 @@ public sealed record Push(int Kernel, int[] Facts, int[] Reads, int[] Counts, in
 /// <param name="Rows">How many rows could have it.</param>
 /// <param name="Known">A bit for each row that has it.</param>
 /// <param name="New">On a graphics card, a bit for each row that has it since the last round, or -1 if nothing waits for it.</param>
-public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known, int New);
+/// <param name="Later">Another column of such bits, for those that are gone on with later.</param>
+public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known, int New, int Later = -1);
 
 /// <summary>Rows that have a fact as soon as others have one.</summary>
 /// <param name="From">Which of the facts they wait for.</param>
 /// <param name="Start">Where the links of each of its rows begin, or -1 if each has the one with its own number.</param>
 /// <param name="Members">The rows they lead to.</param>
 /// <param name="To">Which of the facts those rows get.</param>
-public sealed record SpreadLink(int From, int Start, int Members, int To);
+/// <param name="Kernel">
+/// If values spread: a kernel that writes the links, each with what it does to a value on its way. From them shortcuts are found if
+/// there are long chains. Without values it is -1.
+/// </param>
+/// <param name="Rows">How many links that kernel writes.</param>
+public sealed record SpreadLink(int From, int Start, int Members, int To, int Kernel = -1, int Rows = 0);
 
 /// <summary>Finds the rows whose bit is set, in order.</summary>
 public sealed record Unpack(int Bits, int Words, int Kept, int Index) : Command;
