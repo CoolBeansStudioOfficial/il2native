@@ -30,7 +30,11 @@ sealed partial class Divider
     /// <param name="Walk">Otherwise begins a loop that finds one after another.</param>
     /// <param name="Enter">What happens to each of them. It may go on to the next row.</param>
     /// <param name="Define">Only gives variables their meaning.</param>
-    sealed record Goes(Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define);
+    /// <param name="First">For what is found one after another: the first one, or a negative number, without a loop.</param>
+    /// <param name="Next">The column that says which one is after each.</param>
+    sealed record Goes(
+        Func<KernelWriter, (Leaf Start, Leaf Count)>? Range, Func<KernelWriter, Leaf>? Walk, Action<KernelWriter, Leaf> Enter, Action<KernelWriter, Leaf> Define,
+        Func<KernelWriter, Leaf>? First = null, int Next = -1);
 
     /// <summary>The rows a merged kernel goes over, and what it does with each.</summary>
     /// <param name="Variables">Those that the steps define.</param>
@@ -41,21 +45,10 @@ sealed partial class Divider
     /// <param name="Start">If the rows of each bucket are next to each other: where they begin in <paramref name="Members"/>.</param>
     sealed record Side(Route Route, IReadOnlyList<int> Words, int Heads, int Next, int Start = -1, int Members = -1);
 
-    /// <summary>One way to begin a rule in a round: with something new, and the rows it concerns.</summary>
-    /// <param name="Leaf">The part of the rule's rows that gives only those, or null to go over everything.</param>
-    /// <param name="Member">The step that goes over a growing set, if only its new members count.</param>
-    sealed record Drive(Relation? Leaf, Func<Route> Begin, Members? Member = null, Action<KernelWriter, Local>? DefineMember = null);
-
-    /// <summary>The facts of the repeat being divided.</summary>
-    Dictionary<string, Growing> repeating = [];
-
     /// <summary>The commands before the loop being divided.</summary>
     List<MadeCommand>? outside;
 
-    Drive? drive;
     readonly List<(Relation Relation, Seq<Expr> Keys, Side Side)> sides = [];
-    readonly Dictionary<(Relation, Expr), (int Start, int Members)> concerned = [];
-    readonly Dictionary<(Relation, Expr), (int Word, int Heads, int Next)> concernedGrowing = [];
 
     /// <summary>Whether a relation is steps that can be merged, and not only names for values.</summary>
     static bool IsRoute(Relation relation) => relation switch
@@ -109,7 +102,6 @@ sealed partial class Divider
 
     Route RouteOf(Relation relation, HashSet<int> needed)
     {
-        if (drive?.Leaf is { } leaf && ReferenceEquals(leaf, relation)) return drive.Begin();
         if (ready.TryGetValue(relation, out var known)) return new(known, [], []);
         switch (relation)
         {
@@ -147,18 +139,14 @@ sealed partial class Divider
             case Members members:
             {
                 var route = RouteOf(members.Input, With(needed, members.Set));
-                if (drive is { DefineMember: { } define } && ReferenceEquals(drive.Member, members)) route.Steps.Add(new(w => define(w, members.Member), w => define(w, members.Member)));
-                else route.Steps.Add(new(GoOver(members)));
+                route.Steps.Add(new(GoOver(members)));
                 route.Variables.Add(members.Member);
                 return route;
             }
 
             case Join join:
             {
-                // What is new drives, and looks the other side up.
-                var isSwapped = drive?.Leaf is { } begin && Contains(join.Right, begin);
-                var (driver, other) = isSwapped ? (join.Right, join.Left) : (join.Left, join.Right);
-                var (driverKeys, otherKeys) = isSwapped ? (join.RightKeys, join.LeftKeys) : (join.LeftKeys, join.RightKeys);
+                var (driver, other, driverKeys, otherKeys) = (join.Left, join.Right, join.LeftKeys, join.RightKeys);
                 var route = RouteOf(driver, With(needed, [.. driverKeys]));
                 if (InOrder(other, otherKeys, driverKeys, With(needed, [.. otherKeys])) is var (found, goes))
                 {
@@ -228,7 +216,7 @@ sealed partial class Divider
         return new(
             side.Start < 0 ? null : w => BucketOf(w, side.Start, w.BucketIn(side.Start, WordsOf(w, keys), w.RowCount(side.Route.From.Rows))),
             side.Start >= 0 ? null : w => w.Along(side.Heads, side.Next, WordsOf(w, keys)),
-            (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false));
+            (w, row) => Attach(w, row, true), (w, row) => Attach(w, row, false), side.Start >= 0 ? null : w => w.FirstOf(side.Heads, WordsOf(w, keys)), side.Next);
     }
 
     static Step HasSome(Goes rows) => new(w => w.Require(w.Op(BinaryKind.Greater, rows.Range!(w).Count, w.Int(0))), _ => { });
@@ -268,16 +256,13 @@ sealed partial class Divider
             scan = scan switch { Filter filter => filter.Input, Let let => let.Input, Present present => present.Input, Exists exists => exists.Input, _ => ((Fewer)scan).Input };
         }
 
-        if (scan is not Scan { Table: var name, Row: var row } || !layouts.Tables.TryGetValue(name, out var layout) || repeating.ContainsKey(name)) return null;
+        if (scan is not Scan { Table: var name, Row: var row } || !layouts.Tables.TryGetValue(name, out var layout)) return null;
         if (layout.Table is not FactTable { Nesting: 0, Limit: 0 } fact || fact.Columns[0].Type is not RefType about || keys.Distinct().Count() != keys.Count) return null;
         if (keys.Count > KeysOf(fact)) return null;
         var order = OrderOf(fact, row, keys);
         if (order.Contains(-1)) return null;
 
-        var begun = drive;
-        drive = null;
         var route = RouteOf(relation, needed);
-        drive = begun;
         if (layout.First < 0) Before(() => Begin(layout, layouts.Tables[about.Table].Rows));
         return (route, InOrder(layout, route, order, values));
     }
@@ -359,7 +344,8 @@ sealed partial class Divider
                 var (set, isUnknown) = (w.Evaluate(members.Set), IsUnknown(w));
                 return (w.If(isUnknown, w.Int(0), set.Leaves[0]), w.If(isUnknown, Everything(w), set.Leaves[1]));
             },
-            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define);
+            isList ? w => w.AlongSet(layout.Next, w.Evaluate(members.Set).Leaves[0], IsUnknown(w), Everything(w)) : null, Define, Define,
+            isList && fact.Limit == 0 ? w => w.Evaluate(members.Set).Leaves[0] : null, layout.Next);
     }
 
     /// <summary>
@@ -392,55 +378,40 @@ sealed partial class Divider
         foreach (var known in sides)
             if (ReferenceEquals(known.Relation, relation) && known.Keys.Equals(keys))
                 return known.Side;
-        var isFixed = !Reads(relation, repeating);
-        var side = isFixed ? Before(Make) : Make();
+        var side = Before(Make);
         sides.Add((relation, keys, side));
         return side;
 
         Side Make()
         {
-            // The other side of a join never begins with something new.
-            var begun = drive;
-            drive = null;
             var route = RouteOf(relation, needed);
             if (route.Steps.Any(s => s.Goes is not null)) route = new(Rows(relation, needed), [], []);
-            drive = begun;
-            if (isFixed)
-            {
                 // The rows of a bucket are next to each other, so threads can share them out evenly.
-                var stored = Enumerable.Range(0, keys.Sum(k => WordCount(k.Type))).Select(_ => Column()).ToList();
-                var (bucket, start, members) = (Column(), Column(), Column());
+            var stored = Enumerable.Range(0, keys.Sum(k => WordCount(k.Type))).Select(_ => Column()).ToList();
+            var (bucket, start, members) = (Column(), Column(), Column());
 
-                // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
-                var areNumbers = !isGpu && stored.Count <= 2;
-                if (areNumbers) cpu.Indexes.Add(start);
-                void Store(KernelWriter w)
-                {
-                    var values = WordsOf(w, keys);
-                    for (var i = 0; i < values.Count; i++) w.Store(stored[i], values[i]);
-                    w.Store(bucket, areNumbers ? w.Int(0) : w.Bucket(values, w.RowCount(route.From.Rows)));
-                }
-
-                if (route.Steps.Any(s => s.Run != s.Define)) ApplyToSome(route.From, [bucket, .. stored], w => w.Store(bucket, w.Int(-1)), w =>
-                {
-                    foreach (var step in route.Steps) step.Run!(w);
-                    Store(w);
-                });
-                else Apply(route.From, [.. stored, bucket], w =>
-                {
-                    foreach (var step in route.Steps) step.Define!(w);
-                    Store(w);
-                });
-                Command(CommandKind.Gather, bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : null);
-                return new(route, stored, -1, -1, start, members);
+            // On the CPU the numbers themselves are the buckets if they are close to each other. That is known when it runs.
+            var areNumbers = !isGpu && stored.Count <= 2;
+            if (areNumbers) cpu.Indexes.Add(start);
+            void Store(KernelWriter w)
+            {
+                var values = WordsOf(w, keys);
+                for (var i = 0; i < values.Count; i++) w.Store(stored[i], values[i]);
+                w.Store(bucket, areNumbers ? w.Int(0) : w.Bucket(values, w.RowCount(route.From.Rows)));
             }
 
-            var (words, heads, next) = Chain(route.From, w =>
+            if (route.Steps.Any(s => s.Run != s.Define)) ApplyToSome(route.From, [bucket, .. stored], w => w.Store(bucket, w.Int(-1)), w =>
+            {
+                foreach (var step in route.Steps) step.Run!(w);
+                Store(w);
+            });
+            else Apply(route.From, [.. stored, bucket], w =>
             {
                 foreach (var step in route.Steps) step.Define!(w);
-                return [.. keys.SelectMany(k => w.Words(w.Evaluate(k)))];
-            }, keys.Sum(k => WordCount(k.Type)));
-            return new(route, words, heads, next);
+                Store(w);
+            });
+            Command(CommandKind.Gather, bucket, RowNumber, route.From.Rows, route.From.Rows, start, members, areNumbers ? stored : null);
+            return new(route, stored, -1, -1, start, members);
         }
     }
 
@@ -456,25 +427,6 @@ sealed partial class Divider
 
         var (reads, looked) = isGpu ? card.AddStage(Bound, writes, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true);
         Command(CommandKind.Apply, kernels++, rows.Rows, 1, reads, looked, writes);
-    }
-
-    (IReadOnlyList<int> Words, int Heads, int Next) Chain(Frame rows, Func<KernelWriter, IReadOnlyList<Leaf>> words, int count)
-    {
-        var columns = Enumerable.Range(0, count).Select(_ => Column()).ToList();
-        var (heads, next) = (Column(), Column());
-        IReadOnlyList<Leaf> Bound(KernelWriter w)
-        {
-            w.Bind(rows.Variables);
-            return words(w);
-        }
-
-        var (reads, looked) = isGpu ? card.AddChain(Bound, columns, heads, next) : cpu.Add(w =>
-        {
-            var values = Bound(w);
-            for (var i = 0; i < values.Count; i++) w.Store(columns[i], values[i]);
-        }, columns);
-        Command(CommandKind.Chain, kernels++, rows.Rows, reads, looked, columns, heads, next);
-        return (columns, heads, next);
     }
 
     /// <summary>Runs a route as one kernel that makes some columns.</summary>
@@ -635,84 +587,6 @@ sealed partial class Divider
         return new(rows, kept.Select((v, i) => (v.Id, Source: new Source(v.Type, columns[i], sets[i]))).ToDictionary(v => v.Id, v => v.Source));
     }
 
-    // Repeats.
-
-    /// <summary>One way to begin for each place where a rule reads a growing fact.</summary>
-    IReadOnlyList<Drive> DrivesOf(Rule step, IReadOnlyList<Relation> leaves)
-    {
-        var nodes = Nodes.All(step).ToList();
-        var scans = nodes.OfType<Scan>().Where(s => repeating.ContainsKey(s.Table)).ToList();
-        var drives = scans.ConvertAll(s => new Drive(s, () =>
-            new(new(repeating[s.Table].New.Rows, new() { [s.Row.Id] = new(s.Row.Type, [repeating[s.Table].New.Place]) }), [], [])));
-        foreach (var read in nodes.OfType<FactOf>().Where(f => repeating.ContainsKey(f.Fact)).Distinct())
-        {
-            var fact = repeating[read.Fact];
-            var leaf = LeafOf(read.Row, step.Rows, leaves, scans);
-            if (leaf is null) return [new(null, null!)];
-
-            // A set that is only gone through gives nothing new but its new members.
-            var going = nodes.OfType<Members>().Where(m => m.Set.Equals(read)).ToList();
-            var isGoneThrough = fact.Fact.Combine == Combining.Union && fact.Fact.Limit == 0 && going.Count == 1
-                && nodes.Count(n => n.Equals(read)) == 1;
-            var columns = layouts.Tables[read.Fact].Columns;
-            var from = isGoneThrough
-                ? new Frame(fact.New.Rows, [])
-                : new Frame(fact.Changed.Rows, []);
-            drives.Add(new(
-                leaf,
-                () => Concerned(leaf, read.Row, step.Rows, from, w => isGoneThrough ? w.ColumnAt(columns[0][0], w.Column(fact.New.Place)) : w.Column(fact.Changed.Row)),
-                isGoneThrough ? going[0] : null,
-                isGoneThrough ? (w, member) => w.Define(member.Id, w.ReadAt(new(member.Type, columns[fact.Fact.Keys]), w.Column(fact.New.Place))) : null));
-        }
-
-        return drives;
-    }
-
-    /// <summary>Goes from rows of another table to the rows of a leaf that refer to them.</summary>
-    Route Concerned(Relation leaf, Expr reference, Relation rows, Frame from, Func<KernelWriter, Leaf> target)
-    {
-        if (leaf is Scan scan && repeating.ContainsKey(scan.Table))
-        {
-            var row = new Dictionary<int, Source> { [scan.Row.Id] = new(scan.Row.Type, []) };
-            if (reference is Local own && own.Equals(scan.Row))
-                return new(from, [new(w => w.Attach(row, target(w)), w => w.Attach(row, target(w)))], [scan.Row]);
-
-            if (!concernedGrowing.TryGetValue((leaf, reference), out var chain))
-            {
-                var (words, heads, next) = Chain(new(layouts.Tables[scan.Table].Rows, row), w =>
-                {
-                    DefineFor(w, reference, rows, row.Keys);
-                    return [w.Evaluate(reference).Only];
-                }, 1);
-                concernedGrowing.Add((leaf, reference), chain = (words[0], heads, next));
-            }
-
-            return new(from, [new(new Goes(null, w => w.Along(chain.Heads, chain.Next, [target(w)]), (w, at) =>
-            {
-                w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(chain.Word, at), target(w)));
-                w.Attach(row, at);
-            }, (w, at) => w.Attach(row, at)))], [scan.Row]);
-        }
-
-        var all = ready[leaf];
-        if (!concerned.TryGetValue((leaf, reference), out var lists))
-            concerned.Add((leaf, reference), lists = Before(() =>
-            {
-                var key = Column();
-                Apply(all, [key], w =>
-                {
-                    // A reference that is missing may be anything here. The rule itself will drop its row.
-                    DefineFor(w, reference, rows, all.Variables.Keys);
-                    w.Store(key, w.Evaluate(reference).Only);
-                });
-                var (start, members) = (Column(), Column());
-                Command(CommandKind.Gather, key, RowNumber, all.Rows, layouts.Tables[((RefType)reference.Type).Table].Rows, start, members);
-                return (start, members);
-            }));
-        void Attach(KernelWriter w, Leaf row) => w.Attach(all.Variables, w.ColumnAt(lists.Members, row));
-        return new(from, [new(new Goes(w => BucketOf(w, lists.Start, target(w)), null, Attach, Attach))], [.. all.Variables.Select(v => new Local(v.Value.Type, v.Key))]);
-    }
-
     /// <summary>Defines what an expression needs besides the variables that are there.</summary>
     static void DefineFor(KernelWriter w, Expr value, Relation rows, IEnumerable<int> there)
     {
@@ -722,28 +596,5 @@ sealed partial class Divider
             DefineFor(w, definition, rows, there);
             w.DefineLater(variable, definition);
         }
-    }
-
-    /// <summary>The one leaf, finished or growing, that decides a value which never changes. Null if there is none.</summary>
-    Relation? LeafOf(Expr value, Relation rows, IReadOnlyList<Relation> leaves, IReadOnlyList<Scan> scans)
-    {
-        foreach (var node in Nodes.All(value))
-        {
-            if (node is FactOf fact && repeating.ContainsKey(fact.Fact)) return null;
-            if (node is ColumnOf column && repeating.TryGetValue(column.Table, out var growing)
-                && growing.Fact.HasValue && growing.Fact.Combine != Combining.Only && column.Name == growing.Fact.Columns[growing.Fact.Keys].Name) return null;
-        }
-
-        Relation? found = null;
-        foreach (var variable in VariablesOf([value]))
-        {
-            var leaf = leaves.FirstOrDefault(l => ready[l].Variables.ContainsKey(variable))
-                ?? scans.FirstOrDefault(s => s.Row.Id == variable)
-                ?? (DefinitionOf(variable, rows) is { } definition ? LeafOf(definition, rows, leaves, scans) : null);
-            if (leaf is null || (found is not null && !ReferenceEquals(found, leaf))) return null;
-            found = leaf;
-        }
-
-        return found;
     }
 }

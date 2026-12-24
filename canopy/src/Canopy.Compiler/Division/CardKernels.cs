@@ -48,7 +48,14 @@ abstract class CardKernels
     public abstract KernelReads AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts, int changed, int rows);
 
     /// <summary>Adds a kernel that lets what is new spread to the rows that wait for it.</summary>
-    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed);
+    /// <param name="passing">How many lists of links there are that shortcuts can be found from. With any, the kernel goes along shortcuts too.</param>
+    public abstract KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing);
+
+    /// <summary>Whether that kernel can go along shortcuts for these facts.</summary>
+    public abstract bool HasShortcuts(IReadOnlyList<Spreading> given);
+
+    /// <summary>Adds a kernel that writes the links of some rows, for shortcuts.</summary>
+    public abstract KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link);
 
     /// <summary>The shape of a fold, or null if this device has no room for its maps.</summary>
     /// <param name="totals">For each total whether it has 64 bits.</param>

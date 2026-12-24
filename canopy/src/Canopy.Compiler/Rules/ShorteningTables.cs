@@ -91,23 +91,38 @@ public enum ClauseKind
 /// <summary>That a tree does not only pass on that something is so.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsUnfit(Ref<Saying> Saying);
 
-// How much there is to look at.
+// How the rows of a clause are chosen: one step after another, each for a variable or for a test that asks for a fact.
 
-/// <summary>How many cases there are, and how many rows the largest has.</summary>
-public readonly record struct Extent(int Cases, int Rows);
+/// <summary>The number of a step among all. Those of a clause follow each other.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StepNumber(Ref<Item> Item, int Number);
 
-[Fact(Combine.Only)] public readonly partial record struct ExtentOf(Ref<Item> Item, Extent Extent);
+[Fact(Combine.Min)] public readonly partial record struct FirstStep(Ref<Clause> Clause, int Number);
 
-[Fact(Combine.Only)] public readonly partial record struct ExtentUpTo(Ref<Item> Item, Extent Extent);
+[Fact(Combine.Max)] public readonly partial record struct LastStep(Ref<Clause> Clause, int Number);
 
-[Fact(Combine.Only)] public readonly partial record struct SizeOf(Ref<Clause> Clause, Extent Extent);
+/// <summary>In how many ways steps can be done, and how many rows they have at most.</summary>
+public readonly record struct Extent(int Ways, int Rows);
 
-/// <summary>The same for all clauses that make a fact, up to one of them and for all.</summary>
-[Fact(Combine.Only)] public readonly partial record struct MakersUpTo(Ref<Clause> Last, Extent Extent);
+/// <summary>That the ways of a clause are counted, if there are so many rows to choose from for each variable.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsCounted(int Among, Ref<Clause> Clause);
 
-[Fact(Combine.Only)] public readonly partial record struct MakersOf(Ref<Declared> Fact, Extent Extent);
+[Fact(Combine.Only)] public readonly partial record struct ExtentOf(int Among, Ref<Item> Step, Extent Extent);
+
+/// <summary>The same for all steps up to one.</summary>
+[Fact(Combine.Only)] public readonly partial record struct ExtentUpTo(int Among, Ref<Item> Step, Extent Extent);
+
+[Fact(Combine.Only)] public readonly partial record struct SizeOf(int Among, Ref<Clause> Clause, Extent Extent);
+
+/// <summary>The same for all clauses that make a fact, up to one of them.</summary>
+[Fact(Combine.Only)] public readonly partial record struct MakersUpTo(int Among, Ref<Clause> Last, Extent Extent);
 
 [Fact(Combine.Max)] public readonly partial record struct LastPlace(Ref<Declared> Fact, int Place);
+
+/// <summary>In how many cases a clause can make its fact.</summary>
+[Fact(Combine.Only)] public readonly partial record struct CasesOf(Ref<Clause> Clause, Extent Extent);
+
+/// <summary>How many rows the steps before one have.</summary>
+[Fact(Combine.Only)] public readonly partial record struct RowsBefore(Ref<Item> Step, int Rows);
 
 // What is to be shown.
 
@@ -141,56 +156,66 @@ public readonly record struct Extent(int Cases, int Rows);
 /// <param name="As">The fact that its own is taken for.</param>
 [Fact(Combine.Any)] public readonly partial record struct IsCased(Ref<Clause> Of, Ref<Declared>? As);
 
-/// <summary>That a clause may be used in the cases of another one, itself or for what it needs.</summary>
-[Fact(Combine.Any)] public readonly partial record struct MayUse(Ref<Clause> Of, Ref<Declared>? As, Ref<Clause> By);
+/// <summary>That a clause is used in the cases of another one, itself or for what it needs.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsTried(Ref<Clause> Of, Ref<Clause> By);
 
-/// <summary>That a clause is used where there are so many rows.</summary>
-[Fact(Combine.Any)] public readonly partial record struct UsedAmong(int Rows, Ref<Clause> Clause);
+/// <summary>That rows are wanted for a clause.</summary>
+/// <param name="For">The clause whose cases they are for.</param>
+/// <param name="IsAny">Whether they are any rows, numbered from a number on. Otherwise they are chosen from those of a case.</param>
+[Fact(Combine.Any)] public readonly partial record struct IsSought(Ref<Clause> Clause, Ref<Clause> For, bool IsAny, int From);
 
-/// <summary>In how many ways the rows of a clause can be chosen there, up to one of them and for all.</summary>
-[Fact(Combine.Only)] public readonly partial record struct WaysUpTo(int Rows, Ref<Item> Item, int Ways);
+/// <summary>A row that some case of a clause has.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasAny(Ref<Clause> Clause, Ref<Declared> Table, Ref<Typed> Type, int Number);
 
-[Fact(Combine.Only)] public readonly partial record struct WaysOf(int Rows, Ref<Clause> Clause, int Ways);
+// Rows and terms.
 
-/// <summary>How many rows of a fact can be found there, by the clauses up to one.</summary>
-[Fact(Combine.Only)] public readonly partial record struct FoundUpTo(int Rows, Ref<Clause> Last, int Found);
+/// <summary>A clause with rows for its steps up to some.</summary>
+/// <param name="Step">The last one. If it is missing, there are none yet.</param>
+/// <param name="Row">The row, or for a test the fact that it asks for, if that is looked into.</param>
+/// <param name="By">What makes that fact.</param>
+[Fact(Combine.Any, Nesting = 6000)] public readonly partial record struct Placed(Ref<Clause> Of, Ref<Placed>? Before, Ref<Item>? Step, Ref<Term>? Row, Ref<Placed>? By);
 
-/// <summary>That a clause is tried in the cases of another one.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsTried(Ref<Clause> Of, Ref<Declared>? As, Ref<Clause> By);
+/// <summary>What rows are for. See <see cref="IsSought"/>.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsUsedFor(Ref<Placed> Placed, Ref<Clause> For, bool IsAny, int From);
 
-// Cases.
+/// <summary>A row that some case of a clause has, or is about.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MayHave(Ref<Clause> Clause, Ref<Declared> Table, Ref<Term> Row);
 
-/// <summary>A clause with rows for its items up to some place.</summary>
-/// <param name="Item">The last one. If it is missing, there are none yet.</param>
-/// <param name="By">What makes the fact that the item asks for, if that is looked at instead.</param>
-[Fact(Combine.Any, Nesting = 6000)] public readonly partial record struct Placed(Ref<Clause> Of, Ref<Placed>? Before, Ref<Item>? Item, Ref<Term>? Row, Ref<Placed>? By);
-
-/// <summary>That rows are any rows. They are numbered from one number on, and the next is free.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsAny(Ref<Placed> Placed, int From, int Next);
-
-/// <summary>That any rows are wanted for a clause, numbered from a number on.</summary>
-[Fact(Combine.Any)] public readonly partial record struct AsksAny(Ref<Clause> Clause, int From);
-
-/// <summary>How any rows go on.</summary>
-[Fact(Combine.Any)] public readonly partial record struct GoesOnWith(Ref<Placed> Before, int From, int Next, Ref<Term>? Row, Ref<Placed>? By);
-
-/// <summary>The same without what comes after the rows.</summary>
-[Fact(Combine.Only)] public readonly partial record struct RowsOf(Ref<Placed> Placed, Ref<Placed> Rows);
+/// <summary>How they go on.</summary>
+[Fact(Combine.Any)] public readonly partial record struct GoesOnWith(Ref<Placed> Before, Ref<Clause> For, bool IsAny, int From, Ref<Item> Step, Ref<Term>? Row, Ref<Placed>? By);
 
 /// <summary>What a formula says of some rows.</summary>
 [Fact(Combine.Only)] public readonly partial record struct SaysOf(Ref<Placed> Rows, Ref<Formula> Formula, Ref<Term> Term);
 
 [Fact(Combine.Any)] public readonly partial record struct PartsOf(Ref<Placed> Rows, Ref<Formula> Formula, Ref<Term> A, Ref<Term> B, Ref<Term> C);
 
-/// <summary>One of the ways in which a clause can make its fact, by what the facts that it asks for are made from.</summary>
-[Fact(Combine.Any, Nesting = 6001)] public readonly partial record struct Case(Ref<Placed> Root, Ref<Declared>? As);
+/// <summary>That a step comes before others, or is the last of them itself.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasStep(Ref<Placed> Rows, Ref<Placed> Step);
 
-/// <summary>What there is in a case.</summary>
-/// <param name="Depth">How many clauses it is behind the first.</param>
-[Fact(Combine.Any)] public readonly partial record struct IsInCase(Ref<Case> In, Ref<Placed> Placed, int Depth);
+/// <summary>A clause with its rows, and one that makes a fact for it, itself or through others.</summary>
+/// <param name="Depth">How many clauses are between them.</param>
+[Fact(Combine.Any)] public readonly partial record struct RestsOn(Ref<Placed> Rows, Ref<Placed> Other, int Depth);
+
+/// <summary>What makes the fact that a test asks for.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsMetBy(Ref<Placed> Rows, Ref<Item> Test, Ref<Placed> Step);
+
+[Fact(Combine.Union)] public readonly partial record struct LooksInto(Ref<Placed> Rows, Ref<Item> Test);
+
+// Cases.
+
+/// <summary>One of the ways in which a clause can make its fact, by what the facts that it asks for are made from.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Case(Ref<Placed> Root, Ref<Declared>? As);
+
+[Fact(Combine.Union)] public readonly partial record struct HasRow(Ref<Case> In, Ref<Term> Row);
+
+/// <summary>That a clause was given a row that a case does not have.</summary>
+[Fact(Combine.Union)] public readonly partial record struct IsForeign(Ref<Case> In, Ref<Placed> Rows);
+
+/// <summary>That a clause is tried on rows of a case.</summary>
+[Fact(Combine.Any)] public readonly partial record struct TriesOn(Ref<Case> In, Ref<Placed> Rows);
 
 /// <summary>A term in a case.</summary>
-[Fact(Combine.Any, Nesting = 6002)] public readonly partial record struct At(Ref<Case> In, Ref<Term> Term);
+[Fact(Combine.Any)] public readonly partial record struct At(Ref<Case> In, Ref<Term> Term);
 
 [Fact(Combine.Only)] public readonly partial record struct AtA(Ref<At> Of, Ref<At> Part);
 
@@ -201,31 +226,23 @@ public readonly record struct Extent(int Cases, int Rows);
 /// <summary>That a term is so in a case from the start.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsGiven(Ref<Case> In, Ref<Term> Term);
 
-[Fact(Combine.Any)] public readonly partial record struct IsAlike(Ref<Case> In, Ref<Term> One, Ref<Term> Other);
+/// <summary>That two terms are the same in a case, because what makes a fact was looked into for a test.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsAlike(Ref<Case> In, int Depth, Ref<Item> Test, Ref<At> One, Ref<At> Other);
+
+/// <summary>What a test says of the rows of its clause.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SaysTest(Ref<Placed> Rows, Ref<Item> Test, Ref<Term> Term);
+
+/// <summary>That a clause and its rows are there in a case, or are tried in it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsLookedAt(Ref<Case> In, Ref<Placed> Rows);
 
 /// <summary>All that is the same as a term in a case, itself too.</summary>
 [Fact(Combine.Union)] public readonly partial record struct SameAs(Ref<At> One, Ref<At> Other);
 
-/// <summary>That something is so because the rows of the case are there.</summary>
+/// <summary>That something is so in a case.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsKnown(Ref<At> At);
 
-/// <summary>That it is so, by what follows from that.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Holds(Ref<At> At);
-
-/// <summary>That an optional has a value.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsThere(Ref<At> At);
-
-/// <summary>A row of a table that is there in a case.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsRow(Ref<Case> In, Ref<Declared> Table, Ref<Term> Row);
-
-/// <summary>A row that is tried for the next item of a clause.</summary>
-[Fact(Combine.Any)] public readonly partial record struct TriesRow(Ref<Case> In, Ref<Placed> Before, Ref<Item> Item, Ref<Term> Row);
-
-/// <summary>That the items of a clause up to some place are met by rows of a case.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsMet(Ref<Case> In, Ref<Placed> Placed, int Items);
-
-/// <summary>What a clause finds in a case.</summary>
-[Fact(Combine.Any)] public readonly partial record struct Finds(Ref<Case> In, Ref<Clause> By, Ref<At> Made);
+/// <summary>That a test of a clause that is tried does not hold.</summary>
+[Fact(Combine.Union)] public readonly partial record struct Misses(Ref<Case> In, Ref<Placed> Rows);
 
 // What was shown.
 
@@ -283,8 +300,8 @@ public readonly record struct Extent(int Cases, int Rows);
 
 [Fact(Combine.Union)] public readonly partial record struct IsGroupIn(Ref<Basis> By, Ref<At> Group);
 
-/// <summary>A test of a case that is still there.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsTest(Ref<Case> In, int Depth, Ref<Placed> Step, Ref<At> At);
+/// <summary>A test of a case that nothing was looked into for.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsTest(Ref<Case> In, int Depth, Ref<Item> Test, Ref<At> At);
 
 /// <summary>That the group of something gives the fact on.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsGiver(Ref<At> Group);
@@ -302,12 +319,12 @@ public enum TestKind
 }
 
 /// <summary>That something is to be the same as all that is the same in the case.</summary>
-[Fact(Combine.Any)] public readonly partial record struct MustEqual(Ref<Basis> In, int Depth, Ref<Placed> Step, Ref<At> At);
+[Fact(Combine.Any)] public readonly partial record struct MustEqual(Ref<Basis> In, int Depth, Ref<Item> Test, Ref<At> At);
 
 [Fact(Combine.Union)] public readonly partial record struct IsUnasked(Ref<Basis> In, Ref<At> At);
 
 /// <summary>A test of a rule that is written anew.</summary>
-[Fact(Combine.Any)] public readonly partial record struct NewTest(Ref<Basis> In, TestKind Kind, int Depth, Ref<Placed> Step, Ref<At> At);
+[Fact(Combine.Any)] public readonly partial record struct NewTest(Ref<Basis> In, TestKind Kind, int Depth, Ref<Item> Test, Ref<At> At);
 
 /// <summary>That something cannot be said by the row.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsUnsaid(Ref<Basis> In);

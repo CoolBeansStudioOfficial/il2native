@@ -296,6 +296,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
         {
             var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+            if (command is Canopy.Cuda.Grouping) command = new Canopy.Cuda.Grouping(new([], 0, 0), new([], 0, 0, 0, 0), []);
             foreach (var backend in Enum.GetValues<Backend>())
             {
                 var limit = Limits.Of(command, backend);

@@ -56,8 +56,7 @@ sealed partial class Divider
         // else grows.
         var growing = GrowingOf(plan, repeat);
         if (isMerged && LinkedBothWays(repeat, growing, IsSolved, layouts) is { } links) Unite(repeat, growing, links);
-        else if (SpreadsBy(repeat, growing, layouts) is { } waits) Push(repeat, growing, waits);
-        else Grow(repeat);
+        else Push(repeat, growing, SpreadsBy(repeat, growing, layouts)!);
     }
 
     static Dictionary<string, Growing> GrowingOf(Pipeline plan, Repeat repeat) => repeat.Grows.ToDictionary(f => f, f => new Growing((FactTable)plan.Contents.Tables.First(t => t.Name == f)));
@@ -99,33 +98,11 @@ sealed partial class Divider
     /// <summary>Facts whose rows are already in order and different.</summary>
     readonly HashSet<string> finished = [];
 
-    void Produce(Rule step, Dictionary<string, Growing> growing)
-    {
-        var part = Emitted(step, (Emit)step.Output);
-        growing[((Emit)step.Output).Fact].Parts.Add(part);
-        if (rule >= 0) Command(CommandKind.Tally, rules[rule].Rows, part.Rows);
-    }
-
     static bool Reads(object part, Dictionary<string, Growing> growing) => Nodes.All(part).Any(n => n switch
     {
         Scan scan => growing.ContainsKey(scan.Table),
         FactOf fact => growing.ContainsKey(fact.Fact),
         ColumnOf column => growing.ContainsKey(column.Table),
-        _ => false,
-    });
-
-    /// <summary>The largest parts of a relation that read nothing unfinished.</summary>
-    static IEnumerable<Relation> Finished(Relation relation, Dictionary<string, Growing> growing) =>
-        relation is Unit ? []
-        : !Reads(relation, growing) ? [relation]
-        : Nodes.Children(relation).OfType<Relation>().SelectMany(r => Finished(r, growing));
-
-    /// <summary>Whether a rule gives nothing as long as there are no facts.</summary>
-    static bool NeedsFacts(Rule step, Dictionary<string, Growing> growing) => Nodes.All(step.Rows).Any(n => n switch
-    {
-        Scan scan => growing.ContainsKey(scan.Table),
-        Present { Optional: FactOf fact } => growing.ContainsKey(fact.Fact),
-        Members { Set: FactOf fact } => growing.ContainsKey(fact.Fact),
         _ => false,
     });
 

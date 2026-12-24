@@ -46,7 +46,7 @@ namespace Canopy.Compiler.Rules;
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRepeat), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
-        typeof(TableColumn), typeof(Slot), typeof(MeetsSome), typeof(MeetsSomeOfFirst), typeof(Seek), typeof(WordsOfSide), typeof(IsLookedFor), typeof(IsStored), typeof(IsOnlyGoneThrough), typeof(DeepestIn),
+        typeof(TableColumn), typeof(Slot), typeof(MeetsSome), typeof(MeetsSomeOfFirst), typeof(Seek), typeof(WordsOfSide), typeof(IsLookedFor), typeof(IsStored), typeof(IsInForeign), typeof(IsOnlyGoneThrough), typeof(DeepestIn), typeof(RoundRepeat), typeof(IsWithoutLoop), typeof(FlowRepeat),
         typeof(RouteOf), typeof(RouteFrom), typeof(GrownOf), typeof(StillGrows), typeof(BeginsAnew), typeof(BeginsAt), typeof(ReferenceList), typeof(DriveOf), typeof(ComesFrom), typeof(ComesFromSecond), typeof(OverBefore), typeof(NeedsFacts)])]
 public static class Repeating
 {
@@ -62,6 +62,11 @@ public static class Repeating
 
     static Time TimeOf(int step, bool isLater, int place) => isLater ? new(step, Loop(), place) : new(step, place, 0);
 
+    /// <summary>The same for whoever takes over what rules say, by the number of a fact.</summary>
+    internal static int MergedAt(int fact) => Times.BeforeNodes(1, fact, Merges);
+
+    internal static int CandidatesAt(int fact) => Times.AfterNodes(1, fact, 0);
+
     /// <summary>A column or a row count that the first merge of a fact makes.</summary>
     internal static Label Made(Ref<GrownFact> fact, Parameter parameter, int part) => new(parameter, PlaceOf(fact, false, Merges), part);
 
@@ -73,7 +78,7 @@ public static class Repeating
     static int CandidatesOfRound(Ref<GrownFact> fact) => Times.AfterNodes(8, fact.Number, 0);
 
     [Rule]
-    static Facts<Merging> Merge(Table<DividedRepeat> repeats) =>
+    static Facts<Merging> Merge(Table<RoundRepeat> repeats) =>
         from repeat in repeats.Rows
         from fact in repeat.Grows.Rows
         from slot in repeat.In.Slots.Part(0, 2).Rows
@@ -95,7 +100,7 @@ public static class Repeating
         from output in merge.Fact.FirstOutput
         let place = WordsFor(merge)
         select new Running(
-            merge.In, TimeOf(merge.At.Step, merge.IsLater, place), 0, CommandKind.Apply, KernelForm.Each, Routing.BodyAt(place), RowsOf(merge), null, null, output, Purpose.Words, output, 0);
+            merge.In, TimeOf(merge.At.Step, merge.IsLater, place), 0, CommandKind.Apply, KernelForm.Each, Routing.BodyAt(place), RowsOf(merge), null, null, output, Purpose.FactWords, output, 0);
 
     [Rule]
     static Facts<HandedTo> WordsFrom(Table<Merging> merges, Table<TableColumn> columns) =>
@@ -305,6 +310,8 @@ public static class Repeating
 
     internal static int ConcatAt(Ref<GrownFact> fact, int which) => which switch { 0 => NoCandidates(fact), 1 => Candidates(fact), 2 => CandidatesOfRound(fact), _ => Times.AfterNodes(5, fact.Number, 0) };
 
+    static bool IsAtOnce(Ref<DividedRepeat> repeat) => repeat.IsWithoutLoop;
+
     internal static Time ConcatTime(int step, Ref<GrownFact> fact, int which) => TimeOf(step, which == 2, ConcatAt(fact, which));
 
     static bool IsOnePerRow(Ref<Declared> fact) => AboutRowsOf(fact) is not null && !IsSet(fact);
@@ -320,6 +327,7 @@ public static class Repeating
         from repeat in repeats.Rows
         from fact in repeat.Grows.Rows
         from slot in repeat.In.Slots.Part(0, Concats(fact)).Rows
+        where (slot.Number & 1) == 1 || !IsAtOnce(repeat)
         select new Command(repeat.In, ConcatTime(repeat.Step, fact, slot.Number), CommandKind.Concat, null);
 
     [Rule]
@@ -327,6 +335,7 @@ public static class Repeating
         from repeat in repeats.Rows
         from fact in repeat.Grows.Rows
         from slot in repeat.In.Slots.Part(0, Concats(fact)).Rows
+        where (slot.Number & 1) == 1 || !IsAtOnce(repeat)
         select new Argument(repeat.In, ConcatTime(repeat.Step, fact, slot.Number), Parameter.ConcatTotal, 0, 0, 0, Hand.NewCount(), null);
 
     [Rule]
@@ -335,6 +344,7 @@ public static class Repeating
         from fact in repeat.Grows.Rows
         join column in columns.Rows on fact.Fact equals column.Table
         from slot in repeat.In.Slots.Part(0, Concats(fact)).Rows
+        where (slot.Number & 1) == 1 || !IsAtOnce(repeat)
         select new Argument(repeat.In, ConcatTime(repeat.Step, fact, slot.Number), Parameter.ConcatTo, 0, 0, Labels.PartOf(column.Column, column.Leaf), Hand.NewColumn(column.As), null);
 
     /// <summary>What rules outside of the repeat gave comes last.</summary>
@@ -372,12 +382,12 @@ public static class Repeating
 
     // The loop, how it ends, and what it hands to the next round.
 
-    static Time InLoop(Ref<DividedRepeat> repeat, int place) => new(repeat.Step, Loop(), place);
+    static Time InLoop(Ref<RoundRepeat> repeat, int place) => new(repeat.Step, Loop(), place);
 
     static int EndOfRound() => Times.AfterNodes(9, 0, 0);
 
     [Rule]
-    static Facts<Command> OfRounds(Table<DividedRepeat> repeats) =>
+    static Facts<Command> OfRounds(Table<RoundRepeat> repeats) =>
         from repeat in repeats.Rows
         from slot in repeat.In.Slots.Part(0, 3).Rows
         select new Command(
@@ -385,20 +395,20 @@ public static class Repeating
             slot.Number switch { 0 => CommandKind.Loop, 1 => CommandKind.Break, _ => CommandKind.Carry }, null);
 
     [Rule]
-    static Facts<Argument> OfLoop(Table<DividedRepeat> repeats) =>
+    static Facts<Argument> OfLoop(Table<RoundRepeat> repeats) =>
         from repeat in repeats.Rows
         from slot in repeat.In.Slots.Part(0, 2).Rows
         select new Argument(repeat.In, InLoop(repeat, 0), Parameter.LoopLimit + slot.Number, 0, 0, 0, slot.Number == 0 ? Hand.Number(0) : Hand.Rounds(Rounds.Waits), null);
 
     // Without anything new it ends.
     [Rule]
-    static Facts<Argument> Ends(Table<DividedRepeat> repeats) =>
+    static Facts<Argument> Ends(Table<RoundRepeat> repeats) =>
         from repeat in repeats.Rows
         from fact in repeat.Grows.Rows
         select new Argument(repeat.In, InLoop(repeat, Times.BeforeNodes(6, 0, 1)), Parameter.BreakCounts, 0, 0, fact.Number + 1, Hand.Count(Made(fact, Parameter.MergeNewRows, 0)), null);
 
     [Rule]
-    static Facts<Argument> Handed(Table<DividedRepeat> repeats) =>
+    static Facts<Argument> Handed(Table<RoundRepeat> repeats) =>
         from repeat in repeats.Rows
         from fact in repeat.Grows.Rows
         from slot in repeat.In.Slots.Part(0, 2).Rows
@@ -407,7 +417,7 @@ public static class Repeating
             Hand.Count(new Label(Parameter.ConcatTotal, slot.Number == 0 ? CandidatesOfRound(fact) : Candidates(fact), 0)), null);
 
     [Rule]
-    static Facts<Argument> ColumnsHanded(Table<DividedRepeat> repeats, Table<TableColumn> columns) =>
+    static Facts<Argument> ColumnsHanded(Table<RoundRepeat> repeats, Table<TableColumn> columns) =>
         from repeat in repeats.Rows
         from fact in repeat.Grows.Rows
         join column in columns.Rows on fact.Fact equals column.Table
@@ -453,7 +463,7 @@ public static class Repeating
     static Facts<Ending> KnownBefore(Table<DividedRepeat> repeats, Table<IsStored> all) =>
         from repeat in repeats.Rows
         join one in all on repeat.Rules equals one.Relation.Owner.In
-        where Shaping.IsStep(one.Relation.Kind)
+        where !one.Relation.IsInForeign
         select new Ending(repeat.In, repeat.Step, 0, 0, Purpose.Variables, one.Relation, one.Relation);
 
     // Rules that need no facts run before the loop. In it, each runs from everything that it reads.
@@ -467,15 +477,23 @@ public static class Repeating
     static Facts<Driving> Starts(Table<DividedRepeat> repeats, Table<BeginsAt> reads) =>
         from repeat in repeats.Rows
         join read in reads on repeat.Rules equals read.Read.Owner.In
-        where Beginning.IsAll(read.Read) && !read.Read.Owner.NeedsFacts
+        where Beginning.IsAll(read.Read) && !read.Read.Owner.NeedsFacts && !(IsAtOnce(repeat) && read.Read.Owner.Root.StillGrows)
         select new Driving(repeat.In, repeat.Step, 0, read.Read, read.Leaf, 0);
 
     [Rule]
-    static Facts<Driving> Drives(Table<DividedRepeat> repeats, Table<BeginsAt> reads) =>
+    static Facts<Driving> Drives(Table<RoundRepeat> repeats, Table<BeginsAt> reads) =>
         from repeat in repeats.Rows
         join read in reads on repeat.Rules equals read.Read.Owner.In
         where !Beginning.IsAll(read.Read) || read.Read.Owner.BeginsAnew
         select new Driving(repeat.In, repeat.Step, Loop(), read.Read, read.Leaf, (int)read.Read.DriveOf);
+
+    // Rules that only look whether there is a fact begin with all their rows.
+    [Rule]
+    static Facts<Driving> DrivesAtOnce(Table<FlowRepeat> repeats, Table<BeginsAt> reads) =>
+        from repeat in repeats
+        join read in reads on repeat.Rules equals read.Read.Owner.In
+        where !Beginning.IsAll(read.Read) || (!read.Read.Owner.NeedsFacts && read.Read.Owner.Root.StillGrows)
+        select new Driving(repeat.In, repeat.Step, Flowing.AtOncePlace, read.Read, read.Leaf, (int)read.Read.DriveOf);
 
     static Time TimeOf(Ref<Driving> drive, int place) => drive.Loop > 0 ? new(drive.Step, drive.Loop, place) : new(drive.Step, place, 0);
 
@@ -492,10 +510,13 @@ public static class Repeating
     // On a processor one kernel does all of it. On a graphics card one ends at each step that goes over others, and that may be the rows that are
     // looked for first of all. Only where rows are found one after another and nothing else is gone over after that, one thread does that.
 
+    /// <summary>Whether a rule has kernels of its own on a graphics card.</summary>
+    static bool IsOnCard(Ref<Driving> drive) => drive.In.Target != Target.Cpu && drive.Loop >= 0;
+
     [Rule]
     static Facts<WalksLast> LastWalks(Table<Driving> drives, Table<OverBefore> overs, Table<Node> nodes) =>
         from drive in drives.Rows
-        where drive.In.Target != Target.Cpu
+        where IsOnCard(drive)
         join over in overs on drive.Read equals over.Read
         where over.Step.Kind == NodeKind.Rule
         join step in nodes.Rows on over.Number equals step.Number
@@ -508,7 +529,7 @@ public static class Repeating
     [Rule]
     static Facts<Stretch> ToSteps(Table<Driving> drives, Table<OverBefore> overs) =>
         from drive in drives.Rows
-        where drive.In.Target != Target.Cpu
+        where IsOnCard(drive)
         join over in overs on drive.Read equals over.Read
         where over.Step.Kind == NodeKind.Rule ? drive.WalksLast is null : Beginning.GoesOver(over.Step, over.Read) && drive.WalksLast != over.Step
         select new Stretch(drive, over.Step, over.Number);
@@ -516,7 +537,7 @@ public static class Repeating
     [Rule]
     static Facts<Stretch> ToFirst(Table<Driving> drives) =>
         from drive in drives.Rows
-        where drive.In.Target != Target.Cpu && Beginning.FindsRows(drive.Read, drive.Leaf) && drive.WalksLast != drive.Leaf
+        where IsOnCard(drive) && Beginning.FindsRows(drive.Read, drive.Leaf) && drive.WalksLast != drive.Leaf
         select new Stretch(drive, drive.Leaf, -1);
 
     // The kernel that walks goes on from what was gone over before.
@@ -681,14 +702,14 @@ public static class Repeating
     static bool IsHelper(Ref<Owner> rule) => rule.Root.Second is { } output && output.GrownOf is { } fact && fact.IsHelper;
 
     [Rule]
-    static Facts<Command> RoundsCounted(Table<DividedRepeat> repeats, Table<Owner> rules) =>
+    static Facts<Command> RoundsCounted(Table<RoundRepeat> repeats, Table<Owner> rules) =>
         from repeat in repeats.Rows
         join rule in rules.Rows on repeat.Rules equals rule.In
         where rule.Kind == OwnerKind.Rule && rule.Root.StillGrows && !IsHelper(rule)
         select new Command(repeat.In, CountsRounds(repeat.Step, rule), CommandKind.Tally, rule);
 
     [Rule]
-    static Facts<Argument> RoundsTallied(Table<DividedRepeat> repeats, Table<Owner> rules) =>
+    static Facts<Argument> RoundsTallied(Table<RoundRepeat> repeats, Table<Owner> rules) =>
         from repeat in repeats.Rows
         join rule in rules.Rows on repeat.Rules equals rule.In
         where rule.Kind == OwnerKind.Rule && rule.Root.StillGrows && !IsHelper(rule)

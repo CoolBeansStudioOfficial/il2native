@@ -83,12 +83,12 @@ sealed class CommandTables
         {
             switch (one)
             {
-                case null: Say(ArgumentKind.Null); break;
+                case null: Say(ArgumentKind.Null, 0, "", item, field); break;
                 case bool so: Say(so ? ArgumentKind.True : ArgumentKind.False, 0, "", item, field); break;
                 case int number: Say(ArgumentKind.Number, number, "", item, field); break;
                 case GrownCombine combine: Say(ArgumentKind.Combine, (int)combine); break;
                 case Rounds rounds: Say(ArgumentKind.Rounds, (int)rounds); break;
-                case string text: Say(ArgumentKind.Text, 0, $"\"{text}\""); break;
+                case string text: Say(ArgumentKind.Text, 0, $"\"{text}\"", item, field); break;
                 default: throw new NotSupportedException(one.GetType().Name);
             }
         }
@@ -109,7 +109,7 @@ sealed class CommandTables
             }
         }
 
-        void Records<T>(IEnumerable<T> records, Func<T, object[]> fieldsOf)
+        void Records<T>(IEnumerable<T> records, Func<T, object?[]> fieldsOf)
         {
             var item = 0;
             foreach (var record in records)
@@ -149,8 +149,12 @@ sealed class CommandTables
                 break;
             case IEnumerable<FoldResult> results: Records(results, r => [r.Rows, r.Columns, r.Counted, r.Flags, r.Scale]); break;
             case IEnumerable<AlongResult> results: Records(results, r => [r.Rows, r.Columns, r.Bytes, r.Every]); break;
-            case IEnumerable<SpreadFact> facts: Records(facts, f => [f.Words, f.IsSmallest, f.Rows, f.Known, f.New]); break;
-            case IEnumerable<SpreadLink> links: Records(links, l => [l.From, l.Start, l.Members, l.To]); break;
+            case IEnumerable<SpreadFact> facts: Records(facts, f => [f.Words, f.IsSmallest, f.Rows, f.Known, f.New, f.Later]); break;
+            case IEnumerable<SpreadLink> links: Records(links, l => [l.From, l.Start, l.Members, l.To, l.Kernel, l.Rows]); break;
+            case IEnumerable<AdvancePart> parts: Records(parts, p => [p.HasFacts, p.GoesOn, p.HasLists]); break;
+            case IEnumerable<FlowTable> facts:
+                Records(facts, f => [f.Rows, f.Candidates, f.Columns, f.Ready, f.Slots, f.Held, f.IsKeyed, f.Indexes, f.Places, f.Firsts, f.Sizes, f.Problem, f.TooDeep]);
+                break;
             default: One(value); break;
         }
     }

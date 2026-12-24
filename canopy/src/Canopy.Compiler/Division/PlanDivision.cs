@@ -22,12 +22,18 @@ sealed class PlanDivision
         /// <summary>The facts that it makes, by their numbers in <see cref="Grown"/>.</summary>
         public IReadOnlyList<int> Grows { get; init; } = [];
 
+        /// <summary>The parts of its rules, if few kernels make all of it at once.</summary>
+        public IReadOnlyList<FlowUse> Flows { get; init; } = [];
+
         /// <summary>The relations in it that rules do not divide, by their numbers.</summary>
         public IReadOnlyList<int> Foreign { get; init; } = [];
 
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
+
+    /// <summary>A part of a rule that is in a kernel for all of a repeat, as <see cref="FlowPart"/> has it.</summary>
+    public readonly record struct FlowUse(int? Of, int Read, int Drive, int End, Label Body);
 
     /// <summary>One thing that a body does, with the node that it is about.</summary>
     /// <param name="Of">The number of the node.</param>
@@ -49,11 +55,18 @@ sealed class PlanDivision
     /// <summary>What each body of a partition does, one after another.</summary>
     public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
 
-    /// <summary>What a name in a partition stands for.</summary>
-    public IReadOnlyDictionary<(int Partition, Label Name), Label> Names { get; } = new Dictionary<(int, Label), Label>();
+    /// <summary>What a name in a partition stands for, and what names stand for in all of them.</summary>
+    readonly Dictionary<(int Partition, Label Name), Label> names = [];
+    readonly Dictionary<Label, Label> common = [];
 
-    /// <summary>The variables of rows that are stored.</summary>
-    public ILookup<(int Partition, int Relation), (Local Variable, KeptAt At)> Kept { get; } = Array.Empty<(Local, KeptAt)>().ToLookup(_ => default((int, int)));
+    /// <summary>What a name stands for, or null if it is the first one.</summary>
+    public Label? this[int partition, Label name] => names.TryGetValue((partition, name), out var own) || common.TryGetValue(name, out own) ? own : null;
+
+    /// <summary>The variables that rows of a relation have once they are stored.</summary>
+    public ILookup<int, (Local Variable, Located As)> Kept { get; } = Array.Empty<(Local, Located)>().ToLookup(_ => 0);
+
+    /// <summary>The totals of a group that are needed, and the place of each.</summary>
+    public ILookup<int, (Total Total, int Place)> Totals { get; } = Array.Empty<(Total, int)>().ToLookup(_ => 0);
 
     /// <summary>What a step looks for, by its number and which of its rows it is.</summary>
     public IReadOnlyDictionary<(int User, int Number), Sought> Sides { get; } = new Dictionary<(int, int), Sought>();
@@ -81,7 +94,9 @@ sealed class PlanDivision
     readonly List<int> ruleNodes = [];
 
     /// <summary>The rule that a node is in.</summary>
-    public Rule RuleOf(int number) => (Rule)Parts[ruleNodes[ruleNodes.BinarySearch(number) is var at && at < 0 ? ~at : at]];
+    public Rule RuleOf(int number) => (Rule)Parts[RuleNodeOf(number)];
+
+    public int RuleNodeOf(int number) => ruleNodes[ruleNodes.BinarySearch(number) is var at && at < 0 ? ~at : at];
 
     /// <summary>For each of these expressions: the rule that it is in, and the relation that decides it.</summary>
     public IReadOnlyDictionary<int, (Rule Rule, int Leaf)> References { get; } = new Dictionary<int, (Rule, int)>();
@@ -112,7 +127,7 @@ sealed class PlanDivision
         tableOf.TryAdd(Reading.Model.Bytes.Name, Reading.Model.Bytes);
         var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         var flat = new Flat(tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. divided.Select(d => d.Rule)], false), .. repeats.Select(r => ((IReadOnlyList<Rule>)[.. r.Repeat.Rules], true))], [], null, out var owners);
-        var slots = input.Slot.AddRange([.. Enumerable.Range(0, 64).Select(i => new Slot(i))]);
+        var slots = input.Slot.AddRange([.. Enumerable.Range(0, 256).Select(i => new Slot(i))]);
         var rules = new Dictionary<(int Partition, int Step), int>();
         var grown = new List<Range<GrownFact>>();
         foreach (var (repeat, number) in repeats.Select((r, i) => (r.Repeat, i)))
@@ -122,6 +137,7 @@ sealed class PlanDivision
         }
 
         var dividedRepeats = new Dictionary<(int Partition, int Step), int>();
+        input.Digits.Add(new(0, slots));
         for (var i = 0; i < plans.Count; i++)
         {
             partitions.Add(plans[i].Plan, []);
@@ -129,9 +145,10 @@ sealed class PlanDivision
             {
                 var place = input.Partition.Add(new(target, isMerged, plans[i].IsSolved, slots));
                 partitions[plans[i].Plan].Add(target, place.Index);
+                var goesToPlaces = Divider.GoesToPlaces(plans[i].Plan, target, isMerged);
                 foreach (var (rule, number) in divided.Index().Where(d => d.Item.Plan == i).Select(d => (d.Index, d.Item.Number))) 
                 {
-                    input.DividedRule.Add(new(place, 2 * number + 1, owners[rule]));
+                    input.DividedRule.Add(new(place, 2 * number + 1, owners[rule], divided[rule].Rule.Output is Emit emit && goesToPlaces(emit.Fact)));
                     rules.Add((place.Index, 2 * number + 1), owners[rule].Index);
                 }
 
@@ -148,8 +165,12 @@ sealed class PlanDivision
             for (var column = 0; column < table.Columns.Count; column++)
                 foreach (var (leaf, kind) in layouts.Storage(table, column).Index()) input.TableColumn.Add(new(tables.TableOf(table.Name), column, leaf, StoredAs(kind)));
         foreach (var (type, row) in tables.Types)
+        {
             foreach (var (leaf, kind) in layouts.Storage(type).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
+            if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
+        }
 
+        Share(input, flat, owners, [.. divided.Select(d => d.Plan)]);
         var result = RuleDividing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
@@ -160,21 +181,25 @@ sealed class PlanDivision
         Handed = output.HandedTo.ToLookup(h => (h.In.Index, h.Body), h => h.Is);
         Counted = output.CountedPart.ToLookup(c => (c.In.Index, c.Body.Of), c => (c.Body, c.Rows));
         Bodies = output.Doing.ToLookup(d => (d.In.Index, d.Body), d => new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number));
-        Names = output.AlsoCalled.ToDictionary(n => (n.In.Index, n.Name), n => n.Is);
-        Kept = output.KeptAt.ToLookup(k => (k.In.Index, k.Relation.Index), k => ((Local)Parts[k.Variable.Index], k));
+        foreach (var name in output.AlsoCalled) names.Add((name.In.Index, name.Name), name.Is);
+        foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);
+        Kept = output.Keeps.ToLookup(k => k.Relation.Index, k => ((Local)Parts[k.Variable.Index], k.As));
+        Totals = output.NeededTotal.ToLookup(t => t.Group.Index, t => ((Total)Parts[t.Total.Index], t.Place));
         var steps = output.SideStep.ToLookup(s => (s.User.Index, s.Number), s => s.Step.Index);
         Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]]));
         var searched = output.SideRows.Where(s => s.IsSearched).ToLookup(s => s.Rule.Index, s => ((Scan)Parts[s.From.Index]).Table);
         var arguments = output.Argument.ToLookup(a => (a.In.Index, a.At.Step));
         var left = output.MadeTable.ToLookup(t => (t.In.Index, t.Step));
         var made = output.MadeFacts.ToLookup(m => (m.In.Index, m.At.Step));
-        var foreign = output.IsForeign.Select(f => f.Relation.Index).ToList();
+        var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
+        var foreign = output.IsLeftToOthers.Select(f => f.Relation.Index).ToList();
         foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
             this.steps.Add((step.Key.Index, (step.Key.Step - 1) / 2), new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. (rules.TryGetValue(step.Key, out var rule) ? searched[rule] : OwnersOf(dividedRepeats[step.Key]).SelectMany(o => searched[o])).Distinct()])
             {
                 Rules = rules.ContainsKey(step.Key) ? [] : [.. OwnersOf(dividedRepeats[step.Key]).Select(o => (o, ruleNodes[o], (Rule)flat.Owners[o], helpers.ContainsKey(((Emit)((Rule)flat.Owners[o]).Output).Fact)))],
                 Grows = rules.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
                 Foreign = rules.ContainsKey(step.Key) ? [] : [.. foreign.Where(f => OwnersOf(dividedRepeats[step.Key]).Contains(ruleNodes.BinarySearch(f) is var at && at < 0 ? ~at : at))],
+                Flows = [.. flows[step.Key]],
                 Left = [.. left[step.Key]],
             });
 
@@ -182,9 +207,70 @@ sealed class PlanDivision
         IEnumerable<int> OwnersOf(int repeat) => Enumerable.Range(divided.Count + repeats.Take(repeat).Sum(r => r.Repeat.Rules.Count), repeats[repeat].Repeat.Rules.Count);
     }
 
+    /// <summary>The step whose buckets one uses, and which of its rows these are, if they are not its own.</summary>
+    readonly Dictionary<(int User, int Number), (int User, int Number)> shared = [];
+
+    /// <summary>The step that has put the rows into buckets which another one looks for.</summary>
+    public (int User, int Number) BucketsOf(int user, int number) => shared.GetValueOrDefault((user, number), (user, number));
+
+    /// <summary>
+    /// Finds the steps that look for the same rows by the same keys as others before them. Rules that were made from one have the same
+    /// relations. What such rows are must not depend on who needs them, so only those of a table count.
+    /// </summary>
+    void Share(RuleDividing.Input input, Flat flat, Range<Owner> owners, IReadOnlyList<int> planOf)
+    {
+        var known = new Dictionary<(int Plan, Relation Relation), List<(Seq<Expr> Keys, Ref<Node> User, int Number)>>(new SameRelation());
+        for (var i = 0; i < planOf.Count; i++)
+        {
+            var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
+            for (var j = 0; j < nodes.Count; j++)
+            {
+                var node = nodes[j];
+                foreach (var (number, relation, keys) in SidesOf(flat.Parts[node.Index]))
+                {
+                    if (!IsOfTable(relation)) continue;
+                    if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
+                    if (all.FirstOrDefault(a => a.Keys.Equals(keys)) is { User: { } first } same)
+                    {
+                        input.SameSide.Add(new(node, number, first, same.Number));
+                        shared.Add((node.Index, number), (first.Index, same.Number));
+                    }
+                    else
+                    {
+                        all.Add((keys, node, number));
+                    }
+                }
+            }
+        }
+
+        static IEnumerable<(int Number, Relation Relation, Seq<Expr> Keys)> SidesOf(object node) => node switch
+        {
+            Join join => [(0, join.Right, join.RightKeys)],
+            Exists exists => [(0, exists.Other, exists.OtherKeys)],
+            Fewer fewer => [(0, fewer.One, fewer.KeysOfOne), (1, fewer.Two, fewer.KeysOfTwo)],
+            _ => [],
+        };
+
+        static bool IsOfTable(Relation relation) => relation switch
+        {
+            Scan => true,
+            Filter filter => IsOfTable(filter.Input),
+            Let let => IsOfTable(let.Input),
+            Present present => IsOfTable(present.Input),
+            _ => false,
+        };
+    }
+
+    sealed class SameRelation : IEqualityComparer<(int Plan, Relation Relation)>
+    {
+        public bool Equals((int Plan, Relation Relation) x, (int Plan, Relation Relation) y) => x.Plan == y.Plan && ReferenceEquals(x.Relation, y.Relation);
+
+        public int GetHashCode((int Plan, Relation Relation) obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Relation) ^ obj.Plan;
+    }
+
     static Stored StoredAs(char kind) => kind switch { 'w' => Stored.Wide, 's' => Stored.Small, 'b' => Stored.Text, _ => Stored.Narrow };
 
     /// <summary>Whether there are rules for everything that a step needs.</summary>
     static bool CanDivide(Pipeline plan, PlanStep step, bool isSolved, bool isMerged) =>
-        isMerged && step is RunRule { Rule: { Output: Emit } rule } && Nodes.All(rule.Rows).OfType<Relation>().All(r => r is Scan or Unit or Filter or Let or Present or Plan.Expand or Members or Join or Exists or Fewer);
+        step is RunRule { Rule: { Output: Emit } rule } && Nodes.All(rule.Rows).OfType<Relation>().All(r => r is Scan or Unit or Filter or Let or Present or Plan.Expand or Members or Join or Exists or Fewer or Group or Plan.Number or RunningTotal);
 }

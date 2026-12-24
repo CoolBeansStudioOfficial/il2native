@@ -24,7 +24,7 @@ public enum Purpose
     Keys,
 
     /// <summary>For a growing fact: the words of its candidates, and in the end its facts in the order of the rows that they are about.</summary>
-    Words, InOrder,
+    FactWords, InOrder,
 
     /// <summary>For a nested one: how deep its candidates are, which of its facts are as deep as those that get their places now, what place each of these gets, and a column with the final places of the rows that it refers to.</summary>
     Depth, IsAtDepth, NextPlace, FinalPlace,
@@ -37,6 +37,24 @@ public enum Purpose
 
     /// <summary>The words of the keys by which a step looks for rows that still come.</summary>
     KeysInRounds,
+
+    /// <summary>Nothing of its own. It changes the places that a fact, or a group, has for each row that it could be about.</summary>
+    Places,
+
+    /// <summary>The value of an expression.</summary>
+    Value,
+
+    /// <summary>The words that order something, one for each column.</summary>
+    Words,
+
+    /// <summary>What is added up for a total.</summary>
+    Amount,
+
+    /// <summary>What the places of a group have at first: whether there is anything, and each total.</summary>
+    Start,
+
+    /// <summary>What they have in the end, for the rows that have anything.</summary>
+    Totals,
 }
 
 /// <summary>Something that a route ends in: the output of a rule, or a relation whose rows are stored.</summary>
@@ -62,7 +80,8 @@ public enum Purpose
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn),
-        typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Seek), typeof(Running)])]
+        typeof(TableColumn), typeof(Slot), typeof(RouteOf), typeof(RouteFrom), typeof(Has), typeof(NeededAfter), typeof(LastOver), typeof(LeavesOut), typeof(LeavesOutLast), typeof(Running), typeof(IsPlain), typeof(IsStored), typeof(IsNaming),
+        typeof(Stores), typeof(Always), typeof(AlwaysGiven), typeof(Computes), typeof(WordsOfOrder), typeof(NeededTotal), typeof(PlacedGroup)])]
 public static class Routing
 {
     // The numbers of the commands for one node. Those of the rows that a step looks for come first: two for each of up to two sides.
@@ -79,24 +98,59 @@ public static class Routing
 
     [Rule]
     static Facts<Ending> ByRules(Table<DividedRule> rules) =>
-        from one in rules.Rows where one.In.IsMerged from output in one.Rule.Root.Second from relation in one.Rule.Root.First select new Ending(one.In, one.Step, 0, 0, Purpose.Fact, output, relation);
+        from one in rules.Rows from output in one.Rule.Root.Second from relation in one.Rule.Root.First
+        select new Ending(one.In, one.Step, 0, 0, one.GoesToPlaces ? Purpose.Places : Purpose.Fact, output, relation);
 
-    // The rows that a step looks for must be there one by one.
     [Rule]
-    static Facts<Ending> BySides(Table<DividedRule> rules, Table<Seek> sides) =>
+    static Facts<Ending> ByStored(Table<DividedRule> rules, Table<IsStored> stored) =>
         from one in rules.Rows
-        where one.In.IsMerged
-        join side in sides.Rows on one.Rule equals side.User.Owner
-        where side.Relation.LastOver is not null
-        select new Ending(one.In, one.Step, 0, 0, Purpose.Variables, side.Relation, side.Relation);
+        join rows in stored on one.Rule equals rows.Relation.Owner
+        select new Ending(one.In, one.Step, 0, 0, Purpose.Variables, rows.Relation, rows.Relation);
+
+    [Rule]
+    static Facts<Ending> ByPlaces(Table<DividedRule> rules, Table<PlacedGroup> groups) =>
+        from one in rules.Rows
+        join place in groups on one.Rule equals place.Group.Owner
+        from input in place.Group.First
+        select new Ending(one.In, one.Step, 0, 0, Purpose.Places, place.Group, input);
+
+    // What every back end does in the same way.
+
+    [Rule]
+    static Facts<Running> Computing(Table<DividedRule> rules, Table<Computes> all) =>
+        from one in rules.Rows
+        join computed in all on one.Rule equals computed.Of.Owner
+        let place = Times.Of(computed.Of.Number, computed.Number)
+        select new Running(one.In, new Time(one.Step, place, 0), 0, CommandKind.Apply, KernelForm.Each, BodyAt(place), computed.Rows, null, null, computed.Over, computed.Makes, computed.For, 0);
+
+    [Rule]
+    static Facts<Running> Naming(Table<DividedRule> rules, Table<IsNaming> all) =>
+        from one in rules.Rows
+        join names in all on one.Rule equals names.Relation.Owner
+        from first in names.Relation.RouteFrom
+        let place = PlaceOf(names.Relation, StoredBy, 0)
+        select new Running(one.In, new Time(one.Step, place, 0), 0, CommandKind.Apply, KernelForm.Each, BodyAt(place), Labels.RowsOf(first), null, names.Relation, first, Purpose.Variables, names.Relation, 0);
+
+    [Rule]
+    static Facts<Command> CommonCommands(Table<DividedRule> rules, Table<Always> all) =>
+        from one in rules.Rows
+        join always in all on one.Rule equals always.Of.Owner
+        select new Command(one.In, new Time(one.Step, Times.Of(always.Of.Number, always.Number), 0), always.Do, one.Rule);
+
+    [Rule]
+    static Facts<Argument> CommonArguments(Table<DividedRule> rules, Table<AlwaysGiven> all) =>
+        from one in rules.Rows
+        join given in all on one.Rule equals given.Of.Owner
+        select new Argument(one.In, new Time(one.Step, Times.Of(given.Of.Number, given.Number), 0), given.As, 0, 0, given.Place, given.Value, null);
 
     /// <summary>What makes the rows of a route.</summary>
-    static CommandKind EndsWith(Ref<Ending> one) =>
-        one.In.Target == Target.Cpu ? (one.Relation.LeavesOut || one.Relation.LastOver is not null ? CommandKind.Produce : CommandKind.Apply)
-        : !one.Relation.LeavesOutLast ? CommandKind.Apply
-        : one.In.Target == Target.Cuda ? CommandKind.Compact : CommandKind.Emplace;
+    static CommandKind EndsWith(Target target, Ref<Node> relation, Purpose makes) =>
+        makes == Purpose.Places ? (target == Target.Cpu ? CommandKind.Produce : CommandKind.Update)
+        : target == Target.Cpu ? (relation.LeavesOut || relation.LastOver is not null ? CommandKind.Produce : CommandKind.Apply)
+        : !relation.LeavesOutLast ? CommandKind.Apply
+        : target == Target.Cuda ? CommandKind.Compact : CommandKind.Emplace;
 
-    internal static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, _ => KernelForm.Storing };
+    internal static KernelForm FormOf(CommandKind kind) => kind switch { CommandKind.Apply => KernelForm.Each, CommandKind.Produce => KernelForm.Stream, CommandKind.Compact => KernelForm.Compact, CommandKind.Update => KernelForm.SharedChange, _ => KernelForm.Storing };
 
     /// <summary>The parameter that has the first kernel of a command.</summary>
     static Parameter KernelOf(CommandKind kind) => (Parameter)(32 * (int)kind);
@@ -119,7 +173,7 @@ public static class Routing
     static Facts<Running> Ends(Table<Ending> endings) =>
         from one in endings.Rows
         from first in one.Relation.RouteFrom
-        let kind = EndsWith(one)
+        let kind = EndsWith(one.In.Target, one.Relation, one.Makes)
         let place = PlaceOf(one.Output, StoredBy, one.Drive)
         let over = OverOf(one.In.Target, one.Relation)
         select new Running(
@@ -129,7 +183,7 @@ public static class Routing
     [Rule]
     static Facts<Running> Counts(Table<Ending> endings) =>
         from one in endings.Rows
-        where EndsWith(one) == CommandKind.Emplace
+        where EndsWith(one.In.Target, one.Relation, one.Makes) == CommandKind.Emplace
         from first in one.Relation.RouteFrom
         let over = OverOf(one.In.Target, one.Relation)
         select new Running(
@@ -165,9 +219,9 @@ public static class Routing
     // What they do.
 
     /// <summary>Whether what a kernel makes is about a rule, and not about what a repeat keeps.</summary>
-    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.Words or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace);
+    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.FactWords or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace);
 
-    [Rule] static Facts<Doing> Binds(Table<Running> runs) => from run in runs.Rows where run.Drive != OwnDrive && IsOfRule(run.Makes) select new Doing(run.In, run.Body, -1, Task.Bind, run.From, 0);
+    [Rule] static Facts<Doing> Binds(Table<Running> runs) => from run in runs.Rows where run.Drive != OwnDrive && IsOfRule(run.Makes) && run.Makes is not (Purpose.Start or Purpose.Totals) select new Doing(run.In, run.Body, -1, Task.Bind, run.From, 0);
 
     static Task TaskFor(Ref<Running> run, Ref<Node> step) =>
         run.In.Target == Target.Cpu ? (Shaping.GoesOver(step.Kind) ? Task.GoOver : Task.Run)
@@ -188,7 +242,7 @@ public static class Routing
     {
         Purpose.Ranges => Task.StoreRange,
         Purpose.Keys => Task.GiveKeys,
-        Purpose.Words => Task.GiveWords,
+        Purpose.FactWords => Task.GiveWordsOfFact,
         Purpose.InOrder => Task.GiveInOrder,
         Purpose.Depth => Task.GiveDepth,
         Purpose.IsAtDepth => Task.GiveIsAtDepth,
@@ -197,6 +251,12 @@ public static class Routing
         Purpose.Members => Task.GiveMembers,
         Purpose.Reference => Task.GiveReference,
         Purpose.KeysInRounds => Task.GiveWordsOfKeys,
+        Purpose.Places => Task.GiveToPlace,
+        Purpose.Value => Task.GiveValue,
+        Purpose.Words => Task.GiveWords,
+        Purpose.Amount => Task.GiveAmount,
+        Purpose.Start => Task.GiveStart,
+        Purpose.Totals => Task.GiveTotals,
         _ => Task.GiveFact,
     };
 
@@ -211,8 +271,7 @@ public static class Routing
     static Facts<Doing> VariablesGiven(Table<Running> runs) =>
         from run in runs.Rows
         where run.Makes == Purpose.Variables
-        from variable in run.For.Has
-        where run.For.NeededAfter.Contains(variable)
+        from variable in run.For.Stores
         select new Doing(run.In, run.Body, AfterSteps + variable.Operator, Task.GiveVariable, variable, run.For.Number);
 
     // Commands and their arguments.
@@ -226,7 +285,7 @@ public static class Routing
         1 => Hand.Count(run.Rows),
         2 => run.Do == CommandKind.Apply ? Hand.Number(1) : Hand.ColumnsRead(),
         3 => run.Do == CommandKind.Apply ? Hand.ColumnsRead() : Hand.CountsRead(),
-        4 => run.Do == CommandKind.Apply ? Hand.CountsRead() : run.Do == CommandKind.Emplace ? (run.Form == KernelForm.CountingAndStoring ? Hand.NewColumn(Stored.Narrow) : Hand.Column(new Label(Parameter.ApplyWrites, PlaceOf(run) - 1, 1))) : run.Do == CommandKind.Chain ? Hand.Nothing() : Hand.NewCount(),
+        4 => run.Do == CommandKind.Update ? Hand.Nothing() : run.Do == CommandKind.Apply ? Hand.CountsRead() : run.Do == CommandKind.Emplace ? (run.Form == KernelForm.CountingAndStoring ? Hand.NewColumn(Stored.Narrow) : Hand.Column(new Label(Parameter.ApplyWrites, PlaceOf(run) - 1, 1))) : run.Do == CommandKind.Chain ? Hand.Nothing() : Hand.NewCount(),
         5 => run.Do == CommandKind.Emplace ? Hand.NewCount() : run.Do == CommandKind.Chain ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
         6 => run.Do == CommandKind.Chain ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
         7 => run.Do == CommandKind.Emplace ? Hand.Flag(run.Form == KernelForm.CountingAndStoring) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
@@ -266,8 +325,7 @@ public static class Routing
     static Facts<Argument> VariablesWritten(Table<Running> runs, Table<TypeColumn> columns) =>
         from run in runs.Rows
         where run.Makes == Purpose.Variables && run.Form != KernelForm.Counting
-        from variable in run.For.Has
-        where run.For.NeededAfter.Contains(variable)
+        from variable in run.For.Stores
         from type in variable.Type
         join column in columns.Rows on type equals column.Type
         select new Argument(run.In, run.At, WritesOf(run.Do), 0, 0, Labels.PartOf(variable.Operator, column.Leaf), Hand.NewColumn(column.As), null);
@@ -278,6 +336,84 @@ public static class Routing
         where run.Makes == Purpose.Members && run.Form != KernelForm.Counting
         from slot in run.In.Slots.Part(1, 2).Rows
         select new Argument(run.In, run.At, Parameter.EmplaceWrites, 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
+
+    [Rule]
+    static Facts<Argument> ValuesWritten(Table<Running> runs, Table<TypeColumn> columns) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Value
+        from type in run.For.Type
+        join column in columns.Rows on type equals column.Type
+        select new Argument(run.In, run.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf(0, column.Leaf), Hand.NewColumn(column.As), null);
+
+    [Rule]
+    static Facts<Argument> WordsWritten(Table<Running> runs) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Words
+        from slot in run.In.Slots.Part(1, (int)run.For.WordsOfOrder).Rows
+        select new Argument(run.In, run.At, Parameter.ApplyWrites, 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
+
+    [Rule]
+    static Facts<Argument> OnesWritten(Table<Running> runs) =>
+        from run in runs.Rows
+        where run.Makes is Purpose.Amount or Purpose.Start
+        select new Argument(run.In, run.At, Parameter.ApplyWrites, 0, 0, 1, Hand.NewColumn(run.Makes == Purpose.Amount ? Stored.Wide : Stored.Narrow), null);
+
+    static bool IsSum(Ref<Node> total) => (Combining)total.Operator == Combining.Sum;
+
+    // The first place says whether there is anything.
+    [Rule]
+    static Facts<Argument> StartsWritten(Table<Running> runs, Table<NeededTotal> totals) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Start
+        join one in totals on run.For equals one.Group
+        select new Argument(run.In, run.At, Parameter.ApplyWrites, 0, 0, 2 + one.Place, Hand.NewColumn(IsSum(one.Total) ? Stored.Wide : Stored.Narrow), null);
+
+    [Rule]
+    static Facts<Argument> TotalsWritten(Table<Running> runs, Table<NeededTotal> totals, Table<TypeColumn> columns) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Totals
+        join one in totals on run.For equals one.Group
+        from result in one.Total.First
+        from type in result.Type
+        join column in columns.Rows on type equals column.Type
+        select new Argument(run.In, run.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf(one.Place, column.Leaf), Hand.NewColumn(IsSum(one.Total) ? Stored.Wide : column.As), null);
+
+    // Places.
+
+    static Parameter ChangesOf(CommandKind kind) => kind == CommandKind.Produce ? Parameter.ProduceChanges : Parameter.UpdateChanges;
+
+    static bool SaysItself(Ref<Declared> fact) => fact.Combine == Combining.Only && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Ref;
+
+    // A reference says by itself whether it is there.
+    [Rule]
+    static Facts<Argument> IsThereChanged(Table<Running> runs) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Places
+        from fact in run.For.Declared
+        where !SaysItself(fact)
+        select new Argument(run.In, run.At, ChangesOf(run.Do), 0, 0, 1000, Hand.Column(new Label(Parameter.PlaceIsThere, fact.Number, 0)), null);
+
+    [Rule]
+    static Facts<Argument> PlacesChanged(Table<Running> runs, Table<TypeColumn> columns) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Places
+        from fact in run.For.Declared
+        from value in fact.Columns.Part(fact.Keys, 1).Rows
+        join column in columns.Rows on value.Type equals column.Type
+        select new Argument(run.In, run.At, ChangesOf(run.Do), 0, 0, column.Leaf + 1, Hand.Column(new Label(Parameter.PlaceValue, fact.Number, column.Leaf + 1)), null);
+
+    [Rule]
+    static Facts<Argument> GroupChanged(Table<Running> runs) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Places && run.For.Kind == NodeKind.Group
+        select new Argument(run.In, run.At, ChangesOf(run.Do), 0, 0, 1000, Hand.Column(new Label(Parameter.ApplyWrites, Times.Of(run.For.Number, 0), 1)), null);
+
+    [Rule]
+    static Facts<Argument> TotalsChanged(Table<Running> runs, Table<NeededTotal> totals) =>
+        from run in runs.Rows
+        where run.Makes == Purpose.Places
+        join one in totals on run.For equals one.Group
+        select new Argument(run.In, run.At, ChangesOf(run.Do), 0, 0, 2 + one.Place, Hand.Column(new Label(Parameter.ApplyWrites, Times.Of(run.For.Number, 0), 2 + one.Place)), null);
 
     // Where the rows of each begin and how many there are, or only that.
     [Rule]
@@ -310,26 +446,30 @@ public static class Routing
 
     [Rule]
     static Facts<MadeFacts> Made(Table<Running> runs) =>
-        from run in runs.Rows where run.Makes == Purpose.Fact && run.Form != KernelForm.Counting select new MadeFacts(run.In, run.At, run.For, RowsMadeBy(run), new Label(WritesOf(run.Do), PlaceOf(run), 0));
+        from run in runs.Rows where (run.Makes == Purpose.Fact || (run.Makes == Purpose.Places && run.Do == CommandKind.Produce && run.For.Kind == NodeKind.Emit)) && run.Form != KernelForm.Counting
+        select new MadeFacts(run.In, run.At, run.For, RowsMadeBy(run), new Label(WritesOf(run.Do), PlaceOf(run), 0));
 
     [Rule]
     static Facts<AlsoCalled> RowsStored(Table<Running> runs) =>
-        from run in runs.Rows where run.Makes == Purpose.Variables && run.Form != KernelForm.Counting select new AlsoCalled(run.In, Labels.RowsOf(run.For), RowsMadeBy(run));
+        from run in runs.Rows where run.Makes == Purpose.Variables && run.Form != KernelForm.Counting && !run.For.IsPlain select new AlsoCalled(run.In, Labels.RowsOf(run.For), RowsMadeBy(run));
 
     [Rule]
-    static Facts<KeptAt> VariablesStored(Table<Running> runs) =>
+    static Facts<AlsoCalled> VariablesStored(Table<Running> runs, Table<TypeColumn> columns) =>
         from run in runs.Rows
         where run.Makes == Purpose.Variables && run.Form != KernelForm.Counting
-        from variable in run.For.Has
-        where run.For.NeededAfter.Contains(variable)
-        select new KeptAt(run.In, run.For, variable, Located.Columns, new Label(WritesOf(run.Do), PlaceOf(run), Labels.PartOf(variable.Operator, 0)));
+        from variable in run.For.Stores
+        from type in variable.Type
+        join column in columns.Rows on type equals column.Type
+        select new AlsoCalled(
+            run.In, new Label(Parameter.RelationColumn, run.For.Number, Labels.PartOf(variable.Operator, column.Leaf)), new Label(WritesOf(run.Do), PlaceOf(run), Labels.PartOf(variable.Operator, column.Leaf)));
 }
 
 /// <summary>Divides the rules of plans.</summary>
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact),
-        typeof(TypeColumn), typeof(TableColumn), typeof(byte)],
-    Stages = [typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(Repeating), typeof(Unfolding), typeof(Routing), typeof(Collecting)],
-    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(KeptAt), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(CountedPart), typeof(FactRead), typeof(ReferenceList), typeof(MadeTable), typeof(HandedTo), typeof(IsForeign)])]
+        typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(byte)],
+    Stages = [typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing), typeof(Collecting)],
+    Outputs = [typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep),
+        typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList), typeof(MadeTable), typeof(HandedTo), typeof(IsLeftToOthers)])]
 public static partial class RuleDividing;

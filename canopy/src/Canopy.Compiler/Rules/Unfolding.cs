@@ -110,7 +110,7 @@ public static class Unfolding
         let place = slot.Number == 0 ? At(Flagged, one.Fact, 0) : At(Ordered, one.Fact, slot.Number == 1 ? 0 : 3)
         select new Running(
             one.In, TimeOf(one.Step, true, place), 0, CommandKind.Apply, KernelForm.Each, Routing.BodyAt(place), slot.Number == 0 ? KnownRows(one.Fact) : Kept(one.Fact), null, null, output,
-            slot.Number switch { 0 => Purpose.IsAtDepth, 1 => Purpose.Words, _ => Purpose.NextPlace }, output, 0);
+            slot.Number switch { 0 => Purpose.IsAtDepth, 1 => Purpose.FactWords, _ => Purpose.NextPlace }, output, 0);
 
     [Rule]
     static Facts<HandedTo> ColumnsFrom(Table<Unfolded> facts) =>

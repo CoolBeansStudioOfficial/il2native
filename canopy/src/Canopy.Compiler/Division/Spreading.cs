@@ -22,4 +22,13 @@ sealed record Spreading(int Rows, int Known, IReadOnlyList<int> Next, IReadOnlyL
 /// <param name="Start">Where those that wait for each row begin, or -1 if each waits for the row with its own number.</param>
 /// <param name="Members">Their numbers, or what to mark at once. For rows that wait for their own number, -1 or what to mark.</param>
 /// <param name="Target">The bits to mark at once, or -1 if the body decides.</param>
-sealed record Waiting(int Start, int Members, int Target, Action<KernelWriter>? Body);
+/// <param name="IsOnlyWait">Whether they wait for nothing else, so that it does not matter who sees what first.</param>
+sealed record Waiting(int Start, int Members, int Target, Action<KernelWriter>? Body, bool IsOnlyWait);
+
+/// <summary>A rule each of whose rows waits for one row only, and changes a value on its way in one of the ways that can be put together.</summary>
+/// <param name="From">The bits of what it waits for.</param>
+/// <param name="To">The bits of what it gives.</param>
+/// <param name="Rows">How many rows it has.</param>
+/// <param name="Members">Where they are listed by what they wait for, or -1 if each waits for its own number.</param>
+/// <param name="Link">The row that each waits for, the one that it gives something or -1, and three words that say what it does to a value.</param>
+sealed record Passing(int From, int To, int Rows, int Members, Func<KernelWriter, IReadOnlyList<Leaf>> Link);

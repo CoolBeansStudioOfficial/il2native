@@ -25,10 +25,10 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Only)] public readonly partial record struct LeafOf(Ref<Node> Relation, Ref<Node> Leaf);
 
 /// <summary>That the rows of such a relation are stored, because something is done to find them.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsStored(Ref<Node> Relation);
+[Fact(Combine.Any)] public readonly partial record struct IsKnownBefore(Ref<Node> Relation);
 
 /// <summary>That there are no rules here for how the rows of a relation are found: groups, orders and trees. All of it is known before the repeat begins.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsForeign(Ref<Node> Relation);
+[Fact(Combine.Any)] public readonly partial record struct IsLeftToOthers(Ref<Node> Relation);
 
 /// <summary>That a relation is part of such a one, so that nobody else needs its rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsInForeign(Ref<Node> Relation);
@@ -114,10 +114,10 @@ public static class Beginning
         from variable in node.Kind == NodeKind.Scan ? node.First : node.Kind == NodeKind.Let ? node.Second : node.Third
         select new GivenBy(variable, node);
 
-    [Rule] static Facts<IsStored> Stored(Table<LeafOf> leaves) => from one in leaves where one.Relation == one.Leaf && one.Leaf.Kind != NodeKind.Scan select new IsStored(one.Leaf);
+    [Rule] static Facts<IsKnownBefore> Stored(Table<LeafOf> leaves) => from one in leaves where one.Relation == one.Leaf && one.Leaf.Kind != NodeKind.Scan select new IsKnownBefore(one.Leaf);
 
     [Rule]
-    static Facts<IsForeign> Foreign(Table<Node> nodes) => from node in nodes.Rows where Leafing.IsOther(node) && !node.IsInForeign select new IsForeign(node);
+    static Facts<IsLeftToOthers> Foreign(Table<Node> nodes) => from node in nodes.Rows where Leafing.IsOther(node) && !node.IsInForeign select new IsLeftToOthers(node);
 
     [Rule] static Facts<GrownIn> Makes(Table<GrownFact> facts) => from fact in facts.Rows select new GrownIn(fact.In, fact.Fact);
 
@@ -148,7 +148,7 @@ public static class Beginning
     [Rule]
     static Facts<BeginsAt> BeginsWithAll(Table<IsFirst> all) =>
         from one in all
-        where !(Shaping.IsStep(one.Relation.Kind) && !one.Relation.IsStored) && (!one.Relation.Owner.NeedsFacts || one.Relation.Owner.BeginsAnew)
+        where !(Shaping.IsStep(one.Relation.Kind) && !one.Relation.IsKnownBefore) && (!one.Relation.Owner.NeedsFacts || one.Relation.Owner.BeginsAnew)
         select new BeginsAt(one.Relation, one.Relation);
 
     [Rule] static Facts<IsBegun> Begun(Table<BeginsAt> reads) => from read in reads select new IsBegun(read.Leaf);
@@ -326,7 +326,7 @@ static class Descending
 
     [Rule]
     static Facts<IsFirst> OfInputs(Table<Node> nodes) =>
-        from node in nodes.Rows where node.IsFirst && Shaping.IsStep(node.Kind) && !node.IsStored from input in node.First select new IsFirst(input);
+        from node in nodes.Rows where node.IsFirst && Shaping.IsStep(node.Kind) && !node.IsKnownBefore from input in node.First select new IsFirst(input);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]

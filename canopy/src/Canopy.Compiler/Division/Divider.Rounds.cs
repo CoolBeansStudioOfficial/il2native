@@ -24,16 +24,19 @@ sealed partial class Divider
         foreach (var (owner, node, rule, isHelper) in step.Rules)
         {
             costs[node] = costsOf[owner] = isHelper ? -1 : rules.Count;
-            if (!isHelper) rules.Add((rule.Name, Count(), RowNumber, Count()));
+            if (!isHelper) rules.Add((rule.Name, Count(), RowNumber, step.Flows.Count > 0 ? One : Count()));
         }
 
-        // What there are no rules for is all before the loop.
+        // What there are no rules for is all before the loop. Everything in a repeat is merged.
+        var wasMerged = isMerged;
+        isMerged = true;
         foreach (var number in step.Foreign)
         {
             foreign[number] = Rows((Relation)divided!.Parts[number], VariablesOf([divided.RuleOf(number)]));
             named[new(Parameter.RelationRows, number, 0)] = foreign[number].Rows;
         }
 
+        isMerged = wasMerged;
         Add(step);
         foreach (var left in step.Left)
         {
@@ -90,7 +93,7 @@ sealed partial class Divider
             {
                 w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(word, at), NewRow(w, read, number)));
                 w.Attach(all, at);
-            }, (w, at) => w.Attach(all, at));
+            }, (w, at) => w.Attach(all, at), w => w.FirstOf(heads, [NewRow(w, read, number)]), next);
         }
 
         var place = Times.AfterNodes(0, reference, 1);
@@ -129,7 +132,7 @@ sealed partial class Divider
     {
         if (read is Scan scan)
         {
-            w.Bind(new Dictionary<int, Source> { [scan.Row.Id] = new(scan.Row.Type, [news[scan.Table].New]) });
+            w.Bind(new Dictionary<int, Source> { [scan.Row.Id] = new(scan.Row.Type, isAtOnce ? [] : [news[scan.Table].New]) });
             return;
         }
 
@@ -140,12 +143,13 @@ sealed partial class Divider
     /// <summary>The row that something new is about: a fact, or a set's member if the set is only gone through.</summary>
     /// <param name="number">The number of the node that reads it.</param>
     Leaf NewRow(KernelWriter w, FactOf read, int number) =>
-        divided!.Reads[number].IsOnlyGoneThrough ? w.ColumnAt(layouts.Tables[read.Fact].Columns[0][0], w.Column(news[read.Fact].New)) : w.Column(news[read.Fact].Changed);
+        isAtOnce ? w.Column(layouts.Tables[read.Fact].Columns[0][0]) : divided!.Reads[number].IsOnlyGoneThrough ? w.ColumnAt(layouts.Tables[read.Fact].Columns[0][0], w.Column(news[read.Fact].New)) : w.Column(news[read.Fact].Changed);
 
     void DefineMember(KernelWriter w, Members members)
     {
         var set = ((FactOf)members.Set).Fact;
-        w.Define(members.Member.Id, w.ReadAt(new(members.Member.Type, layouts.Tables[set].Columns[((FactTable)layouts.Tables[set].Table).Keys]), w.Column(news[set].New)));
+        var member = new Source(members.Member.Type, layouts.Tables[set].Columns[((FactTable)layouts.Tables[set].Table).Keys]);
+        w.Define(members.Member.Id, isAtOnce ? w.Read(member) : w.ReadAt(member, w.Column(news[set].New)));
     }
 
     /// <summary>The fact that is about the row at hand, if there is one.</summary>

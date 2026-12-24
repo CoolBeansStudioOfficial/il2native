@@ -27,7 +27,10 @@ public class JoinTests
             string[] tables = [.. Enumerable.Range(0, random.Next(2, 5)).Select(_ => "PQR"[random.Next(3)].ToString())];
             string Column(int last) => $"t{random.Next(last)}.{"AB"[random.Next(2)]}";
             var computed = new List<int>();
-            string Key(int last) => computed.Count > 0 && random.Next(2) == 0 ? $"v{computed[random.Next(computed.Count)]}" : Column(last);
+            string Simple(int last) => computed.Count > 0 && random.Next(2) == 0 ? $"v{computed[random.Next(computed.Count)]}" : Column(last);
+
+            // A key may come from several of the rows before it.
+            string Key(int last) => random.Next(4) == 0 ? $"({Column(last)} < {random.Next(4)} ? {Simple(last)} : {Simple(last)})" : Simple(last);
             var query = new StringBuilder($"from t0 in t{tables[0].ToLowerInvariant()}");
             if (random.Next(3) == 0)
             {
@@ -132,5 +135,8 @@ public class JoinTests
 
         // In a circle, each row takes the shorter way.
         Assert.Equal(2, Of(Solve("from p in ps join q in qs on p.B equals q.A join r in rs on new { X = q.B, Y = p.A } equals new { X = r.A, Y = r.B } select new F(p.A + q.B)")).Rules);
+
+        // But not if what it would look up depends on both others.
+        Assert.Equal(1, Of(Solve("from p in ps join q in qs on p.B equals q.A join r in rs on new { X = p.A < 2 ? p.B : q.B, Y = p.A } equals new { X = r.A, Y = r.B } select new F(p.A + q.B)")).Rules);
     }
 }

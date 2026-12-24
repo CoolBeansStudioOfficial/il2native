@@ -223,6 +223,23 @@ public enum Act
     /// <summary>Keeps a column of what a row makes in a register. A is its number, and B is 1 if it has 64 bits.</summary>
     KeepMade,
 
+    // What a part of a rule ends with, in the kernels for repeats that do everything together.
+
+    /// <summary>Which rows, next to each other, the next part is for: the first of them, and how many.</summary>
+    Go,
+
+    /// <summary>The same for rows of which each leads to the next one.</summary>
+    Follow,
+
+    /// <summary>A is the number of the rule that what is made counts for.</summary>
+    CountFor,
+
+    /// <summary>What is kept becomes a row of the fact that is A.</summary>
+    Insert,
+
+    /// <summary>Says so if what is kept as A is more than B.</summary>
+    TooDeep,
+
     /// <summary>The low bits of a number with 64 bits.</summary>
     Narrow,
 

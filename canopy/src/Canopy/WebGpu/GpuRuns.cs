@@ -67,7 +67,7 @@ sealed unsafe partial class GpuSession
             return known;
         }
 
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
@@ -104,6 +104,7 @@ sealed unsafe partial class GpuSession
         var initial = new uint[recording.StateSize];
         PlaceInputs(schedule, recording, input, initial);
         initial[GpuState.Room] = (uint)room;
+        initial[recording.Allowed] = (uint)allowed;
 
         var finished = Execute(prepared, schedule, input, initial, room, afterSubmit, (final, passes, times, outputs) =>
         {

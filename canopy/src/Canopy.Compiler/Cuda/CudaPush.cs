@@ -48,10 +48,10 @@ sealed partial class CudaKernels
     /// finds, and then its lanes share out evenly what waits for all of them. Where only one row waits for what a thread just found, the thread goes on with that one at once, so a chain
     /// does not need a round for each of its steps.
     /// </summary>
-    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed)
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing)
     {
         var writers = given.SelectMany(f => f.Uses).Where(u => u.Target < 0).ToDictionary(u => u, u => recorder.Record(u.Body!));
-        var reads = Later(IsWithoutRounds(given) ? () => AddSpread(given, writers) : Rounds, writers.Values, given.Select(f => f.Rows));
+        var reads = Later(IsWithoutRounds(given) ? () => AddSpread(given, writers, passing) : Rounds, writers.Values, given.Select(f => f.Rows));
         return reads with { Columns = reads.Columns.With(given.SelectMany(f => f.Uses).SelectMany(u => new[] { u.Start, u.Members }).Where(c => c >= 0)) };
 
         void Rounds()
