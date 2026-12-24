@@ -585,7 +585,7 @@ partial class CpuRun
     {
         var most = workers.Count == 1 ? int.MaxValue : ManyInOrder;
         var kernel = program.Cpu[push.Kernel];
-        var waiting = new RadixHeap(isLargest);
+        var waiting = new MonotoneQueue(isLargest);
         List<long>[] found = [.. words.Select(_ => new List<long>())];
         foreach (var part in first)
             for (var f = 0; f < words.Length; f++)

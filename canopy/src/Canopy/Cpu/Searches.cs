@@ -174,7 +174,7 @@ partial class CpuRun
         /// <summary>Goes on with exactly the best that waits, so each row is gone on with once.</summary>
         void InOrder()
         {
-            var waiting = new RadixHeap(!isSmallest);
+            var waiting = new MonotoneQueue(!isSmallest);
             while (true)
             {
                 foreach (var entry in found) waiting.Add(0, entry);
