@@ -545,7 +545,7 @@ sealed class CudaRecording
         }
         else
         {
-            Leap(push, room);
+            Leap(push, room, starts);
         }
 
         Go();
@@ -567,25 +567,51 @@ sealed class CudaRecording
     }
 
     /// <summary>Lets every row learn from one that may be far away.</summary>
-    void Leap(Push push, int room)
+    /// <param name="groups">Gets the group of each row, if one leap was not enough.</param>
+    void Leap(Push push, int room, int groups)
     {
-        var picks = NewSlot();
+        var (picks, one, isSecond, those) = (NewSlot(), Rows(Schedule.One), NewCount(), NewCount());
+
+        // The kernel in which facts spread needs its queue again after this. So the places that it just had are kept for it.
+        int[] queue = [NewSlot(), NewSlot(), NewSlot()];
+        PlaceQueue(queue[0], queue[1], queue[2], room);
         Place(picks, room);
+        Run(CudaCommands.Fill, [room, picks, -1, 4]);
         var (first, before) = (new int[push.Spreads.Length], NewCount());
         Add(Step.Subtract, before, room, room);
+
+        // There has been one round before the first leap.
+        Add(Step.Subtract, isSecond, Rows(push.Rounds), one);
+        Add(Step.IfNot, isSecond, isSecond, groups + 1);
+        Add(Step.If, those, room, isSecond);
+        Add(Step.PlaceIfAllowed, groups, those, 4, 0, Allowed);
+        Add(Step.If, those, those, groups + 1);
+        Run(CudaComponents.Alone, [those, groups]);
         for (var i = 0; i < first.Length; i++)
         {
             if (push.Spreads[i].New < 0) continue;
             first[i] = before;
             Add(Step.Add, before = NewCount(), first[i], Rows(push.Spreads[i].Rows));
-            Run(CudaLeaping.Begin, [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks]);
         }
 
         Flush();
         foreach (var link in push.Links)
+            foreach (var back in push.Links.Where(b => b.From == link.To && b.To == link.From))
+                Run(CudaLeaping.Unite, [
+                    Rows(push.Spreads[link.From].Rows), link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], Rows(push.Spreads[link.To].Rows),
+                    back.Start < 0 ? 0 : Slot(back.Start), Slot(back.Members), first[link.To], those, groups]);
+        Flush();
+        Run(CudaComponents.Shorten, [those, groups]);
+        Flush();
+        Run(CudaComponents.United, [those, groups]);
+        Flush();
+        for (var i = 0; i < first.Length; i++)
+            if (push.Spreads[i].New >= 0) Run(CudaLeaping.Begin, [Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), first[i], picks, groups]);
+        Flush();
+        foreach (var link in push.Links)
         {
             var (from, to) = (Rows(push.Spreads[link.From].Rows), Rows(push.Spreads[link.To].Rows));
-            Run(CudaLeaping.Offer, [from, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, picks, Rows(push.Rounds)]);
+            Run(CudaLeaping.Offer, [from, link.Start < 0 ? 0 : Slot(link.Start), Slot(link.Members), first[link.From], first[link.To], to, picks, Rows(push.Rounds), groups]);
         }
 
         Run(CudaLeaping.Follow, [room, picks, Rows(push.Rounds)]);
@@ -594,11 +620,13 @@ sealed class CudaRecording
             if (push.Spreads[i].New < 0) continue;
             var words = NewCount();
             Add(Step.Divide, words, Rows(push.Spreads[i].Rows), 32);
-            Run(CudaLeaping.End, [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks]);
+            Run(CudaLeaping.End, [words, Rows(push.Spreads[i].Rows), Slot(push.Spreads[i].Known), Slot(push.Spreads[i].New), first[i], picks, groups]);
         }
 
         finished.Add(picks);
         Flush();
+        finished.AddRange(queue);
+        ReleaseFinished();
     }
 
     /// <summary>
@@ -816,11 +844,47 @@ sealed class CudaRecording
         foreach (var slot in new[] { outTo, inFrom }) Place(slot, all);
         Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom]);
 
-        // What does the rest looks at each link several times, so either may take eight times as long before it stops.
-        var (isLong, isLonger, eight, unknown) = (NewCount(), NewCount(), NewCount(), NewCount());
-        foreach (var zero in new[] { isLong, isLonger }) Add(Step.Subtract, zero, one, one);
-        Add(Step.Scale, eight, one, 3);
-        RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group, isLong, eight, 2, all, all]);
+        // If long chains are left, all rows of them learn at once whether they are in a circle. That is done again as long as it takes out many.
+        var (isLong, isLonger, unknown, others) = (NewCount(), NewCount(), NewCount(), NewCount());
+        var (tries, twice) = (NewCount(), Scaled(rows, 2));
+        foreach (var zero in new[] { isLonger, tries }) Add(Step.Subtract, zero, one, one);
+        PeelOff();
+        Add(Step.Break, isLong);
+        Add(Step.EndRound, 0, others);
+        FlushAlone();
+        var outer = nodes;
+        nodes = [];
+        var (counts, picks, remain, gone) = (NewSlot(), NewSlot(), NewCount(), NewCount());
+        foreach (var slot in new[] { counts, picks }) Place(slot, twice);
+        foreach (var zero in new[] { remain, gone }) Add(Step.Subtract, zero, one, one);
+        Run(CudaCommands.Fill, [twice, counts, 0, 4]);
+        Flush();
+        Run(CudaComponents.PickEnds, [all, left, from, to, group, rows, counts, picks]);
+        Flush();
+        Run(CudaComponents.Pick, [twice, rows, group, counts, picks, tries]);
+        Flush();
+        Run(CudaLeaping.Follow, [twice, picks, tries]);
+        Flush();
+        Run(CudaComponents.PeelPicked, [rows, group, picks, remain, gone]);
+        foreach (var slot in new[] { outs, ins }) Run(CudaCommands.Fill, [rows, slot, 0, 4]);
+        Flush();
+        Run(CudaComponents.CountGone, [all, left, from, to, group, outs, ins]);
+        finished.AddRange([counts, picks]);
+        Flush();
+        Add(Step.Add, tries, tries, one);
+        PeelOff();
+        Add(Step.IfAtMost, isLong, remain, gone, isLong);
+        Add(Step.Break, isLong);
+        Add(Step.EndRound, 0, others);
+        FlushAlone();
+        outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
+        nodes = outer;
+
+        void PeelOff()
+        {
+            Add(Step.Subtract, isLong, one, one);
+            RunQueue(CudaComponents.Peel, -1, rows, [rows, outStart, outTo, inStart, inFrom, outs, ins, group, isLong, tries, 2, all, all]);
+        }
 
         // Everything there and back from one row.
         Place(best, one, 8);
@@ -828,7 +892,7 @@ sealed class CudaRecording
         Run(CudaCommands.Fill, [one, best, 0, 8]);
         Run(CudaCommands.Fill, [rows, marks, 0, 4]);
         Run(CudaComponents.Pivot, [rows, group, outStart, inStart, best]);
-        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group, isLonger, eight, 2, all, all]);
+        RunQueue(CudaComponents.Reach, -1, Scaled(rows, 2), [outStart, outTo, inStart, inFrom, marks, best, group, isLonger, isLong, 2, all, all]);
 
         // What was not followed to its end says nothing about who is in the group.
         Add(Step.If, unknown, rows, isLonger);
@@ -847,28 +911,42 @@ sealed class CudaRecording
         // Rounds until nobody learns more, and then the next phase, are all the same round here. A phase begins if the last
         // one ended, and ends if nothing changed. In between its kernels have no rows. If there are only few links, or once there
         // are, one block does all that is left.
-        var (learned, changed) = (NewSlot(), NewSlot());
+        var (learned, changed, mates) = (NewSlot(), NewSlot(), NewSlot());
         var (isMany, few, busy, ends, vertices, many) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
         Add(Step.IfMore, isMany, count, CudaComponents.Few, one);
         Add(Step.IfNot, few, count, isMany);
         Add(Step.If, busy, count, isMany);
         Add(Step.Scale, ends, isMany, 1);
         Place(learned, rows, 8);
+        Place(mates, rows);
         Place(changed, one);
+        Run(CudaComponents.Alone, [rows, mates]);
+        var taken = NewCount();
+        Add(Step.Subtract, taken, one, one);
         Repeat(0, () =>
         {
+            var (isLate, near, far) = (NewCount(), NewCount(), NewCount());
+            Add(Step.IfMore, isLate, taken, CudaComponents.RoundsAlone - 1, one);
+            Add(Step.IfNot, near, busy, isLate);
+            Add(Step.If, far, busy, isLate);
+            Add(Step.Add, taken, taken, one);
             Add(Step.If, vertices, rows, ends);
             Run(CudaComponents.Begin, [vertices, learned, group]);
             Run(CudaCommands.Fill, [one, changed, 0, 4]);
-            for (var i = 0; i < 4; i++) Run(CudaComponents.Spread, [busy, left, from, to, learned, changed]);
+            for (var i = 0; i < 4; i++)
+            {
+                Run(CudaComponents.Spread, [near, left, from, to, learned, changed]);
+                Run(CudaComponents.SpreadFar, [far, left, from, to, learned, changed, mates]);
+            }
+
             Flush();
             var (news, active, kept) = (NewCount(), NewCount(), NewCount());
             Add(Step.Hear, news, changed);
             Add(Step.IfNot, ends, busy, news);
             Add(Step.IfNot, active, busy, news);
             Add(Step.If, vertices, rows, ends);
-            RunChain(CudaComponents.Stays, [active, left, from, to, learned, next, kept]);
-            Run(CudaComponents.Assign, [vertices, learned, group]);
+            RunChain(CudaComponents.Stays, [active, left, from, to, learned, next, kept, mates]);
+            Run(CudaComponents.Assign, [vertices, learned, group, mates]);
             Flush();
             Add(Step.Exchange, left, next, ends);
             Add(Step.If, busy, kept, ends, busy);
@@ -878,16 +956,16 @@ sealed class CudaRecording
         });
         var rest = NewCount();
         Add(Step.Add, rest, few, busy);
-        Run(CudaComponents.Finish, [rest, left, from, to, learned, next, group], isAlone: true);
+        Run(CudaComponents.Finish, [rest, left, from, to, learned, next, group, mates], isAlone: true);
         Flush();
         var lowest = NewSlot();
         Place(lowest, rows);
         Run(CudaCommands.Fill, [rows, lowest, -1, 4]);
         Flush();
-        Run(CudaComponents.First, [rows, group, lowest]);
+        Run(CudaComponents.First, [rows, group, lowest, mates]);
         Flush();
         Run(CudaComponents.Name, [rows, group, lowest]);
-        finished.AddRange([learned, left, next, changed, lowest]);
+        finished.AddRange([learned, mates, left, next, changed, lowest]);
         Flush();
         rule = -1;
     }
