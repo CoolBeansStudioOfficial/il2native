@@ -2,6 +2,7 @@ using Canopy;
 using Canopy.Examples.Coverage;
 using Canopy.WebGpu;
 using CoverageRun = Canopy.Examples.Coverage.Everything;
+using Canopy.Cuda;
 
 namespace CanopyTests;
 
@@ -165,5 +166,14 @@ public class WebGpuTests
         {
             foreach (var device in Devices.On(library)) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"{tables} tables, {device.Name}");
         });
+    }
+
+    /// <summary>Section 7: "on an NVIDIA GPU through CUDA". Without such a card or driver every CUDA test passes by doing nothing.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void There_is_a_card_for_CUDA()
+    {
+        using var driver = CudaDriver.Open();
+        Assert.NotEmpty(driver.Devices);
     }
 }

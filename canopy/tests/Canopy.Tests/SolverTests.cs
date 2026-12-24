@@ -313,4 +313,22 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             }
         }
     }
+
+    /// <summary>Section 3.3: one step and one kernel at a time. The test there is leaves out the graphics cards.</summary>
+    [Theory]
+    [Trait("Needs", "Cards")]
+    [InlineData(6000, false)]
+    [InlineData(6001, true)]
+    public void A_kernel_for_each_step_agrees_on_cards(int seed, bool flat)
+    {
+        var (pipeline, input) = RandomPrograms.Load(seed, flat, isMerged: false);
+        Devices.WithOwn(library =>
+        {
+            foreach (var run in (int[])[1, 4])
+            {
+                var expected = Agreement.Run(pipeline, input(run), Device.Scalar);
+                foreach (var device in Devices.On(library).Where(d => d.Backend != Backend.Cpu)) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input(run), device), $"seed {seed}, run {run}, {device.Name}");
+            }
+        });
+    }
 }
