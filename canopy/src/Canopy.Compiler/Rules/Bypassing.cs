@@ -2,12 +2,12 @@ using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
 
-/// <summary>That a rule outside of repeats makes a fact.</summary>
-/// <param name="IsPlain">Whether it looks at one row alone to do so.</param>
-[Table] public readonly partial record struct MadeOutside(Ref<Declared> Fact, bool IsPlain);
+/// <summary>That something outside of repeats makes a fact.</summary>
+/// <param name="IsPlain">Whether everything that does looks at one row alone.</param>
+[Fact(Combine.All)] public readonly partial record struct MadeOutside(Ref<Declared> Fact, bool IsPlain);
 
-/// <summary>A fact that something else than a repeat needs.</summary>
-[Table] public readonly partial record struct NeededOutside(Ref<Declared> Fact);
+/// <summary>That a solution carries something from row to row.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsCarrying(Ref<Owner> Solution);
 
 /// <summary>That a repeat finds something else than that something is so of rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FindsMore(Ref<Together> Repeat);
@@ -27,8 +27,7 @@ namespace Canopy.Compiler.Rules;
 /// them.
 /// </summary>
 [Stage(
-    Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(MadeOutside), typeof(NeededOutside)],
-    Rules = [typeof(ReadingOn)])]
+    Reads = [typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(GivenOut), typeof(Reading), typeof(NamedIn)])]
 public static class Bypassing
 {
     internal static bool HasValue(Ref<Declared> fact) => fact.Combine != Combining.Union && fact.Keys < fact.Columns.Count;
@@ -47,13 +46,23 @@ public static class Bypassing
 
     [Rule] static Facts<IsScanned> Scanned(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan from variable in node.First select new IsScanned(variable);
 
-    [Rule] static Facts<MustStay> Needed(Table<NeededOutside> all) => from one in all.Rows select new MustStay(one.Fact);
+    [Rule]
+    static Facts<IsCarrying> Carrying(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Owner.Kind == OwnerKind.Solution && node.Kind is NodeKind.CarriedState or NodeKind.CarriedTotal or NodeKind.Climbed select new IsCarrying(node.Owner);
 
-    [Rule] static Facts<MustStay> ByKind(Table<MadeOutside> all) => from one in all.Rows where !one.IsPlain || one.Fact.Limit > 0 || one.Fact.Nesting > 0 || HasValue(one.Fact) select new MustStay(one.Fact);
+    [Rule]
+    static Facts<MadeOutside> Outside(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind == NodeKind.Emit && !node.Owner.In.IsRepeat from fact in node.Declared select new MadeOutside(fact, node.Owner.Kind == OwnerKind.Solution && !node.Owner.IsCarrying);
 
-    [Rule] static Facts<MustStay> Grown(Table<Owner> owners) => from rule in owners.Rows where rule.Kind == OwnerKind.Rule from output in rule.Root.Second from fact in output.Declared select new MustStay(fact);
+    [Rule] static Facts<MustStay> Needed(Table<GivenOut> all) => from one in all select new MustStay(one.Fact);
 
-    [Rule] static Facts<MustStay> ByReader(Table<Reading> readings) => from one in readings where one.Owner.Kind == OwnerKind.Function || one.Owner.In.FindsMore select new MustStay(one.Declared);
+    [Rule] static Facts<MustStay> NamedOutside(Table<NamedIn> all) => from one in all where !one.Owner.In.IsRepeat select new MustStay(one.Table);
+
+    [Rule] static Facts<MustStay> ByKind(Table<MadeOutside> all) => from one in all where !one.IsPlain || one.Fact.Limit > 0 || one.Fact.Nesting > 0 || HasValue(one.Fact) select new MustStay(one.Fact);
+
+    [Rule] static Facts<MustStay> Grown(Table<Owner> owners) => from rule in owners.Rows where rule.Kind == OwnerKind.Rule && rule.In.IsRepeat from output in rule.Root.Second from fact in output.Declared select new MustStay(fact);
+
+    [Rule] static Facts<MustStay> ByReader(Table<Reading> readings) => from one in readings where one.Owner.Kind == OwnerKind.Function || !one.Owner.In.IsRepeat || one.Owner.In.FindsMore select new MustStay(one.Declared);
 
     // A rule may only go over it once, and use nothing but its columns.
     [Rule] static Facts<MustStay> Asked(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.FactOf from fact in node.Declared select new MustStay(fact);
@@ -79,12 +88,12 @@ public static class Bypassing
     static Facts<MustStay> OtherRow(Table<Node> nodes) =>
         from node in nodes.Rows where Ordering.IsExpression(node.Kind) && !node.IsScanned from type in node.Type from fact in RowOf(type) select new MustStay(fact);
 
-    [Rule] static Facts<IsBypassed> Bypassed(Table<MadeOutside> all) => from one in all.Rows where !one.Fact.MustStay select new IsBypassed(one.Fact);
+    [Rule] static Facts<IsBypassed> Bypassed(Table<MadeOutside> all) => from one in all where !one.Fact.MustStay select new IsBypassed(one.Fact);
 }
 
 /// <summary>Finds the facts that repeats go around.</summary>
 [Pipeline(
-    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(MadeOutside), typeof(NeededOutside), typeof(byte)],
-    Stages = [typeof(Bypassing)],
-    Outputs = [typeof(IsBypassed)])]
+    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Equation), typeof(HeldByStep), typeof(GivenOut), typeof(byte)],
+    Stages = [typeof(StepUsing), typeof(Bypassing)],
+    Outputs = [typeof(IsBypassed), typeof(StepNeeds)])]
 public static partial class FactBypassing;
