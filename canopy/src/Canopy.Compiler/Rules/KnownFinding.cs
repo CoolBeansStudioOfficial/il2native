@@ -304,7 +304,7 @@ static class FollowingOn
 /// <summary>Finds what is known about the tables of a plan.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForCards), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCover),
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCover),
         typeof(byte)],
     Stages = [typeof(OnceRows), typeof(SolvedRows), typeof(Claiming)],
     Outputs = [typeof(KnownOf)])]

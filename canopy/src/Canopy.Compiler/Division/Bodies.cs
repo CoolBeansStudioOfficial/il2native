@@ -60,14 +60,9 @@ sealed class Bodies
     /// <summary>What the leaves of a type are together, or null if it has only one.</summary>
     public Ref<Shape>? ShapeOf(PlanType type, Layouts layouts)
     {
-        var form = type switch
-        {
-            OptionalType { Of: RefType } => Grouped.Reference,
-            OptionalType optional => layouts.Structure(optional.Of) is null ? Grouped.Optional : Grouped.OptionalStruct,
-            _ => layouts.Structure(type) is null ? Grouped.Plain : Grouped.Struct,
-        };
-        var leaves = layouts.Leaves(type);
-        return form == Grouped.Plain && leaves.Count == 1 ? null : Shape(form, leaves);
+        var optional = type as OptionalType;
+        var (isStruct, leaves) = (layouts.Structure(optional?.Of ?? type) is not null, layouts.Leaves(type));
+        return optional is null && !isStruct && leaves.Count == 1 ? null : Shape(leaves, optional is not null, optional?.Of is RefType, isStruct);
     }
 
     public Ref<SaidEffect> Add(SaidEffect effect)
@@ -102,10 +97,10 @@ sealed class Bodies
         return [.. all.Select(f => writers[f]).OrderBy(f => f.Rank)];
     }
 
-    public Ref<Shape> Shape(Grouped form, IReadOnlyList<Primitive> leaves)
+    public Ref<Shape> Shape(IReadOnlyList<Primitive> leaves, bool isOptional = false, bool isOfReference = false, bool isStruct = false)
     {
-        var key = $"{form} {string.Join(' ', leaves)}";
-        return shapes.TryGetValue(key, out var known) ? known : shapes[key] = input.Shape.Add(new(form, input.LeafKind.AddRange([.. leaves.Select(k => new LeafKind(k))])));
+        var key = $"{isOptional} {isOfReference} {isStruct} {string.Join(' ', leaves)}";
+        return shapes.TryGetValue(key, out var known) ? known : shapes[key] = input.Shape.Add(new(isOptional, isOfReference, isStruct, input.LeafKind.AddRange([.. leaves.Select(k => new LeafKind(k))])));
     }
 
     public Ref<Kept> Kept(Storing form, IReadOnlyList<KeptColumn> columns)

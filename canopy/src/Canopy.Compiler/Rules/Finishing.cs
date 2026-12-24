@@ -51,6 +51,12 @@ public enum FinishingWay
 [Table] public readonly partial record struct FactIn(
     Ref<Partition> In, Ref<Declared> Fact, bool IsDirect, bool HasPlaces, bool IsOfOneRule, int First, int Last, int GrownAt, bool IsGrownInOrder, FinishingWay Way, bool IsRead, bool HasTable, bool IsSortedByOne, bool IsOfPairs);
 
+/// <summary>
+/// A column of the places that a fact has for each row that it could be about: whether the row has any, and the columns of the values. A fact of
+/// which there must be only one value has that in the columns that it is stored in, and a reference there says itself whether it is there.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct PlacePart(Ref<Partition> In, Ref<Declared> Fact, Parameter As, int Part);
+
 /// <summary>Rows that a rule, a solution or a repeat has made of a fact, which have not gone to its places.</summary>
 /// <param name="Number">Which of the results of the step it is.</param>
 /// <param name="IsFinal">Whether its rows are different and in order, and nothing else makes any.</param>
@@ -161,6 +167,27 @@ public static class Completing
         join fact in facts.Rows on new { one.Of.In, Fact = output.Declared } equals new { fact.In, Fact = (Ref<Declared>?)fact.Fact }
         where one.Of.Step > fact.GrownAt
         select new MadePart(fact, one.Of.Step, one.Number, one.IsFinal);
+
+    static bool SaysWhetherThere(Ref<Declared> fact) => fact.Combine == Combining.Only && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Ref;
+
+    [Rule]
+    static Facts<PlacePart> PlacesThere(Table<FactIn> facts) =>
+        from fact in facts.Rows where !SaysWhetherThere(fact.Fact) select new PlacePart(fact.In, fact.Fact, Parameter.PlaceIsThere, 0);
+
+    [Rule]
+    static Facts<PlacePart> PlacesOfOne(Table<FactIn> facts, Table<TableColumn> columns) =>
+        from fact in facts.Rows
+        where fact.Fact.Combine == Combining.Only
+        join column in columns.Rows on fact.Fact equals column.Table
+        where column.Column == fact.Fact.Keys
+        select new PlacePart(fact.In, fact.Fact, Parameter.PlaceValue, column.Leaf + 1);
+
+    [Rule]
+    static Facts<PlacePart> PlacesOfValue(Table<FactIn> facts) =>
+        from fact in facts.Rows
+        where fact.Fact.Combine != Combining.Only
+        from value in fact.Fact.Columns.At(fact.Fact.Keys)
+        select new PlacePart(fact.In, fact.Fact, Parameter.PlaceValue, 1);
 
     [Rule] static Facts<MadePart> OfRepeats(Table<FactIn> facts) => from fact in facts.Rows where fact.GrownAt >= 0 select new MadePart(fact, fact.GrownAt, 0, fact.IsGrownInOrder);
 

@@ -38,8 +38,8 @@ public class LoweringTests
         foreach (var target in Enum.GetValues<Target>())
         {
             List<FrameKey> all = [.. Enumerable.Range(0, target == Target.WebGpu ? 2 : target == Target.Cuda ? 16 : 1).SelectMany(which => kernels, (which, kernel) => new FrameKey(target, kernel, target == Target.Cpu ? 2 : which))];
-            Frames.Read(all);
-            Assert.All(all, key => Assert.NotEmpty(Frames.Of(key)));
+            var read = Frames.Read(all);
+            Assert.All(all, key => Assert.NotEmpty(read[key]));
         }
     }
 

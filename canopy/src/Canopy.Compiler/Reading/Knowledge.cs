@@ -28,7 +28,7 @@ static class Knowledge
         _ = new Flat(
             tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. plain.Select(s => ((RunRule)s.Do).Rule)], false), .. repeats.Select(s => ((IReadOnlyList<Rule>)((Repeat)s.Do).Rules, true))],
             [.. solved.Select(s => s.Do)], null, out var owners);
-        var kept = input.KeptPlan.AddRange([new KeptPlan(solved.Count > 0, true, input.ForCards.AddRange([]))]);
+        var kept = input.KeptPlan.AddRange([new KeptPlan(solved.Count > 0, true, input.ForTarget.AddRange([]))]);
         var parts = plain.Concat(repeats.SelectMany(s => ((Repeat)s.Do).Rules.Select(_ => s))).Concat(solved).ToList();
         input.PlanStepPart.AddRange([.. parts.Select((s, i) => new PlanStepPart(kept[0], s.Step, owners[i]))]);
         input.PlanCover.AddRange([.. assumes.Select(t => new PlanCover(kept[0], tables.TableOf(t.Owner), tables.NameOf(t.Column), tables.TableOf(t.Table)))]);

@@ -11,6 +11,9 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     readonly Dictionary<string, INamedTypeSymbol> symbols = [];
     readonly Dictionary<string, TableDeclaration> tables = [];
     readonly Dictionary<string, TypeDeclaration> types = [];
+
+    /// <summary>The names of the tables that something is wrong with, which was said where it is.</summary>
+    readonly HashSet<string> refused = [];
     readonly Dictionary<string, Function> functions = [];
     readonly Dictionary<string, Description> descriptions = [];
     readonly SortedSet<string> ownDescriptions = new(StringComparer.Ordinal);
@@ -143,6 +146,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
         var keys = output.KeyCount.ToDictionary(k => k.Symbol.Index, k => k.Keys);
         foreach (var at in used)
         {
+            if (standings[at] == TypeUse.Row && (unfit.Contains(at) || bad.Contains(at))) refused.Add(Names.Of(found[at]));
             if (unfit.Contains(at) || standings[at] is not (TypeUse.Enum or TypeUse.Struct or TypeUse.Row)) continue;
             var type = (INamedTypeSymbol)found[at];
             var name = Names.Of(type);
@@ -156,6 +160,28 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
             }
             else if (!types.ContainsKey(name)) types[name] = standings[at] == TypeUse.Enum ? ReadEnum(type, name) : new StructDeclaration(name, Columns());
         }
+
+        // A table that refers to one that is not a table cannot be one either.
+        for (var more = refused.Count > 0; more;)
+        {
+            more = false;
+            foreach (var table in tables.Values.Where(t => t.Columns.Any(c => Refers(c.Type))).ToList())
+            {
+                tables.Remove(table.Name);
+                refused.Add(table.Name);
+                more = true;
+            }
+        }
+
+        bool Refers(PlanType type) => type switch
+        {
+            RefType { Table: var to } => refused.Contains(to),
+            RangeType { Table: var to } => refused.Contains(to),
+            OptionalType { Of: var of } => Refers(of),
+            SetType { Of: var of } => Refers(of),
+            NamedType { Name: var name } => types.TryGetValue(name, out var declared) && declared is StructDeclaration structure && structure.Fields.Any(f => Refers(f.Type)),
+            _ => false,
+        };
 
         PlanType PlanOf(int at)
         {
