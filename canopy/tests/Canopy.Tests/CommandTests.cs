@@ -7,7 +7,7 @@ using Canopy.Scalar;
 namespace CanopyTests;
 
 /// <summary>Runs each command by itself on every parallel device, and compares it with a plain loop.</summary>
-public class CommandTests
+public partial class CommandTests
 {
     /// <summary>
     /// Sizes around what one thread, one workgroup and one row of workgroups handle on a device, and around the powers
@@ -642,7 +642,8 @@ public class CommandTests
         var bytes = bench.Bytes(input);
         var (length, output) = (bench.Count(), bench.Column('b'));
         bench.Writes(length, output);
-        bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected]);
+        // Past a row of workgroups the pieces need more than a card gives a program without facts.
+        bench.Check([new WriteBytes(rows, 3, table[0], table[1], table[2], table[3], bytes, length, output)], [], [.. expected], memory: size > 1 << 20 ? 512 << 20 : null);
     }
 
     /// <summary>

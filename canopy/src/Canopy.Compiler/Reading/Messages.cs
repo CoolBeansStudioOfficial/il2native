@@ -84,6 +84,8 @@ static class Messages
         Reason.CannotUsePattern => Write.Text("Rules cannot use this pattern."),
         Reason.PatternOfSeveral => Write.Text("This pattern needs a single value."),
         Reason.RefVariable => Write.Text("Rules have no ref variables."),
+        Reason.ChangesSet => Write.Text("A variable of a set keeps the set that it was given. Choose with ?: where it is declared, or return from each branch."),
+        Reason.ReturnsSet => Write.Text("A row function cannot give back a set. Ask the set inside it, or choose the set where it is asked."),
         Reason.ChangesOther => Write.Text("Rules never change anything but their own variables."),
         Reason.CountsOther => Write.Text("Only integers can be counted up or down."),
         Reason.Unlimited => Write.Text("A loop needs a constant limit of at most ") + Texts.Decimal(Reasons.LoopLimit) + Write.Text(", as in for (var i = 0; i < 8; i++), and may not change its variable."),
