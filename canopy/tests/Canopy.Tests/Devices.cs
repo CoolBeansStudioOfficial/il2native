@@ -89,8 +89,8 @@ static class Devices
     {
         var library = WebGpuLibrary.Open(LibraryPath, isChecked: true);
 
-        // Few rounds make small programs fast, and let some of them need more.
-        foreach (var gpu in library.Devices.Cast<GpuDevice>()) gpu.FirstRounds = 6;
+        // Few rounds make small programs fast, and let some of them need more. Totals are found in one pass also on short inputs.
+        foreach (var gpu in library.Devices.Cast<GpuDevice>()) (gpu.FirstRounds, gpu.AtOnceFrom) = (6, 0);
         return library;
     }
 

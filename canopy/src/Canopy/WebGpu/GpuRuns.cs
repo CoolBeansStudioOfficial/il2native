@@ -39,7 +39,7 @@ sealed partial class GpuSession
     /// </summary>
     sealed record Attempt(DeviceResult? Result, uint[]? Fetch = null);
 
-    readonly Dictionary<(ParallelProgram, bool, string, int, int, uint, int, int), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram, bool, string, int, int, uint, int, int, int), Prepared> programs = [];
     readonly Dictionary<(ParallelProgram, bool), uint> results = [];
 
     /// <summary>How many rounds to record of each loop of a program, if a run has shown it.</summary>
@@ -62,7 +62,7 @@ sealed partial class GpuSession
     /// <summary>Whether the run that is going on takes the time of each rule.</summary>
     bool isTimedByRule;
 
-    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
+    async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom, int atOnceFrom)
     {
         var (recorded, most) = (rounds.GetValueOrDefault(program, []), granted.GetValueOrDefault(program, firstRounds));
 
@@ -71,7 +71,7 @@ sealed partial class GpuSession
         var windows = WindowsOf(room);
         room = (long)BitOperations.RoundUpToPowerOf2((ulong)room);
         var given = results.GetValueOrDefault((program, capture), FewestResults);
-        var key = (program, capture, string.Join(' ', recorded.Append(most)), doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows);
+        var key = (program, capture, string.Join(' ', recorded.Append(most)), doublings, BitOperations.Log2((ulong)room), given, digitsFrom, windows, atOnceFrom);
         uses++;
         if (programs.TryGetValue(key, out var known))
         {
@@ -80,7 +80,7 @@ sealed partial class GpuSession
         }
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits);
+        var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits, atOnceFrom);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
             var oldest = programs.MinBy(p => p.Value.LastUse);
@@ -102,21 +102,21 @@ sealed partial class GpuSession
         return made;
     }
 
-    public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
+    public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, int atOnceFrom, Action? afterSubmit)
     {
         (Submissions, isTimedByRule) = (0, options.TimeRules);
 
         // Again while only a guess of the memory or the rounds was too small, and not what the host allows. Such an attempt leaves
         // nothing behind.
         while (true)
-            if (await Try(program, input, options, digitsFrom, afterSubmit) is { } result)
+            if (await Try(program, input, options, digitsFrom, atOnceFrom, afterSubmit) is { } result)
                 return result;
     }
 
     string WhyOneWindow =>
         seesWindows == false ? $" On this card a run has at most {4L << windowBits} bytes: its driver computed a kernel wrong that saw more through several bindings." : "";
 
-    async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
+    async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, int atOnceFrom, Action? afterSubmit)
     {
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
@@ -132,7 +132,7 @@ sealed partial class GpuSession
         }
 
         if (words > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {words * 4} bytes.{WhyOneWindow}", words * 4, []);
-        var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom);
+        var prepared = await Prepare(program, options.Capture, longest, room, digitsFrom, atOnceFrom);
         var recording = prepared.Recording;
 
         var initial = new uint[recording.StateSize];
