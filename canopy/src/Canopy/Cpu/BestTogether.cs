@@ -78,7 +78,8 @@ sealed class BestTogether
     sealed class List
     {
         public ulong[] Entries = new ulong[Chunk];
-        public int Count;
+        // Entries from Read to Count wait. They are taken in the order in which they came, which is about that of their keys.
+        public int Count, Read;
         public List? Next;
     }
 
@@ -173,7 +174,7 @@ sealed class BestTogether
             var list = free;
             if (list is null) return new();
             free = list.Next!;
-            (list.Count, list.Next) = (0, null);
+            (list.Count, list.Read, list.Next) = (0, 0, null);
             return list;
         }
 
@@ -213,7 +214,8 @@ sealed class BestTogether
                     return false;
                 }
 
-                var entry = active.Entries[--active.Count];
+                var entry = active.Entries[active.Read++];
+                if (active.Read == active.Count) active.Read = active.Count = 0;
                 var place = (uint)entry;
                 fact = all.firsts.Length - 1;
                 while (all.firsts[fact] > place) fact--;
