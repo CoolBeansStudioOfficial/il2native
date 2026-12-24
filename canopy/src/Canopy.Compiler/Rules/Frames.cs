@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO.Compression;
 using Canopy.Compiler.Division;
 
@@ -23,8 +22,6 @@ static class Frames
     /// <summary>What tells one asked frame from another.</summary>
     readonly record struct Text(Role Kernel, int Depth, ulong Hash, int Length);
 
-    static readonly ConcurrentDictionary<FrameKey, IReadOnlyList<ReadSpot>> read = new();
-
     static readonly Lazy<IReadOnlyDictionary<Text, IReadOnlyList<ReadSpot>>> stored = new(Load);
 
     static FrameReader.Asked TextOf(FrameKey key) => key.Target switch
@@ -47,22 +44,24 @@ static class Frames
         return new(frame.Kernel, frame.Depth, hash, length);
     }
 
-    /// <summary>Reads some frames together, but for those that were read before.</summary>
-    public static void Read(IEnumerable<FrameKey> frames)
+    /// <summary>
+    /// What the rules read of some frames. Those that are stored are taken as they are, and the others are read together. Whoever asks keeps them.
+    /// </summary>
+    public static IReadOnlyDictionary<FrameKey, IReadOnlyList<ReadSpot>> Read(IEnumerable<FrameKey> frames)
     {
+        var read = new Dictionary<FrameKey, IReadOnlyList<ReadSpot>>();
         List<(FrameKey Key, FrameReader.Asked Asked)> missing = [];
-        foreach (var key in frames.Distinct().Where(k => !read.ContainsKey(k)))
+        foreach (var key in frames.Distinct())
         {
             var asked = TextOf(key);
-            if (stored.Value.TryGetValue(NameOf(asked), out var spots)) read.TryAdd(key, spots);
+            if (stored.Value.TryGetValue(NameOf(asked), out var spots)) read.Add(key, spots);
             else missing.Add((key, asked));
         }
 
-        if (missing.Count == 0) return;
-        foreach (var (one, spots) in missing.Zip(FrameReader.Read(missing.ConvertAll(m => m.Asked)))) read.TryAdd(one.Key, spots);
+        if (missing.Count == 0) return read;
+        foreach (var (one, spots) in missing.Zip(FrameReader.Read(missing.ConvertAll(m => m.Asked)))) read.Add(one.Key, spots);
+        return read;
     }
-
-    public static IReadOnlyList<ReadSpot> Of(FrameKey key) => read[key];
 
     /// <summary>All frames that are stored.</summary>
     static List<FrameReader.Asked> AllStored()

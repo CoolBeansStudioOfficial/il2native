@@ -86,7 +86,7 @@ sealed partial class Divider
         if (!sought.IsSearched) return Meets(SideOf(partition, number, side, keys), values);
         var scan = (Scan)divided.Parts[sought.From];
         var layout = layouts.Tables[scan.Table];
-        return InOrder(layout, OrderOf((FactTable)layout.Table, scan.Row, keys), values);
+        return InOrder(layout, OrderOf((FactTable)layout.Table, scan.Row, keys), values, sought.How);
     }
 
     Route RouteOf(int partition, PlanDivision.Sought sought) =>
