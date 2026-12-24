@@ -76,6 +76,20 @@ public class RunningTests
         }
     }
 
+    /// <summary>Section 6: the report costs nothing when unused. CUDA's kernels do not even note times then.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void CUDA_notes_no_times_unless_asked() => OnCards(devices =>
+    {
+        foreach (var device in devices.OfType<CudaDevice>())
+        {
+            Assert.Equal(RunStatus.Done, Encoded.Run(Ops(100_000), device).Status);
+            Assert.Equal(0UL, device.Noted);
+            Assert.Equal(RunStatus.Done, Encoded.Run(Ops(100_000), device, new() { TimeRules = true }).Status);
+            Assert.True(device.Noted > 0, device.Name);
+        }
+    });
+
     [Fact]
     public void Times_are_taken_only_when_asked_for()
     {

@@ -170,7 +170,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             {
                 var given = input(run);
                 var expected = Agreement.Run(pipeline, given, Device.Scalar);
-                foreach (var device in Devices.References.Concat(Devices.On(null))) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
+                foreach (var device in Devices.References.Concat(Devices.Parallel)) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, given, device), $"seed {seed}, run {run}, {device.Name}");
             }
         }
     }
