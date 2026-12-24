@@ -93,13 +93,13 @@ static class Following
     [Rule]
     static Facts<Has> OfTree(Table<Inside> parts) =>
         from part in parts.Rows
-        where Generalizing.IsTree(part.Of.Kind) && (part.Role == Ordering.RoleOfRow(part.Of.Kind) || Climbing.ValueAt(part.Of.Kind, part.Role) >= 0)
+        where Climbing.IsSolved(part.Of.Kind) && (part.Role == Ordering.RoleOfRow(part.Of.Kind) || Climbing.ValueAt(part.Of.Kind, part.Role) >= 0)
         select new Has(part.Of, part.Part);
 
     // A join has the variables of both sides.
     [Rule]
     static Facts<Has> OfInput(Table<Inside> parts) =>
-        from part in parts.Rows where Shaping.IsStep(part.Of.Kind) && (part.Role == 0 || (part.Role == 1 && part.Of.Kind == NodeKind.Join)) from variable in part.Part.Has select new Has(part.Of, variable);
+        from part in parts.Rows where (Shaping.IsStep(part.Of.Kind) || part.Of.Kind == NodeKind.SolveSequence) && (part.Role == 0 || (part.Role == 1 && part.Of.Kind == NodeKind.Join)) from variable in part.Part.Has select new Has(part.Of, variable);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]

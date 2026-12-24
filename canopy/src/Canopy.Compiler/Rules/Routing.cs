@@ -285,8 +285,8 @@ public static class Routing
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(TypeColumn),
-        typeof(TableColumn), typeof(FactIn), typeof(CoveredBy), typeof(AnyOrderOf), typeof(ClimbedBy), typeof(StatesIn), typeof(PiecesIn), typeof(LoneTree), typeof(byte)],
-    Stages = [typeof(Shaping), typeof(Meeting), typeof(Routing), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces)],
+        typeof(TableColumn), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn), typeof(PiecesIn), typeof(LoneTree), typeof(byte)],
+    Stages = [typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Routing), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(KeptAt), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps)])]
 public static partial class RuleDividing;

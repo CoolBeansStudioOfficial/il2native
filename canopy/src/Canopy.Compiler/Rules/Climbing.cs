@@ -30,18 +30,32 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Value">Its place among those that it gives.</param>
 [Fact(Combine.Union)] public readonly partial record struct NeedsValue(Ref<Node> Tree, int Value);
 
+/// <summary>The variable of the rows of a tree.</summary>
+[Fact(Combine.Only)] public readonly partial record struct RowIs(Ref<Node> Tree, Ref<Node> Variable);
+
+/// <summary>A variable that the rows of a sequence have from the row that their range is of, and that something needs after it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HandsOn(Ref<Node> Sequence, Ref<Node> Variable);
+
+[Fact(Combine.Any)] public readonly partial record struct HandsOnAny(Ref<Node> Sequence);
+
 /// <summary>One of the commands of a tree.</summary>
 /// <param name="At">When it comes. What is in a loop has the time of the loop, and its own number after that.</param>
 [Fact(Combine.Any)] public readonly partial record struct TreeCommand(Ref<TreeAt> Tree, Time At, int Number, CommandKind Do);
 
-/// <summary>That the states of children may be put together in any order and grouping.</summary>
-/// <param name="Start">The number of the state that they begin with.</param>
-[Table] public readonly partial record struct AnyOrderOf(Ref<Node> Tree, int Start);
+/// <summary>What two states of children are together, by their numbers.</summary>
+[Table] public readonly partial record struct Joined(int Is);
+
+/// <summary>What the states of children are together in a tree that has only a few.</summary>
+/// <param name="States">How many there are.</param>
+/// <param name="Start">The one that they begin with.</param>
+/// <param name="All">For each state all others, one after another.</param>
+[Table] public readonly partial record struct ChildrenOf(Ref<Node> Tree, int States, int Start, Range<Joined> All);
 
 /// <summary>A tree in a step that is not divided by rules yet. All that it gives is asked for.</summary>
 /// <param name="Step">A number below zero that nothing else has.</param>
 [Table] public readonly partial record struct LoneTree(Ref<Partition> In, int Step, Ref<Node> Tree);
 
+/// <summary>That the states of children may be put together in any order and grouping.</summary>
 [Fact(Combine.Only)] public readonly partial record struct IsFree(Ref<Node> Tree, int Start);
 
 /// <summary>That a solution uses a tree.</summary>
@@ -52,11 +66,15 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The numbers of the commands of a tree, and what each of them makes.</summary>
 static class Tree
 {
+    // For sequences, where the rows of each range follow each other: the ranges, their rows next to each other, and what else is still needed of
+    // the row that each range is of.
+    public const int Ranges = 0, Members = 1, HandedOn = 2;
+
     // Links to the next row, and what else is asked of each row at first.
-    public const int Link = 0, Second = 1;
+    public const int Link = 8, Second = 9;
 
     // What one core does with each chain, and the rows that it leaves.
-    public const int Once = 2, NoLoop = 3, Left = 4;
+    public const int Once = 10, NoLoop = 11, Left = 12;
 
     // Picks rows, and lets each climb to the next.
     public const int PickFlags = 32, Pick = 33, PickPlaces = 34, Climb = 35;
@@ -135,6 +153,13 @@ static class Tree
 
     public static Label AllIds(int tree) => Made(Parameter.ConcatTo, tree, UpAll, 1);
 
+    /// <summary>For a sequence: how many rows all ranges have, which row of the table each is, and which row's range it is in.</summary>
+    public static Label MembersOf(int tree) => Made(Parameter.ExpandExpanded, tree, Members, 0);
+
+    public static Label MemberOf(int tree) => Made(Parameter.ExpandRow, tree, Members, 0);
+
+    public static Label OwnerOf(int tree) => Made(Parameter.ExpandOwner, tree, Members, 0);
+
     /// <summary>What a row links to.</summary>
     public static Label Links(int tree) => Column(tree, Link, 1);
 
@@ -174,6 +199,7 @@ static class Tree
     {
         NodeKind.Collapse => Made(Parameter.CollapseGroup, tree, Once, 0),
         NodeKind.Visit => Marked(tree, isCpu),
+        NodeKind.SolveSequence => Column(tree, Give, Labels.PartOf(value, leaf)),
         NodeKind.Follow when !isCpu => Column(tree, Ends, value + 1),
         _ => Made(!isCpu ? Parameter.ApplyWrites : kind != NodeKind.SolveUp ? Parameter.ClimbWrites : isFree ? Parameter.RiseWrites : Parameter.AscendWrites, tree, isCpu ? Once : Give, Labels.PartOf(value, leaf)),
     };
@@ -182,29 +208,45 @@ static class Tree
     public const int Few = 8;
 }
 
+/// <summary>Has the rows stored whose ranges a sequence goes over.</summary>
+[Stage(Reads = [typeof(DividedRule), typeof(Partition), typeof(Slot), typeof(Owner), typeof(Together), typeof(Node), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte)])]
+public static class StoringRanges
+{
+    [Rule]
+    static Facts<Ending> Inputs(Table<DividedRule> rules) =>
+        from one in rules.Rows
+        from node in one.Rule.Nodes.Rows
+        where node.Kind == NodeKind.SolveSequence
+        from input in node.First
+        where Shaping.IsStep(input.Kind)
+        select new Ending(one.In, one.Step, 0, 0, Purpose.Variables, input, input);
+}
+
 /// <summary>Divides trees.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TypeColumn),
-    typeof(Slot), typeof(AnyOrderOf), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree)])]
+    typeof(Slot), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree), typeof(Has)])]
 public static class Climbing
 {
     /// <summary>Which value of its rows a part of a tree is, or -1.</summary>
     internal static int ValueAt(NodeKind kind, int role) => kind switch
     {
-        NodeKind.SolveDown => role is 5 or 6 ? role - 5 : -1,
+        NodeKind.SolveDown or NodeKind.SolveSequence => role is 5 or 6 ? role - 5 : -1,
         NodeKind.SolveUp => role is 8 or 9 ? role - 8 : -1,
         NodeKind.Follow => role is 3 or 4 ? role - 3 : -1,
         NodeKind.Collapse => role == 4 ? 0 : -1,
         _ => -1,
     };
 
-    [Rule] static Facts<TreeAt> InRules(Table<DividedRule> rules) => from one in rules.Rows from node in one.Rule.Nodes.Rows where Generalizing.IsTree(node.Kind) select new TreeAt(one.In, node, one.Step);
+    internal static bool IsSolved(NodeKind kind) => Generalizing.IsTree(kind) || kind == NodeKind.SolveSequence;
+
+    [Rule] static Facts<TreeAt> InRules(Table<DividedRule> rules) => from one in rules.Rows from node in one.Rule.Nodes.Rows where IsSolved(node.Kind) select new TreeAt(one.In, node, one.Step);
 
     [Rule] static Facts<TreeAt> InSolutions(Table<ClimbedBy> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
 
     [Rule] static Facts<TreeAt> Alone(Table<LoneTree> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
 
-    [Rule] static Facts<StatesOf> States(Table<Inside> parts) => from part in parts.Rows where Generalizing.IsTree(part.Of.Kind) && part.Part.Kind == NodeKind.Transition select new StatesOf(part.Of, part.Part.Operator);
+    [Rule] static Facts<StatesOf> States(Table<Inside> parts) => from part in parts.Rows where IsSolved(part.Of.Kind) && part.Part.Kind == NodeKind.Transition select new StatesOf(part.Of, part.Part.Operator);
 
     [Rule]
     static Facts<NeedsValue> ByRules(Table<Inside> parts) =>
@@ -214,6 +256,19 @@ public static class Climbing
         select new NeedsValue(part.Of, value);
 
     [Rule] static Facts<NeedsValue> ByOthers(Table<LoneTree> all) => from one in all.Rows from slot in one.In.Slots.Part(0, 2).Rows select new NeedsValue(one.Tree, slot.Number);
+
+    [Rule] static Facts<RowIs> Rows(Table<Inside> parts) => from part in parts.Rows where IsSolved(part.Of.Kind) && part.Role == Ordering.RoleOfRow(part.Of.Kind) select new RowIs(part.Of, part.Part);
+
+    [Rule]
+    static Facts<HandsOn> FromInput(Table<TreeAt> trees) =>
+        from tree in trees.Rows
+        where tree.Tree.Kind == NodeKind.SolveSequence
+        from input in tree.Tree.First
+        from variable in input.Has
+        where tree.Step < 0 || tree.Tree.NeededAfter.Contains(variable)
+        select new HandsOn(tree.Tree, variable);
+
+    [Rule] static Facts<HandsOnAny> FromInputs(Table<HandsOn> all) => from one in all select new HandsOnAny(one.Sequence);
 
     // Something uses a variable if it is a part of anything else than what gives it.
     [Rule]
@@ -226,7 +281,35 @@ public static class Climbing
 
     [Rule] static Facts<StatesOf> StatesTogether(Table<StatesIn> all) => from one in all select new StatesOf(one.Solution, one.Number);
 
-    [Rule] static Facts<IsFree> Free(Table<AnyOrderOf> all) => from one in all select new IsFree(one.Tree, one.Start);
+    static int Together(Ref<ChildrenOf> all, int one, int other) => all.All.At(one * all.States + other) is { } known ? known.Is : -1;
+
+    /// <summary>
+    /// Whether the order and the grouping of children do not matter. With so few states, trying all of them proves what no other look at the
+    /// code would: the start changes nothing, two are the same either way round, and three in either grouping.
+    /// </summary>
+    static bool IsAnyOrder(Ref<ChildrenOf> all)
+    {
+        for (var a = 0; a < Tree.Few; a++)
+        {
+            if (a >= all.States) break;
+            if (Together(all, all.Start, a) != a) return false;
+            for (var b = 0; b < Tree.Few; b++)
+            {
+                if (b >= all.States) break;
+                var both = Together(all, a, b);
+                if (both != Together(all, b, a)) return false;
+                for (var c = 0; c < Tree.Few; c++)
+                {
+                    if (c >= all.States) break;
+                    if (Together(all, both, c) != Together(all, a, Together(all, b, c))) return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    [Rule] static Facts<IsFree> Free(Table<ChildrenOf> all) => from one in all.Rows where IsAnyOrder(one) select new IsFree(one.Tree, one.Start);
 
     // Commands.
 
@@ -244,15 +327,20 @@ public static class Climbing
     static bool IsMade(Ref<TreeAt> tree, int number)
     {
         var kind = tree.Tree.Kind;
+        var isWanted = tree.Tree.NeedsValue.Contains(0) || tree.Tree.NeedsValue.Contains(1);
+        if (kind == NodeKind.SolveSequence)
+            return number is Tree.Ranges or Tree.Members || (number == Tree.HandedOn && tree.Tree.HandsOnAny)
+                || (isWanted && (number is Tree.Link or Tree.DownMaps or Tree.Give || Tree.RoundsOf(number) == Tree.DownSlow));
         return number switch
         {
+            Tree.Ranges or Tree.Members or Tree.HandedOn => false,
             Tree.Link => true,
             Tree.Second => kind is NodeKind.Visit or NodeKind.Collapse || (kind == NodeKind.SolveUp && IsCpu(tree) && tree.Tree.IsFree is null),
             Tree.Once => IsCpu(tree) || kind == NodeKind.Collapse,
             Tree.NoLoop => IsCpu(tree) && kind != NodeKind.Collapse,
             Tree.Left => IsCpu(tree) && IsInParts(tree),
             Tree.Visited => kind == NodeKind.Visit && tree.Tree.Owner.Kind == OwnerKind.Rule,
-            Tree.Give => IsInParts(tree) && (IsCpu(tree) || (kind is NodeKind.SolveDown or NodeKind.SolveUp && (tree.Tree.NeedsValue.Contains(0) || tree.Tree.NeedsValue.Contains(1)))),
+            Tree.Give => IsInParts(tree) && (IsCpu(tree) || (kind is NodeKind.SolveDown or NodeKind.SolveUp && isWanted)),
             _ => IsInParts(tree) && (number < Tree.Far || (number < Tree.DownRounds ? kind != NodeKind.SolveDown
                 : number < Tree.HasParent ? kind == NodeKind.SolveDown : number < Tree.Marks ? kind == NodeKind.SolveUp : kind == NodeKind.Visit)),
         };
@@ -271,8 +359,9 @@ public static class Climbing
     {
         Tree.Second when tree.Tree.Kind == NodeKind.SolveUp => CommandKind.Gather,
         Tree.Once => OnceFor(tree.Tree),
-        Tree.Give when IsCpu(tree) => CommandKind.Update,
-        Tree.Link or Tree.Second or Tree.PickFlags or Tree.Climb or Tree.Far or Tree.FarFound or Tree.Ends or Tree.EndsSlow or Tree.DownSome or Tree.DownMaps or Tree.HasParent or Tree.Others or Tree.UpBegin
+        Tree.Give when IsCpu(tree) && tree.Tree.Kind != NodeKind.SolveSequence => CommandKind.Update,
+        Tree.Members => CommandKind.Expand,
+        Tree.Ranges or Tree.HandedOn or Tree.Link or Tree.Second or Tree.PickFlags or Tree.Climb or Tree.Far or Tree.FarFound or Tree.Ends or Tree.EndsSlow or Tree.DownSome or Tree.DownMaps or Tree.HasParent or Tree.Others or Tree.UpBegin
             or Tree.UpWays or Tree.UpMaps or Tree.UpHasWay or Tree.UpFew or Tree.Marks or Tree.MarkFew or Tree.MarkNext or Tree.Give or Tree.Follow or Tree.FollowNext or Tree.FollowJoin or Tree.Wait or Tree.WaitMaps
             or Tree.WaitNextMaps or Tree.WaitNext => CommandKind.Apply,
         Tree.FarWays or Tree.EndsUpdate or Tree.DownWays or Tree.DownRows or Tree.DownUpdate or Tree.UpClimb or Tree.UpUpdate or Tree.UpFill or Tree.UpSlowUpdate or Tree.MarkClimb or Tree.MarkJump or Tree.MarkPicked
@@ -311,11 +400,11 @@ public static class Climbing
 
     static Label CountOf(Ref<Declared>? table) => table is { } known ? new(Parameter.TableRows, known.Number, 0) : Labels.Never();
 
-    /// <summary>The table that a value refers to.</summary>
-    static Ref<Declared>? TableOf(Ref<Node>? reference) => reference is { } node && node.Type is { } type ? (type.Form == TypeForm.Optional && type.Of is { } inner ? inner.Declared : type.Declared) : null;
+    /// <summary>The table whose rows a tree is over.</summary>
+    static Ref<Declared>? TableOf(Ref<Node> tree) => tree.RowIs is { } row && row.Type is { } type ? type.Declared : null;
 
     /// <summary>The rows of a tree.</summary>
-    static Label RowsOfTree(Ref<Node> tree) => CountOf(tree.Kind == NodeKind.Collapse ? TableOf(tree.Second) : tree.Declared);
+    static Label RowsOfTree(Ref<Node> tree) => tree.Kind == NodeKind.SolveSequence ? Tree.MembersOf(tree.Number) : CountOf(TableOf(tree));
 
     /// <summary>Those that several threads divide: all, or what is left of them.</summary>
     static Label Divided(Ref<TreeAt> tree) => IsCpu(tree) ? Tree.Some(tree.Tree.Number, Tree.Left) : RowsOfTree(tree.Tree);
@@ -325,6 +414,7 @@ public static class Climbing
     {
         var n = tree.Tree.Number;
         var rounds = Tree.RoundsOf(number);
+        if (tree.Tree.Kind == NodeKind.SolveSequence) return number is Tree.Ranges or Tree.Members && tree.Tree.First is { } input ? Labels.RowsOf(input) : Tree.MembersOf(n);
         if (rounds >= 0)
             return rounds is Tree.FarRounds or Tree.DownRounds ? Tree.Kept(n, Tree.Pick) : rounds == Tree.EndsRounds ? Tree.Some(n, Tree.EndsRest) : rounds == Tree.DownSlow ? Tree.Some(n, Tree.DownRest)
                 : rounds == Tree.UpRounds ? Tree.AllRows(n) : Tree.Some(n, Tree.UpSlowRest);
@@ -456,6 +546,11 @@ public static class Climbing
             {
                 0 => Hand.Column(Tree.Links(n)), 1 => Hand.Column(Labels.RowNumber()), 2 or 3 => Hand.Count(RowsOfTree(tree.Tree)), 4 or 5 => Hand.NewColumn(Stored.Narrow), _ => Hand.Nothing(),
             },
+            CommandKind.Expand => number switch
+            {
+                0 => Hand.Column(Tree.Column(n, Tree.Ranges, 1)), 1 => Hand.Column(Tree.Column(n, Tree.Ranges, 2)), 2 => Hand.Count(RowsOf(tree, one.Number)), 3 => Hand.NewCount(), 4 or 5 => Hand.NewColumn(Stored.Narrow),
+                _ => Hand.Nothing(),
+            },
             CommandKind.Concat => number == 2 ? Hand.NewCount() : Hand.Nothing(),
             CommandKind.Walk => number switch
             {
@@ -473,7 +568,7 @@ public static class Climbing
     const int Doublings = 32;
 
     static Parallel.Rounds RoundsIn(Ref<Node> tree, int number) =>
-        Tree.Role(number) is Tree.FollowLoop or Tree.MarkRounds && tree.Declared is { } table && !table.IsFact ? Parallel.Rounds.DoublingsInInput : Parallel.Rounds.Doublings;
+        Tree.Role(number) is Tree.FollowLoop or Tree.MarkRounds && TableOf(tree) is { } table && !table.IsFact ? Parallel.Rounds.DoublingsInInput : Parallel.Rounds.Doublings;
 
     static Parameter LoopsOf(CommandKind kind) => kind switch
     {
@@ -499,10 +594,10 @@ public static class Climbing
     static int NewIn(int number) => Tree.Role(number) switch
     {
         Tree.Climb or Tree.Others or Tree.UpBegin => 3,
-        Tree.Far or Tree.Ends or Tree.EndsSlow or Tree.UpWays or Tree.UpMaps or Tree.MarkFew or Tree.Wait or Tree.WaitNext or Tree.Sorted or Tree.LastChildren => 2,
+        Tree.Ranges or Tree.Far or Tree.Ends or Tree.EndsSlow or Tree.UpWays or Tree.UpMaps or Tree.MarkFew or Tree.Wait or Tree.WaitNext or Tree.Sorted or Tree.LastChildren => 2,
         Tree.FollowJoin => Tree.GathersIn(Tree.RoundsOf(number)),
         Tree.UpFew => 5,
-        Tree.Give => 0,
+        Tree.Give or Tree.HandedOn => 0,
         _ => 1,
     };
 
@@ -609,7 +704,7 @@ public static class Climbing
 
     /// <summary>Whether a value has columns. One core that goes along a chain needs what it knows of the row before.</summary>
     static bool IsStored(Ref<TreeAt> tree, int value) =>
-        tree.Tree.NeedsValue.Contains(value) || tree.Tree.Kind is NodeKind.Follow or NodeKind.Collapse || (IsCpu(tree) && value == 1 && tree.Tree.IsFree is null);
+        tree.Tree.NeedsValue.Contains(value) || tree.Tree.Kind is NodeKind.Follow or NodeKind.Collapse || (IsCpu(tree) && value == 1 && tree.Tree.IsFree is null && tree.Tree.Kind != NodeKind.SolveSequence);
 
     static Parameter GivenBy(CommandKind kind, int number, bool isFollow) => kind switch
     {
@@ -635,6 +730,21 @@ public static class Climbing
             one.Do == CommandKind.Update ? Hand.Column(Tree.Value(part.Of.Kind, part.Of.Number, true, false, value, column.Leaf)) : Hand.NewColumn(column.As), null);
 
     [Rule]
+    static Facts<Argument> Handed(Table<TreeCommand> all, Table<HandsOn> variables, Table<TypeColumn> columns) =>
+        from one in all.Rows
+        where one.Number == Tree.HandedOn
+        join given in variables.Rows on one.Tree.Tree equals given.Sequence
+        from type in given.Variable.Type
+        join column in columns.Rows on type equals column.Type
+        select new Argument(one.Tree.In, one.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf(given.Variable.Operator, column.Leaf), Hand.NewColumn(column.As), null);
+
+    [Rule]
+    static Facts<KeptAt> HandedVariables(Table<TreeAt> trees, Table<HandsOn> variables) =>
+        from tree in trees.Rows
+        join given in variables.Rows on tree.Tree equals given.Sequence
+        select new KeptAt(tree.In, tree.Tree, given.Variable, Located.Columns, Tree.Column(tree.Tree.Number, Tree.HandedOn, Labels.PartOf(given.Variable.Operator, 0)));
+
+    [Rule]
     static Facts<KeptAt> Values(Table<TreeAt> trees, Table<Inside> parts) =>
         from tree in trees.Rows
         join part in parts.Rows on tree.Tree equals part.Of
@@ -651,14 +761,13 @@ public static class Climbing
         select new KeptAt(
             one.In, one.Climbed.Owner.Root, value.Part, Located.Columns, Tree.Value(one.Tree.Kind, one.Tree.Number, one.In.Target == Target.Cpu, one.Tree.IsFree is not null, value.Place, 0));
 
-    static bool IsRowOf(NodeKind kind, int role) => role == Ordering.RoleOfRow(kind);
-
     [Rule]
-    static Facts<KeptAt> OwnRow(Table<TreeAt> trees, Table<Inside> parts) =>
+    static Facts<KeptAt> OwnRow(Table<TreeAt> trees) =>
         from tree in trees.Rows
-        join part in parts.Rows on tree.Tree equals part.Of
-        where IsRowOf(part.Of.Kind, part.Role)
-        select new KeptAt(tree.In, tree.Tree, part.Part, part.Of.Kind == NodeKind.Visit ? Located.Columns : Located.Row, Tree.Index(part.Of.Number, Tree.Visited));
+        from row in tree.Tree.RowIs
+        select new KeptAt(
+            tree.In, tree.Tree, row, tree.Tree.Kind is NodeKind.Visit or NodeKind.SolveSequence ? Located.Columns : Located.Row,
+            tree.Tree.Kind == NodeKind.Visit ? Tree.Index(tree.Tree.Number, Tree.Visited) : Tree.MemberOf(tree.Tree.Number));
 
     [Rule]
     static Facts<AlsoCalled> HowMany(Table<TreeAt> trees) =>

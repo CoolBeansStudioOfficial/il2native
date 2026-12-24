@@ -551,8 +551,7 @@ sealed partial class Divider
             }
 
             case Group group: return Divide(group, needed);
-            case SolveSequence sequence: return Divide(sequence, needed);
-            case SolveDown or SolveUp or Follow or Collapse or Visit: return TreeRows(relation);
+            case SolveDown or SolveUp or Follow or Collapse or Visit or SolveSequence: return TreeRows(relation);
             case Number number:
             {
                 var rows = InOrder(Rows(number.Input, With(needed, [.. number.Order])), number.Order, needed);

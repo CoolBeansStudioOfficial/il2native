@@ -18,6 +18,9 @@ sealed partial class Divider
     /// <summary>The facts that variables that are sets come from, by the names of their columns.</summary>
     readonly Dictionary<Label, string?> setsOf = [];
 
+    /// <summary>The rows of relations that rules go on with and C# has stored, by the numbers of their nodes.</summary>
+    readonly Dictionary<int, Frame> given = [];
+
     /// <summary>What steps look for that rules put into buckets.</summary>
     readonly Dictionary<(int User, int Number), Side> bucketed = [];
 
@@ -27,6 +30,7 @@ sealed partial class Divider
     /// </summary>
     int NumberOf(int partition, Label label) => divided!.Names.TryGetValue((partition, label), out var other) ? NumberOf(partition, other) : label.As switch
     {
+        Parameter.RelationRows when given.TryGetValue(label.Of, out var known) => known.Rows,
         Parameter.One => One,
         Parameter.Never => never,
         Parameter.RowNumber => RowNumber,
@@ -43,7 +47,7 @@ sealed partial class Divider
 
     /// <summary>The rows of a relation that are stored, or those of a table.</summary>
     /// <param name="number">The number of its node.</param>
-    Frame FrameOf(int partition, int number) => divided!.Parts[number] switch
+    Frame FrameOf(int partition, int number) => given.TryGetValue(number, out var known) ? known : divided!.Parts[number] switch
     {
         Unit => new(One, []),
         Scan scan => new(layouts.Tables[scan.Table].Rows, new() { [scan.Row.Id] = new(scan.Row.Type, []) }),

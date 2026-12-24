@@ -45,6 +45,7 @@ sealed partial class Divider
         var (made, tree) = divided![plan, target, relation];
         if (!solvedTrees.ContainsKey(tree))
         {
+            if (relation is SolveSequence { Input: not (Scan or Unit) } sequence) given.TryAdd(divided.InputOf(tree), Rows(sequence.Input, VariablesOf([sequence.Input, sequence.Range, sequence.Start])));
             Take(made);
             solvedTrees.Add(tree, FrameOf(made.Partition, tree));
         }
@@ -56,15 +57,16 @@ sealed partial class Divider
     sealed class TreeKernel(Divider divider, Relation tree, int n, int number)
     {
         readonly int rounds = Tree.RoundsOf(number);
-        readonly States states = tree switch { SolveDown down => new(divider.layouts, down.Start.Type), SolveUp up => new(divider.layouts, up.Start.Type), _ => new(divider.layouts, new PrimitiveType(Primitive.Bool)) };
+        readonly States states = tree switch { SolveDown down => new(divider.layouts, down.Start.Type), SolveUp up => new(divider.layouts, up.Start.Type), SolveSequence one => new(divider.layouts, one.Start.Type), _ => new(divider.layouts, new PrimitiveType(Primitive.Bool)) };
         readonly Dictionary<int, Source> variables = (tree switch
         {
             SolveDown down => new[] { down.ParentRow, down.Step.Row, down.Row },
             SolveUp up => [up.ParentRow, up.Step.Row, up.Row],
             Plan.Follow follow => [follow.From, follow.Row],
             Visit visit => [visit.From, visit.Row],
+            SolveSequence sequence => [sequence.Row, sequence.Step.Row],
             _ => [((Plan.Collapse)tree).Link],
-        }).DistinctBy(v => v.Id).ToDictionary(v => v.Id, v => new Source(v.Type, []));
+        }).DistinctBy(v => v.Id).ToDictionary(v => v.Id, v => new Source(v.Type, tree is SolveSequence && number != Tree.Ranges ? [divider.named[Tree.MemberOf(n)]] : []));
 
         int Of(Label name) => divider.named[name];
 
@@ -88,8 +90,8 @@ sealed partial class Divider
         IReadOnlyList<int> Value(int value)
         {
             var isFree = divider.named.ContainsKey(new(Parameter.RiseLoops, Times.Of(n, Tree.Once), 0));
-            var type = tree switch { SolveDown down => down.Start.Type, SolveUp up => up.Start.Type, _ => throw new NotSupportedException() };
-            var kind = tree is SolveDown ? NodeKind.SolveDown : NodeKind.SolveUp;
+            var type = tree switch { SolveDown down => down.Start.Type, SolveUp up => up.Start.Type, _ => ((SolveSequence)tree).Start.Type };
+            var kind = tree switch { SolveDown => NodeKind.SolveDown, SolveUp => NodeKind.SolveUp, _ => NodeKind.SolveSequence };
             return divider.named.ContainsKey(Tree.Value(kind, n, !divider.isGpu, isFree, value, 0)) ? [.. layoutsOf(type).Select((_, leaf) => Of(Tree.Value(kind, n, !divider.isGpu, isFree, value, leaf)))] : [];
 
             string layoutsOf(PlanType of) => divider.layouts.Storage(of);
@@ -132,9 +134,9 @@ sealed partial class Divider
         public KernelReads AddRise(IReadOnlyList<int> writes)
         {
             var up = (SolveUp)tree;
-            var laws = AnyOrder(divider.layouts, up)!.Value;
+            var known = Together(divider.layouts, up)!.Value;
             var (before, after) = (Value(0), Value(1));
-            return divider.cpu.AddRise(Link, Of(new(Parameter.RiseWords, Times.Of(n, Tree.Once), 0)), writes, states.Count, laws.Combined, laws.Start, (w, state) =>
+            return divider.cpu.AddRise(Link, Of(new(Parameter.RiseWords, Times.Of(n, Tree.Once), 0)), writes, known.States, known.All, known.Start, (w, state) =>
             {
                 w.Bind(variables);
                 var below = states.ValueOf(w, state);
@@ -197,6 +199,12 @@ sealed partial class Divider
         public void Do(KernelWriter w)
         {
             w.Bind(variables);
+            if (tree is SolveSequence sequence)
+            {
+                DoSequence(w, sequence);
+                return;
+            }
+
             switch (Tree.Role(number))
             {
                 case Tree.Link:
@@ -218,17 +226,77 @@ sealed partial class Divider
                 case Tree.EndsUpdate:
                     w.StoreAt([Made(Tree.Ends, 1), Made(Tree.Ends, 2)], [w.If(IsRow(w, w.Column(Made(Tree.EndsRounds))), w.Int(-1), w.Column(Made(Tree.EndsSlow, 1))), w.Column(Made(Tree.EndsSlow, 2))], w.Current);
                     break;
-                case Tree.Follow: w.Store(Made(number), w.Column(Of(Tree.FirstLinks(n, rounds)))); break;
-                case Tree.FollowNext:
-                    var link = w.Column(Made(rounds));
-                    w.Store(Made(number), w.If(IsRow(w, link), w.ColumnAtOrNothing(Made(rounds), link), w.Int(-1)));
-                    break;
-                case Tree.FollowJoin: Join(w); break;
+                case Tree.Follow or Tree.FollowNext or Tree.FollowJoin: FollowLinks(w); break;
                 case >= Tree.DownRounds and < Tree.HasParent: DoDown(w, (SolveDown)tree); break;
                 case >= Tree.HasParent and < Tree.UpBegin: DoFamily(w); break;
                 case Tree.Give: GiveStates(w); break;
                 case >= Tree.Marks and < Tree.Give: DoMarks(w); break;
                 default: DoUp(w, (SolveUp)tree); break;
+            }
+        }
+
+        /// <summary>Along ranges, where each row follows the one before it.</summary>
+        void DoSequence(KernelWriter w, SolveSequence sequence)
+        {
+            var input = divider.FrameOf(divider.divided!.PartitionOf(divider.plan, divider.target), divider.divided.InputOf(n));
+            if (number == Tree.Ranges)
+            {
+                w.Bind(input.Variables);
+                IReadOnlyList<Leaf> range = sequence.Range is null ? [w.Int(0), w.RowCount(divider.layouts.Tables[((RefType)sequence.Row.Type).Table].Rows)] : w.Evaluate(sequence.Range).Leaves;
+                w.StoreAt([Made(number, 1), Made(number, 2)], range, w.Current);
+                return;
+            }
+
+            // What is known of the row that a range is of is looked up there.
+            var owner = Of(Tree.OwnerOf(n));
+            w.Attach(input.Variables, w.Column(owner));
+            switch (Tree.Role(number))
+            {
+                case Tree.HandedOn:
+                    foreach (var (variable, at) in divider.divided.Kept[(divider.divided.PartitionOf(divider.plan, divider.target), n)].Where(k => input.Variables.ContainsKey(k.Variable.Id)))
+                    {
+                        var value = w.Evaluate(variable);
+                        divider.setsOf[at.First] = value.Set;
+                        w.Store([.. divider.layouts.Storage(variable.Type).Select((_, leaf) => Of(at.First with { Part = at.First.Part + leaf }))], value);
+                    }
+
+                    break;
+                case Tree.Link:
+                    var before = w.Op(BinaryKind.Subtract, w.Here, w.Int(1));
+                    var isSame = w.Op(BinaryKind.And, IsRow(w, before), w.Op(BinaryKind.Equal, w.ColumnAtOrNothing(owner, before), w.Column(owner)));
+                    w.Store(Link, w.If(isSame, before, w.Int(-1)));
+                    break;
+                case Tree.DownMaps: StoreMaps(w, sequence.Step); break;
+                case Tree.Follow or Tree.FollowNext or Tree.FollowJoin: FollowLinks(w); break;
+                case Tree.Give:
+                    var (map, above) = (Made(Tree.DownMaps), w.Column(Link));
+                    var first = states.NumberOf(w, w.Evaluate(sequence.Start));
+                    var state = w.If(IsRow(w, above), w.ColumnAtOrNothing(map, Entry(w, above, states.Count, first)), first);
+                    if (Value(0) is { Count: > 0 } ahead) w.StoreAt(ahead, w.Parts(states.ValueOf(w, state)), w.Current);
+                    if (Value(1) is { Count: > 0 } after) w.StoreAt(after, w.Parts(states.ValueOf(w, w.ColumnAt(map, Entry(w, w.Here, states.Count, first)))), w.Current);
+                    break;
+                default: throw new NotSupportedException(number.ToString());
+            }
+        }
+
+        /// <summary>What each row makes of each state.</summary>
+        void StoreMaps(KernelWriter w, Transition step)
+        {
+            for (var s = 0; s < states.Count; s++) w.Store(Made(number), states.NumberOf(w, w.Assume([(step.State.Id, states.ValueOf(w, w.Int(s)))], step.Result)), states.Count, s);
+        }
+
+        /// <summary>One round of following links to their ends. Each row takes over what the one it links to has gathered, and then links to where that one did.</summary>
+        void FollowLinks(KernelWriter w)
+        {
+            switch (Tree.Role(number))
+            {
+                // The first links are needed later, so the rounds change a copy.
+                case Tree.Follow: w.Store(Made(number), w.Column(Of(Tree.FirstLinks(n, rounds)))); break;
+                case Tree.FollowNext:
+                    var to = w.Column(Made(rounds));
+                    w.Store(Made(number), w.If(IsRow(w, to), w.ColumnAtOrNothing(Made(rounds), to), w.Int(-1)));
+                    break;
+                default: Join(w); break;
             }
         }
 
@@ -365,9 +433,7 @@ sealed partial class Divider
                     break;
 
                 // Whatever is left lies above a loop, or was not found by a chance that never comes.
-                case Tree.DownMaps:
-                    for (var s = 0; s < states.Count; s++) w.Store(Made(number), states.NumberOf(w, w.Assume([(down.Step.State.Id, states.ValueOf(w, w.Int(s)))], down.Step.Result)), states.Count, s);
-                    break;
+                case Tree.DownMaps: StoreMaps(w, down.Step); break;
                 case Tree.DownUpdate: w.StoreAt([known], [w.ColumnAt(Made(Tree.DownMaps), Entry(w, w.Here, states.Count, Start()))], w.Current); break;
                 default: throw new NotSupportedException(number.ToString());
             }

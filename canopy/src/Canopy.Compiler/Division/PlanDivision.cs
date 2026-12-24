@@ -29,6 +29,7 @@ sealed class PlanDivision
 
     readonly Dictionary<(int Partition, int Step), Step> steps = [];
     readonly Dictionary<(Pipeline Plan, Relation Tree), int> alone = [];
+    readonly Dictionary<int, int> inputs = [];
     readonly Dictionary<Pipeline, Dictionary<Target, int>> partitions = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>What was made for a step of a plan, or null if that is not divided by rules.</summary>
@@ -38,7 +39,12 @@ sealed class PlanDivision
     /// <summary>What was made for a tree in a step that is not divided by rules, and the number of the tree.</summary>
     public (Step Made, int Tree) this[Pipeline plan, Target target, Relation tree] => alone[(plan, tree)] is var number ? (steps[(partitions[plan][target], -1 - number)], number) : default;
 
-    public static bool IsTree(object node) => node is SolveDown or SolveUp or Follow or Plan.Collapse or Visit;
+    /// <summary>The number of the relation that a node takes rows of.</summary>
+    public int InputOf(int node) => inputs[node];
+
+    public int PartitionOf(Pipeline plan, Target target) => partitions[plan][target];
+
+    public static bool IsTree(object node) => node is SolveDown or SolveUp or Follow or Plan.Collapse or Visit or SolveSequence;
 
     /// <summary>What each body of a partition does, one after another.</summary>
     public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
@@ -117,7 +123,8 @@ sealed class PlanDivision
             for (var i = 0; i < nodes.Count; i++)
                 switch (flat.Parts[nodes[i].Index])
                 {
-                    case SolveUp up when Divider.AnyOrder(contents[plan], up) is { } laws: input.AnyOrderOf.Add(new(nodes[i], laws.Start)); break;
+                    case SolveSequence: inputs.Add(nodes[i].Index, input.Node[nodes[i]].First!.Index); break;
+                    case SolveUp up when Divider.Together(contents[plan], up) is { } known: input.ChildrenOf.Add(new(nodes[i], known.States, known.Start, input.Joined.AddRange([.. known.All.Select(s => new Joined(s))]))); break;
                 }
         }
 
