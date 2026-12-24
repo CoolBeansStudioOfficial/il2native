@@ -200,7 +200,7 @@ sealed class PtxWriter
     /// <summary>How a number or a pointer is given to a function. A truth is a whole number then.</summary>
     static string Given(CudaType leaf) => IsWide(KindOf(leaf)) ? "b64" : "b32";
 
-    static string ResultOf(CudaType type) => type.Leaves.Count == 1 ? $".param .{Given(type.Leaves[0])} result" : $".param .align 8 .b8 result[{8 * type.Leaves.Count}]";
+    static string ResultOf(CudaType type, string name) => type.Leaves.Count == 1 ? $".param .{Given(type.Leaves[0])} {name}" : $".param .align 8 .b8 {name}[{8 * type.Leaves.Count}]";
 
     string Write(CudaFunction function)
     {
@@ -226,7 +226,7 @@ sealed class PtxWriter
         var made = Load(result);
         for (var i = 0; i < made.Parts.Count; i++) Line($"st.param.{Given(function.Result!.Leaves[i])} [result+{8 * i}], {(KindOf(function.Result.Leaves[i]) == 'b' ? Whole(made.Parts[i]) : made.Parts[i])}");
         Line("ret");
-        return $".func ({ResultOf(function.Result!)}) {Function}{function.Name}(.param .b64 state{string.Concat(parameters)})\n{{\n{Registers()}{memory}{code}}}\n";
+        return $".func ({ResultOf(function.Result!, "result")}) {Function}{function.Name}(.param .b64 state{string.Concat(parameters)})\n{{\n{Registers()}{memory}{code}}}\n";
     }
 
     /// <summary>What a function was given or gives back.</summary>
@@ -249,18 +249,19 @@ sealed class PtxWriter
             given.AddRange(value.Type.Leaves.Zip(value.Parts, (leaf, part) => (leaf, KindOf(leaf) == 'b' ? Whole(part) : IsConstant(part) ? Moved(part, KindOf(leaf)) : part)));
         }
 
+        // The names of what is given and taken back are not those of a function's own: the call may be inside one.
         code.Append("    {\n");
-        Line(ResultOf(function.Result!));
+        Line(ResultOf(function.Result!, "got"));
         Line(".param .b64 own_state");
         Line($"st.param.b64 [own_state], {((Place.Registers)global.Find("state")!).Parts[0]}");
         for (var i = 0; i < given.Count; i++)
         {
-            Line($".param .{Given(given[i].Leaf)} p{i}");
-            Line($"st.param.{Given(given[i].Leaf)} [p{i}], {given[i].Part}");
+            Line($".param .{Given(given[i].Leaf)} q{i}");
+            Line($"st.param.{Given(given[i].Leaf)} [q{i}], {given[i].Part}");
         }
 
-        Line($"call (result), {Function}{function.Name}, (own_state{string.Concat(given.Select((_, i) => $", p{i}"))})");
-        var made = new Value(function.Result!, [.. function.Result!.Leaves.Select((leaf, i) => Taken($"result+{8 * i}", leaf))]);
+        Line($"call (got), {Function}{function.Name}, (own_state{string.Concat(given.Select((_, i) => $", q{i}"))})");
+        var made = new Value(function.Result!, [.. function.Result!.Leaves.Select((leaf, i) => Taken($"got+{8 * i}", leaf))]);
         code.Append("    }\n");
         return made;
     }
