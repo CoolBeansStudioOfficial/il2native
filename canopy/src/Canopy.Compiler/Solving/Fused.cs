@@ -12,11 +12,11 @@ static class Fused
     public sealed record Computations(
         IReadOnlyList<(int Step, int Rule)> Rules, IReadOnlyList<(int Step, int Fact)> Facts, IReadOnlyList<(int Rule, int Fact)> Again);
 
-    /// <summary>How many steps must be finished one after another before each. Steps over the same rows with the same number are one pass.</summary>
+    /// <summary>The steps in the order in which they are written, in their passes. Steps over the same rows with the same number can be one pass.</summary>
     /// <param name="steps">For each step the number of the rows it goes over, or -1, and the steps that it needs, which come before it.</param>
     /// <param name="again">What steps compute again: for each the steps that do so, and those that make it for others.</param>
-    /// <returns>The numbers, of what is computed again that which had better be read, and for each step the first of its pass.</returns>
-    public static (IReadOnlyList<int> Levels, IReadOnlyList<int> ToRead, IReadOnlyList<int> With) Levels(IReadOnlyList<(int Over, IReadOnlyList<int> Needs)> steps, Computations again) =>
+    /// <returns>The order, of what is computed again that which had better be read, and for each step the first of its pass.</returns>
+    public static (IReadOnlyList<int> Order, IReadOnlyList<int> ToRead, IReadOnlyList<int> With) Levels(IReadOnlyList<(int Over, IReadOnlyList<int> Needs)> steps, Computations again) =>
         steps.Count == 0 ? ([], [], []) : Levels(steps, again, isExact: true) ?? Levels(steps, again, isExact: false) ?? throw new InvalidOperationException("Canopy's own rules did not finish.");
 
     static (IReadOnlyList<int>, IReadOnlyList<int>, IReadOnlyList<int>)? Levels(
@@ -31,10 +31,8 @@ static class Fused
         input.Again.AddRange([.. again.Again.Select((a, i) => new Again(i, a.Rule, a.Fact))]);
         var result = OwnRules.Finish(options => PassPlacing.Run(input, Device.SingleCore, options), isExact ? Fusing.ExactWithin(steps.Count) : null);
         if (result.Output is not { } output) return isExact && result.Status == RunStatus.NeedsMoreRoom ? null : throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var levels = new int[steps.Count];
-        foreach (var level in output.Level) levels[level.Step.Index] = level.Number;
         var with = Enumerable.Range(0, steps.Count).ToArray();
         foreach (var same in output.PassWith) with[same.Step.Index] = same.First.Index;
-        return (levels, [.. output.ReadBetter.Where(r => r.Is).Select(r => r.Number).Order()], with);
+        return ([.. output.StepOrder.OrderBy(o => o.Number).Select(o => o.Step.Index)], [.. output.ReadBetter.Where(r => r.Is).Select(r => r.Number).Order()], with);
     }
 }
