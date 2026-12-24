@@ -64,7 +64,7 @@ public static class FlowTables
 
     static bool IsCuda(Ref<Partition> partition) => partition.Target == Target.Cuda;
 
-    static Time At(int step) => new(step, Repeating.Loop(), 0);
+    static Time At(int step) => new(step, Repeating.Loop(step), 0);
 
     static Parameter Of(Ref<Partition> partition, int number) => (IsCuda(partition) ? Parameter.FlowKernel : Parameter.AdvanceKernel) + number;
 
@@ -147,7 +147,7 @@ public static class FlowTables
 
     static int WordAt(Ref<TableColumn> column, int number) => WordPlace(column.Column, column.Leaf, number);
 
-    static Label InRecord(Ref<FlowFactOf> fact, int field, int place) => new(Of(fact.In, Facts), Repeating.Loop(), Labels.InRecord(fact.Item, field, place));
+    static Label InRecord(Ref<FlowFactOf> fact, int field, int place) => new(Of(fact.In, Facts), Repeating.Loop(fact.Step), Labels.InRecord(fact.Item, field, place));
 
     /// <summary>Whether a word of a fact is compared once its hash is found. That of a row whose place is known is not, and neither is one of a value that can improve.</summary>
     static bool IsHeld(Ref<FlowFactOf> fact, Ref<TableColumn> column) =>
@@ -346,7 +346,7 @@ public static class FlowTables
 
     static Handed OfRepeat(Ref<FlowRepeat> repeat, int number) => number switch
     {
-        0 => Hand.Kernel(KernelForm.AtOnce, new Label(Of(repeat.In, 0), Repeating.Loop(), 0)),
+        0 => Hand.Kernel(KernelForm.AtOnce, new Label(Of(repeat.In, 0), Repeating.Loop(repeat.Step), 0)),
         1 => Hand.ColumnsRead(),
         2 => Hand.CountsRead(),
         4 => IsCuda(repeat.In) ? Hand.NewColumn(Stored.Narrow) : Hand.Nothing(),
