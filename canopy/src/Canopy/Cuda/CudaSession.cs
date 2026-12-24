@@ -287,7 +287,8 @@ sealed unsafe class CudaSession : IDisposable
 
     static ulong Aligned(ulong size) => (size + CudaState.Alignment - 1) / CudaState.Alignment * CudaState.Alignment;
 
-    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options)
+    /// <param name="longest">For how many nanoseconds a kernel goes on that works until nothing is left.</param>
+    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, ulong longest)
     {
         Check(Driver.ContextSetCurrent(context));
         var schedule = program.CudaSchedule;
@@ -344,6 +345,8 @@ sealed unsafe class CudaSession : IDisposable
         (initial[CudaState.Epoch], initial[CudaState.Tiles]) = (epoch, status.Size / 8);
         initial[CudaRecording.Rows(Schedule.One)] = 1;
         initial[recording.Allowed] = allowed;
+        initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
+        initial[recording.Longest] = longest;
         for (var t = 0; t < rows.Length; t++) initial[CudaRecording.Rows(schedule.Inputs[t].Rows)] = (ulong)rows[t];
         for (var i = 0; i < placed.Count; i++)
         {
@@ -389,7 +392,7 @@ sealed unsafe class CudaSession : IDisposable
             learned[program] = needed * 2.0 / Math.Max(used, 1);
 
             // Only a guess of the memory was too small, and not what the host allows. The attempt left nothing behind.
-            if (room < allowed) return Run(program, input, options);
+            if (room < allowed) return Run(program, input, options, longest);
             return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs);
         }
 

@@ -586,6 +586,9 @@ static class CudaLibrary
             return mixed ^ (mixed >> 15);
         }
 
+        // Where a key belongs among some places. Those with more places are in the same order, so a table gets larger by going over it once.
+        uint place_of_key(ulong key, uint places) { return high(hash_word(hash_word(0u, (uint)(key >> 32)), (uint)key), places); }
+
         // Sums and differences that stop at the limits of their type.
         int add_sat_i32(int a, int b) { return (int)min(max((long)a + (long)b, -2147483648l), 2147483647l); }
         int sub_sat_i32(int a, int b) { return (int)min(max((long)a - (long)b, -2147483648l), 2147483647l); }

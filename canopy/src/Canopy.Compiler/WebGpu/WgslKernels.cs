@@ -561,6 +561,45 @@ sealed partial class WgslKernels(Layouts layouts, IReadOnlyList<char> storage) :
             Add(new(Act.EndOfChain, 0, row, [], A: heads, B: next));
         }
 
+        public override Leaf FirstOf(int heads, IReadOnlyList<Leaf> words)
+        {
+            Checked.Add(heads);
+            return ColumnAt(heads, Bucket(words, new($"n{heads}", Primitive.U32)));
+        }
+
+        // The words of a value go into the record of a new fact, and what else a part of a rule leaves into variables of the thread.
+
+        static string BitsOf(Leaf value) => value.Kind switch
+        {
+            Primitive.Bool => $"select(0u, 1u, {value.Text})",
+            Primitive.I8 or Primitive.I16 or Primitive.I32 => $"bitcast<u32>({value.Text})",
+            _ => value.Text,
+        };
+
+        public override void Go(Leaf start, Leaf count) => Do(Act.Put, $"next_first = {BitsOf(start)};\nnext_count = select(0u, {BitsOf(count)}, {count.Text} > 0);\n");
+
+        public override void Follow(Leaf first) => Do(Act.Put, $"next_first = {BitsOf(first)};\n");
+
+        public override void CountFor(int number) => Do(Act.Put, $"record[0] = {(uint)(number + 1) << Canopy.WebGpu.GpuAdvancing.RuleAt}u;\n");
+
+        public override void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
+        {
+            var at = 1;
+            foreach (var value in values.Concat(words))
+            {
+                if (!Layouts.IsWide(value.Kind))
+                {
+                    Do(Act.Put, $"record[{at++}] = {BitsOf(value)};\n");
+                    continue;
+                }
+
+                Do(Act.Put, $"record[{at++}] = {value.Text}.x;\nrecord[{at++}] = {value.Text}.y;\n");
+            }
+
+            Do(Act.Put, $"record[0] |= {fact + 1}u;\n");
+            if (kernels.depths[fact] is (var word, > 0 and var most)) Do(Act.Put, $"if (bitcast<i32>(record[{word}]) > {most}) {{ record[0] |= 0x80000000u; }}\n");
+        }
+
         protected override void BeginAlongSet(string row, int next, Leaf start, Leaf isUnknown, Leaf everything)
         {
             if (!InFunction) OwnReads.Add(next);
