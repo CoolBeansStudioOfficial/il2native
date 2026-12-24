@@ -15,13 +15,28 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Rows that need all of the rows of their input, which have an order of their own therefore.</summary>
 [Fact(Combine.Any)] public readonly partial record struct OrdersInside(Ref<Node> Relation);
 
+/// <summary>A fact that becomes more while a rule of a repeat is applied again and again.</summary>
+[Table] public readonly partial record struct GrownBy(Ref<Owner> Rule, Ref<Declared> Fact);
+
+/// <summary>That something reads a fact, itself or in what it calls. How deep a row is nested never changes, so asking for that is no reading.</summary>
+[Fact(Combine.Any, Nesting = 4000)] public readonly partial record struct ReadsTable(Ref<Node> Node, Ref<Declared> Fact);
+
+/// <summary>That something reads what becomes more.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ReadsMore(Ref<Owner> Rule, Ref<Node> Node);
+
+/// <summary>That a step reads what becomes more in what it does itself, not in the rows before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct StepReadsMore(Ref<Owner> Rule, Ref<Node> Step);
+
+/// <summary>That a rule goes over more than one table, or over ranges or sets, so that its steps have an order to be found.</summary>
+[Fact(Combine.Any)] public readonly partial record struct NeedsPlacing(Ref<Owner> Rule);
+
 [Pipeline(
-    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte)],
+    Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(byte), typeof(GrownBy)],
     Stages = [typeof(Offering)],
-    Outputs = [typeof(OffersVariable), typeof(IsRowStep), typeof(OrdersInside)])]
+    Outputs = [typeof(OffersVariable), typeof(IsRowStep), typeof(OrdersInside), typeof(ReadsMore), typeof(StepReadsMore), typeof(NeedsPlacing)])]
 public static partial class Offers;
 
-[Stage(Reads = [typeof(Node), typeof(Inside)], Rules = [typeof(HoldingVariables), typeof(OfferingRows)])]
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Name), typeof(GrownBy)], Rules = [typeof(HoldingVariables), typeof(OfferingRows), typeof(ReadingTables)])]
 public static class Offering
 {
     internal static bool IsStep(NodeKind kind) => kind is NodeKind.Filter or NodeKind.Let or NodeKind.Present or NodeKind.Expand or NodeKind.Members or NodeKind.Join or NodeKind.Fewer;
@@ -31,6 +46,25 @@ public static class Offering
 
     /// <summary>Which part of a kind of rows is a variable that they add, or -1.</summary>
     internal static int Added(NodeKind kind) => kind switch { NodeKind.Let => 1, NodeKind.Present or NodeKind.Expand or NodeKind.Members => 2, _ => -1 };
+
+    /// <summary>
+    /// Whether a part of a step is what it does itself: not the rows before it, nor the other rows that only take from it, nor what a join or such
+    /// rows are looked for by on their side.
+    /// </summary>
+    internal static bool IsOwn(Ref<Inside> part) =>
+        part.Role != 0 && !(part.Of.Kind == NodeKind.Join && part.Role == 3) && !(part.Of.Kind == NodeKind.Fewer && part.Role != 2 && part.Role != 5);
+
+    [Rule]
+    static Facts<ReadsMore> More(Table<ReadsTable> all, Table<GrownBy> grown) =>
+        from one in all join fact in grown.Rows on new { Rule = one.Node.Owner, one.Fact } equals new { fact.Rule, fact.Fact } select new ReadsMore(one.Node.Owner, one.Node);
+
+    [Rule]
+    static Facts<StepReadsMore> StepsMore(Table<Inside> parts, Table<ReadsMore> more) =>
+        from part in parts.Rows where IsStep(part.Of.Kind) && IsOwn(part) join read in more on part.Part equals read.Node select new StepReadsMore(part.Of.Owner, part.Of);
+
+    [Rule]
+    static Facts<NeedsPlacing> Placing(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind == NodeKind.Join || node.Kind == NodeKind.Expand || node.Kind == NodeKind.Members select new NeedsPlacing(node.Owner);
 
     [Rule]
     static Facts<IsRowStep> Steps(Table<Node> nodes) =>
@@ -68,4 +102,24 @@ static class OfferingRows
     [Rule]
     static Facts<OffersVariable> Own(Table<Inside> parts) =>
         from part in parts.Rows where part.Role == Offering.Added(part.Of.Kind) select new OffersVariable(part.Of, part.Part);
+}
+
+[Repeat(BoundedBy = "how deep rules and functions are")]
+static class ReadingTables
+{
+    [Rule]
+    static Facts<ReadsTable> Itself(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind == NodeKind.FactOf || node.Kind == NodeKind.Scan from fact in node.Declared select new ReadsTable(node, fact);
+
+    [Rule]
+    static Facts<ReadsTable> Around(Table<ReadsTable> all, Table<Inside> parts) =>
+        from one in all join part in parts on one.Node equals part.Part select new ReadsTable(part.Of, one.Fact);
+
+    [Rule]
+    static Facts<ReadsTable> Calls(Table<Node> nodes, Table<Owner> owners, Table<ReadsTable> all) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.Call
+        join function in owners.Rows on new { node.Name, node.Owner.In, Kind = OwnerKind.Function } equals new { function.Name, function.In, function.Kind }
+        join one in all on function.Root equals one.Node
+        select new ReadsTable(node, one.Fact);
 }

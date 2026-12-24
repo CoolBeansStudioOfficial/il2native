@@ -83,4 +83,25 @@ public class CollapseTests
         var expected = Agreement.Run(typeof(Collapsed), input, Device.Scalar);
         foreach (var device in Devices.Parallel.Append(Device.Cores)) Agreement.Same(typeof(Collapsed), expected, Agreement.Run(typeof(Collapsed), input, device), $"{shape}, {device.Name}");
     }
+
+    // Where much waits, several cores also look from the other end of the links. Rows that are off before have a mark that is not one of being reached.
+    [Fact]
+    public void Many_links_split_the_same_on_several_cores()
+    {
+        const int Rows = 30_000, Links = 500_000;
+        var random = new Random(1);
+        var (from, to) = (new int[Links], new int[Links]);
+        for (var i = 0; i < Links; i++)
+        {
+            // A third of the rows only lead into the rest, and a third are only led to.
+            var (a, b) = (random.Next(Rows), random.Next(Rows));
+            (from[i], to[i]) = (a % 3 == 2 ? a - 1 : a, b % 3 == 0 ? b + 1 : b);
+            if (to[i] >= Rows) to[i] = 1;
+        }
+
+        var (one, several) = (new int[Rows], new int[Rows]);
+        Canopy.Cpu.Components.Find(from, to, Links, one, Rows, new(1, int.MaxValue), new());
+        Canopy.Cpu.Components.Find(from, to, Links, several, Rows, new(8, 1 << 10), new());
+        Assert.Equal(one, several);
+    }
 }

@@ -24,8 +24,18 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct Recomputed(int Number, Ref<Equation> Step, Ref<Equation> Maker);
 
 /// <summary>All steps of a pipeline.</summary>
-/// <param name="IsExact">Whether every order is tried that could take the fewest passes. Otherwise it is one that is good.</param>
-[Table] public readonly partial record struct Equations(Range<Equation> All, bool IsExact);
+[Table] public readonly partial record struct Equations(Range<Equation> All);
+
+/// <summary>The first step over some rows, how many go over them, and the place of these rows among all.</summary>
+[Fact(Combine.Min)] public readonly partial record struct KindFirst(int Over, Ref<Equation> First);
+
+[Fact(Combine.Sum)] public readonly partial record struct KindSize(Ref<Equation> First, long Steps);
+
+/// <summary>How many bits the number of states of a search of every order has at most.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct StateBits(int One, long Bits);
+
+/// <summary>That only a good order is looked for, because the search of every order could be too large.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsTooLarge(Ref<Equations> All);
 
 /// <summary>A set of the places in a window of 256.</summary>
 public readonly record struct PlaceSet(long A, long B, long C, long D);
@@ -87,6 +97,12 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>The first step that is in one pass with a step: over the same rows, and as many steps are finished before both.</summary>
 [Fact(Combine.Min)] public readonly partial record struct PassWith(Ref<Equation> Step, Ref<Equation> First);
 
+/// <summary>The first step of the pass of a step, which is the step itself where it shares none.</summary>
+[Fact(Combine.Min)] public readonly partial record struct PassStart(Ref<Equation> Step, Ref<Equation> First);
+
+/// <summary>The order in which the steps are written: level by level, on each what is no pass first, then the passes, each with its steps together.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StepOrder(Ref<Equation> Step, int Number);
+
 /// <summary>Whether all steps that compute a fact again come after those that make it, so that it had better be read.</summary>
 [Fact(Combine.All)] public readonly partial record struct ReadBetter(int Number, bool Is);
 
@@ -104,11 +120,25 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 public static class Fusing
 {
     /// <summary>
-    /// How much memory the search for the best order may take, before a good one is looked for instead: enough for all that steps need, and
-    /// for some thousand states. IL2Native's front end has 17. Only steps that wait for each other in many ways at once take more, and no
-    /// search could go through all of those.
+    /// A search of every order goes through states that say how many steps over each kind of rows are done, so at most as many as the sizes of
+    /// the kinds, each one more, multiplied. It is made where these are at most 2 to this power, which is some hundred thousand. IL2Native's
+    /// front end has some thousand.
     /// </summary>
-    public static long ExactWithin(int steps) => (1 << 19) + 64L * steps * steps;
+    internal const long MostBits = 17;
+
+    static long BitsFor(long steps) => steps <= 1 ? 1 : steps <= 3 ? 2 : steps <= 7 ? 3 : steps <= 15 ? 4 : steps <= 31 ? 5 : steps <= 63 ? 6 : steps <= 127 ? 7 : steps <= 255 ? 8 : MostBits + 1;
+
+    [Rule] static Facts<KindFirst> Kinds(Table<Equation> steps) => from step in steps.Rows where step.Over >= 0 select new KindFirst(step.Over, step);
+
+    [Rule]
+    static Facts<KindSize> Sizes(Table<Equation> steps, Table<KindFirst> firsts) =>
+        from step in steps.Rows where step.Over >= 0 join kind in firsts on step.Over equals kind.Over select new KindSize(kind.First, 1L);
+
+    [Rule] static Facts<StateBits> Bits(Table<KindSize> sizes) => from size in sizes select new StateBits(1, BitsFor(size.Steps));
+
+    [Rule]
+    static Facts<IsTooLarge> Large(Table<Equations> all, Table<StateBits> bits) =>
+        from one in all.Rows join sum in bits on 1 equals sum.One where sum.Bits > MostBits select new IsTooLarge(one);
 
     // Sets of places.
 
@@ -121,6 +151,16 @@ public static class Fusing
         join with in other on new { step.Number, step.Step.Over } equals new { with.Number, with.Step.Over }
         where step.Step.Over >= 0
         select new PassWith(step.Step, with.Step);
+
+    [Rule] static Facts<PassStart> Alone(Table<Equation> steps) => from step in steps.Rows select new PassStart(step, step);
+
+    [Rule] static Facts<PassStart> Shared(Table<PassWith> all) => from one in all select new PassStart(one.Step, one.First);
+
+    [Rule]
+    static Facts<StepOrder> Ordered(Table<PassStart> all) =>
+        from one in (
+            from start in all from level in start.Step.Level orderby level, start.Step.Over < 0 ? 0 : 1, start.First, start.Step select start.Step).Number()
+        select new StepOrder(one.Row, one.Position);
 
     internal static PlaceSet None() => new(0, 0, 0, 0);
 
@@ -207,7 +247,7 @@ public static class Fusing
 
         if (IsNone(ready)) return ready;
         var free = Except(ready, held);
-        if (!IsNone(free) || !all.IsExact) return Placed(all, window, First(IsNone(free) ? ready : free)) is { } one ? And(ready, KinOf(one)) : None();
+        if (!IsNone(free) || all.IsTooLarge) return Placed(all, window, First(IsNone(free) ? ready : free)) is { } one ? And(ready, KinOf(one)) : None();
 
         // The smallest group of rows whose steps wait only for each other. Each is looked at from a step that waits.
         var best = ready;
@@ -457,5 +497,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(StepRule), typeof(StepFact), typeof(Again)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(ReadBetter), typeof(PassWith), typeof(StepOrder)])]
 public static partial class PassPlacing;

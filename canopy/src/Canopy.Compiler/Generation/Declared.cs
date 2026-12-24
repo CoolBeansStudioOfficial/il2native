@@ -10,9 +10,10 @@ namespace Canopy.Compiler.Generation;
 sealed record DeclaredRule(string Name, string Returns, IReadOnlyList<string> Rows, Rule Plan);
 
 /// <summary>A class with rules.</summary>
+/// <param name="Exact">For each rule with a copy that converts as .NET does, what scalar calls in its place.</param>
 /// <param name="Name">Its full name.</param>
 /// <param name="Metadata">What the C# compiler knows it by.</param>
-sealed record DeclaredClass(string Name, string Metadata, IReadOnlyList<DeclaredRule> Rules);
+sealed record DeclaredClass(string Name, string Metadata, IReadOnlyList<DeclaredRule> Rules, IReadOnlyList<(string Rule, string Call)> Exact);
 
 /// <param name="Name">Its name without its namespace.</param>
 /// <param name="Namespace">Empty for the global one.</param>
@@ -42,7 +43,7 @@ sealed class Declared : IEquatable<Declared>
         Take(isMerged, hasCards, budget.Kernels, budget.Size, budget.IsShown);
         Take(parts);
         Take(library);
-        foreach (var c in classes) Take(c.Name, c.Metadata, c.Rules.Select(r => new object?[] { r.Name, r.Returns, r.Rows, r.Plan }).ToList());
+        foreach (var c in classes) Take(c.Name, c.Metadata, c.Exact.Select(e => new object?[] { e.Rule, e.Call }).ToList(), c.Rules.Select(r => new object?[] { r.Name, r.Returns, r.Rows, r.Plan }).ToList());
         foreach (var p in pipelines) Take(p.Namespace, p.Name, p.Plan);
         hash = System.Convert.ToHexString(sum.GetHashAndReset());
     }
@@ -66,14 +67,15 @@ sealed class Declared : IEquatable<Declared>
 
     public RowFunction RowFunction(string name) => functions[name];
 
-    public static Declared Of(ProgramReader program, bool isMerged, bool hasCards, Budget budget)
+    public static Declared Of(ProgramReader program, bool isMerged, bool hasCards, Budget budget, IReadOnlyList<IMethodSymbol> exact)
     {
         var classes = program.Rules.GroupBy(r => r.Symbol.ContainingType, (type, rules) => (Type: type, Rules: rules.ToList()), SymbolEqualityComparer.Default)
             .Select(c => new DeclaredClass(
                 Names.Of((INamedTypeSymbol)c.Type!), MetadataName((INamedTypeSymbol)c.Type!),
                 [.. c.Rules.Select(r => new DeclaredRule(
                     r.Symbol.Name, r.Symbol.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    [.. r.Symbol.Parameters.Select(p => ((INamedTypeSymbol)p.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))], r.Rule))]))
+                    [.. r.Symbol.Parameters.Select(p => ((INamedTypeSymbol)p.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))], r.Rule))],
+                [.. c.Rules.Where(r => exact.Contains(r.Symbol, SymbolEqualityComparer.Default)).Select(r => (r.Symbol.Name, ExactRules.Dispatcher(r.Symbol)))]))
             .ToList();
         var pipelines = program.Pipelines.Select(p => new DeclaredPipeline(
             p.Symbol.ContainingNamespace.IsGlobalNamespace ? "" : p.Symbol.ContainingNamespace.ToDisplayString(), p.Symbol.Name, p.Plan)).ToList();

@@ -470,8 +470,9 @@ class CpuRun
     }
 
     /// <summary>
-    /// The same for facts with values. What a round finds waits for the next one, in which the best of it is gone on with, or
-    /// all of it if better values may still come of worse ones.
+    /// The same for facts with values. Where a value only gets worse along a link, one core goes in order, and several go on
+    /// together without rounds (<see cref="BestTogether"/>). Where better values may still come of worse ones, what a round
+    /// finds waits for the next one.
     /// </summary>
     void Improve(Push push)
     {
@@ -500,6 +501,26 @@ class CpuRun
                 columns.Frontier = [];
                 return;
             }
+        }
+
+        // Where a value only gets worse along a link, several cores need no rounds: whatever one does before its turn, it does again at most.
+        if (isOrdered && workers.Count > 1 && BestTogether.Of(words, [.. facts.Select(f => counts[f.Rows])], isLargest, [.. facts.Select((_, f) => Joined(f).ToList())], workers.Count) is { } together)
+        {
+            counts[push.Rounds]++;
+            workers.Each(workers.Count, i =>
+            {
+                try
+                {
+                    kernel(columns, 0, 0, new("") { Spread = new() { IsShared = true, Left = int.MaxValue, Order = together.Join(i) } });
+                }
+                catch
+                {
+                    together.Stop();
+                    throw;
+                }
+            });
+            columns.Frontier = [];
+            return;
         }
 
         var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, isOrdered, workers);
@@ -546,7 +567,7 @@ class CpuRun
     }
 
     /// <summary>From how many places on several cores are faster than one that goes in order.</summary>
-    const int ManyInOrder = 1 << 15;
+    const int ManyInOrder = 1 << 8;
 
     /// <summary>
     /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
@@ -1899,6 +1920,7 @@ class CpuRun
         if (schedule.Columns[scatter.Result] == 'w')
         {
             if (scatter.Rest is { } wideRest) Moving.Fill(NewWide(scatter.Result, places), wideRest, workers);
+            else if (scatter.IsWhole == true) NewWide(scatter.Result, places);
             var (wide, where, from64) = (columns.Wide(scatter.Result), scatter.At < 0 ? [] : columns.Narrow(scatter.At), scatter.Value < 0 ? [] : columns.Wide(scatter.Value));
             workers.For(counts[scatter.Rows], (_, from, to) =>
             {
@@ -1908,6 +1930,7 @@ class CpuRun
         }
 
         if (scatter.Rest is { } rest) Moving.Fill(NewNarrow(scatter.Result, places), rest, workers);
+        else if (scatter.IsWhole == true) NewNarrow(scatter.Result, places);
         var result = columns.Narrow(scatter.Result);
         var at = scatter.At < 0 ? [] : columns.Narrow(scatter.At);
         var values = scatter.Value < 0 ? null : columns.Narrow(scatter.Value);

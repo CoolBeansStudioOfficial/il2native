@@ -1,4 +1,4 @@
-namespace Canopy.Cuda;
+﻿namespace Canopy.Cuda;
 
 /// <summary>
 /// The commands of the CUDA back end. Each kernel finds the numbers it works with in its part of the script: most are places
@@ -146,11 +146,29 @@ static class CudaCommands
         """);
 
     /// <summary>Groups, order or 0, starts, whether to take the last, result.</summary>
-    public static readonly string Pick = CudaLibrary.ForEach("""
+    public static readonly string Pick = Picking();
+
+    /// <summary>The same for few groups, which a preparation picks itself.</summary>
+    public static readonly string PickFew = CudaLibrary.ForEach("""
         var place = arg(3u) != 0u ? words(2u)[row + 1u] - 1u : words(2u)[row];
         if (arg(1u) != 0u) { place = words(1u)[place]; }
         words(4u)[row] = place;
         """);
+
+    static string Picking()
+    {
+        static string All(Func<int, string> text) => CudaLibrary.Each(CudaLibrary.Together, text);
+        return $$"""
+            void each(uint row, uint end) {
+                {{All(j => $"var here{j} = row + {32 * j}u < end;\nvar place{j} = 0u;\nif (here{j}) {{ place{j} = arg(3u) != 0u ? words(2u)[row + {32 * j + 1}u] - 1u : words(2u)[row + {32 * j}u]; }}\n")}}
+                if (arg(1u) != 0u) {
+                    {{All(j => $"if (here{j}) {{ place{j} = words(1u)[place{j}]; }}\n")}}
+                }
+                {{All(j => $"if (here{j}) {{ words(4u)[row + {32 * j}u] = place{j}; }}\n")}}
+            }
+            {{CudaLibrary.RowsTogether("at(0u)")}}
+            """;
+    }
 
     /// <summary>
     /// A kernel that combines what the rows of each group have, in one pass. A warp goes over a share of the sorted rows, 32 at a
@@ -312,26 +330,41 @@ static class CudaCommands
     /// Copies rows of several columns. The numbers after the second say how many columns there are, and for each where it is, where it goes and
     /// the bytes of a row. A block finds all columns at the same time and has them near by. Registers for so many would leave room for fewer threads.
     /// </summary>
-    static string Copy(string source, string target) => $$"""
-        shared ulong found_columns[{{2 * ColumnsInCopy}}];
-        void copy_row(ulong from, ulong to, uint size, uint source, uint target) {
-            if (size == 4u) { ((uint*)to)[target] = ((uint*)from)[source]; }
-            else if (size == 8u) { ((ulong*)to)[target] = ((ulong*)from)[source]; }
-            else { ((byte*)to)[target] = ((byte*)from)[source]; }
-        }
-        void each(uint row) {
-            var source = {{source}};
-            var target = {{target}};
-            {{CudaLibrary.Each(ColumnsInCopy, i => $"if (arg(2u) > {i}u) {{ copy_row(found_columns[{2 * i}], found_columns[{2 * i + 1}], arg({3 * i + 5}u), source, target);\n")}}{{new string('}', ColumnsInCopy)}}
-        }
-        {{CudaLibrary.RowsOf("at(0u)", before: "if (tid < 2u * arg(2u)) { found_columns[tid] = state[given_at(3u + tid / 2u * 3u + (tid & 1u))]; }\nsecond_ = at(1u);\nsync();")}}
-        """;
+    static string Copy(Func<string, string> source, Func<string, string> target)
+    {
+        var rows = Enumerable.Range(0, CudaLibrary.Together).Select(j => $"(row + {32 * j}u)").ToList();
+        string All(Func<int, string> text) => CudaLibrary.Each(CudaLibrary.Together, text);
+        string Move(string type, string from, string to) => $$"""
+            {{All(j => $"var value{j} = 0{to}; if (here{j}) {{ value{j} = (({type}*){from})[from{j}]; }}\n")}}
+            {{All(j => $"if (here{j}) {{ (({type}*)to_)[to{j}] = value{j}; }}\n")}}
+            """;
+        return $$"""
+            shared ulong found_columns[{{2 * ColumnsInCopy}}];
+            void each(uint row, uint end) {
+                {{All(j => $"var here{j} = {rows[j]} < end;\nvar from{j} = 0u;\nvar to{j} = 0u;\nif (here{j}) {{ from{j} = {source(rows[j])}; to{j} = {target(rows[j])}; }}\n")}}
+                for (uint i = 0u; i < arg(2u); i++) {
+                    var from_ = found_columns[2u * i];
+                    var to_ = found_columns[2u * i + 1u];
+                    var size = arg(3u * i + 5u);
+                    if (size == 4u) {
+                        {{Move("uint", "from_", "u")}}
+                    } else if (size == 8u) {
+                        {{Move("ulong", "from_", "ul")}}
+                    } else {
+                        {{All(j => $"var value{j} = 0u; if (here{j}) {{ value{j} = (uint)((byte*)from_)[from{j}]; }}\n")}}
+                        {{All(j => $"if (here{j}) {{ ((byte*)to_)[to{j}] = (byte)value{j}; }}\n")}}
+                    }
+                }
+            }
+            {{CudaLibrary.RowsTogether("at(0u)", before: "if (tid < 2u * arg(2u)) { found_columns[tid] = state[given_at(3u + tid / 2u * 3u + (tid & 1u))]; }\nsecond_ = at(1u);\nsync();")}}
+            """;
+    }
 
     /// <summary>Rows, index, columns, then for each: from, to, bytes of a row.</summary>
-    public static readonly string Take = "own ulong second_;\n" + Copy("((uint*)second_)[row]", "row");
+    public static readonly string Take = "own ulong second_;\n" + Copy(row => $"((uint*)second_)[{row}]", row => row);
 
     /// <summary>Rows, rows before, columns, then for each: from, to, bytes of a row.</summary>
-    public static readonly string Append = "own ulong second_;\n" + Copy("row", "(uint)second_ + row");
+    public static readonly string Append = "own ulong second_;\n" + Copy(row => row, row => $"(uint)second_ + {row}");
 
     /// <summary>Rows, index or 0, rows before, columns, then for each: from, to, bytes of a row. The same as either for few rows, which a preparation copies itself.</summary>
     public static readonly string CopyFew = CudaLibrary.ForEach("""
@@ -388,12 +421,52 @@ static class CudaCommands
     /// <summary>Rows, keys, places, counts.</summary>
     public static readonly string CountKeys = OverKeys("if (key != none && lane == first) { atomicAdd(&words(3u)[key], popc(same)); }");
 
-    /// <summary>Rows, keys, places, counts, starts, values or 0, members. Rows take the last places that their key has left.</summary>
+    /// <summary>
+    /// Rows, keys, places, counts, starts, values or 0, members, and where the state says that some key has several rows and that one has more
+    /// than <see cref="OrderKeys"/> orders, or 0 to say nothing. Rows take the first places that their key has left, so that they are mostly in order.
+    /// </summary>
+    /// <remarks>
+    /// Nothing is written outside the members. A key of <see cref="CountKeys"/>'s count or more is left out by both, so <c>starts[key + 1]</c> is
+    /// there. Before lanes take their places, <c>left</c> is at least as many as they are and at most what the key has, so each place is at or after
+    /// <c>starts[key]</c> and before <c>starts[key + 1]</c>.
+    /// </remarks>
     public static readonly string PlaceKeys = OverKeys("""
         uint left = 0u;
-        if (key != none && lane == first) { left = atomicAdd(&words(3u)[key], 0u - popc(same)); }
+        if (key != none && lane == first) {
+            left = atomicAdd(&words(3u)[key], 0u - popc(same));
+            if (arg(7u) != 0u && left > 1u) {
+                if (read(&state[arg(7u)]) == 0ul) { write(&state[arg(7u)], 1ul); }
+                if (left > LONGEST_ORDERED && read(&state[arg(8u)]) == 0ul) { write(&state[arg(8u)], 1ul); }
+            }
+        }
         left = shuffle(left, first);
-        if (key != none) { words(6u)[words(4u)[key] + left - 1u - before] = arg(5u) != 0u ? words(5u)[row] : row; }
+        if (key != none) { words(6u)[words(4u)[key + 1u] - left + before] = arg(5u) != 0u ? words(5u)[row] : row; }
+        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+
+    /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order.</summary>
+    const int LongestOrdered = 64;
+
+    /// <summary>Places, starts, members. Puts the members of each key in order, by insertion, which only looks where they are in order already.</summary>
+    /// <remarks>
+    /// It goes over the places of keys, or over none, and the starts are one more. It reads and writes only from <c>from</c> to before <c>to</c>:
+    /// <c>j</c> stays above <c>from</c> where <c>j - 1</c> is looked at, and at most <c>i</c>.
+    /// </remarks>
+    public static readonly string OrderKeys = CudaLibrary.ForEach($$"""
+        var starts = words(1u);
+        var members = words(2u);
+        var from = starts[row];
+        var to = starts[row + 1u];
+        if (to - from <= {{LongestOrdered}}u) {
+            for (uint i = from + 1u; i < to; i++) {
+                var value = members[i];
+                var j = i;
+                while (j > from && members[j - 1u] > value) {
+                    members[j] = members[j - 1u];
+                    j--;
+                }
+                if (j != i) { members[j] = value; }
+            }
+        }
         """);
 
     /// <summary>The most steps along pieces and bytes that a warp takes at a time, and from how many bytes on all of a warp copy a range together.</summary>
@@ -530,7 +603,7 @@ static class CudaCommands
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
-        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, WriteBytes,
+        Total, TotalWide, Keep, Groups, Unpack, Expand, Pick, PickBest, GroupTotal, Take, Append, Fill, Scatter, CountKeys, PlaceKeys, OrderKeys, WriteBytes,
         CudaSorting.Sort, .. CudaHashing.All, .. CudaGrowing.All, .. CudaFlowing.All, .. CudaClosing.All, .. CudaComponents.All, .. CudaLeaping.All, .. CudaShortcuts.All,
     ];
 }

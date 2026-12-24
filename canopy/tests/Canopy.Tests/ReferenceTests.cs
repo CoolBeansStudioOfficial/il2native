@@ -46,7 +46,7 @@ public class ReferenceTests
         typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static).Select(f => (OpCode)f.GetValue(null)!).ToDictionary(c => c.Value);
 
     /// <summary>The methods that a method's code names.</summary>
-    static IEnumerable<MethodBase> Calls(MethodBase method)
+    internal static IEnumerable<MethodBase> Calls(MethodBase method)
     {
         if (method.GetMethodBody()?.GetILAsByteArray() is not { } code) yield break;
         for (var at = 0; at < code.Length;)
