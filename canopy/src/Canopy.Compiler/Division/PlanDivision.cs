@@ -344,13 +344,16 @@ sealed class PlanDivision
         }
 
         var layouts = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
-        Columns = new(layouts, tables.Tables, tables.Types.Keys);
+        // All that the plans have is asked for at once, each by the types that its plan knows.
+        Columns = new();
+        Columns.Learn(tables.Types.Keys.Select(layouts.KindOf).Concat(tables.Tables.SelectMany(t => Enumerable.Range(0, t.Columns.Count).Select(c => layouts.KindOf(t, c))))
+            .Concat(plans.Index().SelectMany(p => p.Item.Plan.Contents.Tables.SelectMany(t => Enumerable.Range(0, t.Columns.Count).Select(c => contents[p.Index].KindOf(t, c))))));
         foreach (var (table, number) in tables.Tables.Select((t, i) => (t, i)))
             for (var column = 0; column < table.Columns.Count; column++)
-                foreach (var (leaf, kind) in Columns.Of(table, column).Index()) input.TableColumn.Add(new(tables.TableOf(table.Name), column, leaf, StoredAs(kind)));
+                foreach (var (leaf, kind) in Columns.Of(layouts.KindOf(table, column)).Index()) input.TableColumn.Add(new(tables.TableOf(table.Name), column, leaf, StoredAs(kind)));
         foreach (var (type, row) in tables.Types)
         {
-            foreach (var (leaf, kind) in Columns.Of(type).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
+            foreach (var (leaf, kind) in Columns.Of(layouts.KindOf(type)).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
             if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
         }
 
