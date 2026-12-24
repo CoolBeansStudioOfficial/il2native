@@ -12,7 +12,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a part of a body finds out whether a rule's row gives something.</summary>
 /// <param name="Known">What it takes as known, a read of a fact or the scan of the facts.</param>
 /// <param name="OnlyFinished">Whether it leaves out all that depends on growing facts.</param>
-[Fact(Combine.Any)] public readonly partial record struct SpreadWalk(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule, Ref<Node>? Known, bool OnlyFinished);
+[Fact(Combine.Any)] public readonly partial record struct SpreadWalk(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule, Ref<Node>? Known, bool OnlyFinished, bool Counts);
 
 /// <summary>That a part of a body marks what a rule's row gives, if it gives something.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SpreadEmit(Ref<Partition> In, Label Body, int Part, Ref<Owner> Rule);
@@ -87,7 +87,7 @@ static class KeepingAsItIs
 [Stage(
     Reads = [
         typeof(SpreadRepeat), typeof(SpreadCommand), typeof(Awaiting), typeof(WaitsOn), typeof(LinksFacts), typeof(SpreadsFrom), typeof(GoesBack), typeof(MustWait), typeof(WaitsIn), typeof(PlaceInRepeat), typeof(StaysOpen),
-        typeof(LaidColumn), typeof(HasOwnReads), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
+        typeof(LaidColumn), typeof(HasOwnReads), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(JoinWait), typeof(KeyAt), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
         typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot)],
     Rules = [typeof(FollowingChanges), typeof(KeepingAsItIs)])]
 public static class SpreadTelling
@@ -113,7 +113,7 @@ public static class SpreadTelling
         from one in all.Rows
         where one.What == Spread.Keys
         from wait in one.Wait
-        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), 0, wait.Wait.Rule, wait.IsLast ? wait.Wait.Read : null, !wait.IsLast);
+        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), 0, wait.Wait.Rule, wait.IsLast ? wait.Wait.Read : null, !wait.IsLast, false);
 
     // The rows of the rule, and what its steps that do something to each row by itself mean.
 
@@ -155,6 +155,25 @@ public static class SpreadTelling
         from variable in step.Relation.Third
         select new Binding(one.In, one.Body, new Moment(one.Part, 0, 0), variable, BoundAs.Taken, optional, Marks.Kernel(), Nowhere());
 
+    // A join that waits has no rows of its own: the row of the fact that it goes over is the one that it looks for.
+
+    [Rule]
+    static Facts<Binding> JoinedRow(Table<SpreadWalk> all) =>
+        from one in all.Rows
+        where !one.OnlyFinished
+        from scan in one.Rule.JoinWait
+        from row in scan.First
+        from key in scan.KeyAt
+        select new Binding(one.In, one.Body, new Moment(one.Part, 0, 1), row, BoundAs.Row, null, Test(key), Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> JoinedKey(Table<SpreadWalk> all) =>
+        from one in all.Rows
+        where !one.OnlyFinished
+        from scan in one.Rule.JoinWait
+        from key in scan.KeyAt
+        select new Reckoning(one.In, one.Body, Test(key), Reckoned.Leaf, 0, Nowhere(), Nowhere(), key, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
     // What is known is taken as true. A scan of the facts needs no such thing.
 
     [Rule]
@@ -177,6 +196,16 @@ public static class SpreadTelling
         from fact in source.GrownOf
         select new Reckoning(one.In, one.Body, Of(one.Rule.Root, Initially), Reckoned.Bit, 0, Spread.BitsOf(fact.Number), Nowhere(), null, Of(one.Rule.Root, AtHand), Marks.Kernel(), Marks.Kernel());
 
+    // To count what a rule that joins has made, it is asked whether the row that is looked for has the fact.
+    [Rule]
+    static Facts<Reckoning> HadJoined(Table<SpreadWalk> all) =>
+        from one in all.Rows
+        where one.Counts
+        from scan in one.Rule.JoinWait
+        from key in scan.KeyAt
+        from fact in scan.GrownOf
+        select new Reckoning(one.In, one.Body, Of(one.Rule.Root, Initially), Reckoned.Bit, 0, Spread.BitsOf(fact.Number), Nowhere(), null, Test(key), Marks.Kernel(), Marks.Kernel());
+
     [Rule]
     static Facts<Reckoning> Where(Table<SpreadWalk> all) =>
         from one in all.Rows
@@ -186,7 +215,7 @@ public static class SpreadTelling
     static Facts<Reckoning> Anyway(Table<SpreadWalk> all) =>
         from one in all.Rows
         from source in one.Rule.SpreadsFrom
-        where !AsksForRow(one, source)
+        where !AsksForRow(one, source) && !(one.Counts && one.Rule.JoinWait is not null)
         select new Reckoning(one.In, one.Body, Of(one.Rule.Root, Initially), Reckoned.True, 0, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     static Mark Before(Ref<Owner> rule, Ref<Node> input) => WaitFinding.IsStep(input) ? Of(input, Holds) : Of(rule.Root, Initially);
@@ -233,7 +262,7 @@ public static class SpreadTelling
         where one.What == Spread.Keys
         from wait in one.Wait
         where !wait.IsOwn
-        from row in wait.Wait.Read.First
+        from row in wait.Wait.Read.KeyAt
         select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), Of(wait.Wait.Read, Key), Reckoned.Choice, 0, Nowhere(), Nowhere(), null, Walks(wait.Wait.Rule), Test(row), Literal(-1));
 
     [Rule]
@@ -242,7 +271,7 @@ public static class SpreadTelling
         where one.What == Spread.Keys
         from wait in one.Wait
         where !wait.IsOwn
-        from row in wait.Wait.Read.First
+        from row in wait.Wait.Read.KeyAt
         select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), Test(row), Reckoned.Leaf, 0, Nowhere(), Nowhere(), row, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
@@ -385,7 +414,7 @@ public static class SpreadTelling
         where one.What == Spread.Mark
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
         where !rule.Rule.MustWait
-        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, null, false);
+        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, null, false, false);
 
     [Rule]
     static Facts<SpreadEmit> Starts(Table<SpreadCommand> all, Table<SpreadsFrom> rules) =>
@@ -457,7 +486,7 @@ public static class SpreadTelling
         from first in one.Rule
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
         where NumberOf(rule.Rule) / Spread.MostCounted == NumberOf(first) / Spread.MostCounted
-        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), NumberOf(rule.Rule) - NumberOf(first), rule.Rule, null, false);
+        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), NumberOf(rule.Rule) - NumberOf(first), rule.Rule, null, false, true);
 
     [Rule]
     static Facts<Happens> Counted(Table<SpreadCommand> all, Table<SpreadsFrom> rules) =>
@@ -489,7 +518,7 @@ public static class SpreadTelling
         where one.What == Spread.Push
         join wait in waits.Rows on one.In equals wait.In
         where !wait.IsLast
-        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), wait.Wait.Read.Number, wait.Wait.Rule, null, false);
+        select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), wait.Wait.Read.Number, wait.Wait.Rule, null, false, false);
 
     [Rule]
     static Facts<SpreadEmit> Waking(Table<SpreadCommand> all, Table<Awaiting> waits) =>
@@ -574,7 +603,7 @@ public static class SpreadTelling
         from link in links.Rows
         where link.IsPassing
         let isValued = WaitFinding.HasValue(link.Wait.Wait.Fact)
-        select new SpreadWalk(link.Wait.In.In, LinkBody(link), 0, link.Wait.Wait.Rule, isValued ? null : link.Wait.Wait.Read, isValued);
+        select new SpreadWalk(link.Wait.In.In, LinkBody(link), 0, link.Wait.Wait.Rule, isValued ? null : link.Wait.Wait.Read, isValued, false);
 
     [Rule]
     static Facts<SpreadPart> LinkRows(Table<LinksFacts> links) =>

@@ -194,7 +194,7 @@ static class Spread
 [Stage(
     Reads = [
         typeof(SpreadRepeat), typeof(MadeEarlier), typeof(RuleIn), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
-        typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot), typeof(RowIs), typeof(IsPlain)],
+        typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot), typeof(RowIs), typeof(IsPlain), typeof(KnownSide), typeof(KeyAt), typeof(JoinWait)],
     Rules = [typeof(OpeningUp), typeof(HandingValuesOn), typeof(GoingBack)])]
 public static class WaitFinding
 {
@@ -214,7 +214,7 @@ public static class WaitFinding
     static Facts<PlaceInRepeat> Places(Table<RuleIn> all, Table<SpreadRepeat> repeats) =>
         from one in all.Rows join repeat in repeats.Rows on one.Rule.In equals repeat.Rules select new PlaceInRepeat(one.Rule, one.Number);
 
-    [Rule] static Facts<SpreadsFrom> From(Table<GoesBack> all) => from one in all.Rows where !IsStep(one.Relation) select new SpreadsFrom(one.Rule, one.Relation);
+    [Rule] static Facts<SpreadsFrom> From(Table<GoesBack> all) => from one in all.Rows where !IsStep(one.Relation) && one.Relation.KnownSide is null select new SpreadsFrom(one.Rule, one.Relation);
 
     // Rows that are found by several steps are stored.
     [Rule] static Facts<IsStored> Stored(Table<SpreadsFrom> all) => from one in all.Rows where Shaping.IsStep(one.From.Kind) && !one.From.IsPlain select new IsStored(one.From);
@@ -227,6 +227,17 @@ public static class WaitFinding
         from output in node.Owner.Root.Second
         from gives in output.GrownOf
         select new WaitsOn(node.Owner, node, fact, gives);
+
+    [Rule]
+    static Facts<WaitsOn> ForJoins(Table<JoinWait> all) =>
+        from one in all.Rows
+        where IsSpread(one.Rule)
+        from fact in one.Scan.GrownOf
+        from output in one.Rule.Root.Second
+        from gives in output.GrownOf
+        select new WaitsOn(one.Rule, one.Scan, fact, gives);
+
+    [Rule] static Facts<MustWait> ByJoins(Table<JoinWait> all) => from one in all select new MustWait(one.Rule);
 
     [Rule] static Facts<WaitsIn> Number(Table<WaitsOn> all) => from one in all select new WaitsIn(one.Rule, 1);
 
@@ -268,11 +279,16 @@ public static class WaitFinding
 
     static bool IsOwnRow(Ref<Node> node) => node.First is { } row && row == OwnRowOf(node.Owner.SpreadsFrom);
 
+    /// <summary>Whether a wait is of the rows that a join is with, and not of those that go over the facts.</summary>
+    internal static bool IsJoined(Ref<WaitsOn> wait) => wait.Read.Kind == NodeKind.Scan && wait.Rule.JoinWait == wait.Read;
+
+    static bool WaitsForOwn(Ref<WaitsOn> wait) => wait.Read.Kind != NodeKind.Scan && !IsJoined(wait) ? IsOwnRow(wait.Read) : !IsJoined(wait) || wait.Read.KeyAt == OwnRowOf(wait.Rule.SpreadsFrom);
+
     [Rule]
     static Facts<Awaiting> Waits(Table<SpreadRepeat> repeats, Table<WaitsOn> waits) =>
         from repeat in repeats.Rows
         join wait in waits.Rows on repeat.Rules equals wait.Rule.In
-        select new Awaiting(repeat, wait, wait.Rule.WaitsIn == 1 && !HasValue(wait.Fact) && !HasValue(wait.Gives), wait.Read.Kind == NodeKind.Scan || IsOwnRow(wait.Read));
+        select new Awaiting(repeat, wait, wait.Rule.WaitsIn == 1 && !HasValue(wait.Fact) && !HasValue(wait.Gives) && !IsJoined(wait), WaitsForOwn(wait));
 
     // What a kernel reads of its rows is laid out in the order in which they are visited, so that it is read one after another.
 
@@ -294,6 +310,8 @@ static class GoingBack
     [Rule] static Facts<GoesBack> Rows(Table<Owner> owners) => from rule in owners.Rows where WaitFinding.IsSpread(rule) from rows in rule.Root.First select new GoesBack(rule, rows);
 
     [Rule] static Facts<GoesBack> Inputs(Table<GoesBack> all) => from one in all.Rows where WaitFinding.IsStep(one.Relation) from input in one.Relation.First select new GoesBack(one.Rule, input);
+
+    [Rule] static Facts<GoesBack> Beside(Table<GoesBack> all) => from one in all.Rows from known in one.Relation.KnownSide select new GoesBack(one.Rule, known);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]

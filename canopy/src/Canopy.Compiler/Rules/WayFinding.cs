@@ -1,3 +1,4 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -21,6 +22,26 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>That it is not known beforehand what waits for the facts of a repeat.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CannotSpread(Ref<Together> In);
+
+// A join of a growing fact with rows that are known, on the fact's key. It gives the same as the other side if each of its rows asks for the fact
+// of the row that it looks for, so those rows wait for it, and nothing needs the join itself. That is done on a processor.
+
+/// <summary>A join of a repeat one side of which goes over a growing fact and the other over rows that are known, and that other side.</summary>
+[Fact(Combine.Only)] public readonly partial record struct KnownSide(Ref<Node> Join, Ref<Node> Is);
+
+/// <summary>The row of a growing fact that something of a rule reads or waits for: what says which, for a fact of a row and for such a join.</summary>
+[Fact(Combine.Only)] public readonly partial record struct KeyAt(Ref<Node> Read, Ref<Node> Row);
+
+/// <summary>The scan that such a join of a rule waits with.</summary>
+[Fact(Combine.Only)] public readonly partial record struct JoinWait(Ref<Owner> Rule, Ref<Node> Scan);
+
+/// <summary>How many times a rule reads what grows.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct GrownReads(Ref<Owner> Rule, long Number);
+
+[Fact(Combine.Any)] public readonly partial record struct HasSecondOn(Ref<Node> Join);
+
+/// <summary>That some rule of a repeat waits with a join.</summary>
+[Fact(Combine.Any)] public readonly partial record struct JoinsInRounds(Ref<Together> In);
 
 // Links both ways. A rule that hands a fact on goes over a table, asks whether the row at one end of each link has the fact, and gives it to
 // the row at the other end. It may ask more, but only about the link.
@@ -106,6 +127,52 @@ public static class WayFinding
         join type in types.Rows on value.Type equals type.Type
         select new SpreadsAsWord(fact);
 
+    [Rule] static Facts<KeyAt> OfFacts(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.FactOf && node.GrownOf is not null from row in node.First select new KeyAt(node, row);
+
+    [Rule] static Facts<GrownReads> Reads(Table<Node> nodes) => from node in nodes.Rows where node.Owner.In.IsRepeat && node.Kind is NodeKind.Scan or NodeKind.FactOf && node.GrownOf is not null select new GrownReads(node.Owner, 1);
+
+    [Rule] static Facts<HasSecondOn> Second(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind == NodeKind.Join && part.Role == 2 && part.Place == 1 select new HasSecondOn(part.Of);
+
+    /// <summary>Whether something is the key column of the row that a scan goes over.</summary>
+    static bool IsKeyOf(Ref<Node> node, Ref<Node> scan, Ref<Declared> fact) =>
+        node.Kind == NodeKind.ColumnOf && node.First is { } row && scan.First is { } own && row == own && fact.Columns.At(0) is { } column && node.Name == column.Name;
+
+    /// <summary>Whether a value is the number of a row of the table that a column refers to.</summary>
+    static bool IsSameRow(Ref<Node> value, Ref<Declared> fact) =>
+        value.Type is { } type && type.Form == TypeForm.Ref && fact.Columns.At(0) is { } column && column.Type.Form == TypeForm.Ref && column.Type.Declared == type.Declared;
+
+    [Rule]
+    static Facts<JoinWait> Joins(Table<Node> nodes, Table<Inside> parts) =>
+        from node in nodes.Rows
+        where node.Kind == NodeKind.Join && node.StillGrows && node.Owner.Kind == OwnerKind.Rule && node.Owner.In.IsRepeat && !node.HasSecondOn && node.Owner.GrownReads == 1
+        join side in parts.Rows on node equals side.Of
+        where side.Role < 2 && side.Part.Kind == NodeKind.Scan
+        from fact in side.Part.GrownOf
+        join other in parts.Rows on new { Of = node, Role = 1 - side.Role } equals new { other.Of, other.Role }
+        where !other.Part.StillGrows
+        join grown in parts.Rows on new { Of = node, Role = 2 + side.Role } equals new { grown.Of, grown.Role }
+        join known in parts.Rows on new { Of = node, Role = 3 - side.Role } equals new { known.Of, known.Role }
+        where IsKeyOf(grown.Part, side.Part, fact.Fact) && IsSameRow(known.Part, fact.Fact)
+        select new JoinWait(node.Owner, side.Part);
+
+    [Rule]
+    static Facts<KnownSide> Sides(Table<JoinWait> all, Table<Inside> parts) =>
+        from one in all.Rows
+        join side in parts.Rows on one.Scan equals side.Part
+        where side.Of.Kind == NodeKind.Join && side.Role < 2
+        join other in parts.Rows on new { side.Of, Role = 1 - side.Role } equals new { other.Of, other.Role }
+        select new KnownSide(side.Of, other.Part);
+
+    [Rule]
+    static Facts<KeyAt> OfJoins(Table<JoinWait> all, Table<Inside> parts) =>
+        from one in all.Rows
+        join side in parts.Rows on one.Scan equals side.Part
+        where side.Of.Kind == NodeKind.Join && side.Role < 2
+        join known in parts.Rows on new { side.Of, Role = 3 - side.Role } equals new { known.Of, known.Role }
+        select new KeyAt(one.Scan, known.Part);
+
+    [Rule] static Facts<JoinsInRounds> Joining(Table<JoinWait> all) => from one in all.Rows select new JoinsInRounds(one.Rule.In);
+
     [Rule] static Facts<NeedsTables> Larger(Table<GrownFact> facts) => from fact in facts.Rows where !IsFlag(fact.Fact) && !fact.SpreadsAsWord select new NeedsTables(fact.In);
 
     // A rule may do something with each row by itself, after something that is known or a growing fact. If it must know one growing fact to find
@@ -113,10 +180,13 @@ public static class WayFinding
     [Rule]
     static Facts<CannotSpread> ByRows(Table<Node> nodes) =>
         from node in nodes.Rows
-        where node.Owner.In.IsRepeat && node.StillGrows && Shaping.IsRelation(node.Kind) && node.Kind is not (NodeKind.Scan or NodeKind.Filter or NodeKind.Let or NodeKind.Present)
+        where node.Owner.In.IsRepeat && node.StillGrows && Shaping.IsRelation(node.Kind) && node.Kind is not (NodeKind.Scan or NodeKind.Filter or NodeKind.Let or NodeKind.Present) && node.KnownSide is null
         select new CannotSpread(node.Owner.In);
 
-    [Rule] static Facts<CannotSpread> ByOutputs(Table<Node> nodes) => from node in nodes.Rows where node.Owner.In.IsRepeat && node.Kind == NodeKind.Emit && node.StillGrows select new CannotSpread(node.Owner.In);
+    // A rule that joins may read the row of the fact that it looks for in what it gives, as that row is there when it does.
+    [Rule]
+    static Facts<CannotSpread> ByOutputs(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Owner.In.IsRepeat && node.Kind == NodeKind.Emit && node.StillGrows && node.Owner.JoinWait is null select new CannotSpread(node.Owner.In);
 
     [Rule]
     static Facts<CannotSpread> ByReads(Table<Node> nodes) =>
@@ -242,7 +312,8 @@ public static class WayFinding
 
     static bool Unites(Ref<RepeatStep> repeat) => repeat.In.IsSolved && repeat.Rules.UnitedBy is not null;
 
-    static bool Spreads(Ref<RepeatStep> repeat) => !Unites(repeat) && !repeat.Rules.NeedsTables && !repeat.Rules.CannotSpread;
+    static bool Spreads(Ref<RepeatStep> repeat) =>
+        !Unites(repeat) && !repeat.Rules.NeedsTables && !repeat.Rules.CannotSpread && (!repeat.Rules.JoinsInRounds || repeat.In.Target == Target.Cpu);
 
     [Rule]
     static Facts<UnitedRepeat> United(Table<RepeatStep> repeats) =>
