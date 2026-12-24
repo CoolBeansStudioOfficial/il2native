@@ -147,25 +147,28 @@ sealed partial class GpuSession
         var times = new ReadOnlySpan<ulong>(bytes + stateBytes, passes.Count * 2);
         var outputs = bytes + stateBytes + MostPasses * 16;
         var costs = Costs(schedule, final, passes, times);
+
+        // A run that stopped short took time too.
+        var computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default;
         if (final[GpuState.Failure] == GpuState.NoRoom)
         {
             // The next run begins with what this one lacked, and more, because it stopped before it knew everything.
             var needed = (long)final[GpuState.Detail];
             learned[program] = needed * 2.0 / Math.Max(words, 1);
             if (room < allowed) return new(null);
-            return new(new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed * 4} bytes, and had {room * 4}.", needed * 4, costs));
+            return new(new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed * 4} bytes, and had {room * 4}.", needed * 4, costs) { Computation = computation });
         }
 
         var most = (long)final[GpuState.Most];
         if (final[GpuState.Failure] == GpuState.Broken)
-            return new(new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs));
+            return new(new(RunStatus.Defect, recording.Promises[(int)final[GpuState.Detail]], most * 4, costs) { Computation = computation });
         if (final[GpuState.Failure] == GpuState.NoRounds)
         {
             // Loops may take more rounds than the last time without asking the host, up to what it has allowed.
             var had = granted.GetValueOrDefault(program, firstRounds);
             if (rounds.Remove(program, out var learnedRounds) && learnedRounds.Any(r => r < had)) return new(null);
             granted[program] = had * 2;
-            return new(new(RunStatus.NeedsMoreRounds, $"A repeat was not finished after {had} rounds. The next run has {had * 2}.", most * 4, costs));
+            return new(new(RunStatus.NeedsMoreRounds, $"A repeat was not finished after {had} rounds. The next run has {had * 2}.", most * 4, costs) { Computation = computation });
         }
 
         learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(words, 1));
@@ -178,10 +181,7 @@ sealed partial class GpuSession
         // The next run has room for outputs like these to come back with it, as far as one binding shows them.
         var largest = Math.Max(FewestResults, Math.Min((ulong)allowed, Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4));
         results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, largest);
-        var done = new DeviceResult(RunStatus.Done, null, most * 4, costs)
-        {
-            Computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default,
-        };
+        var done = new DeviceResult(RunStatus.Done, null, most * 4, costs) { Computation = computation };
         return final[GpuState.Published] != 0 ? new(Given(schedule, options, done, Outputs(schedule, recording, final, (nint)outputs))) : new(done, final.ToArray());
     }
 

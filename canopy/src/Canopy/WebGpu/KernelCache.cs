@@ -14,8 +14,11 @@ sealed unsafe class KernelCache : IDisposable
     readonly string folder;
     readonly GCHandle own;
 
-    /// <summary>What was found and not yet handed over. The library asks for the size first.</summary>
-    readonly ConcurrentDictionary<string, byte[]> found = new();
+    /// <summary>
+    /// What was found and not yet handed over. The library asks for the size first, then, on the same thread, for that many bytes. Threads
+    /// that ask for the same kernel each keep what they were told of, because the file may be written anew in between, with another size.
+    /// </summary>
+    readonly ConcurrentDictionary<(string Name, int Thread), byte[]> found = new();
 
     public KernelCache(string folder)
     {
@@ -40,14 +43,15 @@ sealed unsafe class KernelCache : IDisposable
         {
             var cache = (KernelCache)GCHandle.FromIntPtr((nint)own).Target!;
             var name = KernelFiles.NameOf(new(key, (int)keySize));
-            if (!cache.found.TryRemove(name, out var content))
+            var asker = (name, Environment.CurrentManagedThreadId);
+            if (!cache.found.TryRemove(asker, out var content))
             {
                 if (KernelFiles.Read(Path.Combine(cache.folder, name)) is not { } read) return 0;
                 content = read;
             }
 
             if ((nuint)content.Length == size) content.CopyTo(new Span<byte>(value, content.Length));
-            else cache.found[name] = content;
+            else cache.found[asker] = content;
             return (nuint)content.Length;
         }
         catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)

@@ -1,4 +1,4 @@
-using Canopy.Compiler.Division;
+﻿using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -37,9 +37,23 @@ public enum Landing
     Place, OwnPlace,
 }
 
+/// <summary>How many columns the results before one of a solution's write.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct ColumnsBefore(Ref<Node> Result, int Number);
+
+/// <summary>Which of the commands of its solution gives a result.</summary>
+[Fact(Combine.Only)] public readonly partial record struct GivenIn(Ref<Node> Result, int Group);
+
+/// <summary>How many results before it the same command gives.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct NumberInGroup(Ref<Node> Result, int Number);
+
+/// <summary>That a solution has a command that goes along its rows.</summary>
+[Fact(Combine.Any)] public readonly partial record struct AlongGroup(Ref<Partition> In, int Step, Ref<Node> Solved, int Group);
+
 /// <summary>One of the results of a command that goes along rows.</summary>
+/// <param name="Number">Its place among all results of its solution.</param>
+/// <param name="Item">Its place among those that its command gives.</param>
 /// <param name="IsFinal">Whether its facts are in their order, and nothing else makes any.</param>
-[Fact(Combine.Any)] public readonly partial record struct ResultAlong(Ref<Partition> In, Time At, int Number, Ref<Node> Result, Landing Goes, bool IsFinal);
+[Fact(Combine.Any)] public readonly partial record struct ResultAlong(Ref<Partition> In, Time At, int Number, int Item, Ref<Node> Result, Landing Goes, bool IsFinal);
 
 [Stage(
     Reads = [
@@ -76,13 +90,56 @@ public static class Carrying
     static Facts<Carries> Carried(Table<Inside> parts) =>
         from part in parts.Rows where part.Part.Kind == NodeKind.CarriedTotal || (part.Part.Kind == NodeKind.CarriedState && part.Part.Operator == 0) select new Carries(part.Of);
 
+    // A row loop that writes into more columns than a core has of ways in its first cache, of buffers for lines on their way and of places for
+    // pages in its TLB misses on every store. What carries nothing is cut into loops of about ten columns, one after another, in the order of
+    // the results, so that those of one rule, which share the most, stay together. A shared value is computed once in each loop that needs it.
+    // Measured with 68 columns of a million rows on a Ryzen 9 9950X: 180 ms in one loop on one core, 48 to 57 ms in loops of 6 to 10 columns,
+    // 42 against 14 ms on all cores.
+    const int MostColumns = 10;
+
     [Rule]
-    static Facts<GoingAlong> Along(Table<DividedRule> rules) =>
+    static Facts<ColumnsBefore> Before(Table<Inside> parts, Table<Inside> others, Table<TableColumn> columns) =>
+        from part in parts.Rows
+        where part.Of.Kind == NodeKind.Solved && part.Part.Kind == NodeKind.Result
+        join other in others.Rows on part.Of equals other.Of
+        where other.Part.Kind == NodeKind.Result && other.Place < part.Place
+        from output in other.Part.Second
+        from fact in output.Declared
+        join column in columns.Rows on fact equals column.Table
+        select new ColumnsBefore(part.Part, 1);
+
+    [Rule]
+    static Facts<GivenIn> Groups(Table<Inside> parts) =>
+        from part in parts.Rows
+        where part.Of.Kind == NodeKind.Solved && part.Part.Kind == NodeKind.Result
+        select new GivenIn(part.Part, part.Of.Carries ? 0 : (int)part.Part.ColumnsBefore / MostColumns);
+
+    [Rule]
+    static Facts<NumberInGroup> Numbers(Table<Inside> parts, Table<Inside> others) =>
+        from part in parts.Rows
+        where part.Of.Kind == NodeKind.Solved && part.Part.Kind == NodeKind.Result
+        join other in others.Rows on part.Of equals other.Of
+        where other.Part.Kind == NodeKind.Result && other.Place < part.Place && (other.Part.GivenIn ?? 0) == (part.Part.GivenIn ?? 0)
+        select new NumberInGroup(part.Part, 1);
+
+    [Rule]
+    static Facts<AlongGroup> First(Table<DividedRule> rules) =>
+        from one in rules.Rows where one.In.Target == Target.Cpu && one.Rule.Root.Kind == NodeKind.Solved select new AlongGroup(one.In, one.Step, one.Rule.Root, 0);
+
+    [Rule]
+    static Facts<AlongGroup> Further(Table<DividedRule> rules, Table<Inside> parts) =>
         from one in rules.Rows
         where one.In.Target == Target.Cpu && one.Rule.Root.Kind == NodeKind.Solved
-        from rows in one.Rule.Root.First
+        join part in parts.Rows on one.Rule.Root equals part.Of
+        where part.Part.Kind == NodeKind.Result
+        select new AlongGroup(one.In, one.Step, one.Rule.Root, part.Part.GivenIn ?? 0);
+
+    [Rule]
+    static Facts<GoingAlong> Along(Table<AlongGroup> groups) =>
+        from one in groups
+        from rows in one.Solved.First
         from table in rows.Kind == NodeKind.Scan ? rows.Declared : rows.First is { } owner ? owner.Declared : null
-        select new GoingAlong(one.In, new Time(one.Step, Times.Of(one.Rule.Root.Number, 0), 0), one.Rule.Root, table);
+        select new GoingAlong(one.In, new Time(one.Step, Times.Of(one.Solved.Number, one.Group), 0), one.Solved, table);
 
     // Where results go.
 
@@ -92,8 +149,8 @@ public static class Carrying
         join part in parts.Rows on one.Solved equals part.Of
         where part.Part.Kind == NodeKind.Result
         from output in part.Part.Second
-        where output.Kind == NodeKind.WriteBytes
-        select new ResultAlong(one.In, one.At, part.Place, part.Part, Landing.Bytes, false);
+        where output.Kind == NodeKind.WriteBytes && one.At.At == Times.Of(one.Solved.Number, part.Part.GivenIn ?? 0)
+        select new ResultAlong(one.In, one.At, part.Place, (int)part.Part.NumberInGroup, part.Part, Landing.Bytes, false);
 
     internal static bool IsAlways(Ref<Node>? condition) => condition is { } known && known.Kind == NodeKind.Const && known.Operator == 1;
 
@@ -105,13 +162,13 @@ public static class Carrying
     static Facts<ResultAlong> Made(Table<GoingAlong> all, Table<Inside> parts, Table<FactIn> facts, Table<Inside> columns) =>
         from one in all.Rows
         join part in parts.Rows on one.Solved equals part.Of
-        where part.Part.Kind == NodeKind.Result
+        where part.Part.Kind == NodeKind.Result && one.At.At == Times.Of(one.Solved.Number, part.Part.GivenIn ?? 0)
         from output in part.Part.Second
         from table in output.Declared
         join fact in facts.Rows on new { one.In, Fact = table } equals new { fact.In, fact.Fact }
         join column in columns.Rows on new { Of = output, Place = 0 } equals new { column.Of, column.Place }
         let isOwn = one.Solved.RowOfAll == column.Part
-        select new ResultAlong(one.In, one.At, part.Place, part.Part, PlaceOf(fact, isOwn, part.Part), isOwn && fact.IsOfOneRule && table.Combine != Combining.Union);
+        select new ResultAlong(one.In, one.At, part.Place, (int)part.Part.NumberInGroup, part.Part, PlaceOf(fact, isOwn, part.Part), isOwn && fact.IsOfOneRule && table.Combine != Combining.Union);
 
     // The command.
 
@@ -153,7 +210,7 @@ public static class Carrying
         from one in all.Rows
         join result in results.Rows on new { one.In, one.At } equals new { result.In, result.At }
         from slot in one.In.Slots.Part(0, 5).Rows
-        select new Argument(one.In, one.At, Parameter.AlongResults, result.Number, slot.Number, 0, FieldOf(result, RowsThrough(one.Solved), slot.Number), null);
+        select new Argument(one.In, one.At, Parameter.AlongResults, result.Item, slot.Number, 0, FieldOf(result, RowsThrough(one.Solved), slot.Number), null);
 
     [Rule]
     static Facts<Argument> Columns(Table<ResultAlong> results, Table<TableColumn> columns) =>
@@ -162,7 +219,7 @@ public static class Carrying
         from output in one.Result.Second
         from fact in output.Declared
         join column in columns.Rows on fact equals column.Table
-        select new Argument(one.In, one.At, Parameter.AlongResults, one.Number, 2, Labels.PartOf(column.Column, column.Leaf), Hand.NewColumn(column.As), null);
+        select new Argument(one.In, one.At, Parameter.AlongResults, one.Item, 2, Labels.PartOf(column.Column, column.Leaf), Hand.NewColumn(column.As), null);
 
     [Rule]
     static Facts<ChangesPlaces> Changed(Table<ResultAlong> results) =>
@@ -170,7 +227,7 @@ public static class Carrying
         where one.Goes is Landing.Place or Landing.OwnPlace
         from output in one.Result.Second
         from fact in output.Declared
-        select new ChangesPlaces(one.In, one.At, Parameter.AlongChanges, one.Number, fact);
+        select new ChangesPlaces(one.In, one.At, Parameter.AlongChanges, one.Item, fact);
 
     // What its kernels do.
 
