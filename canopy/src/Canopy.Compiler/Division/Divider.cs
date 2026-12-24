@@ -122,9 +122,10 @@ sealed partial class Divider
             FinishAll(partition);
         }
 
+        recorder.Counts = counts;
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
+            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish() : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();

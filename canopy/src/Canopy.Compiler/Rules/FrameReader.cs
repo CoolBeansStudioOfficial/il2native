@@ -2,69 +2,89 @@ using System.Text;
 
 namespace Canopy.Compiler.Rules;
 
-/// <summary>What the values of fillers are, by the names that frames have for them.</summary>
+/// <summary>What fillers of each role have, by the names that frames have for it.</summary>
 static class Roles
 {
-    /// <summary>What A to D are for each role, and then what its texts are. The index of a filler has the name of its role.</summary>
-    static string FieldsOf(Role role) => role switch
+    /// <summary>
+    /// What A to F are for each role, then what its texts are, and then what may be so of it. A number may be a column that gets a name, or whose
+    /// size gets one too ("sized"), or that of a row count ("rows"). The index of a filler has the name of its role.
+    /// </summary>
+    static (string Numbers, string Texts, string Traits) Of(Role role) => role switch
     {
-        Role.Parts => "column numbers",
-        Role.Climb => "column link, column done",
-        Role.Ascend => "column link, column waits, column start, column members",
-        Role.Rise => "column link, column words, number begin; combined, next",
-        Role.Part => "rows rows",
-        Role.Fact => "column known, column words, rows rows",
-        Role.Use => "column start, column members, number target, number to",
-        Role.Write => "number column",
-        Role.State => "column known; first, next",
-        Role.Given or Role.Parameter => "; text",
-        _ => "",
+        Role.Apply => ("rows rows", "", "stops, prepares"),
+        Role.Stream or Role.Along => ("", "", "prepares"),
+        Role.Parts => ("column numbers", "", "counts"),
+        Role.Climb => ("column link, column done", "", ""),
+        Role.Ascend => ("column link, column waits, column start, column members", "", ""),
+        Role.Rise => ("column link, column words, number begin", "combined, next", ""),
+        Role.Function => ("", "", "writes, several"),
+        Role.Sizes or Role.Emplace or Role.Compact => ("rows rows", "", ""),
+        Role.Chain => ("column next, sized heads", "hash", ""),
+        Role.Links => ("", "from, to, first, least, most", ""),
+        Role.Count => ("rows all, column numbers", "", ""),
+        Role.Begin => ("rows all, column changed", "", ""),
+        Role.Push => ("column changed", "", ""),
+        Role.Spread => ("number facts, number passing", "", ""),
+        Role.Folding or Role.Finishing => ("rows rows, number states", "first, moved, made", ""),
+        Role.Flow => ("column control, number facts, number sources, number uses, number begun, number rules", "room, size, numbers", "counts, awaits"),
+        Role.Part => ("rows rows", "", ""),
+        Role.Fact => ("column known, column words, rows rows, column next, column other", "", "awaited, valued, least"),
+        Role.Use => ("column start, column members, number target, number to", "", "own, marks, itself"),
+        Role.Result => ("", "", "writes, stacked"),
+        Role.Write => ("number column", "", ""),
+        Role.State => ("column known", "first, next", ""),
+        Role.Given or Role.Parameter or Role.Found or Role.Passed => ("", "text", ""),
+        Role.Set => ("number grown, sized slots_of", "", ""),
+        Role.Held => ("column column, number register", "", ""),
+        Role.Cleared or Role.Kept or Role.Live => ("column column", "", ""),
+        Role.Case => ("", "at", "many"),
+        Role.Total => ("", "moved, made", ""),
+        Role.Counted => ("number script, number by", "", ""),
+        Role.Grown => ("sized slots_of, column index, sized ready, column first, column count_of, column follower", "one, two, depth, deepest", "keyed, hashed, placed, paired, listed, nested, awaited"),
+        Role.Index => ("column next, sized heads", "hash", ""),
+        Role.Word or Role.Other => ("column column, number register", "", ""),
+        Role.Source => ("number first_use, rows rows", "", "stated"),
+        Role.Task => ("number label, number next, column after", "", "begins, lists, goes, shared, follows, leads"),
+        Role.Array => ("", "name", ""),
+        Role.Renamed => ("number name, number like", "", ""),
+        Role.Branch => ("number label, number next, column after, number below", "", "shared, follows, leads, opens, turns, closes, alone"),
+        Role.Wait => ("column ready, number below", "", "opens, turns, closes, alone"),
+        Role.Told => ("number name, column column, sized length", "", "checked"),
+        _ => ("", "", ""),
     };
 
-    /// <summary>Whose those are that a role has, if not the kernel's.</summary>
-    public static bool Has(Role outer, Role inner) => inner == Role.Name || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given);
+    /// <summary>Whether a role has those of another, or else they are the kernel's.</summary>
+    public static bool Has(Role outer, Role inner) => inner == Role.Name || (outer, inner) is (Role.Fact, Role.Use) or (Role.Result, Role.Write) or (Role.Start, Role.Given)
+        or (Role.Function, Role.Result or Role.Parameter or Role.Body) or (Role.Set, Role.Held) or (Role.Grown, Role.Word or Role.Other or Role.Held or Role.Index) or (Role.Task, Role.Found or Role.Passed) or (Role.Branch, Role.Told);
 
-    /// <summary>Whether something of a role can have a trait.</summary>
-    public static bool MayBe(Role role, Traits trait) => trait switch
-    {
-        Traits.First => role is not (Role.Apply or Role.Parts or Role.Push or Role.Stream or Role.Along or Role.Climb or Role.Ascend or Role.Rise or Role.Function),
-        Traits.Truth => role is Role.State or Role.Parameter or Role.Given or Role.Result,
-        Traits.Counts => role == Role.Parts,
-        Traits.Stops => role == Role.Apply,
-        Traits.Prepares => role is Role.Apply or Role.Stream or Role.Along,
-        Traits.Awaited => role == Role.Fact,
-        Traits.Own or Traits.Marks or Traits.Itself => role == Role.Use,
-        Traits.Stacked => role == Role.Result,
-        Traits.Writes => role is Role.Result or Role.Function,
-        Traits.Several => role == Role.Function,
-        _ => false,
-    };
+    static string[] Split(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     static readonly IReadOnlyList<IReadOnlyDictionary<string, (Filling Filling, int Field)>> fields = [.. Enum.GetValues<Role>().Select(Read)];
 
     /// <summary>What a name stands for: how it is written, and which field it is.</summary>
-    public static IReadOnlyDictionary<string, (Filling Filling, int Field)> Of(Role role) => fields[(int)role];
+    public static IReadOnlyDictionary<string, (Filling Filling, int Field)> FieldsOf(Role role) => fields[(int)role];
 
     static IReadOnlyDictionary<string, (Filling, int)> Read(Role role)
     {
+        var (numbers, texts, _) = Of(role);
         var result = new Dictionary<string, (Filling, int)>();
-        if (role == Role.None) return result;
-        result.Add(role.ToString().ToLowerInvariant(), (Filling.Number, Index));
-        var parts = FieldsOf(role).Split(';');
-        foreach (var (number, field) in parts[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Index())
-            result.Add(field.Split(' ')[1], (Enum.Parse<Filling>(field.Split(' ')[0], ignoreCase: true), number));
-        if (parts.Length > 1)
-            foreach (var (number, field) in parts[1].Split(',', StringSplitOptions.TrimEntries).Index()) result.Add(field, (Filling.Text, number));
+        if (role != Role.None) result.Add(role.ToString().ToLowerInvariant(), (Filling.Number, Index));
+        foreach (var (number, field) in Split(numbers).Index())
+            result[field.Split(' ')[1]] = (field.Split(' ')[0] switch { "number" => Filling.Number, "rows" => Filling.Rows, _ => Filling.Column }, number);
+        foreach (var (number, field) in Split(texts).Index()) result[field] = (Filling.Text, number);
         return result;
     }
 
     /// <summary>The field that says which of its role a filler is.</summary>
-    public const int Index = 4;
+    public const int Index = 6;
 
-    static readonly IReadOnlyList<int> columns = [.. Enum.GetValues<Role>().Select(role => Of(role).Values.Where(f => f.Filling == Filling.Column).Sum(f => 1 << f.Field))];
+    static readonly IReadOnlyList<int> columns = [.. Enum.GetValues<Role>().Select(role => Split(Of(role).Numbers).Select((f, i) => f.Split(' ')[0] switch { "column" => 1 << i, "sized" => 1 << i | 1 << (i + Index), _ => 0 }).Sum())];
 
-    /// <summary>A bit for each of A to D that is a column.</summary>
+    /// <summary>A bit for each of A to F that is a column, and further on one for those whose size has a name.</summary>
     public static int ColumnsOf(Role role) => columns[(int)role];
+
+    /// <summary>Whether something of a role can have a trait. What is so of its kind, and whether it is the first, can be so of all that kernels have.</summary>
+    public static bool MayBe(Role role, string trait) => trait is "first" or "truth" or "wide" ? role >= Role.Body : Split(Of(role).Traits).Contains(trait);
 }
 
 /// <summary>A place of a frame, before it is in a table.</summary>
@@ -76,8 +96,8 @@ sealed record ReadSpot(string Text, Filling Filling, int Depth, Role Outer, Role
 /// <item><c>for role</c> repeats what follows it for each filler with that role, and <c>if trait</c> has it there only if that holds, up to <c>end</c>.
 /// <c>unless</c> and <c>else</c> say the opposite.</item>
 /// <item><c>lines</c> is what the body that is repeated does, and <c>lines role</c> what the only one with that role does. <c>before</c> and <c>after</c> are what it has around all rows.</item>
-/// <item><c>names</c> gives columns their names.</item>
-/// <item>Any other is a value of what is repeated, or else of the kernel, as <see cref="Roles"/> names them. After <c>#</c> it is the number itself, and after <c>stored</c> how that column is stored.
+/// <item><c>names</c> and <c>sizes</c> give columns their names, and <c>find names</c> and <c>find sizes</c> find what they stand for.</item>
+/// <item>Any other is a value of what is repeated, or else of the kernel, as <see cref="Roles"/> names them. After <c>#</c> it is the number itself, and after <c>stored</c>, <c>size</c> or <c>pointer</c> how that column is stored, how many values it has, and the type of what points to it.
 /// The name of a role is the number of the one that is repeated.</item>
 /// </list>
 /// A line that has nothing but words that write nothing is not there, and neither is anything else of a line of lines.
@@ -127,7 +147,7 @@ sealed class FrameReader
 
     static bool IsSilent(string word) => word.Split(' ')[0] is "for" or "if" or "unless" or "else" or "end";
 
-    static bool IsLines(string word) => word.Split(' ')[0] is "lines" or "before" or "after" or "names";
+    static bool IsLines(string word) => word is "lines" or "names" or "sizes" || (word.Contains(' ') && word.Split(' ')[0] is ("lines" or "before" or "after" or "find"));
 
     void Flush()
     {
@@ -164,7 +184,7 @@ sealed class FrameReader
                 break;
             case "if" or "unless":
                 Flush();
-                var shift = ShiftOf(Enum.Parse<Traits>(parts[1], ignoreCase: true));
+                var shift = ShiftOf(parts[1]);
                 blocks.Push((Role.None, shift, mask, value));
                 mask |= 1L << shift;
                 if (parts[0] == "if") value |= 1L << shift;
@@ -179,21 +199,22 @@ sealed class FrameReader
                 (mask, value) = (ended.Mask, ended.Value);
                 if (ended.Role != Role.None) repeated.RemoveAt(repeated.Count - 1);
                 break;
-            case "names":
+            case "names" or "sizes" or "find":
                 Flush();
-                Open("name");
-                Add(Filling.Declare, repeated.Count, Roles.Index, depth);
+                Open(parts[^1].TrimEnd('s'));
+                Add(parts[0] == "find" ? Filling.Find : Filling.Declare, repeated.Count, Roles.Index, depth);
                 repeated.RemoveAt(repeated.Count - 1);
                 break;
-            case "lines" or "before" or "after":
+            case "lines" or "before" or "after" when word != "after":
                 Flush();
                 if (parts.Length > 1) Open(parts[1]);
                 Add(Enum.Parse<Filling>(parts[0], ignoreCase: true), repeated.Count, 0, depth);
                 if (parts.Length > 1) repeated.RemoveAt(repeated.Count - 1);
                 break;
-            case "number": Add(Filling.Kernel, 0, Roles.Index); break;
+            case "number" when !Roles.FieldsOf(kernel).ContainsKey("number"): Add(Filling.Kernel, 0, Roles.Index); break;
             case "kind": Add(Filling.Kind, repeated.Count, 0); break;
-            case "stored": Place(parts[1], Filling.Stored); break;
+            case "slots": Add(Filling.Slots, 0, Roles.Index); break;
+            case "stored" or "size" or "pointer" when parts.Length > 1: Place(parts[1], Enum.Parse<Filling>(parts[0], ignoreCase: true)); break;
             default: Place(word.TrimStart('#'), word[0] == '#' ? Filling.Number : null); break;
         }
     }
@@ -203,7 +224,7 @@ sealed class FrameReader
     void Place(string name, Filling? form)
     {
         for (var level = repeated.Count; level >= 0; level--)
-            if (Roles.Of(RoleAt(level)).TryGetValue(name, out var found))
+            if (Roles.FieldsOf(RoleAt(level)).TryGetValue(name, out var found))
             {
                 Add(form ?? found.Filling, level, found.Field);
                 return;
@@ -213,10 +234,10 @@ sealed class FrameReader
     }
 
     /// <summary>Where a trait is among those of all levels. It is that of the innermost level that may have it.</summary>
-    int ShiftOf(Traits trait)
+    int ShiftOf(string trait)
     {
         for (var level = repeated.Count; level >= 0; level--)
-            if (Roles.MayBe(RoleAt(level), trait)) return 20 * level + System.Numerics.BitOperations.TrailingZeroCount((int)trait);
+            if (Roles.MayBe(RoleAt(level), trait)) return 20 * level + System.Numerics.BitOperations.TrailingZeroCount((int)Enum.Parse<Traits>(trait, ignoreCase: true));
         throw new FormatException($"Nothing in the frame of {kernel} can be {trait}.");
     }
 }

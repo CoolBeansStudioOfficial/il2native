@@ -29,6 +29,9 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
     /// <summary>The row functions in the order of their ranks.</summary>
     public IReadOnlyList<KernelWriter> Functions => finished;
 
+    /// <summary>How many row counts there are, once all is divided.</summary>
+    public int Counts { get; set; }
+
     /// <summary>What kind of number each column has.</summary>
     public IEnumerable<Primitive> Columns => storage.Select((_, i) => StoredAs(i));
 

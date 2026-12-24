@@ -5,12 +5,15 @@ using Canopy.Compiler.Rules;
 namespace Canopy.Compiler.Division;
 
 /// <summary>What fills places of a frame, before it is in a table.</summary>
-/// <param name="Numbers">What A to D are. A column that is not there is -1.</param>
+/// <param name="Numbers">What A to F are. A column that is not there is -1.</param>
 sealed record Fill(Role Role, params IReadOnlyList<int> Numbers)
 {
     public Traits Traits { get; init; }
 
     public Primitive Kind { get; init; }
+
+    /// <summary>For a kernel: which of several frames of its kind it needs.</summary>
+    public int Variant { get; init; }
 
     public IReadOnlyList<Spelled> Texts { get; init; } = [];
 
@@ -33,6 +36,9 @@ sealed class Kernels
     readonly Dictionary<IReadOnlyList<ReadSpot>, Ref<Frame>> frames = [];
     readonly Dictionary<string, Range<byte>> texts = [];
 
+    /// <summary>Where row counts begin in the state of a graphics card. <c>CudaState</c> and <c>GpuState</c> have the same number.</summary>
+    const int FirstCount = 16;
+
     /// <summary>The kernels of a division, which can be added until all are written.</summary>
     public DividedKernels Begin(KernelRecorder recorder, int depth)
     {
@@ -51,27 +57,40 @@ sealed class Kernels
         {
             var recorder = division.Recorder;
             var functions = input.Filler.Reserve(recorder.Functions.Count);
-            var whole = input.Divided.Add(new(recorder.Target, input.StoredColumn.AddRange([.. recorder.Columns.Select((c, i) => new StoredColumn(c, recorder.Indexes.Contains(i)))]), functions, fields));
+            var isCpu = recorder.Target == Target.Cpu;
+            var sets = input.Filler.Reserve(isCpu ? 0 : recorder.Sets.Count);
+            var whole = input.Divided.Add(new(recorder.Target, input.StoredColumn.AddRange([.. recorder.Columns.Select((c, i) => new StoredColumn(c, recorder.Indexes.Contains(i)))]), functions, sets, fields, FirstCount + recorder.Counts));
             var number = 0;
             foreach (var kernel in division.All()) Add(whole, number++, kernel, input.Filler.Reserve(1)[0], division.Depth);
-            for (var i = 0; i < functions.Count; i++) Add(whole, i, FunctionOf(recorder.Functions[i]), functions[i], division.Depth);
-            Add(whole, 0, new(Role.Ending), input.Filler.Reserve(1)[0], 0);
+            for (var i = 0; i < functions.Count; i++)
+                if (isCpu) Add(whole, i, FunctionOf(recorder.Functions[i]), functions[i], division.Depth);
+                else Put(whole, i, FunctionOf(recorder.Functions[i]), functions[i]);
+            foreach (var (set, i) in recorder.Sets.OrderBy(t => t.Key).Select((t, i) => (t.Value, i)).Take(sets.Count))
+                Put(whole, i, new(Role.Set, set.Grown, set.Slots) { Inner = [.. set.Held.Select(c => new Fill(Role.Held, c))] }, sets[i]);
+            if (isCpu) Add(whole, 0, new(Role.Ending), input.Filler.Reserve(1)[0], 0);
         }
 
         var result = KernelWriting.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var left = output.Cpu.Span;
-        foreach (var division in divisions.Where(d => d.Count > 0))
+        var left = new Dictionary<Target, ReadOnlyMemory<byte>> { [Target.Cpu] = output.Cpu, [Target.Cuda] = output.Cuda };
+
+        // The CPU's kernels are one text for each division, and those of a graphics card one each.
+        foreach (var division in divisions.Where(d => d.Count > 0)) division.Texts = [.. Enumerable.Range(0, division.Recorder.Target == Target.Cpu ? 1 : division.Count).Select(_ => Next(division.Recorder.Target))];
+
+        string Next(Target target)
         {
-            var end = left.IndexOf((byte)0);
-            division.Text = Encoding.UTF8.GetString(left[..end]);
-            left = left[(end + 1)..];
+            var end = left[target].Span.IndexOf((byte)0);
+            var text = Encoding.UTF8.GetString(left[target].Span[..end]);
+            left[target] = left[target][(end + 1)..];
+            return text;
         }
+
+        void Put(Ref<Divided> whole, int number, Fill fill, Ref<Filler> place) => input.Filler[place] = Row(whole, fill, number, null, Inside(whole, fill.Inner, place));
 
         void Add(Ref<Divided> whole, int number, Fill fill, Ref<Filler> place, int depth)
         {
-            input.Filler[place] = Row(whole, fill, 0, null, Inside(whole, fill.Inner, place));
-            input.Kernel.Add(new(whole, number, FrameOf(Frames.Cpu(fill.Role, depth)), place));
+            Put(whole, number, fill, place);
+            input.Kernel.Add(new(whole, number, FrameOf(input.Divided[whole].Target == Target.Cpu ? Frames.Cpu(fill.Role, depth) : Frames.Cuda(fill.Role, fill.Variant)), place));
         }
 
         Range<Filler> Inside(Ref<Divided> whole, IReadOnlyList<Fill> inner, Ref<Filler> kernel)
@@ -87,9 +106,10 @@ sealed class Kernels
             int Number(int field) => field < fill.Numbers.Count ? fill.Numbers[field] : -1;
             var columns = 0;
             for (var field = 0; field < fill.Numbers.Count; field++)
-                if (fill.Numbers[field] >= 0) columns |= Roles.ColumnsOf(fill.Role) & 1 << field;
+                if (fill.Numbers[field] >= 0) columns |= Roles.ColumnsOf(fill.Role) & (1 << field | 1 << (field + Roles.Index));
             return new(
-                whole, fill.Role, place, fill.Traits | Fill.If(place == 0, Traits.First) | Fill.If(fill.Kind == Primitive.Bool, Traits.Truth), Number(0), Number(1), Number(2), Number(3), columns, fill.Kind,
+                whole, fill.Role, place, fill.Traits | Fill.If(place == 0, Traits.First) | Fill.If(fill.Kind == Primitive.Bool, Traits.Truth) | Fill.If(Layouts.IsWide(fill.Kind), Traits.Wide),
+                Number(0), Number(1), Number(2), Number(3), Number(4), Number(5), columns, fill.Kind,
                 input.Operand.AddRange([.. fill.Texts.Select(t => new Operand(Bytes(t.Text), t.Kind))]), Lines(fill.Lines, bodies), inner, kernel);
         }
 
@@ -100,7 +120,7 @@ sealed class Kernels
     /// <summary>What a body does. The functions that it calls are numbered by division.</summary>
     Range<Instruction> Lines(IReadOnlyList<CodeLine> lines, Bodies bodies) => lines.Count == 0 ? Range<Instruction>.Empty : input.Instruction.AddRange([.. lines.Select(line => new Instruction(
         line.Do, line.Kind, line.From, line.Depth, Bytes(line.Result), line.Operands.Count == 0 ? Range<Operand>.Empty : input.Operand.AddRange([.. line.Operands.Select(o => new Operand(Bytes(o.Text), o.Kind))]),
-        line.Do is Act.Call or Act.WriteCall ? bodies[line.A].Rank : line.A, line.B))]);
+        line.Do is Act.Call or Act.WriteCall or Act.ReturnAll ? bodies[line.A].Rank : line.A, line.B))]);
 
     Range<byte> Bytes(string text) => text.Length == 0 ? Range<byte>.Empty : texts.TryGetValue(text, out var known) ? known : texts[text] = input.Bytes.AddRange(Encoding.UTF8.GetBytes(text));
 
@@ -124,7 +144,7 @@ sealed class DividedKernels(KernelRecorder recorder, int depth)
     public int Count => kernels.Count;
 
     /// <summary>What was written for them.</summary>
-    public string Text { get; set; } = "";
+    public IReadOnlyList<string> Texts { get; set; } = [];
 
     /// <summary>Adds a kernel. What fills its frame is asked for once the lines of all bodies are there.</summary>
     /// <param name="counts">The row counts that it looks at itself.</param>
