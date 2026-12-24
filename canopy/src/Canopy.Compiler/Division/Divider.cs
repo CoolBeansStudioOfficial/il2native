@@ -166,7 +166,7 @@ sealed partial class Divider
     /// <summary>What a plan needs that this back end does not have yet.</summary>
     string? Missing(IReadOnlyList<FactTable> facts) =>
         isLeftOut ? "kernels for this pipeline, because its project leaves them out"
-        : isGpu && divided.TooManyStates.Contains(divided.PartitionOf(plan, target)) ? "maps with so many states"
+        : divided.TooManyStates.Contains(divided.PartitionOf(plan, target)) ? "maps with so many states"
         : null;
 
     /// <summary>Whether the plan is a solution, whose rules are no longer looked at one by one.</summary>
@@ -259,10 +259,6 @@ sealed partial class Divider
         Command(CommandKind.Expand, start, count, rows, expanded, owner, row);
         return (expanded, owner, row);
     }
-
-    /// <summary>The rows an index names, with only the variables that are needed.</summary>
-    static HashSet<int> VariablesOf(IEnumerable<object?> parts) =>
-        [.. parts.Where(p => p is not null).SelectMany(p => Nodes.All(p!)).OfType<Local>().Select(l => l.Id)];
 
     // Rules.
 

@@ -13,6 +13,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>How deep rows of the facts of a repeat may be nested, if any are.</summary>
 [Fact(Combine.Max)] public readonly partial record struct DeepestIn(Ref<Together> In, int Nesting);
 
+/// <summary>That rows of a repeat refer to nested rows that were made before it, so that there may be depths that none of its rows has.</summary>
+[Fact(Combine.Max)] public readonly partial record struct DepthsSkipped(Ref<Together> In, int Is);
+
 /// <summary>A column or a row count that a body reads which is not about a node of the plan. They come in the order of their places.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HandedTo(Ref<Partition> In, Label Body, int Place, Label Is);
 
@@ -41,6 +44,14 @@ public static class Unfolding
     [Rule]
     static Facts<Unfolded> Facts(Table<DividedRepeat> repeats) =>
         from repeat in repeats.Rows from fact in repeat.Grows.Rows where fact.In.DeepestIn is not null && !fact.IsHelper select new Unfolded(repeat.In, repeat.Step, fact, fact.Fact.Nesting > 0);
+
+    [Rule]
+    static Facts<DepthsSkipped> Skipped(Table<Unfolded> facts, Table<TableColumn> columns) =>
+        from one in facts.Rows
+        where one.IsNested
+        join column in columns.Rows on one.Fact.Fact equals column.Table
+        where column.Table.Columns.At(column.Column) is { } field && TableOf(field.Type) is { } table && table.Nesting > 0 && !one.Fact.In.GrownIn.Contains(table)
+        select new DepthsSkipped(one.Fact.In, 1);
 
     static Label Places(Ref<GrownFact> fact) => new(Parameter.ScatterResult, At(Filled, fact, 0), 0);
 
@@ -126,6 +137,40 @@ public static class Unfolding
         where one.IsNested
         join column in columns.Rows on one.Fact.Fact equals column.Table
         select new HandedTo(one.In, Routing.BodyAt(At(Ordered, one.Fact, 0)), Labels.PartOf(column.Column, column.Leaf), Final(one.Fact, column, true));
+
+    // Where depths may be skipped, how many rows are as deep as the kernels go now or deeper, which the loop ends at none of.
+
+    static Label LeftNow(Ref<GrownFact> fact) => new(Parameter.KeepKept, At(Flagged, fact, 3), 0);
+
+    [Rule]
+    static Facts<Running> StillLeft(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        from output in one.Fact.FirstOutput
+        let place = At(Flagged, one.Fact, 2)
+        select new Running(one.In, TimeOf(one.Step, true, place), 0, CommandKind.Apply, KernelForm.Each, Routing.BodyAt(place), KnownRows(one.Fact), null, null, output, Purpose.IsLeft, output, 0);
+
+    [Rule]
+    static Facts<HandedTo> StillLeftFrom(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new HandedTo(one.In, Routing.BodyAt(At(Flagged, one.Fact, 2)), slot.Number, slot.Number == 0 ? Known(one.Fact, DepthPart) : DepthNow(one.Step));
+
+    [Rule]
+    static Facts<Command> LeftCounted(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        select new Command(one.In, TimeOf(one.Step, true, At(Flagged, one.Fact, 3)), CommandKind.Keep, null);
+
+    [Rule]
+    static Facts<Argument> LeftCountedOf(Table<Unfolded> facts) =>
+        from one in facts.Rows
+        where one.IsNested && one.Fact.In.DepthsSkipped is not null
+        from slot in one.In.Slots.Part(0, 4).Rows
+        select new Argument(
+            one.In, TimeOf(one.Step, true, At(Flagged, one.Fact, 3)), (Parameter)((int)Parameter.KeepFlags + slot.Number), 0, 0, 0,
+            slot.Number switch { 0 => Hand.Column(new Label(Parameter.ApplyWrites, At(Flagged, one.Fact, 2), 1)), 1 => Hand.Count(KnownRows(one.Fact)), 2 => Hand.NewCount(), _ => Hand.NewColumn(Stored.Narrow) }, null);
 
     // Commands without kernels, for each nested fact.
 
@@ -245,6 +290,7 @@ public static class Unfolding
             which.Number == 0 ? Hand.NewColumn(Stored.Narrow) : Hand.Column(new Label(Parameter.ApplyWrites, words, part)), null);
 
     // The loop over depths. A row is nested one deeper than some row that it refers to, so where there is none at a depth there are none below.
+    // That is not so where a row may refer to one that was made before the repeat: then the loop ends when no row is left at this depth or below.
 
     [Rule]
     static Facts<Command> Loop(Table<DividedRepeat> repeats) =>
@@ -269,7 +315,9 @@ public static class Unfolding
     static Facts<Argument> Found(Table<Unfolded> facts) =>
         from one in facts.Rows
         where one.IsNested
-        select new Argument(one.In, new Time(one.Step, LoopAt(), Times.AfterNodes(Ends, 0, 0)), Parameter.BreakCounts, 0, 0, one.Fact.Number + 1, Hand.Count(Kept(one.Fact)), null);
+        select new Argument(
+            one.In, new Time(one.Step, LoopAt(), Times.AfterNodes(Ends, 0, 0)), Parameter.BreakCounts, 0, 0, one.Fact.Number + 1,
+            Hand.Count(one.Fact.In.DepthsSkipped is null ? Kept(one.Fact) : LeftNow(one.Fact)), null);
 
     // What is left.
 

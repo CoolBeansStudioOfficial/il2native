@@ -27,7 +27,7 @@ public enum Purpose
     FactWords, InOrder,
 
     /// <summary>For a nested one: how deep its candidates are, which of its facts are as deep as those that get their places now, what place each of these gets, and a column with the final places of the rows that it refers to.</summary>
-    Depth, IsAtDepth, NextPlace, FinalPlace,
+    Depth, IsAtDepth, NextPlace, FinalPlace, IsLeft,
 
     /// <summary>The rows that a step gives each row, where they are found one after another: the row that they are for, and theirs.</summary>
     Members,
@@ -222,7 +222,7 @@ public static class Routing
     // What they do.
 
     /// <summary>Whether what a kernel makes is about a rule, and not about what a repeat keeps.</summary>
-    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.FactWords or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace);
+    static bool IsOfRule(Purpose purpose) => purpose is not (Purpose.FactWords or Purpose.InOrder or Purpose.Depth or Purpose.FinalPlace or Purpose.IsAtDepth or Purpose.NextPlace or Purpose.IsLeft);
 
     [Rule] static Facts<Doing> Binds(Table<Running> runs) => from run in runs.Rows where run.Drive != OwnDrive && IsOfRule(run.Makes) && run.Makes is not (Purpose.Start or Purpose.Totals) select new Doing(run.In, run.Body, -1, Task.Bind, run.From, 0);
 
@@ -249,6 +249,7 @@ public static class Routing
         Purpose.InOrder => Task.GiveInOrder,
         Purpose.Depth => Task.GiveDepth,
         Purpose.IsAtDepth => Task.GiveIsAtDepth,
+        Purpose.IsLeft => Task.GiveIsLeft,
         Purpose.NextPlace => Task.GiveNextPlace,
         Purpose.FinalPlace => Task.GiveFinalPlace,
         Purpose.Members => Task.GiveMembers,
@@ -297,8 +298,9 @@ public static class Routing
     };
 
     /// <summary>Whether a row that is made twice counts once, because what is made of all of them says no more.</summary>
+    /// <remarks>Not in a loop: what grows takes each row in once as it merges, and finding twice the same ones first costs more than it saves.</remarks>
     static bool IsSet(Ref<Running> run) =>
-        run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum;
+        run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum && run.At.Inside == 0;
 
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>
@@ -477,10 +479,10 @@ public static class Routing
     Stages = [
         typeof(Beginning), typeof(StateCounting), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(AlongRows), typeof(SpreadDividing), typeof(SpreadTelling), typeof(SpreadForms), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
-        typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(Untelling), typeof(NestingOfBodies), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling)],
+        typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(NestingOfBodies), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling), typeof(ClosingNames), typeof(Closing)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
-        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(CutAt), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks), typeof(FactRead), typeof(ReferenceList),
+        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks),
         typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(SameSide), typeof(IsQuickAlong), typeof(WaitsOn),
-        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadVariant)])]
+        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(Walks), typeof(Closure), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadVariant)])]
 public static partial class RuleDividing;

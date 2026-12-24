@@ -1,3 +1,5 @@
+using Canopy.Parallel;
+using System.Reflection;
 using Canopy;
 using Canopy.WebGpu;
 
@@ -645,6 +647,33 @@ public class RoundTests
         """));
 
     /// <summary>
+    /// Results alone do not show whether a closure was found as one, and twice such a method was lost without a sound: on a processor a command finds it, on
+    /// a card the flow that finds the facts is told of it.
+    /// </summary>
+    [Fact]
+    public void Closures_are_found_as_closures()
+    {
+        var type = Build.Load("""
+            [Table] public readonly partial record struct Edge(int From, int To);
+            [Fact(Combine.Any)] public readonly partial record struct Path(int From, int To);
+            [Repeat(BoundedBy = "the longest path")]
+            static class Reaching
+            {
+                [Rule] static Facts<Path> First(Table<Edge> edges) => from edge in edges select new Path(edge.From, edge.To);
+                [Rule] static Facts<Path> Further(Table<Path> paths, Table<Edge> edges) => from path in paths join edge in edges on path.To equals edge.From select new Path(path.From, edge.To);
+            }
+            [Stage(Reads = [typeof(Edge)], Rules = [typeof(Reaching)])] public static class S;
+            [Pipeline(Inputs = [typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Path)])] public static partial class P;
+            """).GetType("P")!;
+        var make = ((string[])["Solution", "Program"])
+            .Select(name => type.GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null))
+            .OfType<Func<ParallelProgram>>().First();
+        var program = make();
+        Assert.Contains(CommandProgramTests.Inside(program.CpuSchedule.Commands), c => c is Close);
+        Assert.Contains(CommandProgramTests.Inside(program.CudaSchedule.Commands), c => c is Flow { Closure.Length: > 0 });
+    }
+
+    /// <summary>
     /// Closures of all shapes, whose tables become many times as large as they begin: long ways, on which few facts are new at a time, places with so
     /// many ways that a single fact leads to very many, and those where everything meets everything.
     /// </summary>
@@ -947,5 +976,31 @@ public class RoundTests
 
         // Only CUDA has calls. WebGPU's drivers write all of them out, and AMD's takes 8 s for one of these kernels.
         foreach (var device in Devices.Parallel.Where(d => d is not GpuDevice)) Agreement.SameSolved(type, input, expected, device, device.Name);
+    }
+
+    /// <summary>What a repeat makes is merged into what it has, row by row. A kernel that first found which of its rows come twice would pay for it twice.</summary>
+    [Fact]
+    public void Kernels_of_a_solved_repeat_do_not_look_for_rows_that_come_twice()
+    {
+        var (compiled, errors) = Build.Compile("""
+            [Table] public readonly partial record struct N(bool Start);
+            [Table] public readonly partial record struct E(Ref<N> From, Ref<N> To);
+            [Fact(Combine.Union)] public readonly partial record struct Sources(Ref<N> Node, Ref<N> Source);
+            [Repeat(BoundedBy = "paths")]
+            static class Rules
+            {
+                [Rule] static Facts<Sources> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new Sources(n, n);
+                [Rule] static Facts<Sources> Pass(Table<E> es) => from e in es from s in e.From.Sources select new Sources(e.To, s);
+            }
+            [Stage(Reads = [typeof(N), typeof(E)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(N), typeof(E)], Stages = [typeof(S)], Outputs = [typeof(Sources)])] public static partial class Reached;
+            """);
+        Assert.Empty(errors);
+        var kernels = compiled.SyntaxTrees.SelectMany(t => t.ToString().Split('\n')).Where(l => l.Contains("Canopy.Parallel.Produce(")).ToList();
+        // Those of the loop are further in than those of the steps around it.
+        var around = kernels.Min(l => l.Length - l.TrimStart().Length);
+        var inside = kernels.Where(l => l.Length - l.TrimStart().Length > around).ToList();
+        Assert.NotEmpty(inside);
+        Assert.DoesNotContain(inside, l => l.Contains(", true) {"));
     }
 }

@@ -74,5 +74,30 @@ sealed unsafe class KernelCache : IDisposable
         }
     }
 
+    /// <summary>What Canopy itself keeps beside the library's kernels.</summary>
+    public byte[]? Recall(string name)
+    {
+        try
+        {
+            return KernelFiles.Read(Path.Combine(folder, name));
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public void Remember(string name, byte[] value)
+    {
+        try
+        {
+            KernelFiles.Write(Path.Combine(folder, name), value);
+        }
+        catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+        {
+            // Then the next start finds it again.
+        }
+    }
+
     public void Dispose() => own.Free();
 }

@@ -85,6 +85,17 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         }
     }
 
+    /// <summary>A graphics card waits between rounds, so there what a tree finds in few steps is not left to them.</summary>
+    [Fact]
+    public void Graphics_cards_keep_what_a_tree_finds()
+    {
+        var one = Solver.Solve(PlanText.Read<Pipeline>(Canopy.Examples.Calls.OwnedByTree.Plan), out var cards);
+        Assert.DoesNotContain(Nodes.All(one.Contents.Stages), n => n is SolveDown);
+        Assert.Contains(Nodes.All(Assert.IsType<Pipeline>(cards).Contents.Stages), n => n is SolveDown);
+        Solver.Solve(PlanText.Read<Pipeline>(Canopy.Examples.Calls.OwnedByGroup.Plan), out var none);
+        Assert.Null(none);
+    }
+
     static int Facts(Pipeline plan) => plan.Contents.Tables.OfType<FactTable>().Count();
 
     static int Steps(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);
@@ -123,13 +134,57 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     [InlineData(typeof(Flat))]
     [InlineData(typeof(Nested))]
     [InlineData(typeof(Collapsed))]
+    [InlineData(typeof(Linked))]
+    [InlineData(typeof(Canopy.Examples.Calls.Reachable))]
     public void Examples_have_a_solution(Type pipeline)
     {
         var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
         var solved = Solver.Solve(plan);
         log.WriteLine($"{Facts(plan)} facts became {Facts(solved)}, {Steps(plan)} steps became {Steps(solved)}");
         log.WriteLine(PlanText.Write(solved.Contents.Stages));
+        foreach (var step in solved.Contents.Stages.SelectMany(s => s.Steps))
+            Assert.Empty(Nodes.All(step).OfType<Filter>().Where(f => CouldBeEarlier(f, (step as Repeat)?.Grows)).Select(f => PlanText.Write(f)));
     }
+
+    /// <summary>Whether a condition is tested for each of some rows although it uses nothing of them. Then it could be tested once, before them.</summary>
+    /// <param name="grows">What grows in the repeat that it is in. What reads that stays behind rows that can be found once, before all rounds.</param>
+    static bool CouldBeEarlier(Filter filter, Seq<string>? grows)
+    {
+        bool Reads(object part) => grows is not null && Nodes.All(part).Any(n => ((n as FactOf)?.Fact ?? (n as Scan)?.Table) is { } read && grows.Contains(read));
+        var isLate = Reads(filter.Condition);
+        var used = Nodes.All(filter.Condition).OfType<Canopy.Compiler.Plan.Local>().Select(l => l.Id).ToHashSet();
+        for (var rows = filter.Input; ;)
+        {
+            var (before, given) = rows switch
+            {
+                Filter { Input: var input } => (input, []),
+                Let let => (let.Input, [let.Variable.Id]),
+                Present present => (present.Input, [present.Value.Id]),
+                Expand expand => (expand.Input, [expand.Row.Id]),
+                Members members => (members.Input, [members.Member.Id]),
+                Join join => (join.Left, GivenBy(join.Right)),
+                _ => ((Relation?)null, new HashSet<int>()),
+            };
+            if (before is null || used.Overlaps(given)) return false;
+            var over = rows switch { Expand expand => expand.Range, Members members => members.Set, Join join => join.Right, _ => (object?)null };
+            if (over is not null) return !isLate || Reads(rows);
+            rows = before;
+        }
+    }
+
+    /// <summary>The variables that rows have. Rows that were only asked about give none.</summary>
+    static HashSet<int> GivenBy(Relation rows) => rows switch
+    {
+        Exists exists => GivenBy(exists.Input),
+        Fewer fewer => GivenBy(fewer.Input),
+        Filter filter => GivenBy(filter.Input),
+        Let let => [.. GivenBy(let.Input), let.Variable.Id],
+        Present present => [.. GivenBy(present.Input), present.Value.Id],
+        Expand expand => [.. GivenBy(expand.Input), expand.Row.Id],
+        Members members => [.. GivenBy(members.Input), members.Member.Id],
+        Join join => [.. GivenBy(join.Left), .. GivenBy(join.Right)],
+        _ => [.. Nodes.All(rows).OfType<Canopy.Compiler.Plan.Local>().Select(l => l.Id)],
+    };
 
     /// <summary>The example of CANOPY.md section 3.2 on every device, where blocks of rows begin in the middle of things.</summary>
     [Theory]
@@ -300,7 +355,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
         {
             var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
-            if (command is Canopy.Cuda.Grouping) command = new Canopy.Cuda.Grouping(new([], 0, 0), new([], 0, 0, 0, 0), []);
+            if (command is Canopy.Parallel.Grouping) command = new Canopy.Parallel.Grouping(new([], 0, 0), new([], 0, 0, 0, 0), []);
             foreach (var backend in Enum.GetValues<Backend>())
             {
                 var limit = Limits.Of(command, backend);

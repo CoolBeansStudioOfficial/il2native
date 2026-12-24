@@ -71,6 +71,7 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         {
             var said = new Dictionary<int, Expr>();
             Expr Of(int line) => line < 0 ? general.Condition : said[line];
+            List<Local> yielded = [];
             foreach (var line in lines)
             {
                 if (line.Expression(Of, numbers) is { } expression)
@@ -85,7 +86,11 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
                         said.Add(line.Number, general.Inline(Of(line.A)));
                         break;
                     case Does.Rows:
-                        general = new(RowsOf((Relation)line.Node!), tables);
+                        var row = (Local)line.Node!;
+                        general = new(new Scan(((RefType)row.Type).Table, row), tables);
+                        break;
+                    case Does.Yields:
+                        yielded.Add((Local)line.Node!);
                         break;
                     case Does.Expand:
                         general.Rows = new Expand(general.Rows, Of(line.A), (Local)Of(line.B));
@@ -105,7 +110,7 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
                     case Does.Climb or Does.Walk:
                         var from = (Relation)line.Node!;
                         var own = Nodes.All(from).OfType<Local>().Distinct().Select((l, i) => (l, i)).ToDictionary(l => l.l.Id, l => (Expr)new Local(l.l.Type, -1 - l.i));
-                        IReadOnlyList<Local> values = line.Does == Does.Walk ? [(Local)Of(line.A)] : ValuesOf(from);
+                        IReadOnlyList<Local> values = line.Does == Does.Walk ? [(Local)Of(line.A)] : yielded;
                         general.Parts.Add(new Climbed(Nodes.Replace(from, own), values.ToSeq()));
                         break;
                     default: throw new NotSupportedException(line.Does.ToString());
@@ -116,29 +121,6 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         (general.Output, general.Rule) = (rule.Output, rule.Name);
         return general;
     }
-
-    /// <summary>The rows that a general form begins with, of the table that a step goes over.</summary>
-    static Relation RowsOf(Relation step) => step switch
-    {
-        Scan scan => scan,
-        SolveSequence sequence => new Scan(((RefType)sequence.Row.Type).Table, sequence.Row),
-        SolveDown down => new Scan(down.Table, down.Row),
-        SolveUp up => new Scan(up.Table, up.Row),
-        Follow follow => new Scan(follow.Table, follow.Row),
-        Collapse collapse => new Scan(collapse.Table, collapse.Row),
-        Visit visit => new Scan(visit.Table, visit.Row),
-        _ => throw new NotSupportedException(step.GetType().Name),
-    };
-
-    /// <summary>What a tree or a graph gives each row.</summary>
-    public static IReadOnlyList<Local> ValuesOf(Relation from) => from switch
-    {
-        SolveDown down => [down.Before, down.After],
-        SolveUp up => [up.Before, up.After],
-        Follow follow => [follow.End, follow.Steps],
-        Collapse collapse => [collapse.Group],
-        _ => [],
-    };
 
     /// <summary>An expression over the variables of the rows alone.</summary>
     Expr Inline(Expr expr)

@@ -5,13 +5,19 @@ namespace Canopy.Compiler.Rules;
 /// <param name="IsReduced">Whether rows are dropped before they meet others, if they will meet none further on.</param>
 /// <param name="MayAsk">Whether it makes no difference how often a row comes out. Then rows can be asked for without going over them.</param>
 /// <param name="MayTurn">Whether some rows may take joins in another order than others.</param>
-[Table] public readonly partial record struct Walk(Ref<WalkStep>? In, bool IsReduced, bool MayAsk, bool MayTurn);
+/// <param name="IsRepeated">
+/// Whether this is done again and again, for rows that are new. They look for others in lists of whole tables, which are made once and for all
+/// that look there. So a step that needs only the other rows of a join stays outside of them: inside, it would take a list of its own.
+/// </param>
+/// <param name="BeginsGrowing">Whether the rows that all begins with become more by that.</param>
+[Table] public readonly partial record struct Walk(Ref<WalkStep>? In, bool IsReduced, bool MayAsk, bool MayTurn, bool IsRepeated, bool BeginsGrowing);
 
 /// <summary>One step: a test, a value with a name, or something that goes over other rows.</summary>
 /// <param name="Number">Its place among the steps as they are written.</param>
 /// <param name="Other">For a join: what is done with the other rows.</param>
 /// <param name="Needs">How many variables it uses that it does not define. For a join those are the ones in the keys that look for other rows.</param>
-[Table] public readonly partial record struct WalkStep(Ref<Walk> Of, int Number, bool GoesOver, Ref<Walk>? Other, int Needs);
+/// <param name="ReadsGrowing">Whether it reads a fact that becomes more while the rule is applied again and again.</param>
+[Table] public readonly partial record struct WalkStep(Ref<Walk> Of, int Number, bool GoesOver, Ref<Walk>? Other, int Needs, bool ReadsGrowing);
 
 /// <summary>One of the keys of a join.</summary>
 [Table] public readonly partial record struct JoinKey(Ref<WalkStep> Join, int Key);
@@ -48,10 +54,16 @@ namespace Canopy.Compiler.Rules;
 /// <summary>For what goes over nothing: the step after which it comes, or -1 if that can be at once.</summary>
 [Fact(Combine.Max)] public readonly partial record struct ComesAfter(Ref<WalkStep> Step, int Number);
 
+/// <summary>The first step that goes over rows which become more, or -1 if all begins with such. What comes before it is found once, before all rounds.</summary>
+[Fact(Combine.Min)] public readonly partial record struct FirstGrowing(Ref<Walk> Walk, int Number);
+
 /// <summary>How many steps between two that go over rows must follow each other before one can be done, itself counted.</summary>
 [Fact(Combine.Max)] public readonly partial record struct Rank(Ref<WalkStep> Step, int Number);
 
-/// <summary>Where a step is among those that come after the same: by its rank, and one that goes over other rows after one that does not.</summary>
+/// <summary>
+/// Where a step is among those that come after the same: as it was written, since nothing is gained between them by another order. Those that
+/// came from elsewhere follow by their rank, and then those that go over other rows.
+/// </summary>
 [Fact(Combine.Only)] public readonly partial record struct PlaceAmong(Ref<WalkStep> Step, int Number);
 
 /// <summary>
@@ -167,7 +179,13 @@ public static class Joining
 {
     [Rule]
     static Facts<PlaceAmong> Among(Table<WalkStep> steps) =>
-        from step in steps.Rows from rank in step.Rank select new PlaceAmong(step, Arithmetic.AddSaturating(Arithmetic.AddSaturating(rank, rank), step.Other != null ? 1 : 0));
+        from step in steps.Rows
+        from home in step.HomeOf
+        from rank in step.Rank
+        select new PlaceAmong(step, Arithmetic.AddSaturating(home == step.Of ? step.Number : Arithmetic.AddSaturating(MostSteps, rank), step.Other != null ? 2 * MostSteps : 0));
+
+    /// <summary>More steps than any rule has.</summary>
+    const int MostSteps = 1 << 28;
 
     /// <summary>How deep joins may be inside the other rows of joins.</summary>
     const int Deepest = 64;
@@ -218,6 +236,12 @@ public static class Joining
 
     /// <summary>The rows that a step is with in the end.</summary>
     internal static Ref<Walk> Home(Ref<WalkStep> step) => Goes(step) ? step.Of : step.HomeOf ?? step.Of;
+
+    // What grows.
+
+    [Rule] static Facts<FirstGrowing> FromTheStart(Table<Walk> walks) => from walk in walks.Rows where walk.BeginsGrowing select new FirstGrowing(walk, -1);
+
+    [Rule] static Facts<FirstGrowing> FromStep(Table<WalkStep> steps) => from step in steps.Rows where step.GoesOver && step.ReadsGrowing select new FirstGrowing(step.Of, step.Number);
 
     // Joins that only ask.
 
@@ -392,7 +416,7 @@ static class Homing
         from walk in use.Variable.VariableHome
         select new HomeUpTo(use.Step, use.Place, Joining.Common(before.Walk, walk));
 
-    [Rule] static Facts<HomeOf> InTheEnd(Table<HomeUpTo> all) => from one in all where one.Place == one.Step.Needs - 1 select new HomeOf(one.Step, one.Walk);
+    [Rule] static Facts<HomeOf> InTheEnd(Table<HomeUpTo> all) => from one in all where one.Place == one.Step.Needs - 1 select new HomeOf(one.Step, one.Step.Of.IsRepeated ? one.Step.Of : one.Walk);
 }
 
 [Repeat(BoundedBy = "how deep joins are inside others")]
@@ -415,6 +439,18 @@ static class Ranking
         variable.VariableHome is not { } walk ? -1 : walk != home ? Joining.JoinTo(walk, home) : variable.By is { } step && Joining.Goes(step) ? step.Number : -1;
 
     [Rule] static Facts<ComesAfter> Rows(Table<StepUse> uses) => from use in uses from home in use.Step.HomeOf select new ComesAfter(use.Step, Giving(use.Variable, home));
+
+    /// <summary>
+    /// In a repeat, what steps make of rows that never change is made once, before all rounds, if nothing in front of them reads what grows. So
+    /// what does read it stays behind them.
+    /// </summary>
+    [Rule]
+    static Facts<ComesAfter> WhatGrows(Table<WalkStep> steps, Table<WalkStep> others) =>
+        from step in steps.Rows
+        where step.ReadsGrowing && !step.GoesOver
+        join other in others.Rows on step.Of equals other.Of
+        where other.GoesOver && other.Number < step.Number && other.Number < (step.Of.FirstGrowing ?? int.MaxValue)
+        select new ComesAfter(step, other.Number);
 
     static bool IsMovedTo(Ref<WalkVariable> variable, Ref<Walk> home) => variable.By is { } step && !step.GoesOver && variable.VariableHome == home;
 

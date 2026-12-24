@@ -158,6 +158,18 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members) : Command;
 
 /// <summary>
+/// Finds a closure as rows of bits before the rounds that would otherwise find it, if the numbers of rows call for that. Then it writes what
+/// it found, in the order of the two columns, and what was found before counts as nothing, so that the rounds find nothing.
+/// </summary>
+/// <param name="BeforeRows">How many facts were found before, which the rounds would go on from.</param>
+/// <param name="Closure">
+/// As <see cref="Flow.Closure"/> says it: which column of a fact is kept and which moves, those columns of the facts that were found before, how
+/// many links there are and where they begin and lead, whether the kept and the moving column are signed, how many facts are found, and their
+/// two columns.
+/// </param>
+public sealed record Close(int BeforeRows, int[] Closure) : Command;
+
+/// <summary>
 /// Runs the general form as three kernels: maps of blocks of rows, what is carried to each block, and the results.
 /// </summary>
 /// <param name="Kernel">The first of the three.</param>

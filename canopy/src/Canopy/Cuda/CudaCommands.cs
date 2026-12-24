@@ -87,6 +87,11 @@ static class CudaCommands
             a = words(2u)[a];
             b = words(2u)[b];
         }
+        // Keys that the sort has left in order are read one after another, and most groups differ in them. If they are one word, equal keys are equal rows.
+        if ((uint)at(7u + arg(5u)) != 0u) {
+            if (words(6u + arg(5u))[row - 1u] != words(6u + arg(5u))[row]) { return 1u; }
+            if (arg(5u) == 1u) { return 0u; }
+        }
         for (uint i = 0u; i < arg(5u); i++) { if (words(6u + i)[a] != words(6u + i)[b]) { return 1u; } }
         return 0u;
         """,

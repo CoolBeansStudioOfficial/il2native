@@ -82,6 +82,7 @@ class CpuRun
             }
 
             var command = commands[i];
+            list = commands;
             if (command is Break ending && ending.Counts.All(c => counts[c] == 0)) return false;
             var start = options.TimeRules ? Stopwatch.GetTimestamp() : 0;
             Execute(command);
@@ -92,6 +93,22 @@ class CpuRun
 
         return true;
     }
+
+    /// <summary>The commands that are being run.</summary>
+    IReadOnlyList<Command> list = [];
+
+    /// <summary>For each sort whether the groups it makes can be found without it: the commands that want them.</summary>
+    readonly Dictionary<Sort, (Divide Divide, List<Command> Parts)?> groupable = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Groups that were found without sorting, and how many of the commands that want them are left.</summary>
+    sealed class Grouped(int order, int[] ids, int[] firsts)
+    {
+        public readonly int Order = order;
+        public readonly int[] Ids = ids, Firsts = firsts;
+        public int Start = -1, Left;
+    }
+
+    Grouped? grouped;
 
     bool AreNone(int[] rows)
     {
@@ -278,10 +295,26 @@ class CpuRun
             case Expand expand:
                 Expand(columns.Narrow(expand.Start), columns.Narrow(expand.Count), counts[expand.Rows], expand.Expanded, expand.Owner, expand.Row);
                 break;
+            case Close close: Execute(close); break;
             case Sort sort:
-                Execute(sort);
+                if (!ByTable(sort)) Execute(sort);
+                break;
+            case Divide divide when grouped is { } found && divide.Order == found.Order:
+                (found.Start, counts[divide.Groups]) = (divide.Start, found.Firsts.Length);
                 break;
             case Divide divide: Execute(divide); break;
+            case Pick pick when grouped is { } found && pick.Order == found.Order && pick.Start == found.Start:
+                found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
+                Used(found);
+                break;
+            case PickBest best when grouped is { } found && best.Order == found.Order && best.Start == found.Start:
+                Best(best, found);
+                Used(found);
+                break;
+            case GroupTotal total when grouped is { } found && total.Order == found.Order && total.Start == found.Start:
+                Total(total, found);
+                Used(found);
+                break;
             case Pick pick:
             {
                 var groups = counts[pick.Groups];
@@ -894,8 +927,6 @@ class CpuRun
         var parts = workers.PartsOf(rows);
         var starts = new long[parts][];
         starts[0] = new long[along.States[0].Length + along.Totals];
-        if (along.Measure >= 0 && parts > 1) Measure(along, rows, starts);
-        var made = new CpuRows[parts];
         var kernel = program.Cpu[along.Kernel];
         foreach (var result in along.Results.Where(r => r.Every >= 0))
         {
@@ -903,13 +934,29 @@ class CpuRun
             foreach (var column in result.Columns) New(column, counts[result.Every]);
         }
 
-        workers.For(rows, (part, from, to) => Run(kernel, from, to, made[part] = new("")
+        // What a part makes before the state is known whatever came before it, and what it makes from there on. Without totals nothing of
+        // the second depends on the parts before, so it is made as soon as the state is known, and no row is gone over twice from there on.
+        var made = new CpuRows[2 * parts];
+        var known = new int[parts];
+        for (var part = 0; part < parts; part++) known[part] = Workers.FirstOf(part + 1, parts, rows);
+        CpuRows Some(long[] carried, bool isEmpty = false) => new("")
         {
-            Carried = starts[part] ?? [],
+            Carried = carried,
             IsShared = parts > 1,
-            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, arrays.RoomFor(kernel, i, rows) / parts) : null!)],
+            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts) : null!)],
             Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
-        }));
+        };
+        if (along.Measure >= 0 && parts > 1)
+            Measure(along, rows, starts, along.Totals > 0 ? null : (part, from, to, state) =>
+            {
+                Run(kernel, from, to, made[2 * part + 1] = Some(state));
+                known[part] = from;
+            });
+        workers.For(rows, (part, from, to) =>
+        {
+            Run(kernel, from, known[part], made[2 * part] = Some(starts[part] ?? []));
+            made[2 * part + 1] ??= Some([], true);
+        });
         for (var i = 0; i < along.Results.Length; i++)
         {
             var (result, at) = (along.Results[i], i);
@@ -942,7 +989,7 @@ class CpuRun
     /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to
     /// the same one, and from then on there is only one to follow.
     /// </summary>
-    void Measure(Along along, int rows, long[][] starts)
+    void Measure(Along along, int rows, long[][] starts, Action<int, int, int, long[]>? finish)
     {
         var kernel = program.Cpu[along.Measure];
         var size = along.States[0].Length;
@@ -950,7 +997,7 @@ class CpuRun
         workers.For(rows, (part, from, to) =>
         {
             // The first part begins with the start itself, and nothing follows the last.
-            if (part == starts.Length - 1) return;
+            if (part == starts.Length - 1 && finish is null) return;
             var all = part == 0 ? [starts[0].ToArray()] : along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToArray();
             for (var step = 256; from < to; step *= 2)
             {
@@ -960,7 +1007,8 @@ class CpuRun
                 {
                     // Everything that differs from here on is how much there was before.
                     var one = (long[])[.. all[0].Take(size), .. new long[along.Totals]];
-                    kernel(columns, from, to, new("") { Carried = one });
+                    if (finish is null) kernel(columns, from, to, new("") { Carried = one });
+                    else finish(part, from, to, one);
                     foreach (var carried in all)
                     {
                         one.AsSpan(0, size).CopyTo(carried);
@@ -1553,6 +1601,122 @@ class CpuRun
         if (sorted is null) return;
         Return(sorted.Keys);
         sorted = null;
+    }
+
+    /// <summary>
+    /// Finds the groups that a sort would be divided into without sorting the rows, where only what each group has is wanted and there
+    /// are far fewer of them than rows. The answer is false if it has to be sorted.
+    /// </summary>
+    bool ByTable(Sort sort)
+    {
+        Forget();
+        if (grouped is { } left) Return(left.Ids);
+        grouped = null;
+        if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort);
+        var rows = counts[sort.Rows];
+        if (found is not var (_, parts) || rows < Hashing.LeastRows) return false;
+        var workers = this.workers.In(rows / this.workers.Grain >= Sorting.GrainsForCores);
+        var ids = Narrow(rows);
+        if (Hashing.Group([.. sort.Words.Select(columns.Narrow)], rows, ids, workers) is not { } firsts)
+        {
+            Return(ids);
+            return false;
+        }
+
+        grouped = new(sort.Order, ids, firsts) { Left = parts.Count };
+        return true;
+    }
+
+    void Used(Grouped found)
+    {
+        if (--found.Left > 0) return;
+        Return(found.Ids);
+        grouped = null;
+    }
+
+    /// <summary>Each core has totals of its own where there are few groups, and otherwise all add to the same ones.</summary>
+    void Total(GroupTotal total, Grouped found)
+    {
+        var (rows, groups) = (counts[total.Rows], found.Firsts.Length);
+        var (values, ids) = (columns.Wide(total.Value), found.Ids);
+        var totals = NewWide(total.Total, groups);
+        Array.Clear(totals, 0, groups);
+        var parts = workers.Count == 1 || rows < LeastShared ? 1 : workers.Count;
+        if (parts == 1)
+        {
+            for (var i = 0; i < rows; i++) totals[ids[i]] = unchecked(totals[ids[i]] + values[i]);
+        }
+        else if ((long)groups * parts <= rows / 4)
+        {
+            var own = new long[parts][];
+            workers.Each(parts, p =>
+            {
+                var sums = own[p] = new long[groups];
+                var to = Workers.FirstOf(p + 1, parts, rows);
+                for (var i = Workers.FirstOf(p, parts, rows); i < to; i++) sums[ids[i]] = unchecked(sums[ids[i]] + values[i]);
+            });
+            foreach (var sums in own)
+                for (var g = 0; g < groups; g++)
+                    totals[g] = unchecked(totals[g] + sums[g]);
+        }
+        else
+        {
+            workers.For(rows, (_, from, to) =>
+            {
+                for (var i = from; i < to; i++) Interlocked.Add(ref totals[ids[i]], values[i]);
+            });
+        }
+    }
+
+    /// <summary>The fewest rows for which what each group has is found by several cores.</summary>
+    const int LeastShared = 1 << 16;
+
+    void Best(PickBest best, Grouped found)
+    {
+        var (rows, groups) = (counts[best.Rows], found.Firsts.Length);
+        int[][] words = [.. best.Words.Select(columns.Narrow)];
+        var ids = found.Ids;
+        var parts = workers.Count == 1 || rows < LeastShared || (long)groups * workers.Count > rows / 4 ? 1 : workers.Count;
+        var own = new int[parts][];
+        workers.Each(parts, p =>
+        {
+            var chosen = own[p] = new int[groups];
+            Array.Fill(chosen, -1);
+            var to = Workers.FirstOf(p + 1, parts, rows);
+            for (var row = Workers.FirstOf(p, parts, rows); row < to; row++)
+                if (chosen[ids[row]] is var before && (before < 0 || IsBetter(row, before)))
+                    chosen[ids[row]] = row;
+        });
+        var result = NewNarrow(best.Row, groups);
+        own[0].CopyTo(result, 0);
+        for (var p = 1; p < parts; p++)
+            for (var g = 0; g < groups; g++)
+                if (own[p][g] >= 0 && (result[g] < 0 || IsBetter(own[p][g], result[g])))
+                    result[g] = own[p][g];
+
+        bool IsBetter(int row, int than)
+        {
+            foreach (var word in words)
+                if (word[row] != word[than])
+                    return best.Last ? (uint)word[row] > (uint)word[than] : (uint)word[row] < (uint)word[than];
+            return best.Last ? row > than : row < than;
+        }
+    }
+
+    /// <summary>A closure as rows of bits, if the numbers of rows call for that. Then what was found before counts as nothing.</summary>
+    void Execute(Close close)
+    {
+        var of = close.Closure;
+        var (before, links) = (counts[close.BeforeRows], counts[of[4]]);
+        var found = Closing.Find(
+            of[0] == 0, columns.Narrow(of[2]), columns.Narrow(of[3]), before, columns.Narrow(of[5]), columns.Narrow(of[6]), links, of[7], of[8],
+            (options.Memory ?? long.MaxValue) - used, workers, arrays);
+        var rows = counts[of[9]] = found?.First.Length ?? 0;
+        var (first, second) = (NewNarrow(of[10], rows), NewNarrow(of[11], rows));
+        if (found is not var (ones, others)) return;
+        ones.CopyTo(first, 0);
+        others.CopyTo(second, 0);
+        counts[close.BeforeRows] = 0;
     }
 
     void Execute(Divide divide)

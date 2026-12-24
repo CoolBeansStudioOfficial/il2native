@@ -61,15 +61,17 @@ sealed partial class Divider
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
                 case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], one.Number)) : [Of(one.A)]); break;
                 case Happening.Go: w.Go(Of(one.A), Of(one.B)); break;
+                case Happening.AlongSet: known[new(one.A.Of, Marks.Member)] = w.AlongSet(NumberOf(partition, one.Column), Of(one.A), Of(one.B), Of(one.C)); break;
+                case Happening.FollowFrom: w.Follow(Of(one.A)); break;
                 case Happening.Follow: w.Follow(w.FirstOf(NumberOf(partition, one.Column), one.Node is { } looked ? WordsOf(w, WantedBy(divided.Parts[looked.Index], one.Number)) : [Of(one.A)])); break;
                 case Happening.Insert: PutIn(w, (Emit)divided.Parts[one.Node!.Index], one.Node.Index); break;
                 case Happening.Search:
                     var (step, side) = (one.Node!.Index, one.Number);
-                    (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side).Range!(w);
+                    (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side)(w);
                     break;
                 case Happening.RequireAny:
                     var exists = (Exists)divided.Parts[one.Node!.Index];
-                    HasSome(SideOf(partition, one.Node.Index, 0, exists.OtherKeys), exists.Keys).Run!(w);
+                    RequireAny(w, SideOf(partition, one.Node.Index, 0, exists.OtherKeys), exists.Keys);
                     break;
                 case Happening.Give: given.Add(Of(one.A)); break;
                 case Happening.GiveValue:
@@ -86,8 +88,9 @@ sealed partial class Divider
                     w.Raise(NumberOf(partition, one.Column), Of(one.A), w.Words(ValueOf(one))[0], isSmallest: one.Do == Happening.Lower);
                     break;
                 case Happening.Claim:
-                    var (isThere, places) = ReducedOf(Fact(divided.Tables[one.Column.Of]));
-                    Reduce(w, isThere, places, Of(one.A), one.Field is null && one.Node is null ? [] : [ValueOf(one)], isOnce: one.Number == 1);
+                    var only = Fact(divided.Tables[one.Column.Of]);
+                    var (isThere, stored) = PlacesOf(only);
+                    w.Claim(isThere, stored, Of(one.A), w.Parts(ValueOf(one)), isOnce: one.Number == 1, $"\"{OnlyOne(only)}\"");
                     break;
                 case Happening.GiveAll: given.AddRange(Whole(one.A).Leaves); break;
                 case Happening.Put: w.StoreAt([NumberOf(partition, one.Column)], [Of(one.A)], Of(one.B)); break;
@@ -216,6 +219,7 @@ sealed partial class Divider
                 Reckoned.IsRow => IsRow(w, Of(one.A)),
                 Reckoned.IsSampled => w.IsSampled(Of(one.A)),
                 Reckoned.True => w.Bool(true),
+                Reckoned.False => w.Bool(false),
                 Reckoned.Bit => w.Bit(NumberOf(partition, one.Column), Of(one.A)),
                 Reckoned.Unsigned => w.As(Primitive.U32, Of(one.A)),
                 Reckoned.Word32 => w.Constant(Primitive.U32, ((uint)one.Number).ToString(System.Globalization.CultureInfo.InvariantCulture)),

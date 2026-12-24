@@ -356,6 +356,47 @@ public class CommandTests
         }
     }
 
+    /// <summary>Rows whose order nobody asks for are grouped with a table where the groups are few, and the groups come out in the order of their keys.</summary>
+    [Theory, InlineData(5000), InlineData(100_000), InlineData(1_000_000)]
+    public void Groups_without_an_order(int size)
+    {
+        var random = new Random(size);
+        foreach (var distinct in new[] { 1, 7, 2000, 20_000, size })
+        foreach (var isSparse in new[] { false, true })
+        {
+            var names = Enumerable.Range(0, distinct).Select(i => isSparse ? random.Next(int.MinValue, int.MaxValue) : i).ToArray();
+            var word = Enumerable.Range(0, size).Select(_ => names[random.Next(distinct)]).ToArray();
+            var second = isSparse && distinct == 7 ? Numbers(random, size, -3, 3) : null;
+            var values = Enumerable.Range(0, size).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+            var ranks = Numbers(random, size, -5, 5);
+            var bench = new Bench();
+            var (rows, table) = second is null ? bench.Input(word, values, ranks) : bench.Input(word, values, ranks, second);
+            var words = second is null ? new[] { table[0] } : [table[0], table[3]];
+            var groups = bench.Count();
+            int order = bench.Column(), start = bench.Column(), first = bench.Column(), best = bench.Column(), last = bench.Column(), total = bench.Column('w');
+            bench.Output(groups, first, best, last, total);
+            var sorted = second is null ? Sorted(size, word) : Sorted(size, word, second);
+            var found = sorted.GroupBy(i => (word[i], second?[i] ?? 0)).ToList();
+            bench.Check(
+                [
+                    new Sort(words, rows, order),
+                    new Divide(words, order, rows, groups, start),
+                    new Pick(order, start, groups, false, first),
+                    new PickBest([table[2]], order, rows, start, groups, false, best),
+                    new PickBest([table[2]], order, rows, start, groups, true, last),
+                    new GroupTotal(table[1], order, rows, start, groups, total),
+                ],
+                [
+                    [
+                        found.Select(g => g.First()).ToArray(),
+                        found.Select(g => g.OrderBy(i => (uint)ranks[i]).ThenBy(i => i).First()).ToArray(),
+                        found.Select(g => g.OrderByDescending(i => (uint)ranks[i]).ThenByDescending(i => i).First()).ToArray(),
+                        found.Select(g => g.Aggregate(0L, (s, i) => unchecked(s + values[i]))).ToArray(),
+                    ],
+                ]);
+        }
+    }
+
     /// <summary>What a key is in tables of different shapes: all the same, few, many, and one that most rows have.</summary>
     static IEnumerable<int[]> Keys(Random random, int size) =>
         [new int[size], Numbers(random, size, 0, 3), Numbers(random, size, 0, Math.Max(size / 2, 1)), [.. Numbers(random, size, 0, Math.Max(size / 50, 2)).Select(k => random.Next(10) == 0 ? k : 1)]];

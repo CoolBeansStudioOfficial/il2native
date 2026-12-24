@@ -132,6 +132,20 @@ static unsafe class Sorting
         return true;
     }
 
+    /// <summary>Whether no word, taken as unsigned, is smaller than the one before it.</summary>
+    public static bool IsRisingOrEqual(ReadOnlySpan<int> words)
+    {
+        var all = MemoryMarshal.Cast<int, uint>(words);
+        var i = 1;
+        for (; i <= all.Length - Vector<uint>.Count; i += Vector<uint>.Count)
+            if (Vector.GreaterThanAny(new Vector<uint>(all[(i - 1)..]), new Vector<uint>(all[i..])))
+                return false;
+        for (; i < all.Length; i++)
+            if (all[i - 1] > all[i])
+                return false;
+        return true;
+    }
+
     /// <summary>Whether each number is larger than the one before it.</summary>
     public static bool IsRising(ReadOnlySpan<int> numbers)
     {

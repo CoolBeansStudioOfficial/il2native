@@ -57,7 +57,7 @@ static class Levels
         Sort c => ([c.Rows], []),
         Divide c => ([c.Rows], [c.Groups]),
         Pick c => ([c.Groups], []),
-        Cuda.Grouping c => ([c.Sort.Rows], [c.Divide.Groups]),
+        Grouping c => ([c.Sort.Rows], [c.Divide.Groups]),
         PickBest c => ([c.Rows, c.Groups], []),
         GroupTotal c => ([c.Rows, c.Groups], []),
         RunningTotal c => ([c.Rows], []),
@@ -90,6 +90,7 @@ static class Levels
         Quotient c => ([c.Rows], [c.Result]),
         Gather c => ([c.Rows, c.Places], []),
         Lookup c => ([c.Rows], []),
+        Close c => ([c.BeforeRows, c.Closure[4]], [c.BeforeRows, c.Closure[9]]),
         Compose c => ([c.FromRows, c.ToRows], [c.Made]),
         Unpack c => ([c.Words], [c.Kept]),
         Flow c => (
