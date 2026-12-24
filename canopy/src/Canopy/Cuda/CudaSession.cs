@@ -72,6 +72,9 @@ sealed unsafe class CudaSession : IDisposable
 
     public int Attempts { get; set; }
 
+    /// <summary>For tests: the sum of what the last run noted as times of rules.</summary>
+    public ulong Noted { get; private set; }
+
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     public ulong MostBytes { get; set; } = ulong.MaxValue;
 
@@ -441,6 +444,7 @@ sealed unsafe class CudaSession : IDisposable
         (initial[CudaState.Used], initial[CudaState.Most], initial[CudaState.Room]) = (used, used, room);
         (initial[CudaState.Placed], initial[CudaState.Heap], initial[CudaState.LastRule]) = ((ulong)placed.Count, heap.Address, (ulong)schedule.Rules.Count);
         (initial[CudaState.Epoch], initial[CudaState.Tiles]) = (epoch, status.Size / 8);
+        initial[CudaState.Timed] = options.TimeRules ? 1UL : 0;
         initial[CudaRecording.Rows(Schedule.One)] = 1;
         initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
         initial[recording.Longest] = longest;
@@ -501,6 +505,8 @@ sealed unsafe class CudaSession : IDisposable
         if (checks?.Problem is { } problem) throw new DeviceLostException(problem);
         epoch = (final[CudaState.Epoch] & (CudaState.MostEpochs - 1)) + final[CudaState.Epochs];
 
+        Noted = 0;
+        for (var i = 0; i <= schedule.Rules.Count; i++) Noted += final[recording.TimesStart + i];
         var most = (long)final[CudaState.Most];
         var costs = schedule.Rules.Select((rule, i) => rule.Cost(
             rule.Rows < 0 ? -1 : (long)final[CudaRecording.Rows(rule.Rows)], (int)final[CudaRecording.Rows(rule.Rounds)], options.TimeRules ? TimeSpan.FromMicroseconds(final[recording.TimesStart + i] / 1000.0) : default)).ToList();
