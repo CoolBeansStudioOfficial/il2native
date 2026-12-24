@@ -1038,24 +1038,12 @@ sealed class CudaRecording
         Place(mates, rows);
         Place(changed, one);
         Run(CudaComponents.Alone, [rows, mates]);
-        var taken = NewCount();
-        Add(Step.Subtract, taken, one, one);
         Repeat(0, () =>
         {
-            var (isLate, near, far) = (NewCount(), NewCount(), NewCount());
-            Add(Step.IfMore, isLate, taken, CudaComponents.RoundsAlone - 1, one);
-            Add(Step.IfNot, near, busy, isLate);
-            Add(Step.If, far, busy, isLate);
-            Add(Step.Add, taken, taken, one);
             Add(Step.If, vertices, rows, ends);
             Run(CudaComponents.Begin, [vertices, learned, group]);
             Run(CudaCommands.Fill, [one, changed, 0, 4]);
-            for (var i = 0; i < 4; i++)
-            {
-                Run(CudaComponents.Spread, [near, left, from, to, learned, changed]);
-                Run(CudaComponents.SpreadFar, [far, left, from, to, learned, changed, mates]);
-            }
-
+            for (var i = 0; i < 4; i++) Run(CudaComponents.Spread, [busy, left, from, to, learned, changed, mates]);
             Flush();
             var (news, active, kept) = (NewCount(), NewCount(), NewCount());
             Add(Step.Hear, news, changed);
