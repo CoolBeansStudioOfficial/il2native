@@ -8,6 +8,16 @@ namespace Canopy.Compiler.Rules;
 /// </summary>
 static class CudaFrames
 {
+    /// <summary>What a kernel's variants can be.</summary>
+    public static IEnumerable<int> VariantsOf(Role kernel) => kernel switch
+    {
+        Role.None => [],
+        Role.Compact => [1, 2, 4, 8],
+        Role.Spread => Enumerable.Range(0, 2 * (int)SpreadForm.Passing),
+        Role.Finishing => Enum.GetValues<StateForm>().Select(form => (int)form),
+        _ => [0],
+    };
+
     /// <param name="variant">Which of several a kernel needs. What it says depends on the kernel.</param>
     public static string Of(Role kernel, int variant) => (kernel switch
     {

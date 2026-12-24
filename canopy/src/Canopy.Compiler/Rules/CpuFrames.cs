@@ -3,6 +3,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The frames of the CPU's kernels, in C#. <see cref="FrameReader"/> says what places in them mean.</summary>
 static class CpuFrames
 {
+    /// <summary>The kernels that there are frames for.</summary>
+    public static readonly IReadOnlyList<Role> Kernels = [Role.Apply, Role.Parts, Role.Push, Role.Stream, Role.Along, Role.Climb, Role.Ascend, Role.Rise, Role.Function, Role.Ending];
+
     public static string Of(Role kernel) => kernel switch
     {
         Role.Apply => Apply,
