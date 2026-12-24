@@ -101,8 +101,8 @@ sealed partial class CudaKernels
     static Fill GrownOf(FlowFact fact, FactRecord record, IReadOnlyList<KernelWriter> indexes)
     {
         var (values, words, layout) = (record.Values, record.Words, fact.Layout);
-        var isKeyed = fact.Keys.Count > 0;
-        var form = isKeyed ? Traits.Keyed : layout.Slots >= 0 ? Traits.Hashed : Traits.Placed;
+        var isKeyed = fact.Form == FlowForm.Keyed;
+        var form = fact.Form switch { FlowForm.Keyed => Traits.Keyed, FlowForm.Hashed => Traits.Hashed, _ => Traits.Placed };
         IEnumerable<Fill> Words(Role role, int from, int to) => Enumerable.Range(from, Math.Max(to - from, 0)).Select(i => new Fill(role, fact.Held[i], words[i]));
         return new(Role.Grown, layout.Slots, form == Traits.Placed ? layout.Index : -1, fact.Ready, layout.First, layout.First >= 0 ? layout.Count : -1, layout.First >= 0 ? layout.Next : -1)
         {

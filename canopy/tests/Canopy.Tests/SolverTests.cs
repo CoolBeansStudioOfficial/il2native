@@ -162,7 +162,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
                 Present present => (present.Input, [present.Value.Id]),
                 Expand expand => (expand.Input, [expand.Row.Id]),
                 Members members => (members.Input, [members.Member.Id]),
-                Join join => (join.Left, Joins.GivenBy(join.Right)),
+                Join join => (join.Left, GivenBy(join.Right)),
                 _ => ((Relation?)null, new HashSet<int>()),
             };
             if (before is null || used.Overlaps(given)) return false;
@@ -171,6 +171,20 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             rows = before;
         }
     }
+
+    /// <summary>The variables that rows have. Rows that were only asked about give none.</summary>
+    static HashSet<int> GivenBy(Relation rows) => rows switch
+    {
+        Exists exists => GivenBy(exists.Input),
+        Fewer fewer => GivenBy(fewer.Input),
+        Filter filter => GivenBy(filter.Input),
+        Let let => [.. GivenBy(let.Input), let.Variable.Id],
+        Present present => [.. GivenBy(present.Input), present.Value.Id],
+        Expand expand => [.. GivenBy(expand.Input), expand.Row.Id],
+        Members members => [.. GivenBy(members.Input), members.Member.Id],
+        Join join => [.. GivenBy(join.Left), .. GivenBy(join.Right)],
+        _ => [.. Nodes.All(rows).OfType<Canopy.Compiler.Plan.Local>().Select(l => l.Id)],
+    };
 
     /// <summary>The example of CANOPY.md section 3.2 on every device, where blocks of rows begin in the middle of things.</summary>
     [Theory]

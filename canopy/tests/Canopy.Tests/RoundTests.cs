@@ -1,3 +1,5 @@
+using Canopy.Parallel;
+using System.Reflection;
 using Canopy;
 using Canopy.WebGpu;
 
@@ -645,6 +647,33 @@ public class RoundTests
             }
         }
         """));
+
+    /// <summary>
+    /// Results alone do not show whether a closure was found as one, and twice such a method was lost without a sound: on a processor a command finds it, on
+    /// a card the flow that finds the facts is told of it.
+    /// </summary>
+    [Fact]
+    public void Closures_are_found_as_closures()
+    {
+        var type = Build.Load("""
+            [Table] public readonly partial record struct Edge(int From, int To);
+            [Fact(Combine.Any)] public readonly partial record struct Path(int From, int To);
+            [Repeat(BoundedBy = "the longest path")]
+            static class Reaching
+            {
+                [Rule] static Facts<Path> First(Table<Edge> edges) => from edge in edges select new Path(edge.From, edge.To);
+                [Rule] static Facts<Path> Further(Table<Path> paths, Table<Edge> edges) => from path in paths join edge in edges on path.To equals edge.From select new Path(path.From, edge.To);
+            }
+            [Stage(Reads = [typeof(Edge)], Rules = [typeof(Reaching)])] public static class S;
+            [Pipeline(Inputs = [typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Path)])] public static partial class P;
+            """).GetType("P")!;
+        var make = ((string[])["Solution", "Program"])
+            .Select(name => type.GetProperty(name, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null))
+            .OfType<Func<ParallelProgram>>().First();
+        var program = make();
+        Assert.Contains(CommandProgramTests.Inside(program.CpuSchedule.Commands), c => c is Close);
+        Assert.Contains(CommandProgramTests.Inside(program.CudaSchedule.Commands), c => c is Flow { Closure.Length: > 0 });
+    }
 
     /// <summary>
     /// Closures of all shapes, whose tables become many times as large as they begin: long ways, on which few facts are new at a time, places with so

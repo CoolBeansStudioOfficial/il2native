@@ -346,6 +346,7 @@ static class Stateful
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Rules.Declared), typeof(EnumNumber), typeof(Words), typeof(Body), typeof(Variable), typeof(Referent), typeof(RangeColumn), typeof(Slot), typeof(Operation),
         typeof(byte)],
-    Stages = [typeof(Knowing), typeof(Understanding), typeof(Refusing), typeof(Totalling)],
-    Outputs = [typeof(Made), typeof(Holds), typeof(CourseOf), typeof(StatesIn), typeof(Refused), typeof(FirstTotal)])]
+    Stages = [typeof(Knowing), typeof(Understanding), typeof(Refusing), typeof(Totalling), typeof(WritingShorter)],
+    Outputs = [typeof(Made), typeof(Holds), typeof(CourseOf), typeof(StatesIn), typeof(Refused), typeof(FirstTotal), typeof(WrittenInstead), typeof(IsZeroField),
+        typeof(IsAlways)])]
 public static partial class RuleReading;
