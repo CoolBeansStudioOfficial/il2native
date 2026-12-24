@@ -231,16 +231,16 @@ sealed partial class Grown
         public void Work()
         {
             for (int part; (part = Interlocked.Increment(ref filling) - 1) < Parts; Interlocked.Increment(ref filled))
-                larger.AsSpan(Workers.FirstOf(part, Parts, size), Workers.FirstOf(part + 1, Parts, size) - Workers.FirstOf(part, Parts, size)).Fill(Slot(Nothing, Nothing));
+                larger.AsSpan(Workers.FirstOf(part, Parts, size), Workers.FirstOf(part + 1, Parts, size) - Workers.FirstOf(part, Parts, size)).Fill(Free);
             var wait = new SpinWait();
             while (Volatile.Read(ref filled) < Parts) wait.SpinOnce();
             for (int part; (part = Interlocked.Increment(ref moving) - 1) < Parts; Interlocked.Increment(ref moved))
                 for (var i = Workers.FirstOf(part, Parts, before); i < Workers.FirstOf(part + 1, Parts, before); i++)
                 {
                     var slot = old[i];
-                    if ((int)slot == Nothing) continue;
+                    if (slot == Free) continue;
                     var at = (int)table.HashOf(slot) & (size - 1);
-                    while ((int)Interlocked.CompareExchange(ref larger[at], slot, Slot(Nothing, Nothing)) != Nothing) at = (at + 1) & (size - 1);
+                    while (Interlocked.CompareExchange(ref larger[at], slot, Free) != Free) at = (at + 1) & (size - 1);
                 }
         }
     }
@@ -269,6 +269,13 @@ sealed partial class Grown
                 // Nothing can be added to a set that is unknown.
                 if (sizes is not null && ((int[])chunk.Columns[0])[i] is var key && (uint)key < (uint)sizes.Length && sizes[key] < 0) continue;
                 var hash = some[i - start];
+                if (isExact)
+                {
+                    // Nobody reads a row of a chunk through such a slot, so it may be moved after it has claimed one.
+                    if (Put(table, last, hash, Key(candidate[0][i], candidate[1][i]))) Move(chunk, i, kept++);
+                    continue;
+                }
+
                 var tag = identity == 1 ? candidate[0][i] : (int)hash;
                 var id = chunk.Number << ChunkBits | kept;
                 for (var at = (int)hash & last;; at = (at + 1) & last)
@@ -370,6 +377,12 @@ sealed partial class Grown
         workers.Each(parts, c =>
         {
             var chunk = chunks[c];
+            if (isExact)
+            {
+                found[c] = chunk.Rows;
+                return;
+            }
+
             var places = chunk.Hashes;
             for (var i = 0; i < chunk.Rows; i++)
             {
@@ -389,9 +402,9 @@ sealed partial class Grown
             Span<int> winners = stackalloc int[AtOnce];
             for (var (i, some) = (0, 0); i < chunk.Rows; i++)
             {
-                if (chunk.Hashes[i] >= 0) winners[some++] = i;
+                if (isExact || chunk.Hashes[i] >= 0) winners[some++] = i;
                 if (some < AtOnce && i + 1 < chunk.Rows) continue;
-                for (var k = 0; k < some; k++) RowIn(ref table[chunk.Hashes[winners[k]]]) = row + k;
+                for (var k = 0; !isExact && k < some; k++) RowIn(ref table[chunk.Hashes[winners[k]]]) = row + k;
                 CopyRows(chunk, row, winners[..some]);
                 (row, some) = (row + some, 0);
             }
@@ -411,7 +424,7 @@ sealed partial class Grown
         for (var c = 0; c < merge.Known.Length; c++)
             if (chunk.Columns[c] is int[] narrow) Copy(narrow, columns.Narrow(merge.Known[c]), rows);
             else Copy((long[])chunk.Columns[c], columns.Wide(merge.Known[c]), rows);
-        for (var w = 0; w < all; w++)
+        for (var w = StoredFrom; w < all; w++)
             if (sameAs[w] < 0)
                 Copy(chunk.Words[w], words[w], rows);
 
