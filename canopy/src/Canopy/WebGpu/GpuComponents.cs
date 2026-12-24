@@ -98,6 +98,21 @@ static class GpuComponents
         atomicStore(&heap[at(4u) + row], select(0u, 1u, a < at(3u) && b < at(3u) && a != b));
         """);
 
+    /// <summary>Links, links left, from, counts. Counts how many links lead out of each row.</summary>
+    public static readonly string CountOut = ForEach("atomicAdd(&heap[at(3u) + load(at(2u) + load(at(1u) + row))], 1u);");
+
+    /// <summary>
+    /// Links, links left, from, to, counts, where the links of each row begin, from and to of the links in that order. The counts are
+    /// zero afterwards.
+    /// </summary>
+    public static readonly string PlaceOut = ForEach("""
+        let link = load(at(1u) + row);
+        let a = load(at(2u) + link);
+        let place = load(at(5u) + a) + atomicSub(&heap[at(4u) + a], 1u) - 1u;
+        atomicStore(&heap[at(6u) + place], a);
+        atomicStore(&heap[at(7u) + place], load(at(3u) + link));
+        """);
+
     /// <summary>Words, bits, where it adds how many bits are set.</summary>
     public static readonly string Marked = ForEach("atomicAdd(&heap[at(2u)], countOneBits(load(at(1u) + row)));");
 
@@ -305,5 +320,5 @@ static class GpuComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("atomicStore(&heap[at(1u) + row], load(at(2u) + row_of(load(at(1u) + row))));");
 
-    public static IReadOnlyList<string> All { get; } = [Marked, Unite, Shorten, United, Exists, Begin, Spread, LearnFurther, SpreadFar, PickEnds, Pick, PeelPicked, Stays, StaysFar, Assign, Compact, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Marked, Unite, Shorten, United, Exists, CountOut, PlaceOut, Begin, Spread, LearnFurther, SpreadFar, PickEnds, Pick, PeelPicked, Stays, StaysFar, Assign, Compact, First, Name];
 }

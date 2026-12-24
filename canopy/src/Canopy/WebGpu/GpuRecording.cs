@@ -627,6 +627,25 @@ sealed class GpuRecording
         Flush();
         Compact(links, 0);
 
+        // Links are put in the order of the rows that they lead out of. A group of threads then holds links that follow each other,
+        // and what it learns goes through them without waiting for others. The list of those that are left is all of them again.
+        var (outs, starts, outFrom, outTo) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
+        foreach (var slot in new[] { outFrom, outTo }) Place(slot, links);
+        Place(outs, rows);
+        Run(GpuCommands.Fill, rows, [rows, outs, 0]);
+        Flush();
+        Run(GpuComponents.CountOut, count, [count, left, from, outs]);
+        Flush();
+        Place(starts, rows, more: 1);
+        Total(outs, 0, rows, starts, isWide: false);
+        Flush();
+        Run(GpuComponents.PlaceOut, count, [count, left, from, to, outs, starts, outFrom, outTo]);
+        Flush();
+        Run(GpuCommands.Number, count, [count, left]);
+        Flush();
+        (from, to) = (outFrom, outTo);
+        finished.AddRange([outs, starts]);
+
         // Rounds until nobody learns more, and then the next phase, are all the same round here. A phase begins if the last
         // one ended, and ends if nothing changed. In between its kernels have no rows.
         Add(Step.Scale, ends, Rows(Schedule.One), 1);
@@ -666,7 +685,7 @@ sealed class GpuRecording
         Run(GpuComponents.First, rows, [rows, group, lowest, mates]);
         Flush();
         Run(GpuComponents.Name, rows, [rows, group, lowest]);
-        finished.AddRange([above, below, mates, flags, left, next, changed]);
+        finished.AddRange([above, below, mates, flags, left, next, changed, outFrom, outTo]);
         Flush();
         rule = -1;
 
