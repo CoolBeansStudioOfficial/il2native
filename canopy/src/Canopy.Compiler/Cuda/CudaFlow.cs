@@ -32,7 +32,7 @@ sealed partial class CudaKernels
             var (small, wide) = (0, narrow);
             records.Add(new(fact.Known, [.. fact.Known.Select(c => recorder.IsWide(c) ? wide++ : small++)], [.. fact.Held.Select(_ => small++)]));
             live.UnionWith([
-                .. fact.Known, .. fact.Held, fact.Layout.Next, fact.Layout.Index, fact.Layout.First, fact.Layout.Count, fact.Layout.Slots, fact.Ready,
+                .. fact.Known, .. fact.Held, fact.Layout.Next, fact.Layout.Index, fact.Layout.First, fact.Layout.Count, fact.Layout.Slots, fact.Ready, fact.Better?.Pending ?? -1, fact.Better?.List ?? -1,
                 .. fact.Indexes.SelectMany(i => (int[])[.. i.Columns, i.Heads, i.Next])]);
         }
 
@@ -49,7 +49,8 @@ sealed partial class CudaKernels
         given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];
         var uses = sources.SelectMany(s => s.Uses).ToList();
         var most = Math.Max(uses.Max(u => u.Count) - 2, 0);
-        var (room, taskSize) = (tasks, taskWords) = (512 + uses.Count + sources.Count, 4 + most);
+        var usual = 512 + uses.Count + sources.Count;
+        var (room, taskSize) = (tasks, taskWords) = (usual + (2 * uses.Max(u => u.Count)), 4 + most);
         var parts = new List<(FlowStage Stage, int Number, int Next)>();
         var others = uses.Count;
         foreach (var use in uses)
@@ -85,6 +86,7 @@ sealed partial class CudaKernels
                 {
                     Traits = traits | If(number == 0, Traits.Begins) | If(stage.Next >= 0, Traits.Lists) | If(next >= 0, Traits.Goes),
                     Lines = code,
+                    Sizes = writers[group[0]].Sizes,
                     Inner = [.. Enumerable.Range(0, number).Select(m => new Fill(Role.Found) { Texts = [Met(m)] }), .. Enumerable.Range(0, Math.Min(number, most)).Select(m => new Fill(Role.Passed) { Texts = [Met(m)] })],
                 });
                 for (var i = 0; i < group.Count; i++)
@@ -99,15 +101,15 @@ sealed partial class CudaKernels
             string[] arrays = ["what", "row", "first", "count", .. Enumerable.Range(0, most).Select(m => $"m{m}")];
             return new(Role.Flow, control, facts.Count, sources.Count, uses.Count, begun, rules)
             {
-                Traits = If(rules > 0, Traits.Counts) | If(begun > 0, Traits.Awaits),
-                Texts = [Text(room), Text(taskSize), Text(CudaFlowing.NumbersAt(sources.Count))],
+                Traits = If(rules > 0, Traits.Counts) | If(begun > 0, Traits.Awaits) | If(facts.Any(IsListed), Traits.Improves),
+                Texts = [Text(room), Text(taskSize), Text(CudaFlowing.NumbersAt(sources.Count)), Text(usual)],
                 Inner =
                 [
                     .. live.Order().Select(c => new Fill(Role.Live, c)), .. arrays.Select(a => new Fill(Role.Array) { Texts = [a] }), .. Enumerable.Range(0, most).Select(_ => new Fill(Role.Met)),
                     .. Enumerable.Range(0, narrow + wides).Select(i => new Fill(Role.Register) { Kind = i < narrow ? Primitive.U32 : Primitive.U64 }), .. renamed.Select(c => new Fill(Role.Renamed, c.Key, c.Value)),
                     .. sources.Select((s, i) => new Fill(Role.Source, firstOf[i], s.Rows) { Traits = If(s.Rows >= 0, Traits.Stated) }), .. facts.Select((f, k) => GrownOf(f, records[k], indexes[k])), .. tasksOf,
                     .. Choose(Role.Branch, 3, 0, parts.Count, p => calls[p]),
-                    .. begun == 0 ? [] : Choose(Role.Wait, 1, 0, begun, u => new(Role.Wait, facts[Array.FindLastIndex(firstOf, f => f <= u)].Ready) { Traits = Traits.Alone }),
+                    .. begun == 0 ? [] : Choose(Role.Wait, 1, 0, begun, u => WaitFor(facts[Array.FindLastIndex(firstOf, f => f <= u)])),
                 ],
             };
         }
@@ -128,6 +130,13 @@ sealed partial class CudaKernels
         ];
     }
 
+    /// <summary>Whether its rows are taken from a list, because rules read a value that can improve.</summary>
+    static bool IsListed(FlowFact fact) => fact.Better is not null && fact.Uses.Count > 0;
+
+    static Fill WaitFor(FlowFact fact) => IsListed(fact)
+        ? new(Role.Wait, fact.Ready, 0, fact.Better!.Pending, fact.Better.List) { Traits = Traits.Alone | Traits.Listed }
+        : new(Role.Wait, fact.Ready) { Traits = Traits.Alone };
+
     static Fill GrownOf(FlowFact fact, FactRecord record, IReadOnlyList<KernelWriter> indexes)
     {
         var (values, words, layout) = (record.Values, record.Words, fact.Layout);
@@ -136,12 +145,16 @@ sealed partial class CudaKernels
         IEnumerable<Fill> Words(Role role, int from, int to) => Enumerable.Range(from, Math.Max(to - from, 0)).Select(i => new Fill(role, fact.Held[i], words[i]));
         return new(Role.Grown, layout.Slots, form == Traits.Placed ? layout.Index : -1, fact.Ready, layout.First, layout.First >= 0 ? layout.Count : -1, layout.First >= 0 ? layout.Next : -1)
         {
-            Traits = form | If(isKeyed && fact.Keys.Count > 1, Traits.Paired) | If(layout.First >= 0, Traits.Listed) | If(fact.Nesting > 0, Traits.Nested) | If(fact.Uses.Count > 0, Traits.Awaited),
+            Traits = form | If(isKeyed && fact.Keys.Count > 1, Traits.Paired) | If(layout.First >= 0, Traits.Listed) | If(fact.Nesting > 0, Traits.Nested) | If(fact.Uses.Count > 0 && !IsListed(fact), Traits.Awaited),
             Texts = [Text(values[0]), Text(values.Count > 1 ? values[1] : 0), Text(values[^1]), Text(fact.Nesting)],
             Inner =
             [
                 .. Words(Role.Word, 0, form == Traits.Hashed ? fact.Identity : 0), .. Words(Role.Other, fact.Identity, fact.Held.Count), .. fact.Known.Select((c, i) => new Fill(Role.Held, c, values[i])),
                 .. fact.Held.Select((c, i) => (c, i)).Where(h => h.c >= 0).Select(h => new Fill(Role.Held, h.c, words[h.i])),
+                .. fact.Better is not { } better ? (Fill[])[] :
+                [
+                    new(Role.Better, fact.Known[^1], values[^1], better.Pending, better.List) { Texts = [better.Type], Traits = If(IsListed(fact), Traits.Awaited) | If(better.IsLeast, Traits.Least) },
+                ],
                 .. fact.Indexes.Zip(indexes, (index, writer) => Fill.Body(writer, Role.Index, index.Next, index.Heads) with { Texts = writer.Lines.Given }),
             ],
         };

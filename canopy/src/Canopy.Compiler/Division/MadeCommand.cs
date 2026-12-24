@@ -152,10 +152,6 @@ sealed class CommandTables
             case IEnumerable<object[]> records: Records(records, r => [.. r.Select(f => f is IEnumerable<int> list ? (int[])[.. list] : f)]); break;
             case IEnumerable<SpreadFact> facts: Records(facts, f => [f.Words, f.IsSmallest, f.Rows, f.Known, f.New, f.Later]); break;
             case IEnumerable<SpreadLink> links: Records(links, l => [l.From, l.Start, l.Members, l.To, l.Kernel, l.Rows]); break;
-            case IEnumerable<AdvancePart> parts: Records(parts, p => [p.HasFacts, p.GoesOn, p.HasLists]); break;
-            case IEnumerable<FlowTable> facts:
-                Records(facts, f => [f.Rows, f.Candidates, f.Columns, f.Ready, f.Slots, f.Held, f.IsKeyed, f.Indexes, f.Places, f.Firsts, f.Sizes, f.Problem, f.TooDeep]);
-                break;
             default: One(value); break;
         }
     }

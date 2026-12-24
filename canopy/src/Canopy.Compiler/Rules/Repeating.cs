@@ -52,15 +52,18 @@ public static class Repeating
 {
     // The commands of a repeat, in their order.
 
-    /// <summary>The loop is after everything that is made before it, and before everything that is made of what it finds.</summary>
-    internal static int Loop() => Times.AfterNodes(4, 0, 0);
+    /// <summary>
+    /// The loop is after everything that is made before it, and before everything that is made of what it finds. What repeats at once makes is named
+    /// by it, so each repeat has a place of its own.
+    /// </summary>
+    internal static int Loop(int step) => Times.AfterNodes(4, step, 0);
 
     const int Depths = 0, Checks = 1, Fails = 2, Words = 3, Merges = 4;
 
     /// <summary>The place of a command that prepares or does a merge.</summary>
     static int PlaceOf(Ref<GrownFact> fact, bool isLater, int number) => Times.BeforeNodes(isLater ? 4 : 1, fact.Number, number);
 
-    static Time TimeOf(int step, bool isLater, int place) => isLater ? new(step, Loop(), place) : new(step, place, 0);
+    static Time TimeOf(int step, bool isLater, int place) => isLater ? new(step, Loop(step), place) : new(step, place, 0);
 
     /// <summary>The same for whoever takes over what rules say, by the number of a fact.</summary>
     internal static int MergedAt(int fact) => Times.BeforeNodes(1, fact, Merges);
@@ -382,7 +385,7 @@ public static class Repeating
 
     // The loop, how it ends, and what it hands to the next round.
 
-    static Time InLoop(Ref<RoundRepeat> repeat, int place) => new(repeat.Step, Loop(), place);
+    static Time InLoop(Ref<RoundRepeat> repeat, int place) => new(repeat.Step, Loop(repeat.Step), place);
 
     static int EndOfRound() => Times.AfterNodes(9, 0, 0);
 
@@ -477,7 +480,7 @@ public static class Repeating
         from repeat in repeats.Rows
         join read in reads on repeat.Rules equals read.Read.Owner.In
         where !Beginning.IsAll(read.Read) || read.Read.Owner.BeginsAnew
-        select new Driving(repeat.In, repeat.Step, Loop(), read.Read, read.Leaf, (int)read.Read.DriveOf);
+        select new Driving(repeat.In, repeat.Step, Loop(repeat.Step), read.Read, read.Leaf, (int)read.Read.DriveOf);
 
     // Rules that only look whether there is a fact begin with all their rows.
     [Rule]
@@ -494,7 +497,7 @@ public static class Repeating
     static int TurnOf(Ref<Node> step, Ref<Node> leaf) => IsTurned(step, leaf) ? -1 : 0;
 
     /// <summary>Whether the rows that a step goes over are found one after another, because they still come.</summary>
-    static bool Walks(Ref<Node> step, Ref<Driving> drive) =>
+    internal static bool Walks(Ref<Node> step, Ref<Driving> drive) =>
         step == drive.Leaf ? step.StillGrows
         : step.Kind == NodeKind.Members ? step.Second is { } set && set.StillGrows
         : step.Kind == NodeKind.Join && (IsTurned(step, drive.Leaf) ? step.First : step.Second) is { } other && other.StillGrows;
@@ -662,7 +665,7 @@ public static class Repeating
 
     static bool IsChained(Ref<Seek> side) => side.IsLookedFor && side.Relation.StillGrows;
 
-    static Time ChainedAt(int step, Ref<Node> from, int place) => from.StillGrows ? new(step, Loop(), place) : new(step, place, 0);
+    static Time ChainedAt(int step, Ref<Node> from, int place) => from.StillGrows ? new(step, Loop(step), place) : new(step, place, 0);
 
     /// <summary>In place of the number of a drive, for kernels that begin no rule.</summary>
     const int NoDrive = Routing.OwnDrive;
@@ -685,11 +688,11 @@ public static class Repeating
         where one.Leaf.StillGrows
         let place = Times.BeforeNodes(8, one.Reference.Number, 0)
         select new Running(
-            repeat.In, new Time(repeat.Step, Loop(), place), NoDrive, CommandKind.Chain, KernelForm.Chain, Routing.BodyAt(place), Labels.RowsOf(one.Leaf), null, null, one.Leaf, Purpose.Reference, one.Reference, 0);
+            repeat.In, new Time(repeat.Step, Loop(repeat.Step), place), NoDrive, CommandKind.Chain, KernelForm.Chain, Routing.BodyAt(place), Labels.RowsOf(one.Leaf), null, null, one.Leaf, Purpose.Reference, one.Reference, 0);
 
     // In how many rounds each rule ran.
 
-    static Time CountsRounds(int step, Ref<Owner> rule) => new(step, Loop(), Times.Of(rule.Nodes.At(0) is { } first ? first.Number : 0, 0));
+    static Time CountsRounds(int step, Ref<Owner> rule) => new(step, Loop(step), Times.Of(rule.Nodes.At(0) is { } first ? first.Number : 0, 0));
 
     static bool IsHelper(Ref<Owner> rule) => rule.Root.Second is { } output && output.GrownOf is { } fact && fact.IsHelper;
 

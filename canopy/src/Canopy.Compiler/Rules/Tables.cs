@@ -63,7 +63,7 @@ public enum TypeForm { Primitive, Named, Ref, Range, Optional, Set }
 /// <param name="First">The first of the parts that it has exactly one of, such as the input of a relation.</param>
 /// <param name="Declared">The table it names.</param>
 /// <param name="Name">The column, field or function it names.</param>
-/// <param name="Operator">What it does, for an operation. For a constant 1 if it is true, and 2 if it is false.</param>
+/// <param name="Operator">What it does, for an operation. For a constant 1 if it is true, 2 if it is false, and 3 if it is a zero.</param>
 /// <param name="Number">Its place among all. Its parts have lower ones.</param>
 [Table] public readonly partial record struct Node(
     NodeKind Kind, Ref<Owner> Owner, Ref<Typed>? Type, Ref<Node>? First, Ref<Node>? Second, Ref<Node>? Third, Ref<Declared>? Declared, Ref<Name>? Name, int Operator, int Number);

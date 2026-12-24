@@ -30,10 +30,11 @@ sealed partial class Divider
         });
 
     /// <summary>Adds the kernel that goes along the rows, or the one that only finds what is carried on.</summary>
+    /// <param name="guard">What is asked of each row first.</param>
     /// <param name="puts">Where each result goes, and its columns.</param>
     /// <param name="given">What trees gave the rows.</param>
     /// <param name="changes">The columns of places that results go to.</param>
-    KernelReads AddAlong(Solved solved, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyDictionary<int, Source> given, IReadOnlyList<int> changes, bool isMeasure)
+    KernelReads AddAlong(Solved solved, PlanDivision.Guard? guard, IReadOnlyList<(Landing Goes, IReadOnlyList<int> Columns)> puts, IReadOnlyDictionary<int, Source> given, IReadOnlyList<int> changes, bool isMeasure)
     {
         var (owner, along) = solved.Rows is Expand expand ? ((Scan)expand.Input, expand) : ((Scan)solved.Rows, null);
         var variables = new Dictionary<int, Source> { [owner.Row.Id] = new(owner.Row.Type, []) };
@@ -72,7 +73,7 @@ sealed partial class Divider
                 Write(w, solved.Parts, results, state => restarting.TryGetValue(state, out var own)
                     ? own
                     : [.. carried.Skip(states.TakeWhile(s => s != state).Sum(s => layouts.Leaves(s.Before.Type).Count)).Take(layouts.Leaves(state.Before.Type).Count)],
-                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, RowOf(solved), arePlain);
+                    total => carried[kinds.Count - totals.Count + totals.IndexOf(total)], writes, inPlace, toPlaces, once, RowOf(solved), arePlain ? null : guard, arePlain);
             },
             isMeasure ? [] : [.. writes.Select((w, i) => inPlace.Contains(i) ? [] : w)],
             isMeasure ? [] : [.. inPlace.SelectMany(i => writes[i]!), .. changes], arePlain);
@@ -97,9 +98,9 @@ sealed partial class Divider
 
     static void Write(
         KernelWriter w, IReadOnlyList<Part> parts, IReadOnlyList<Result> results, Func<CarriedState, IReadOnlyList<Leaf>> stateOf, Func<CarriedTotal, Leaf> totalOf,
-        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row, bool arePlain)
+        IReadOnlyList<IReadOnlyList<int>?> writes, HashSet<int> inPlace, IReadOnlyDictionary<int, (int IsThere, IReadOnlyList<Reduced> Values)> toPlaces, HashSet<int> once, Local? row, PlanDivision.Guard? guard, bool arePlain)
     {
-        var guard = arePlain ? null : Guard.Of(parts, results);
+        if (guard is not null && !parts.Concat<object>(results).Any(guard.Inside.Contains)) guard = null;
         bool IsInside(object item) => guard?.Inside.Contains(item) == true;
         var outside = Needed(parts.Cast<object>().Concat(results).Where(i => i is not (Named or Climbed) && !IsInside(i)));
         foreach (var named in parts.OfType<Named>()) w.DefineLater(named.Variable.Id, named.Value);

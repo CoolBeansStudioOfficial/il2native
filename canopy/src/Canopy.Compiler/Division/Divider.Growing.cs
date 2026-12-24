@@ -1,7 +1,4 @@
 using Canopy.Compiler.Plan;
-using CommandKind = Canopy.Compiler.Rules.CommandKind;
-using GrownCombine = Canopy.Parallel.GrownCombine;
-using Rounds = Canopy.Parallel.Rounds;
 
 namespace Canopy.Compiler.Division;
 
@@ -15,35 +12,6 @@ sealed partial class Divider
 
     /// <summary>For finished facts that state a nesting: the column of how deep each row is.</summary>
     readonly Dictionary<string, int> nestings = [];
-
-    /// <summary>A growing table, with whatever finds its facts.</summary>
-    TableLayout Layout(Growing growing, IReadOnlyList<IReadOnlyList<int>> columns)
-    {
-        var fact = growing.Fact;
-        var (isAboutRow, isSet) = (IsAboutRow(fact), fact.Combine == Combining.Union);
-        int If(bool isNeeded) => isNeeded ? Column() : -1;
-
-        // The words of a key are compared only if a hash finds it, and those of a value only if one can be better.
-        var keyWords = fact.Columns.Take(fact.Keys).Sum(c => WordCount(c.Type));
-        var words = fact.Columns.Sum(c => WordCount(c.Type));
-        return new(fact, growing.Known.Rows, columns)
-        {
-            Grown = grownFacts++,
-            Index = If(isAboutRow && !isSet),
-            First = If(isAboutRow && isSet),
-            Count = If(isAboutRow && isSet),
-
-            // A set's first member is its place in the table, where the key says whose it is.
-            Owners = columns.FirstOrDefault()?[0] ?? -1,
-            Next = If(isAboutRow && isSet),
-            Stamps = If(isGpu && isAboutRow && isSet),
-            Slots = If(isGpu && (isSet || !isAboutRow)),
-            Held = isGpu ? [.. Enumerable.Range(0, words).Select(i => If(isSet || !isAboutRow || i >= keyWords))] : [],
-            Nesting = fact.Nesting > 0 ? growing.Known.Columns[growing.Known.Columns.Count - 1] : -1,
-        };
-    }
-
-    static bool IsAboutRow(FactTable fact) => fact.Keys == 1 && fact.Columns[0].Type is RefType;
 
     static string OnlyOne(FactTable fact) => $"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.";
 

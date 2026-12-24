@@ -40,6 +40,10 @@ static class CudaFlowFrame
         // A lane looks for a place (1), has claimed one (2), waits for who has (3), had no room (4) or is done (0).
         void insert§grown§(bool is_mine) {
             uint turn = is_mine ? 1u : 0u;
+            §for better§
+            uint better_ = none;
+            uint listed_ = none;
+            §end§
             §if nested§
             if (is_mine && (int)x§depth§ > §deepest§) { write({{Wrong}}, 2u); turn = 0u; }
             §end§
@@ -108,6 +112,9 @@ static class CudaFlowFrame
                             §for other§
                             if (§column§[held] != x§register§) { write({{Wrong}}, 1u); }
                             §end§
+                            §for better§
+                            better_ = held;
+                            §end§
                             turn = 0u;
                             break;
                         }
@@ -129,6 +136,9 @@ static class CudaFlowFrame
                         else {
                             §for other§
                             if (§column§[held] != x§register§) { write({{Wrong}}, 1u); }
+                            §end§
+                            §for better§
+                            better_ = held;
                             §end§
                             turn = 0u;
                         }
@@ -155,6 +165,12 @@ static class CudaFlowFrame
                         } else {
                             §for held§
                             §column§[row] = x§register§;
+                            §end§
+                            §for better§
+                            §if awaited§
+                            §pending§[row] = 1u;
+                            listed_ = row;
+                            §end§
                             §end§
                             var i = (int)row;
                             §for index§
@@ -191,6 +207,40 @@ static class CudaFlowFrame
                 if (turn == 3u) { turn = read({{Stop}}) != 0u ? 4u : 1u; }
             }
             if (turn == 4u) { is_failed = true; }
+            §for better§
+
+            // A better value takes the place of the one that is there. The row is then listed to be taken again, unless it is listed already. Whoever takes a
+            // row says so before looking at its value, so of someone who improves it and someone who takes it at least one sees the other.
+            if (better_ != none) {
+                var new_ = (§type§)x§given§;
+                §if least§
+                var is_better = new_ < atomicMin((live §type§*)&§value§[better_], new_);
+                §else§
+                var is_better = new_ > atomicMax((live §type§*)&§value§[better_], new_);
+                §end§
+                §if awaited§
+                if (is_better) {
+                    fence();
+                    if (atomicExchangeOrdered(&§pending§[better_], 1u) == 0u) { listed_ = better_; }
+                }
+                §end§
+            }
+            §if awaited§
+            var enters = ballot(listed_ != none);
+            if (enters != 0u) {
+                uint to = 0u;
+                if (lane == 0u) { to = atomicAdd({{Of("§grown§u", CudaFlowing.Listed)}}, popc(enters)); }
+                to = shuffle(to, 0u) + popc(enters & ((1u << lane) - 1u));
+                var fits = listed_ != none && to < §size list§;
+                if (fits) { release(&§list§[to], listed_); }
+
+                // Without room the row stays as one to be listed, which happens before the kernel goes on.
+                if (any(listed_ != none && !fits)) { if (lane == 0u) { atomicOr({{Stop}}, 1u); } }
+                var entered = popc(ballot(fits));
+                if (lane == 0u && entered != 0) { atomicAdd({{Of("§grown§u", CudaFlowing.Waiting)}}, (uint)entered); }
+            }
+            §end§
+            §end§
         }
         §end§
 
@@ -228,6 +278,7 @@ static class CudaFlowFrame
 
     public static readonly string Text = CudaFrames.Columns + $$"""
         const uint TASKS = §room§u;
+        const uint USUAL = §usual§u;
         const uint busy = 0xfffffffeu;
         const ulong empty = 0xfffffffffffffffful;
         {{CudaFlowing.Keys}}
@@ -320,8 +371,10 @@ static class CudaFlowFrame
             §end§
         }
 
-        // A row can be taken a little before all of it is written.
-        void await_row(uint what, uint row) {
+        // The row that a first part of a rule is for. It can be taken a little before all of it is written. Of facts whose values improve, places in the
+        // list of those rows are taken that are new or better than they were.
+        uint await_row(uint what, uint one) {
+            uint row = one;
             §for wait§
             §if opens§
             if (what < §below§u) {
@@ -333,10 +386,43 @@ static class CudaFlowFrame
             }
             §end§
             §if alone§
+            §if listed§
+            while (true) { row = acquire(&§list§[one]); if (row != none) { break; } }
+            atomicExchangeOrdered(&§pending§[row], 0u);
+            §else§
             while (acquire(&§ready§[row]) == 0u) { }
             §end§
             §end§
+            §end§
+            return row;
         }
+        §if improves§
+
+        // Has the row of a first part listed again before the kernel goes on, if such rows are in a list. It is given by its place there, or itself.
+        bool list_again(uint what, uint one, bool is_place) {
+            var is_listed = false;
+            §for wait§
+            §if opens§
+            if (what < §below§u) {
+            §end§
+            §if turns§
+            } else {
+            §end§
+            §if closes§
+            }
+            §end§
+            §if alone§
+            §if listed§
+            uint row = one;
+            while (is_place) { row = acquire(&§list§[one]); if (row != none) { break; } }
+            write(&§pending§[row], 1u);
+            is_listed = true;
+            §end§
+            §end§
+            §end§
+            return is_listed;
+        }
+        §end§
         uint first_use(uint source) { §for source§if (source == §source§u) { return §first_use§u; } §end§return §uses§u; }
         ulong rows_of(uint source) { §for source§§if stated§if (source == §source§u) { return §rows§; } §end§§end§ return 0ul; }
 
@@ -365,6 +451,13 @@ static class CudaFlowFrame
             ulong mine = tid == 255u ? read(counted_wide({{CudaFlowing.Extra}}u)) : 0ul;
             if (tid < §facts§u) { if (first_use(tid) != first_use(tid + 1u)) { mine = (ulong)read({{OfSource("tid", CudaFlowing.Made)}}); } }
             else if (tid < §sources§u) { mine = rows_of(tid); }
+            §for grown§
+            §for better§
+            §if awaited§
+            if (tid == §grown§u) { mine = (ulong)read({{Of("§grown§u", CudaFlowing.Listed)}}); }
+            §end§
+            §end§
+            §end§
             mine = shuffle(warp_sum_wide(mine), 31u);
             if (lane == 0u) { sums_[warp] = mine; }
             sync();
@@ -512,10 +605,10 @@ static class CudaFlowFrame
                     }
                 }
 
-                // Every thread finds its row among those of the tasks.
-                var work = min(total, TASKS - size);
-                if (work > 256u) { work = 256u; }
-                if (work == 0u) { work = 1u; }
+                // Every thread finds its row among those of the tasks. Each may leave two tasks more than there were. If there is no room for so many, fewer threads
+                // work, and in the end one alone. That goes on with what it led to last, so there are never more than two for each part of a rule.
+                uint work = 1u;
+                if (size + 2u <= USUAL) { work = min(min(total, (USUAL - size) / 2u), 256u); }
                 uint what = none;
                 uint row = 0u;
                 uint one = 0u;
@@ -550,7 +643,7 @@ static class CudaFlowFrame
 
                 // Of two rows that belong together, one then sees what finds the other.
                 §if awaits§
-                if (any(what < §begun§u)) { if (what < §begun§u) { await_row(what, one); } fence(); }
+                if (any(what < §begun§u)) { if (what < §begun§u) { one = await_row(what, one); } fence(); }
                 §end§
                 next_count = 0u;
                 after = none;
@@ -563,13 +656,17 @@ static class CudaFlowFrame
                 §end§
                 if (is_failed) {
                     // There was no room, so this is done again.
+                    §if improves§
+                    var is_listed = false;
+                    if (what < §begun§u) { is_listed = list_again(what, one, false); }
+                    §end§
                     next_what = what;
                     next_row = row;
                     §for met§
                     next_m§met§ = m§met§;
                     §end§
                     next_first = one;
-                    next_count = 1u;
+                    next_count = §if improves§is_listed ? 0u : §end§1u;
                     after = none;
                     made_by = none;
                 }
@@ -586,7 +683,7 @@ static class CudaFlowFrame
                 var goes = next_count != 0u ? 1u : 0u;
                 var follows = after != none ? 1u : 0u;
 
-                // The first threads had the uppermost tasks, and what comes of these is uppermost again. So a block never has many.
+                // The first threads had the uppermost tasks, and what comes of these is uppermost again.
                 var mine = before_in_block(goes + follows);
                 var top = size + block_sum - mine;
                 if (goes != 0u) { put_task(top - 1u, next_what, next_row§for met§, next_m§met§§end§, next_first, next_count); }
@@ -598,6 +695,22 @@ static class CudaFlowFrame
             if ((flags & 1u) != 0u) {
                 // A table is full, or this kernel has taken long enough. What is not done is put down for whoever goes on, with what others put down before.
                 var put = words(2u);
+                §if improves§
+
+                // Rows from lists are listed again instead, because lists begin anew.
+                uint kept = 0u;
+                for (uint i = 0u; i < size; i++) {
+                    var is_listed = false;
+                    if (what_[i] < §begun§u) { for (uint at_ = tid; at_ < max(count_[i], 256u); at_ += 256u) { is_listed = list_again(what_[i], first_[i] + min(at_, count_[i] - 1u), true); } }
+                    sync();
+                    if (!is_listed) {
+                        if (tid == 0u) { §for array§§name§_[kept] = §name§_[i]; §end§ }
+                        kept += 1u;
+                    }
+                    sync();
+                }
+                size = kept;
+                §end§
                 if (tid == 0u) {
                     told_[1] = atomicAdd({{Counter(CudaFlowing.PutDown)}}, size);
                     if (size != 0u) { atomicAdd(counted_wide({{CudaFlowing.Extra}}u), (ulong)size); }
