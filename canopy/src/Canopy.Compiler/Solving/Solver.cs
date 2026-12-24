@@ -308,8 +308,8 @@ sealed class Solver
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
-        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum))])
-            .Zip(single).ToDictionary(j => j.Second, j => j.First);
+        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum))], plan.Contents)
+           .Zip(single).ToDictionary(j => j.Second, j => j.First);
 
         // Steps that are no pass stay what they are, and come before the passes of their level.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());
