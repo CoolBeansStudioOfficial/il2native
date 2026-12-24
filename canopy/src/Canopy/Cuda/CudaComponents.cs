@@ -257,6 +257,33 @@ static class CudaComponents
 
     /// <summary>
     /// Lets both ends of a link learn from each other, and then from the row that they learned of: what leads to a row that leads
+    /// here leads here. Says whether that changed anything.
+    /// </summary>
+    const string LearnAlone = """
+        bool learn(uint* learned, uint row, uint side, uint better) {
+            var place = learned + 2u * row + side;
+            var changed = false;
+            if (read(place) < better) { changed = atomicMax(place, better) < better; }
+            var further = read(learned + 2u * row_of(max(better, read(place))) + side);
+            if (further > read(place)) { if (atomicMax(place, further) < further) { changed = true; } }
+            return changed;
+        }
+        bool learn_from(uint* learned, uint a, uint b) {
+            var above = learn(learned, b, 0u, read(learned + 2u * a));
+            var below = learn(learned, a, 1u, read(learned + 2u * b + 1));
+            return above || below;
+        }
+
+        """;
+
+    /// <summary>Links, links left, from, to, learned, changed.</summary>
+    public static readonly string Spread = CudaLibrary.ForEach("""
+        var link = words(1u)[row];
+        if (learn_from(words(4u), words(2u)[link], words(3u)[link])) { write(words(5u), 1u); }
+        """, Common + LearnAlone);
+
+    /// <summary>
+    /// Lets both ends of a link learn from each other, and then from the row that they learned of: what leads to a row that leads
     /// here leads here. Says whether that changed anything. If one row leads here and is led to from here, both are in one group whatever else is learned. So they
     /// are put together at once, and from then on learn as one. Where links go both ways groups join as whole trees that way, and nothing has to go through them step by step.
     /// </summary>
@@ -303,10 +330,10 @@ static class CudaComponents
     const int LinksEach = 8, Repeats = 16;
 
     /// <summary>
-    /// Links, links left, from, to, learned, changed, mates. A block goes over its links again and again before all others are waited for, which saves most of the
+    /// Links, links left, from, to, learned, changed, mates. The same where chains are long, which most graphs are done before. A block goes over its links again and again before all others are waited for, which saves most of the
     /// rounds where links that follow each other are near each other.
     /// </summary>
-    public static readonly string Spread = Common + Learn + $$"""
+    public static readonly string SpreadFar = Common + Learn + $$"""
         shared uint news;
         kernel(256) {
             if (is_idle()) { return; }
@@ -340,6 +367,9 @@ static class CudaComponents
             }
         }
         """;
+
+    /// <summary>After how many rounds rows know those that are in one group with them.</summary>
+    public const int RoundsAlone = 8;
 
     /// <summary>With so many links or fewer, one block is faster than the whole card.</summary>
     public const int Few = 1 << 11;
@@ -434,5 +464,5 @@ static class CudaComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("words(1u)[row] = words(2u)[row_of(words(1u)[row])];");
 
-    public static IReadOnlyList<string> All { get; } = [Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, Stays, Assign, Finish, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Alone, Unite, Shorten, United, Exists, CountEnds, PlaceEnds, Peel, PickEnds, Pick, PeelPicked, CountGone, Pivot, Reach, Settle, Remain, Begin, Spread, SpreadFar, Stays, Assign, Finish, First, Name];
 }

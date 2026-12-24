@@ -482,6 +482,12 @@ sealed class GpuRecording
     /// <summary>In which of the recorded rounds leaps begin.</summary>
     int leapsFrom;
 
+    /// <summary>Whether a step is in a round. Rows know those that are in one group with them only in late rounds, and then all that spreads has to do with that.</summary>
+    static bool IsIn(int round, GpuStep step) =>
+        round < RoundsBeforePeeling
+            ? step.Command != GpuComponents.SpreadFar && step.Command != GpuComponents.StaysFar
+            : step.Command != GpuComponents.Spread && step.Command != GpuComponents.LearnFurther && step.Command != GpuComponents.Stays;
+
     /// <summary>After how many of the recorded rounds chains are taken out of a graph before its strong groups are found. Most graphs are done by then.</summary>
     const int RoundsBeforePeeling = 15;
 
@@ -516,8 +522,8 @@ sealed class GpuRecording
 
         // Leaps are worth a try after 1, 2, 4 and so on of these, and shortcuts once. In between even steps without work would take their time.
         List<GpuStep> plain = [.. round.Take(leap.Start - first), .. round.Skip(leap.End - first)];
-        if (leapsFrom > 0) steps.RemoveRange(leap.Start, leap.End - leap.Start);
-        for (var i = 1; i < count; i++) steps.AddRange((i == leapsFrom || (i > leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain);
+        steps.RemoveRange(first, steps.Count - first);
+        for (var i = 0; i < count; i++) steps.AddRange(((i == leapsFrom || (i >= leapsFrom && !isLeapOnce && (i & (i + 1)) == 0)) ? round : plain).Where(s => IsIn(i, s)));
 
         // The first round after the last one leaves nothing for its kernels to do, and the ones after that need not say so again. That
         // is so for what every round has, if a round ends in one place.
@@ -579,7 +585,12 @@ sealed class GpuRecording
         Add(Step.If, vertices, rows, ends);
         Run(GpuComponents.Begin, vertices, [vertices, above, below, group]);
         Run(GpuCommands.Fill, Rows(Schedule.One), [Rows(Schedule.One), changed, 0]);
-        for (var i = 0; i < 2; i++) Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed, mates], group: 64 * GpuComponents.LinksEach);
+        for (var i = 0; i < 2; i++)
+        {
+            Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed]);
+            Run(GpuComponents.LearnFurther, rows, [rows, above, below, group, changed]);
+            Run(GpuComponents.SpreadFar, count, [count, left, from, to, above, below, changed, mates], group: 64 * GpuComponents.LinksEach);
+        }
 
         Flush();
         var (news, active) = (NewCount(), NewCount());
@@ -587,7 +598,8 @@ sealed class GpuRecording
         Add(Step.IfNot, ends, Rows(Schedule.One), news);
         Add(Step.IfNot, active, count, news);
         Add(Step.IfNot, vertices, rows, news);
-        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags, mates, group]);
+        Run(GpuComponents.Stays, active, [active, left, from, to, above, below, flags]);
+        Run(GpuComponents.StaysFar, active, [active, left, from, to, above, below, flags, mates, group]);
         Run(GpuComponents.Assign, vertices, [vertices, above, below, group, mates]);
         Flush();
         var kept = NewCount();

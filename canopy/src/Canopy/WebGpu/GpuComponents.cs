@@ -105,6 +105,31 @@ static class GpuComponents
         atomicStore(&heap[at(2u) + row], height(row));
         """);
 
+    /// <summary>Links, links left, from, to, above, below, changed.</summary>
+    public static readonly string Spread = ForEach("""
+        let link = load(at(1u) + row);
+        let a = load(at(2u) + link);
+        let b = load(at(3u) + link);
+        let above = load(at(4u) + a);
+        let below = load(at(5u) + b);
+        var changed = false;
+        if (load(at(4u) + b) < above) { changed = atomicMax(&heap[at(4u) + b], above) < above; }
+        if (load(at(5u) + a) < below) { changed = atomicMax(&heap[at(5u) + a], below) < below || changed; }
+        if (changed) { atomicStore(&heap[at(6u)], 1u); }
+        """);
+
+    /// <summary>Rows, above, below, group, changed. What leads to a row that leads here leads here.</summary>
+    public static readonly string LearnFurther = ForEach("""
+        if (load(at(3u) + row) != 0u) { return; }
+        var changed = false;
+        for (var i = 1u; i <= 2u; i++) {
+            let mine = load(at(i) + row);
+            let further = load(at(i) + row_of(mine));
+            if (further > mine) { changed = atomicMax(&heap[at(i) + row], further) < further || changed; }
+        }
+        if (changed) { atomicStore(&heap[at(4u)], 1u); }
+        """);
+
     /// <summary>
     /// Lets both ends of a link learn from each other, and then from the row that they learned of: what leads to a row that leads
     /// here leads here. Says whether that changed anything. If one row leads here and is led to from here, both are in one group whatever else is learned. So they
@@ -151,10 +176,10 @@ static class GpuComponents
     public const int LinksEach = 8, Repeats = 16;
 
     /// <summary>
-    /// Links, links left, from, to, above, below, changed, mates. A group of threads goes over its links again and again before all others are waited for, which saves
+    /// Links, links left, from, to, above, below, changed, mates. The same where chains are long, which most graphs are done before. A group of threads goes over its links again and again before all others are waited for, which saves
     /// most of the rounds where links that follow each other are near each other.
     /// </summary>
-    public static readonly string Spread = Common + Learn + $$"""
+    public static readonly string SpreadFar = Common + Learn + $$"""
         var<workgroup> news: atomic<u32>;
         var<workgroup> goes_on: u32;
         var<workgroup> known: u32;
@@ -191,8 +216,19 @@ static class GpuComponents
         }
         """;
 
-    /// <summary>Links, links left, from, to, above, below, flags, mates, group. A link stays only between rows that learned the same, but not who they are, and that are not known to be in one group.</summary>
-    public static readonly string Stays = FirstOf + ForEach("""
+    /// <summary>Links, links left, from, to, above, below, flags. A link stays only between rows that learned the same, but not who they are.</summary>
+    public static readonly string Stays = ForEach("""
+        let link = load(at(1u) + row);
+        let a = load(at(2u) + link);
+        let b = load(at(3u) + link);
+        let above = load(at(4u) + a);
+        let below = load(at(5u) + a);
+        let stays = above == load(at(4u) + b) && below == load(at(5u) + b) && above != below;
+        atomicStore(&heap[at(6u) + row], select(0u, 1u, stays));
+        """);
+
+    /// <summary>Links, links left, from, to, above, below, flags, mates, group. The same once rows know others that are in one group with them, or have a group already. A link between such rows does not stay.</summary>
+    public static readonly string StaysFar = FirstOf + ForEach("""
         let link = load(at(1u) + row);
         let a = first_of(at(7u), load(at(2u) + link));
         let b = first_of(at(7u), load(at(3u) + link));
@@ -263,5 +299,5 @@ static class GpuComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("atomicStore(&heap[at(1u) + row], load(at(2u) + row_of(load(at(1u) + row))));");
 
-    public static IReadOnlyList<string> All { get; } = [Unite, Shorten, United, Exists, Begin, Spread, PickEnds, Pick, PeelPicked, Stays, Assign, Compact, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Unite, Shorten, United, Exists, Begin, Spread, LearnFurther, SpreadFar, PickEnds, Pick, PeelPicked, Stays, StaysFar, Assign, Compact, First, Name];
 }
