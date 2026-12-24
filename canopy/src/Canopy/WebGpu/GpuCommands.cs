@@ -1043,12 +1043,10 @@ static class GpuCommands
                 if (tile == 0xffffffffu) { return; }
                 let first = tile * {{RowsAtOnce}}u + subgroup * 16u * lanes + lane;
                 var amounts: array<{{part}}, 16>;
-                var places: array<{{part}}, 16>;
                 var sum = {{part}}();
                 for (var i = 0u; i < 16u; i++) {
                     let amount = amount_of(first + i * lanes, rows);
                     amounts[i] = amount;
-                    places[i] = sum + subgroupExclusiveAdd(amount);
                     sum += subgroupAdd(amount);
                 }
                 if (lane == 0u) { parts[subgroup] = sum; }
@@ -1111,11 +1109,12 @@ static class GpuCommands
                 let through = plus(ahead, total);
                 if (member == 0u) { say(tile, through, 2u); }
                 let isLast = (tile + 1u) * {{RowsAtOnce}}u >= rows;
-                let base = plus(ahead, whole_of(place_));
+                var running = plus(ahead, whole_of(place_));
                 for (var i = 0u; i < 16u; i++) {
                     let row = first + i * lanes;
                     let amount = amounts[i];
-                    let place = plus(base, whole_of(places[i]));
+                    let place = plus(running, whole_of(subgroupExclusiveAdd(amount)));
+                    running = plus(running, whole_of(subgroupAdd(amount)));
                     {{body}}
                 }
             }
@@ -1140,7 +1139,15 @@ static class GpuCommands
         """,
         empty: "atomicStore(&heap[at(3u)], 0u);");
 
-    // Rows, amounts of two words, what workgroups say, totals before each row.
+    // Rows, amounts, what workgroups say, totals before each row. There is one entry after the last row, for the total of all.
+    public static readonly string TotalsAtOnce = AtOnce(
+        """
+        if (isLast && member == 0u) { atomicStore(&heap[at(3u) + rows], through); }
+                if (row < rows) { atomicStore(&heap[at(3u) + row], place); }
+        """,
+        empty: "atomicStore(&heap[at(3u)], 0u);");
+
+    // The same with totals of two words.
     public static readonly string RunningAtOnce = AtOnce(
         """
         if (row < rows) {
@@ -1528,7 +1535,7 @@ static class GpuCommands
         """);
 
     /// <summary>What there is besides on a device with subgroups.</summary>
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, RunningAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =

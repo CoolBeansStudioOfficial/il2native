@@ -80,16 +80,16 @@ static class Limits
                 + "Where they do not, many matches can give one result. The CPU then finds pairs as bits if a rule joins two sides, and otherwise a method that needs fewer steps in the worst case is proven but not used. "
                 + "It is proven for the worst case of a single circle too. For inputs with few results in it, better may be possible, and for several circles through each other this is not proven",
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles. Joins of two tables that give pairs of rows, measured on an RTX 4070 SUPER, 2026-12-24, in ms on the card, Canopy / cuDF, rows of the side that looks. One match for each row: 10 M 21.7 / 20.9, 100 M against 10 M 120 / 128. Keys of the looking side as Zipf has them: 1 M 0.60 / 0.49, 10 M 15.8 / 9.7, 100 M 63 / 26, so cuDF is faster. Four matches: 1 M 2.6 / 0.74, 10 M 49 / 27, cuDF faster. Four matches with keys of the other side as Zipf has them: 1 M 2.6 / 4.6, Canopy faster, 10 M 45 / 15, cuDF faster"),
+            Keep or Divide or RunningTotal or Expand or Emplace when on == Backend.WebGpu => BestKnown(
+                Tiles,
+                "read each row and write each result once",
+                "one pass over the rows where the device has subgroups of at least 8 (RunningTotal, Divide, Expand, Emplace and the counts of Gather too; on NVIDIA all but Keep only from 65,536 rows of input on, below which the tree is a little faster), in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
+                + "Elsewhere a total combined up a tree, and then another pass. No method does less work",
+                "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps"),
             Emplace when on == Backend.Cuda => BestKnown(Tiles, "read each row and write each result once", "a total of how many each row makes, in one pass over tiles that wait for each other, and then every one in its place. The rows themselves are gone over twice", OnePass),
             Emplace => Proven(Total, "read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => BestKnown(Tiles, "read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends. No method does less work", OnePass),
             Update => Proven("32 steps of a climb on average over lists whose rows are in random order in memory (Helman and JaJa), and at most c", EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
-            Keep or Divide or RunningTotal when on == Backend.WebGpu => BestKnown(
-                Tiles,
-                "read each row and write each result once",
-                "one pass over the rows where the device has subgroups of at least 8 (RunningTotal and Divide too), in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
-                + "Elsewhere a total combined up a tree, and then another pass. No method does less work",
-                "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps"),
             Take or Concat or Scatter or Pick => Proven(Constant, "read each row and write each result once", "every row is copied to its place, which is known without a total"),
             Keep or Expand or Unpack when on == Backend.Cuda => BestKnown(Tiles + ". For Unpack four times as many tiles, of 4 words for each thread", "read each row and write each result once", "a total of the sizes, in one pass over tiles that wait for each other, and then every row in its place. No method does less work", OnePass),
             Keep or Expand or Unpack => Proven(Total, "read each row and write each result once", "a total of the sizes, and then every row in its place"),

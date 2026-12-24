@@ -36,6 +36,7 @@ sealed class GpuRecording
     readonly int doublings;
     readonly int digitsFrom;
     readonly GpuCommands.Digits digits;
+    readonly int atOnceFrom;
 
     // The preparation being written, the kernels that wait for it, and the places that are free after them.
     readonly List<uint> preparation = [];
@@ -58,9 +59,10 @@ sealed class GpuRecording
     /// <param name="digitsFrom">From how many doublings on rows are sorted by digits.</param>
     /// <param name="digits">What sorts by digits on this device.</param>
     /// <param name="doublings">How many rounds a loop needs that doubles a distance until it is as long as the longest input.</param>
-    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits)
+    public GpuRecording(Schedule schedule, bool capture, int alignment, long room, uint result, IReadOnlyList<int> rounds, int mostRounds, int doublings, int digitsFrom, GpuCommands.Digits digits, int atOnceFrom)
     {
         (this.schedule, this.alignment, this.room, this.rounds, this.mostRounds, this.doublings, this.digitsFrom, this.digits) = (schedule, alignment, room, rounds, mostRounds, doublings, digitsFrom, digits);
+        this.atOnceFrom = atOnceFrom;
 
         Allowed = NewCount();
         placed.UnionWith(schedule.Inputs.SelectMany(t => t.Columns).Select(Slot));
@@ -362,7 +364,13 @@ sealed class GpuRecording
     }
 
     /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
-    bool IsAtOnce => ReferenceEquals(digits, GpuCommands.WideDigits);
+    bool HasAtOnce => ReferenceEquals(digits, GpuCommands.WideDigits);
+
+    /// <summary>
+    /// Whether totals are found and used in one pass. On NVIDIA a short input takes a little longer that way than over a tree, by some 4 µs for
+    /// a command on 16,384 rows (RTX 4070 SUPER and 5070 Laptop). AMD and Intel are faster in one pass at every size.
+    /// </summary>
+    bool IsAtOnce => HasAtOnce && doublings >= atOnceFrom;
 
     /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
     /// <param name="words">How many words say a total.</param>
@@ -376,12 +384,26 @@ sealed class GpuRecording
         return said;
     }
 
-    /// <summary>Places for the totals of a column of small numbers, one entry more than there are rows.</summary>
-    int TotalsOf(int source, int rows)
+    /// <summary>Writes the totals of a column of small numbers before each row into the places, one entry more than there are rows.</summary>
+    IEnumerable<Pause> Totals(int source, int rows, int places)
+    {
+        if (!IsAtOnce)
+        {
+            Total(source, 0, rows, places, isWide: false);
+            yield break;
+        }
+
+        var said = Said(rows, 2);
+        yield return default;
+        Run(GpuCommands.TotalsAtOnce, rows, [rows, source, said, places], group: GpuCommands.RowsAtOnce, least: 1);
+        finished.Add(said);
+    }
+
+    /// <summary>A new place for those totals.</summary>
+    int PlaceTotals(int rows)
     {
         var places = NewSlot();
         Place(places, rows, more: 1);
-        Total(source, 0, rows, places, isWide: false);
         return places;
     }
 
@@ -404,7 +426,8 @@ sealed class GpuRecording
 
     IEnumerable<Pause> Expand(int starts, int sizes, int rows, int expanded, int owner, int row)
     {
-        var places = TotalsOf(sizes, rows);
+        var places = PlaceTotals(rows);
+        foreach (var pause in Totals(sizes, rows, places)) yield return pause;
         yield return default;
         finished.Add(places);
         Add(Step.Read, Rows(expanded), places, rows);
@@ -792,7 +815,8 @@ sealed class GpuRecording
             Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources], advance.Kernel + p);
             if (p > 0) finished.AddRange([nexts, owner, member]);
             if (!part.GoesOn) break;
-            var places = TotalsOf(counted, items);
+            var places = PlaceTotals(items);
+            foreach (var _ in Totals(counted, items, places)) Flush();
             Flush();
             finished.Add(counted);
             var (found, total, shares) = (NewCount(), NewCount(), NewCount());
@@ -1183,7 +1207,7 @@ sealed class GpuRecording
                 break;
             }
 
-            case Keep keep when IsAtOnce:
+            case Keep keep when HasAtOnce:
             {
                 var said = Said(Rows(keep.Rows), 2);
                 yield return default;
@@ -1319,7 +1343,7 @@ sealed class GpuRecording
                 Run(GpuCommands.CountKeys, rows, [rows, Slot(gather.Key), places, counted]);
                 yield return default;
                 PlaceColumn(gather.Start, places, more: 1);
-                Total(counted, 0, places, Slot(gather.Start), isWide: false);
+                foreach (var pause in Totals(counted, places, Slot(gather.Start))) yield return pause;
                 yield return default;
                 var members = NewCount();
                 Add(Step.Read, members, Slot(gather.Start), places);
@@ -1393,7 +1417,8 @@ sealed class GpuRecording
 
             case Emplace emplace:
             {
-                var places = TotalsOf(Slot(emplace.Sizes), Rows(emplace.Rows));
+                var places = PlaceTotals(Rows(emplace.Rows));
+                foreach (var pause in Totals(Slot(emplace.Sizes), Rows(emplace.Rows), places)) yield return pause;
                 yield return default;
                 finished.Add(places);
                 Add(Step.Read, Rows(emplace.Made), places, Rows(emplace.Rows));
@@ -1476,7 +1501,8 @@ sealed class GpuRecording
             case WriteBytes write:
             {
                 var pieces = write.Pieces == 1 ? Rows(write.Rows) : Scaled(Rows(write.Rows), write.Pieces);
-                var places = TotalsOf(Slot(write.Length), pieces);
+                var places = PlaceTotals(pieces);
+                foreach (var pause in Totals(Slot(write.Length), pieces, places)) yield return pause;
                 yield return default;
                 finished.Add(places);
                 Add(Step.Read, Rows(write.Size), places, pieces);
