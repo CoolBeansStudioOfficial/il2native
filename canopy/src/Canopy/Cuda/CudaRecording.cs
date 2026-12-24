@@ -16,7 +16,8 @@ sealed record CudaStep(int Kernel, string? Command, int Script, int Rule, int Co
 
 /// <summary>Steps that the card goes over until the last of them finds that nothing is left to do.</summary>
 /// <param name="IsDecidedBefore">Whether the step before the loop decides about the first round too.</param>
-sealed record CudaLoop(IReadOnlyList<CudaNode> Body, bool IsDecidedBefore = false) : CudaNode;
+/// <param name="IsOnce">Whether there is one round at most.</param>
+sealed record CudaLoop(IReadOnlyList<CudaNode> Body, bool IsDecidedBefore = false, bool IsOnce = false) : CudaNode;
 
 /// <summary>An output: where in the state its address and its row count are.</summary>
 sealed record CudaOutput(int Column, int Slot, int Rows);
@@ -50,10 +51,11 @@ sealed class CudaRecording
     int slots;
     int rule = -1;
 
-    public CudaRecording(Schedule schedule, bool capture)
+    /// <param name="isLarge">Whether tables may be so large that rows are grouped by a hash table.</param>
+    public CudaRecording(Schedule schedule, bool capture, bool isLarge)
     {
         this.schedule = schedule;
-        var levels = Levels.Of(schedule.Commands);
+        var levels = Levels.Of(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
         foreach (var level in levels)
@@ -547,18 +549,19 @@ sealed class CudaRecording
     int SlotOrNone(int column) => column < 0 ? 0 : Slot(column);
 
     /// <summary>Sorts rows. Only if there are so many that several blocks do it they need more room.</summary>
-    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order)
+    /// <param name="areSlots">Whether the words are places in the state already, and not columns.</param>
+    IEnumerable<Pause> Sort(IReadOnlyList<int> words, int rows, int order, bool areSlots = false)
     {
         var (one, large, many) = (Rows(Schedule.One), NewCount(), NewCount());
         if (words.Count > CudaSorting.MostWords) Add(Step.Scale, large, one, 1);
-        else Add(Step.IfMore, large, rows, CudaSorting.FewRows, one);
+        else Add(Step.IfMore, large, rows, CudaSorting.RowsInBlock, one);
         Add(Step.If, many, rows, large);
         var (spare, keys, nextKeys, digits) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
         foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, many);
         Place(digits, large, 2 * 4 * 1024);
         var numbers = NewCount();
         for (var i = 1; i < CudaSorting.NumbersFor(words.Count); i++) NewCount();
-        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. words.Select(Slot)], phases: CudaSorting.PhasesFor(words.Count));
+        RunChain(CudaSorting.Sort, [rows, order, spare, keys, nextKeys, digits, numbers, words.Count, .. areSlots ? words : words.Select(Slot)], phases: CudaSorting.PhasesFor(words.Count));
         yield return default;
         Add(Step.Exchange, order, spare, numbers);
         finished.AddRange([spare, keys, nextKeys, digits]);
@@ -608,6 +611,10 @@ sealed class CudaRecording
                 Run(CudaCommands.Expand, [shares, Rows(expand.Rows), places, Slot(expand.Start), Slot(expand.Owner), Slot(expand.Row), total]);
                 break;
             }
+
+            case Grouping grouping:
+                foreach (var pause in Record(grouping)) yield return pause;
+                break;
 
             case Sort sort:
                 PlaceColumn(sort.Order, Rows(sort.Rows));
@@ -1031,6 +1038,119 @@ sealed class CudaRecording
             Run(CudaGrowing.ListNew, [added, before, Slot(merge.New), changed, keys]);
         }
     }
+
+    /// <summary>
+    /// Groups rows by a hash table if a sample shows that it is worth it, and otherwise by sorting. The table's way comes first, so if it is given up
+    /// nothing is lost but the time. The kernels of sorting have no rows if it is not.
+    /// </summary>
+    IEnumerable<Pause> Record(Grouping grouping)
+    {
+        var (sort, divide) = (grouping.Sort, grouping.Divide);
+        var (rows, words) = (Rows(sort.Rows), sort.Words);
+        var (hashed, places, found, groups, sorted) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+        Run(CudaHashing.Sample, [rows, hashed, places, words.Length, .. words.Select(Slot)], isAlone: true);
+        Flush();
+        var (outer, later, results) = (nodes, preparation.ToList(), new List<(int To, int Column)>());
+        nodes = [];
+        preparation.Clear();
+        foreach (var _ in ByTable(grouping, hashed, places, found, groups, results)) Flush();
+        ReleaseFinished();
+        FlushAlone();
+        outer.Add(new CudaLoop(nodes, IsDecidedBefore: true, IsOnce: true));
+        nodes = outer;
+        preparation.AddRange(later);
+
+        // The other way. Its commands are the same, but for the count of rows.
+        Add(Step.IfNot, sorted, rows, found);
+        foreach (var command in grouping.Body)
+        {
+            var other = command switch
+            {
+                Sort c => c with { Rows = CountOf(sorted) },
+                Divide c => c with { Rows = CountOf(sorted) },
+                GroupTotal c => c with { Rows = CountOf(sorted) },
+                PickBest c => c with { Rows = CountOf(sorted) },
+                _ => command,
+            };
+            foreach (var pause in Record(other)) yield return pause;
+            yield return default;
+        }
+
+        Add(Step.If, Rows(divide.Groups), groups, found, Rows(divide.Groups));
+        foreach (var (to, column) in results)
+        {
+            Add(Step.Adopt, Slot(column), to);
+            freeSlots.Push(to);
+        }
+    }
+
+    /// <param name="hashed">How many rows there are, and then <paramref name="found"/> as many if the table was not given up.</param>
+    /// <param name="results">Gets the places that have what is wanted of each group, and the columns that it is for.</param>
+    IEnumerable<Pause> ByTable(Grouping grouping, int hashed, int places, int found, int groups, List<(int To, int Column)> results)
+    {
+        var (one, words) = (Rows(Schedule.One), grouping.Sort.Words);
+        var (taken, isOver, used) = (NewCount(), NewCount(), NewCount());
+        foreach (var zero in new[] { taken, isOver }) Add(Step.Subtract, zero, one, one);
+        var (slots, placeOf, firsts) = (NewSlot(), NewSlot(), NewSlot());
+        Place(slots, places, 8);
+        Place(placeOf, hashed);
+        Place(firsts, places);
+        Run(CudaCommands.Fill, [places, slots, -1, 8]);
+        Run(CudaCommands.Fill, [places, firsts, 0, 4]);
+        Run(CudaHashing.Find, [hashed, slots, places, placeOf, firsts, taken, words.Length, .. words.Select(Slot)]);
+        yield return default;
+
+        // What the table has for each group: where it is, which column it is for, and its bytes, or 0 for first rows.
+        Add(Step.IfNot, found, hashed, isOver);
+        Add(Step.IfNot, used, places, isOver);
+        finished.Add(slots);
+        var given = new List<(int From, int Column, int Bytes)>();
+        foreach (var part in grouping.Body.Skip(2))
+        {
+            if (part is Pick pick)
+            {
+                given.Add((firsts, pick.Row, 0));
+                continue;
+            }
+
+            var (made, size) = (NewSlot(), part is GroupTotal ? 8 : 4);
+            Place(made, used, size);
+            Run(CudaCommands.Fill, [used, made, part is GroupTotal ? 0 : -1, size]);
+            if (part is GroupTotal total)
+            {
+                Run(CudaHashing.Total, [found, placeOf, Slot(total.Value), made]);
+                given.Add((made, total.Total, 8));
+            }
+            else if (part is PickBest best)
+            {
+                Run(CudaHashing.Best, [found, placeOf, made, best.Words.Length, best.Last ? 1 : 0, .. best.Words.Select(Slot)]);
+                given.Add((made, best.Row, 4));
+            }
+        }
+
+        // Only the groups are put in order.
+        var (listed, order) = (NewSlot(), NewSlot());
+        Place(listed, used);
+        RunChain(CudaCommands.Keep, [used, firsts, listed, groups]);
+        yield return default;
+        finished.Add(placeOf);
+        int[] keys = [.. words.Select(_ => NewSlot())];
+        foreach (var key in keys) Place(key, groups);
+        Run(CudaHashing.Words, [groups, listed, firsts, words.Length, .. words.Zip(keys, (w, k) => new[] { Slot(w), k }).SelectMany(p => p)]);
+        yield return default;
+        Place(order, groups);
+        foreach (var pause in Sort(keys, groups, order, areSlots: true)) yield return pause;
+        finished.AddRange(keys);
+        var all = given.ConvertAll(g => (g.From, To: NewSlot(), g.Column, g.Bytes));
+        foreach (var result in all) Place(result.To, groups, Math.Max(result.Bytes, 4));
+        Run(CudaHashing.Give, [groups, order, listed, all.Count, .. all.SelectMany(r => new[] { r.From, r.To, r.Bytes })]);
+        yield return default;
+        finished.AddRange(all.Select(r => r.From).Concat([listed, order, firsts]).Distinct());
+        results.AddRange(all.Select(r => (r.To, r.Column)));
+    }
+
+    /// <summary>The count of the schedule that has a place in the state, for a count that it does not know.</summary>
+    static int CountOf(int place) => place - CudaState.FirstCount;
 
     IEnumerable<int> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) }).SelectMany(c => c);
 }

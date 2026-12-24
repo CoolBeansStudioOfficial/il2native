@@ -369,6 +369,67 @@ public class CommandTests
             }
     }
 
+    /// <summary>
+    /// So many rows that cards may group them by a hash table, which is given up if a sample was wrong about how many groups there are. What the totals
+    /// are of is computed after the rows are sorted, and the rows of groups are looked up before their best ones are found.
+    /// </summary>
+    [Theory]
+    [InlineData(100, 0)]
+    [InlineData(40_000, 0)]
+    [InlineData(500_000, 0)]
+    [InlineData(1_000, 2_500_000)]
+    [InlineData(4_000_000, 0)]
+    public void Groups_of_many_rows(int groups, int alone)
+    {
+        const int Size = (1 << 22) + 1;
+        var random = new Random(groups);
+        int[] low = new int[Size], high = new int[Size], value = Numbers(random, Size, int.MinValue, int.MaxValue);
+        for (var i = 0; i < Size; i++)
+        {
+            // Some groups may have many rows, and all the others one, at the end where a few looks do not tell.
+            var group = i < Size - alone ? random.Next(groups) : groups + i;
+            (low[i], high[i]) = (group * 7919, group % 3);
+        }
+
+        var bench = new Bench();
+        var (rows, table) = bench.Input(high, low, value);
+        var (count, order, start) = (bench.Count(), bench.Column(), bench.Column());
+        int first = bench.Column(), last = bench.Column(), least = bench.Column(), before = bench.Column('w'), total = bench.Column('w'), key = bench.Column();
+        bench.Output(count, first, key, least, last, total);
+        var names = new Dictionary<(int, int), int>();
+        var (firsts, leasts, lasts, totals) = (new List<int>(), new List<int>(), new List<int>(), new List<long>());
+        for (var i = 0; i < Size; i++)
+        {
+            if (names.TryAdd((high[i], low[i]), firsts.Count))
+            {
+                firsts.Add(i);
+                leasts.Add(i);
+                lasts.Add(i);
+                totals.Add(i);
+                continue;
+            }
+
+            var group = names[(high[i], low[i])];
+            if ((uint)value[i] < (uint)value[leasts[group]]) leasts[group] = i;
+            if ((uint)value[i] >= (uint)value[lasts[group]]) lasts[group] = i;
+            totals[group] += i;
+        }
+
+        var sorted = names.OrderBy(n => n.Key.Item1).ThenBy(n => (uint)n.Key.Item2).Select(n => n.Value).ToArray();
+        long[] ones = new long[Size];
+        Array.Fill(ones, 1);
+        var (_, given) = bench.Input(ones);
+        Devices.WithOwn(library => bench.Check(
+            [
+                new Sort([table[0], table[1]], rows, order), new Divide([table[0], table[1]], order, rows, count, start), new Pick(order, start, count, false, first),
+                new Take(first, count, [table[1]], [key]), new PickBest([table[2]], order, rows, start, count, false, least),
+                new Canopy.Parallel.RunningTotal(given[0], rows, before), new GroupTotal(before, order, rows, start, count, total),
+                new PickBest([table[2]], order, rows, start, count, true, last),
+            ],
+            [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
+            devices: Devices.On(library), memory: 1L << 30));
+    }
+
     [Theory, MemberData(nameof(Sizes))]
     public void Moves(int size)
     {

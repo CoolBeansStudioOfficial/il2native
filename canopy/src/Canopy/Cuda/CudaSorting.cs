@@ -14,10 +14,10 @@ namespace Canopy.Cuda;
 /// </remarks>
 static class CudaSorting
 {
-    /// <summary>How many rows a block takes at a time, and the most that one sorts alone, for which each needs more registers.</summary>
-    public const int RowsInBlock = 256 * Each, FewRows = 256 * FewEach;
+    /// <summary>How many rows a block takes at a time, and the most that one sorts alone.</summary>
+    public const int RowsInBlock = 256 * Each;
 
-    const int Each = 12, FewEach = 12;
+    const int Each = 12;
 
     /// <summary>The most words that a block has room for.</summary>
     public const int MostWords = 64;
@@ -28,7 +28,7 @@ static class CudaSorting
     /// <summary>How many numbers in the state it needs for that: where the rows are in the end, what is known of their order, the range of each word, and which digits differ.</summary>
     public static int NumbersFor(int words) => 3 + 6 * words;
 
-    /// <summary>How many rows each thread reads at once where a phase does little else. Fewer blocks fit on the card than of a small kernel, and this keeps its memory as busy.</summary>
+    /// <summary>How many rows each thread reads at once where a phase does little else. Fewer blocks fit on the card than of a small kernel, and this keeps memory as busy.</summary>
     const int Together = 8;
 
     /// <summary>
@@ -52,7 +52,7 @@ static class CudaSorting
         }
         """;
 
-    /// <summary>Where a warp counts the digit of a lane's row. It is found again rather than kept, for the same reason.</summary>
+    /// <summary>Where a warp counts the digit of a lane's row.</summary>
     static string DigitOf(int j) => $"warp * 256u + ((k{j} >> shift) & 255u)";
 
     /// <summary>
@@ -210,25 +210,25 @@ static class CudaSorting
                 sync();
             }
             var size = size_of_number();
-            {{CudaLibrary.Each(FewEach, j => $"var i{j} = first + {32 * j}u;\n")}}
+            {{CudaLibrary.Each(Each, j => $"var i{j} = first + {32 * j}u;\n")}}
             for (uint part = 0u; part < size; part += 32u) {
-                {{CudaLibrary.Each(FewEach, j => $"var from{j} = min(i{j}, rows - 1u);\n")}}
-                {{KeysOf(FewEach)}}
-                {{CudaLibrary.Each(FewEach, j => $"if ({j}u >= each || i{j} >= rows) {{ k{j} = none; }}\n")}}
+                {{CudaLibrary.Each(Each, j => $"var from{j} = min(i{j}, rows - 1u);\n")}}
+                {{KeysOf(Each)}}
+                {{CudaLibrary.Each(Each, j => $"if ({j}u >= each || i{j} >= rows) {{ k{j} = none; }}\n")}}
                 for (uint shift = 0u; shift < min(size - part, 32u); shift += 8u) {
-                    {{Rank(FewEach, j => $"{j}u < each")}}
+                    {{Rank(Each, j => $"{j}u < each")}}
                     sync();
-                    {{CudaLibrary.Each(FewEach, j => $"if ({j}u < each) {{ r{j} += counts[{DigitOf(j)}]; items[r{j}] = k{j}; }}\n")}}
+                    {{CudaLibrary.Each(Each, j => $"if ({j}u < each) {{ r{j} += counts[{DigitOf(j)}]; items[r{j}] = k{j}; }}\n")}}
                     sync();
-                    {{CudaLibrary.Each(FewEach, j => $"if ({j}u < each) {{ k{j} = items[first + {32 * j}u]; }}\n")}}
+                    {{CudaLibrary.Each(Each, j => $"if ({j}u < each) {{ k{j} = items[first + {32 * j}u]; }}\n")}}
                     sync();
-                    {{CudaLibrary.Each(FewEach, j => $"if ({j}u < each) {{ items[r{j}] = i{j}; }}\n")}}
+                    {{CudaLibrary.Each(Each, j => $"if ({j}u < each) {{ items[r{j}] = i{j}; }}\n")}}
                     sync();
-                    {{CudaLibrary.Each(FewEach, j => $"if ({j}u < each) {{ i{j} = items[first + {32 * j}u]; }}\n")}}
+                    {{CudaLibrary.Each(Each, j => $"if ({j}u < each) {{ i{j} = items[first + {32 * j}u]; }}\n")}}
                     sync();
                 }
             }
-            {{CudaLibrary.Each(FewEach, j => $"if ({j}u < each && first + {32 * j}u < rows) {{ order[first + {32 * j}u] = i{j}; }}\n")}}
+            {{CudaLibrary.Each(Each, j => $"if ({j}u < each && first + {32 * j}u < rows) {{ order[first + {32 * j}u] = i{j}; }}\n")}}
         }
 
         // Some rows show whether knowing the ranges of words can save a pass, and whether rows may be in order. If neither is so, all bits are
@@ -314,7 +314,7 @@ static class CudaSorting
             if (is_idle()) { return; }
             var rows = (uint)at(1u);
             var count = arg(8u);
-            if (rows <= {{FewRows}}u && count <= {{MostWords}}u) {
+            if (rows <= {{RowsInBlock}}u && count <= {{MostWords}}u) {
                 if (block == 0u) {
                     if (tid == 0u) {
                         note();
