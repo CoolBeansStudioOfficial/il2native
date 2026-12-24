@@ -20,6 +20,9 @@ sealed class Solver
 
         public General? General { get; set; } = general;
 
+        /// <summary>Whether it is a repeat that finds no values, so that others may see what it has found so far.</summary>
+        public bool MayShare { get; init; }
+
         public int Level { get; set; }
     }
 
@@ -35,46 +38,41 @@ sealed class Solver
     /// <summary>What was put into rules in place of facts and looks at memory more than once.</summary>
     readonly HashSet<(string Rule, string Fact)> replaced = [];
 
-    Solver(Pipeline plan, HashSet<(string, string)> kept)
+    /// <summary>What of that is finished before the pass that the rule is in.</summary>
+    IReadOnlyList<(string Rule, string Fact)> atHand = [];
+
+    /// <param name="shortest">The steps of the plan without what they do not need.</param>
+    Solver(Pipeline plan, IReadOnlyList<PlanStep> shortest, General.Finding found, HashSet<(string, string)> kept)
     {
         (this.plan, this.kept) = (plan, kept);
         tables = plan.Contents.Tables.ToDictionary(t => t.Name);
         functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
-        var shortest = new Shortest(t => tables[t], plan.Outputs).Of(plan.Contents.Stages.SelectMany(s => s.Steps));
-        var (rules, tilings) = General.Of([.. shortest.OfType<RunRule>().Select(s => s.Rule)], shortest.OfType<Repeat>(), plan.Contents);
-        var general = new Queue<General?>(rules);
-        steps = [.. shortest.Select(s => new Step(s, s is RunRule ? general.Dequeue() : null))];
-        assumed = tilings;
+        var (rules, repeats) = (0, 0);
+        steps = [.. shortest.Select(step => step is RunRule run ? new Step(step, found.Others.Contains(rules++) ? null : General.From(run.Rule, name => tables[name])) : new Step(step, null) { MayShare = !found.WithValues.Contains(repeats++) })];
+        assumed = found.Tilings;
     }
 
     public static Pipeline Solve(Pipeline plan)
     {
-        var (solver, solved) = Solve(plan, []);
+        var shortest = Shortest.Of(plan.Contents, plan.Outputs);
+        var found = General.Find([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
+        var (solver, solved) = Solve([]);
 
         // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
-        // is stored for others anyway, reading it is less.
-        HashSet<(string, string)> stored = [.. solver.replaced.Where(r => solver.IsAtHand(r.Rule, r.Fact))];
-        if (stored.Count == 0) return solved;
-        var reading = Solve(plan, stored).Solved;
-        return StepsOf(reading) <= StepsOf(solved) ? reading : solved;
+        // is stored for others anyway, reading it is less. It takes no more passes: those there are stay right, because the fact is finished
+        // before the pass that reads it, and what it is made from is needed by one rule less.
+        return solver.atHand.Count == 0 ? solved : Solve([.. solver.atHand]).Solved;
 
-        static int StepsOf(Pipeline plan) => plan.Contents.Stages.Sum(s => s.Steps.Count);
+        (Solver Solver, Pipeline Solved) Solve(HashSet<(string, string)> kept)
+        {
+            var solver = new Solver(plan, shortest, found, kept);
+            solver.Tile();
+            solver.Eliminate();
+            solver.PassThrough();
+            solver.Share();
+            return (solver, solver.Combined());
+        }
     }
-
-    static (Solver Solver, Pipeline Solved) Solve(Pipeline plan, HashSet<(string, string)> kept)
-    {
-        var solver = new Solver(plan, kept);
-        solver.Tile();
-        solver.Eliminate();
-        solver.PassThrough();
-        solver.Share();
-        return (solver, solver.Combined());
-    }
-
-    /// <summary>Whether a fact is finished before the pass that a rule is in.</summary>
-    bool IsAtHand(string rule, string fact) =>
-        steps.Where(s => Produces(s).Contains(fact)).ToList() is { Count: > 0 } producers && steps.Where(s => s.General?.Rule == rule).ToList() is { Count: > 0 } readers
-        && readers.All(r => producers.All(p => p.Level < r.Level));
 
     // What steps read and produce.
 
@@ -188,62 +186,44 @@ sealed class Solver
 
     // Repeats.
 
-    /// <summary>
-    /// Lets repeats grow together. A repeat may see what another one has found so far if that can only add to what it finds
-    /// itself. Both then need as many rounds as the longer one, and not as many as both.
-    /// </summary>
+    /// <summary>Lets repeats grow together, and puts every step after those that it needs. See <see cref="RoundSharing"/>.</summary>
     void Share()
     {
-        for (var i = 0; i < steps.Count; i++)
+        var sharing = steps.Index().Where(s => s.Item.MayShare).ToList();
+        if (sharing.Count < 2) return;
+        var pairs = sharing.SelectMany(one => sharing.Where(other => other.Index > one.Index).Select(other => (One: one.Index, Other: other.Index))).ToList();
+        var types = plan.Contents.Types.ToDictionary(t => t.Name);
+        var input = new RepeatSharing.Input();
+        var flat = new Flat(
+            new(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name)), (input.Node, input.Inside, input.Together, input.Owner),
+            [.. pairs.Select(p => ((IReadOnlyList<Rule>)[.. RulesOf(steps[p.One].Plan), .. RulesOf(steps[p.Other].Plan)], true))], [], name => functions[name], out _);
+        var all = input.Equation.AddRange([.. steps.Select((_, i) => new Equation(i, -1))]);
+        var needs = NeedsOf();
+        for (var i = 0; i < steps.Count; i++) input.Need.AddRange([.. needs[i].Select(n => new Need(all[i], all[n]))]);
+        input.Pair.AddRange([.. pairs.Select((p, i) => new Pair(all[p.One], all[p.Other], flat.Groups[i]))]);
+        var result = RepeatSharing.Run(input, Device.SingleCore);
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var before = output.RepeatsBefore.ToDictionary(r => r.Step.Index, r => r.Number);
+        var groups = sharing.GroupBy(s => before[s.Index]).ToList();
+        if (groups.Count == sharing.Count) return;
+        foreach (var group in groups)
         {
-            if (steps[i].Plan is not Repeat first || !IsPlain(first)) continue;
-            for (var j = i + 1; j < steps.Count; j++)
-            {
-                if (steps[j].Plan is not Repeat second || !IsPlain(second) || !IsReachedOnlyThrough(steps[i], steps[j])) continue;
-                var rules = first.Rules.Concat(second.Rules).ToSeq();
-                var grows = first.Grows.Concat(second.Grows).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToSeq();
-                if (Findings.Of([(rules, true)], [], f => functions[f], t => tables[t], n => plan.Contents.Types.FirstOrDefault(t => t.Name == n)).Faults.Count > 0) continue;
-                first = new Repeat(first.Name + " with " + second.Name, first.BoundedBy + "; " + second.BoundedBy, grows, rules);
-                steps[i].Plan = first;
-                steps.RemoveAt(j);
-                j = i;
-            }
+            var repeats = group.Select(s => (Repeat)s.Item.Plan).ToList();
+            group.First().Item.Plan = new Repeat(
+                string.Join(" with ", repeats.Select(r => r.Name)), string.Join("; ", repeats.Select(r => r.BoundedBy)),
+                repeats.SelectMany(r => r.Grows).Distinct().OrderBy(f => f, StringComparer.Ordinal).ToSeq(), repeats.SelectMany(r => r.Rules).ToSeq());
         }
 
-        Sort();
-
-        // Values that still improve would be passed on again and again, so only facts without one are worth it.
-        bool IsPlain(Repeat repeat) => repeat.Grows.All(f => tables[f] is FactTable { HasValue: false, Nesting: 0 } or FactTable { Combine: Combining.Union, Nesting: 0 });
+        // What needs none of the repeats that end next comes before them.
+        HashSet<Step> joined = [.. groups.SelectMany(g => g.Skip(1)).Select(s => s.Item)];
+        steps = [.. steps.Index().OrderBy(s => before[s.Index]).ThenBy(s => s.Item.MayShare).Select(s => s.Item).Where(s => !joined.Contains(s))];
     }
 
-    /// <summary>Puts every step after those that produce what it reads.</summary>
-    void Sort()
+    /// <summary>For each step those that make what it reads, which come before it.</summary>
+    List<List<int>> NeedsOf()
     {
-        var (waiting, sorted) = (steps.ToList(), new List<Step>());
-        while (waiting.Count > 0)
-        {
-            var next = waiting.First(step => !waiting.Any(other => other != step && Produces(other).Any(f => Reads(step).Contains(f))));
-            sorted.Add(next);
-            waiting.Remove(next);
-        }
-
-        steps = sorted;
-    }
-
-    /// <summary>Whether nothing between two steps needs the first and is needed by the second.</summary>
-    bool IsReachedOnlyThrough(Step first, Step second)
-    {
-        var (from, to) = (steps.IndexOf(first), steps.IndexOf(second));
-        var made = new HashSet<string>(Produces(first));
-        for (var i = from + 1; i < to; i++)
-        {
-            if (!Reads(steps[i]).Any(made.Contains)) continue;
-            var produced = Produces(steps[i]).ToList();
-            if (produced.Any(f => Reads(second).Contains(f) || Produces(second).Contains(f))) return false;
-            made.UnionWith(produced);
-        }
-
-        return true;
+        var producers = steps.SelectMany((s, i) => Produces(s).Select(f => (Fact: f, Step: i))).ToLookup(p => p.Fact, p => p.Step);
+        return [.. steps.Select((s, i) => Reads(s).SelectMany(f => producers[f]).Where(p => p != i).Distinct().ToList())];
     }
 
     // Combination.
@@ -253,10 +233,13 @@ sealed class Solver
     /// </summary>
     Pipeline Combined()
     {
-        // Everything that a step needs comes before it.
-        var producers = steps.SelectMany((s, i) => Produces(s).Select(f => (Fact: f, Step: i))).ToLookup(p => p.Fact, p => p.Step);
         var kinds = new List<General>();
-        var levels = Fused.Levels([.. steps.Select((s, i) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)[.. Reads(s).SelectMany(f => producers[f]).Where(p => p != i).Distinct()]))]);
+        List<(string Rule, string Fact)> again = [.. replaced];
+        IReadOnlyList<int> Those(Func<Step, bool> isOne) => [.. steps.Index().Where(s => isOne(s.Item)).Select(s => s.Index)];
+        var (levels, toRead) = Fused.Levels(
+            [.. steps.Zip(NeedsOf(), (s, needs) => (s.General is { } general ? KindOf(general) : -1, (IReadOnlyList<int>)needs))],
+            [.. again.Select(a => (Those(s => s.General?.Rule == a.Rule), Those(s => Produces(s).Contains(a.Fact))))]);
+        atHand = [.. toRead.Select(i => again[i])];
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();

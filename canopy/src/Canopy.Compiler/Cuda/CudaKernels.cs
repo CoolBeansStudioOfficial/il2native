@@ -26,8 +26,12 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     readonly SortedSet<int> sizes = [];
     StringBuilder looked = new(), called = new();
 
+    /// <summary>Columns that other threads write while the kernel runs. A thread must not remember what it has read of them.</summary>
+    readonly HashSet<int> live = [];
+
     void Begin()
     {
+        live.Clear();
         functions.Clear();
         sets.Clear();
         pointers.Clear();
@@ -41,13 +45,16 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     readonly List<IReadOnlyList<CodeLine>> pieces = [];
 
     /// <summary>Puts what a body does into a kernel's text, with the functions that it calls.</summary>
-    string Lines(KernelWriter body, int number = 0)
+    string Lines(KernelWriter body, int number = 0) => Piece([.. Code(body, number)]);
+
+    /// <summary>What a body does, with the functions that it calls among those of the kernel.</summary>
+    IReadOnlyList<CodeLine> Code(KernelWriter body, int number = 0)
     {
         pointers.UnionWith(body.Lines.Names);
         sizes.UnionWith(body.Lines.Sizes);
         sets.UnionWith(body.Lines.Sets);
         functions.UnionWith(body.Lines.Functions);
-        return Piece([.. body.Lines.Code.Select(l => l with { Depth = l.Depth + 1, A = l.Do == Act.Call ? recorder.Bodies[l.A].Rank : l.Do == Act.ReturnAll ? number : l.A })]);
+        return [.. body.Lines.Code.Select(l => l with { Depth = l.Depth + 1, A = l.Do == Act.Call ? recorder.Bodies[l.A].Rank : l.Do == Act.ReturnAll ? number : l.A })];
     }
 
     string Piece(params CodeLine[] lines)
@@ -76,19 +83,27 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
         foreach (var function in recorder.Bodies.CalledBy(functions)) AddFunction(function);
         foreach (var set in sets) AddHas(recorder.Sets[set]);
         var declared = new StringBuilder();
-        foreach (var column in pointers) declared.Append($"own {PointerOf(column)} c{column};\n");
-        foreach (var column in sizes) declared.Append($"own uint n{column};\n");
+        string Place(int column) => $"({PointerOf(column)})state[slots + {2 * column}u]";
+        string Size(int column) => $"(uint)(state[slots + {2 * column + 1}u] >> {SizeOf(column) switch { 8 => 3, 4 => 2, _ => 0 }}u)";
+
+        // There are not registers enough for very many. Reading again where a column is takes less than putting that aside.
+        var areKept = pointers.Count <= MostKept;
+        foreach (var column in pointers) declared.Append(areKept ? $"own {PointerOf(column)} c{column};\n" : $"const ulong c{column} = {Place(column)};\n");
+        foreach (var column in sizes) declared.Append(areKept ? $"own uint n{column};\n" : $"const uint n{column} = {Size(column)};\n");
         declared.Append(own).Append(looked).Append(called).Append("void find_columns() {\n");
-        foreach (var column in pointers) declared.Append($"    c{column} = ({PointerOf(column)})state[slots + {2 * column}u];\n");
-        foreach (var column in sizes) declared.Append($"    n{column} = (uint)(state[slots + {2 * column + 1}u] / {SizeOf(column)}ul);\n");
+        foreach (var column in areKept ? pointers : []) declared.Append($"    c{column} = {Place(column)};\n");
+        foreach (var column in areKept ? sizes : []) declared.Append($"    n{column} = {Size(column)};\n");
         kernels.Add(declared.Append("}\n").Append(text).ToString());
     }
 
     int SizeOf(int column) => recorder.StoredAs(column) switch { Primitive.I64 => 8, Primitive.U8 => 1, _ => 4 };
 
-    string PointerOf(int column) => recorder.StoredAs(column) switch { Primitive.I64 => "ulong*", Primitive.U8 => "byte*", _ => "uint*" };
+    string PointerOf(int column) => (live.Contains(column) ? "live " : "") + recorder.StoredAs(column) switch { Primitive.I64 => "ulong*", Primitive.U8 => "byte*", _ => "uint*" };
 
     const string Find = "find_columns();";
+
+    /// <summary>Of how many columns a thread keeps the places in registers.</summary>
+    const int MostKept = 40;
 
     public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows)
     {
@@ -235,14 +250,14 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
             ) {
                 var size = n{{layout.Slots}} / 2u;
                 if (size == 0u) { return false; }
-                var slots_ = (ulong*)c{{layout.Slots}};
+                var slots_ = ({{(live.Contains(layout.Slots) ? "live " : "")}}ulong*)c{{layout.Slots}};
                 var hash = {{held.Select((_, i) => i).Aggregate("0u", (hash, i) => $"hash_word({hash}, w{i})")}};
                 var place = hash % size;
                 while (true) {
                     var other = slots_[place];
                     if (other == 0xfffffffffffffffful) { return false; }
                     var row = (uint)other;
-                    if ((uint)(other >> 32) == hash && {{string.Join(" && ", held.Select((column, i) => $"c{column}[row] == w{i}"))}}) { return true; }
+                    if ((uint)(other >> 32) == hash && row < 0xfffffffeu && {{string.Join(" && ", held.Select((column, i) => $"c{column}[row] == w{i}"))}}) { return true; }
                     place += 1u;
                     if (place == size) { place = 0u; }
                 }

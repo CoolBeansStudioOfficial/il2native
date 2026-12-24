@@ -109,6 +109,12 @@ public sealed record Divide(int[] Words, int Order, int Rows, int Groups, int St
 /// <summary>The row at the beginning, or the end, of each group.</summary>
 public sealed record Pick(int Order, int Start, int Groups, bool Last, int Row) : Command;
 
+/// <summary>
+/// The row of each group whose words come first, or last, in the order that <see cref="Sort"/> would give them. Of rows that are
+/// equal it is the one with the lowest number, or the highest.
+/// </summary>
+public sealed record PickBest(int[] Words, int Order, int Rows, int Start, int Groups, bool Last, int Row) : Command;
+
 /// <summary>The 64-bit total of each group. It wraps.</summary>
 public sealed record GroupTotal(int Value, int Order, int Rows, int Start, int Groups, int Total) : Command;
 
@@ -129,7 +135,8 @@ public sealed record Scatter(int At, int Value, int Rows, int Places, int Result
 /// <summary>
 /// Gives each row the first row of its group. Rows that lead to each other along links are in one group.
 /// </summary>
-public sealed record Collapse(int From, int To, int Links, int Rows, int Group) : Command;
+/// <param name="IsEitherWay">Whether each link leads both ways.</param>
+public sealed record Collapse(int From, int To, int Links, int Rows, int Group, bool IsEitherWay = false) : Command;
 
 /// <summary>Puts rows with equal keys together, on the CPU in their order. Rows whose key is not a place are left out.</summary>
 /// <param name="Value">What is kept of each row, or <see cref="Schedule.RowNumber"/>.</param>
@@ -319,14 +326,20 @@ public sealed record Push(int Kernel, int[] Facts, int[] Reads, int[] Counts, in
 /// <param name="Rows">How many rows could have it.</param>
 /// <param name="Known">A bit for each row that has it.</param>
 /// <param name="New">On a graphics card, a bit for each row that has it since the last round, or -1 if nothing waits for it.</param>
-public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known, int New);
+/// <param name="Later">Another column of such bits, for those that are gone on with later.</param>
+public sealed record SpreadFact(int Words, bool IsSmallest, int Rows, int Known, int New, int Later = -1);
 
 /// <summary>Rows that have a fact as soon as others have one.</summary>
 /// <param name="From">Which of the facts they wait for.</param>
 /// <param name="Start">Where the links of each of its rows begin, or -1 if each has the one with its own number.</param>
 /// <param name="Members">The rows they lead to.</param>
 /// <param name="To">Which of the facts those rows get.</param>
-public sealed record SpreadLink(int From, int Start, int Members, int To);
+/// <param name="Kernel">
+/// If values spread: a kernel that writes the links, each with what it does to a value on its way. From them shortcuts are found if
+/// there are long chains. Without values it is -1.
+/// </param>
+/// <param name="Rows">How many links that kernel writes.</param>
+public sealed record SpreadLink(int From, int Start, int Members, int To, int Kernel = -1, int Rows = 0);
 
 /// <summary>Finds the rows whose bit is set, in order.</summary>
 public sealed record Unpack(int Bits, int Words, int Kept, int Index) : Command;
@@ -342,6 +355,56 @@ public sealed record Count(int Kernel, int Rows, int[] Reads, int[] Counts, int 
 /// <param name="Marks">The columns of bits it changes in place.</param>
 /// <param name="Changed">A column with one row, which the kernel of a graphics card sets if it marks something.</param>
 public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[] Marks, int Changed) : Command;
+
+/// <summary>
+/// Makes all facts of a repeat at once, without rounds. A new fact is taken by whoever has nothing to do, and gives more. If a table turns out to
+/// be too short, it gets longer and everybody goes on.
+/// </summary>
+/// <param name="Given">The row counts of what there is to begin with: first what other rules found of each fact, and then the rows of rules that wait for no fact.</param>
+/// <param name="Control">A column in which the threads count.</param>
+/// <param name="Tasks">How many tasks a block of threads has at most.</param>
+/// <param name="TaskWords">How many words each of them has.</param>
+/// <param name="Made">Where to put how many rows each of some rules has made.</param>
+public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made) : Command;
+
+/// <summary>The table of a fact that a <see cref="Flow"/> or an <see cref="Advance"/> makes, and what finds its rows.</summary>
+/// <param name="Rows">Where the number of rows goes.</param>
+/// <param name="Candidates">How many rows others found.</param>
+/// <param name="Columns">The columns that have an entry for each row.</param>
+/// <param name="Ready">One that says which rows are written, or -1.</param>
+/// <param name="Slots">What finds rows by a hash, or -1.</param>
+/// <param name="Held">The columns that this hash is of.</param>
+/// <param name="IsKeyed">Whether these have so few bits that they are what finds a row themselves.</param>
+/// <param name="Indexes">What finds rows by other hashes: the first row of each list.</param>
+/// <param name="Places">How many rows there are that it can be about, or -1.</param>
+/// <param name="Firsts">What finds rows by those.</param>
+/// <param name="Sizes">How many each of those has, or -1.</param>
+/// <param name="Problem">What to say if there are two values for one fact, or null if it has none.</param>
+/// <param name="TooDeep">What to say if rows are nested too deep, or null if they are not nested.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Ready, int Slots, int[] Held, bool IsKeyed, int[] Indexes, int Places, int[] Firsts, int Sizes, string? Problem, string? TooDeep)
+{
+    internal IEnumerable<int> All => [.. Columns, Ready, Slots, .. Indexes, .. Firsts, Sizes];
+}
+
+/// <summary>
+/// Makes all facts of a repeat round by round, with one kernel for each part that rules have, however many rules and facts there are. For a card on which
+/// threads may not wait for each other.
+/// </summary>
+/// <param name="Kernel">The first of the kernels: one for each part of rules, one that gives new facts their rows, one that finds out which are new, and one
+/// that makes what they are found by larger.</param>
+/// <param name="Given">The same as for <see cref="Flow"/>.</param>
+/// <param name="Uses">For each fact, and then for all that is there to begin with, what each row is for: how many rules read it.</param>
+/// <param name="Parts">What rules do in each part.</param>
+/// <param name="RecordWords">How many words say all of a fact.</param>
+public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, FlowTable[] Facts, int[] Made) : Command;
+
+/// <summary>What some part of all rules does.</summary>
+/// <param name="HasFacts">Whether it gives facts.</param>
+/// <param name="GoesOn">Whether it gives rows for the next part.</param>
+/// <param name="HasLists">Whether some of those are found one after another.</param>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed record AdvancePart(bool HasFacts, bool GoesOn, bool HasLists);
 
 /// <summary>What the rounds of a <see cref="Loop"/> are for.</summary>
 public enum Rounds

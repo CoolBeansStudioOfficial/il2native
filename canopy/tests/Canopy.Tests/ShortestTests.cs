@@ -83,8 +83,22 @@ public class ShortestTests
 
         """;
 
+    static string AlongLargest(string more) => $$"""
+            [Rule] static Facts<Up> Ups(Table<L> ls) => from l in ls select new Up(l.From, l.To);
+        }
+        [Repeat(BoundedBy = "paths")] static class R
+        {
+            {{more}}
+            [Rule] static Facts<Got> ByLargest(Table<N> ns) => from n in ns.Rows from up in n.Up where up.Got select new Got(n);
+            [Rule] static Facts<Got> First(Table<N> ns) => from n in ns.Rows where n.Has select new Got(n);
+        }
+
+        """;
+
     public static TheoryData<string, string, bool> Ways => new()
     {
+        { "all links and the largest of them", AlongLargest("[Rule] static Facts<Got> Given(Table<L> ls) => from l in ls where l.To.Got select new Got(l.From);"), true },
+        { "some links and the largest of all", AlongLargest("[Rule] static Facts<Got> Given(Table<L> ls) => from l in ls where l.To.Got && l.X > 0 select new Got(l.From);"), false },
         { "begins at links with a certain number", Spread("Table<L> ls) => from l in ls where l.X == 2 select new Got(l.From)"), true },
         { "begins at rows with equal values", Spread("Table<N> ns) => from n in ns.Rows where n.Has == n.Odd select new Got(n)"), true },
         { "begins where a link leads to itself", Spread("Table<L> ls) => from l in ls where l.From == l.To select new Got(l.To)"), true },
@@ -158,6 +172,66 @@ public class ShortestTests
             Assert.True(isDetour == steps is [Repeat], $"{name} became\n{string.Join("\n", steps.Select(PlanText.Write))}");
         });
     }
+
+    /// <summary>
+    /// A program whose rules say much of the same in several ways: facts that spread along links, along what other rules make of links, along a
+    /// tree, or in a repeat before.
+    /// </summary>
+    static string Random(int seed)
+    {
+        var random = new Random(seed);
+        string One(params string[] ways) => ways[random.Next(ways.Length)];
+        string Test(string row) => One($"{row}.Has", $"{row}.Odd", $"!{row}.Odd", $"{row}.Has && {row}.Odd", $"{row}.Has || {row}.Odd", $"{row}.Has == {row}.Odd");
+        string Links(string also = "") => One("", "", "where l.X > 0", "where l.X == 1", "where l.X != 2", "where l.From.Has", "where l.From == l.To") + also;
+
+        string Begin(string fact) => One(
+            $"[Rule] static Facts<{fact}> NAME(Table<N> ns) => from n in ns.Rows where {Test("n")} select new {fact}(n);",
+            $"[Rule] static Facts<{fact}> NAME(Table<L> ls) => from l in ls {Links()} select new {fact}(l.{One("From", "To")});",
+            $"[Rule] static Facts<{fact}> NAME(Table<N> ns) => from n in ns.Rows where n.Up != null select new {fact}(n);",
+            $"[Rule] static Facts<{fact}> NAME(Table<Gives> gs) => from g in gs where {Test("g.From")} select new {fact}(g.To);",
+            $"[Rule] static Facts<{fact}> NAME(Table<N> ns) => from n in ns.Rows from up in n.{One("Up", "Least")} where {Test("up")} select new {fact}({One("n", "up")});");
+
+        string Go(string fact) => One(
+            $"[Rule] static Facts<{fact}> NAME(Table<L> ls) => from l in ls where l.{One("From.", "To.")}{fact} {One("", "", "&& l.X > 0", "&& l.X == 1", "&& l.X != 2", "&& l.To.Odd")} select new {fact}(l.{One("From", "To")});",
+            $"[Rule] static Facts<{fact}> NAME(Table<Gives> gs) => from g in gs where g.{One("From", "To")}.{fact} {One("", "", "&& g.From != g.To", "&& g.To.Odd")} select new {fact}(g.{One("From", "To")});",
+            $"[Rule] static Facts<{fact}> NAME(Table<N> ns) => from n in ns.Rows from up in n.{One("Up", "Least")} where up.{fact} {One("", "", "&& n.Odd")} select new {fact}(n);",
+            $"[Rule] static Facts<{fact}> NAME(Table<N> ns) => from n in ns.Rows from up in n.{One("Up", "Least")} where n.{fact} select new {fact}(up);",
+            $"[Rule] static Facts<{fact}> NAME(Table<L> ls, Table<L> others) => from l in ls where l.From.{fact} join o in others on l.To equals o.From {One("", "where o.X > 0", "where o.To.Has")} select new {fact}({One("o.To", "l.To")});",
+            $"[Rule] static Facts<{fact}> NAME(Table<L> ls, Table<Gives> gs) => from l in ls where l.From.{fact} join g in gs on l.To equals g.From select new {fact}({One("g.To", "l.To")});",
+            $"[Rule] static Facts<{fact}> NAME(Table<L> ls) => from l in ls where l.From.{fact} && l.To.{fact} select new {fact}(l.{One("From", "To")});");
+
+        var rules = new List<string>();
+        for (var i = random.Next(1, 3); i > 0; i--) rules.Add(Begin("Got"));
+        for (var i = random.Next(1, 4); i > 0; i--) rules.Add(Go("Got"));
+        if (random.Next(2) == 0) rules.Add("[Rule] static Facts<Got> NAME(Table<Tree> ts) => from t in ts select new Got(t.N);");
+        if (random.Next(2) == 0) rules.Add(One("[Rule] static Facts<Got> NAME(Table<Of> all) => from one in all select new Got(one.First);", "[Rule] static Facts<Got> NAME(Table<N> ns) => from n in ns.Rows where n.Of select new Got(n);"));
+        if (random.Next(3) == 0) rules.Add(rules[random.Next(rules.Count)]);
+        string Named(IEnumerable<string> all, string name) => string.Join("\n    ", all.OrderBy(_ => random.Next()).Select((rule, i) => rule.Replace("NAME", $"{name}{i}")));
+        return Start.Replace("[typeof(R)]", "[typeof(Q), typeof(R)]") + $$"""
+                [Rule] static Facts<Up> Ups(Table<L> ls) => from l in ls where l.X {{One("> 0", "== 1", "== 2")}} select new Up(l.From, l.To);
+                [Rule] static Facts<Least> Leasts(Table<L> ls) => from l in ls {{Links()}} select new Least(l.From, l.To);
+                [Rule] static Facts<Tree> Down(Table<N> ns) => from step in ns.SolveDown(n => n.Up, false, (n, has) => {{One("has || n.Has", "(has && n.Odd) || n.Has", "has || (n.Has && n.Odd)", "n.Odd ? has : n.Has", "n.Odd ? n.Has : !has")}}) where step.After select new Tree(step.Row);
+                [Rule] static Facts<Gives> Give(Table<L> ls) => from l in ls {{Links()}} select new Gives({{One("l.From, l.To", "l.To, l.From", "l.From, l.From")}});
+                {{One("", "[Rule] static Facts<Gives> More(Table<N> ns) => from n in ns.Rows from up in n.Up select new Gives(n, up);")}}
+            }
+            [Fact(Combine.Min)] public readonly partial record struct Least(Ref<N> N, Ref<N> Of);
+            [Repeat(BoundedBy = "paths")] static class Q
+            {
+                {{Named([Begin("Of"), Go("Of"), .. random.Next(2) == 0 ? new[] { Go("Of") } : []], "Q")}}
+            }
+            [Repeat(BoundedBy = "paths")] static class R
+            {
+                {{Named(rules, "R")}}
+            }
+
+            """ + End;
+    }
+
+    /// <summary>Whatever is left out, the same is found.</summary>
+    [Theory]
+    [InlineData(0, 40)]
+    [InlineData(1000, 40)]
+    public void Random_detours_agree(int from, int count) => Parallel.For(from, from + count, new ParallelOptions { MaxDegreeOfParallelism = 4 }, seed => Agree($"program {seed}", Random(seed), _ => { }));
 
     static void Agree(string name, string source, Action<Pipeline> check)
     {

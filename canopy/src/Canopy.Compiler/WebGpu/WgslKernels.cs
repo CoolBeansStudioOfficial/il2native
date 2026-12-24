@@ -238,7 +238,11 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     /// shares that out evenly among its members. A thread then goes on with what it finds for a while, so that a round gets many
     /// steps ahead and not one. Rows that many wait for, and what a thread does not get to, are left to the next round.
     /// </summary>
-    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed)
+    public override bool HasShortcuts(IReadOnlyList<Spreading> given) => false;
+
+    public override KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link) => throw new NotSupportedException();
+
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing)
     {
         var facts = given.Where(f => f.Uses.Count > 0).ToList();
         List<Spreading> all = [.. facts, .. given.Except(facts)];

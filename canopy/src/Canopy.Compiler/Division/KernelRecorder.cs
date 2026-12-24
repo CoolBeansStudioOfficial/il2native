@@ -2,6 +2,11 @@ using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Division;
 
+/// <summary>Where a new fact is until it has a row: its columns, and the words that tell facts apart.</summary>
+/// <param name="Depth">Where it says how deep the row is nested.</param>
+/// <param name="Most">How deep it may be, or zero if whoever makes the row looks at that.</param>
+sealed record FactRecord(IReadOnlyList<int> Columns, IReadOnlyList<int> Values, IReadOnlyList<int> Words, int Depth = 0, int Most = 0);
+
 /// <summary>What all kernels of a division have in common.</summary>
 /// <param name="storage">How each column is stored.</param>
 sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> storage, Target target)
@@ -26,6 +31,9 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     /// <summary>What kind of number each column has.</summary>
     public IEnumerable<Primitive> Columns => storage.Select((_, i) => StoredAs(i));
+
+    /// <summary>For a repeat without rounds: where each of its facts is kept until it has a row.</summary>
+    public IReadOnlyList<FactRecord> Records { get; set; } = [];
 
     public Primitive StoredAs(int column) => storage[column] switch { 'w' => Primitive.I64, 'b' or 's' => Primitive.U8, _ => Primitive.I32 };
 

@@ -49,26 +49,51 @@ static class Limits
             Apply or Count or Mark => Proven(EachRow, "one look at each row"),
             Produce => BestKnown(
                 "look at each row and each match once, or what a circle of joins can have at most",
-                "no row is gone over that leads to nothing, and in a circle each row takes the shorter way. That is proven to be the least where joins form no circle, and for the worst case of a single one. For inputs with few results in a circle, better may be possible",
-                "Yannakakis, VLDB 1981, without circles. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with them"),
+                "no row is gone over that leads to nothing, and in a circle each row takes the shorter way. Without circles that is proven to be the least if results keep what the rows were joined by. "
+                + "Where they do not, many matches can give one result, and a method that needs fewer steps in the worst case is proven but not used here. "
+                + "It is proven for the worst case of a single circle too. For inputs with few results in it, better may be possible, and for several circles through each other this is not proven",
+                "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles"),
             Emplace => Proven("read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => Proven("read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
             Update => Proven(EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Hellman and JaJa, for lists"),
-            Keep or Expand or Take or Concat or Scatter or Pick or Unpack or WriteBytes => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
-            Divide or GroupTotal or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
+            Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven("read each row and write each result once", "a total of the sizes, and then every row in its place"),
+            WriteBytes when on == Backend.Cpu => Proven("read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
+            WriteBytes when on == Backend.Cuda => Proven(
+                "read each piece and write each byte once", "a total of the sizes, and then pieces and bytes are merged, so that every warp takes an equal share of both together, whatever the sizes are",
+                "Green, McColl and Bader, GPU Merge Path, 2012"),
+            WriteBytes => Proven(
+                "read each piece and write each byte once",
+                "a total of the sizes, and then one search among all pieces for each 1,024 bytes. Each word is looked for only among the pieces between, which takes no more steps than there are words and pieces, up to a constant"),
+            PickBest or GroupTotal => Proven(EachRow, "one pass over the groups that were found already. Only what a group has of several cores' rows is put together in the end"),
+            Divide or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
             Gather { Words: not null } => Proven(
                 EachRow, "a count for each key, a total of the counts, and every row in its place. Numbers that are close to each other are places themselves, and others get one from a hash",
                 "Schuh, Chen and Dittrich, SIGMOD 2016, where arrays were the fastest for such numbers, and still did well where only one of 20 was there"),
+            Gather when on == Backend.Cuda => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place. Rows with the same key that 32 threads look at together are counted at once"),
             Gather => Proven(EachRow, "a count for each key, a total of the counts, and every row in its place"),
             Settle => Proven(EachRow, "one look at each fact if they are in order. Otherwise each goes to the place of its row, and those places are gone over once"),
             Prefer => BestKnown(
                 "go on with each fact once, when its value is final", "the best of what waits first, in parts large enough for all cores",
                 "Dijkstra 1959, and for many at a time Meyer and Sanders 2003. " + FewerRounds),
+            Flow => BestKnown(
+                "go on with each fact once", "each fact is taken once, by whoever has nothing to do, and looked up in a constant number of steps on average. Blocks of threads share out whatever their facts lead to, and all blocks what a single one does if that is much. Nobody waits for others, so the time is that of the longest chain of facts or of all the work",
+                "Chen and others, Atos, ICPP 2022, for queues instead of rounds, where blocks that share their work were the fastest. Shmueli, 1993, for why no method can know the fewest facts"),
+            Advance => BestKnown(
+                "as many rounds as facts must wait for each other, and each fact once", "each fact is gone on with in the round after it was found, and looked up in a constant number of steps on average. A round has the same few kernels however many rules there are",
+                "Sun and others, arXiv 2604.20073, for the same phases of several rules together. " + FewerRounds),
+            Merge when on == Backend.Cpu => BestKnown(
+                EachRow, "a look in a hash table for each row, which takes a constant number of steps on average if the hash spreads keys as evenly as chance does. Each slot has the key or its hash beside the row, so words are read only where they are the same, and memory is asked for the slots of 64 rows at once",
+                "Pagh, Pagh and Ruzic, arXiv cs/0612055, for how evenly is enough. Gross, ten Wolde and Boncz, CIDR 2025, for hashes in slots, and Chen, Ailamaki, Gibbons and Mowry, TODS 2007, for asking at once. Both were measured to be faster here too"),
+            Chain when on == Backend.Cpu => Proven(EachRow, "each row is put before the others with its hash"),
             Chain or Merge => Proven(EachRow, "a look in a hash table for each row, which takes a constant number of steps on average"),
             Climb => Proven(EachRow, "each row is solved once. A chain that would keep one core busy too long is divided at rows picked at random"),
             Rise => Proven(EachRow, "each row is solved once, and handed to its parent. Trying all states has shown that the order of children does not matter"),
             Ascend => Proven(EachRow, "each row is solved once, after its children"),
             Walk => Proven(EachRow, "each row is marked once, by whichever core comes first"),
+            Collapse { IsEitherWay: true } => BestKnown(
+                "look at each row and each link once",
+                "every row knows one before it that is in its group. Each link brings two of these together, and whoever looks for the first of a group halves the way there, so a look takes a few steps however long the chains are",
+                "Jayanti and Tarjan, arXiv 1612.01514, for how few steps that is with many threads at once. Hong, Dhulipala and Shun, arXiv 2008.11839, where this way was among the two fastest on graphics cards"),
             Collapse when on == Backend.Cpu => BestKnown(
                 "look at each row and each link once", "one core walks through everything once, which is proven to be the least. Several first take off what is in no group, then take out all that one row leads to and that leads to it, then split what is left in rounds as long as that is faster",
                 "Tarjan 1972 for one core. Slota, Rajamanickam and Madduri, IPDPS 2014, for several. " + FewerRounds + LocalSearch),
@@ -78,11 +103,20 @@ static class Limits
             Collapse => BestKnown(
                 "look at each row and each link once", "every link in every round until nobody learns more",
                 "Alabandi, Sands, Biros and Burtscher, SC 2023, where it was the fastest on graphics cards. " + FewerRounds),
-            Sort when on == Backend.Cpu => Proven(EachRow, "nothing more if rows are in order. Otherwise the words become numbers of 64 bits with no more of them than the values need, and a pass for each 11 of those bits puts them in order. Few rows are compared instead, which is faster for them"),
-            Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
+            Sort when on == Backend.Cpu => BestKnown(
+                EachRow, "nothing more if rows are in order. Otherwise the words become numbers of 64 bits with no more of them than the values need, and a pass for each 11 of those bits puts them in order, or for each 10 if one core sorts more than the last cache holds. "
+                + "Several cores begin such a sort with the highest bits, write whole lines past the caches, and then each sorts what fits in its own. Few rows are compared instead, which is faster for them. "
+                + "Counted in steps that is a constant number for each row, which is the least. How often rows must go to memory and back is not known",
+                "Farhadi, Hajiaghayi, Larsen and Shi, arXiv 1811.01313, for what is not known. Liu, Arman and Loguinov, IEEE BigData 2025, for lines past the caches, which was the fastest they measured. Here it is faster on several cores only"),
+            Cuda.Grouping grouping => Of(grouping.Sort, on),
+            Sort when on == Backend.Cuda => Proven(
+                EachRow, "nothing more if rows are in order. Otherwise the words become one number with no more bits than the values need, and a pass for each 8 of those bits puts them in order. One launch does all of it, and one block alone if it has room for the rows. Where many rows are only sorted to group them, and a sample shows few groups, a hash table finds those and only they are sorted",
+                "Adinets and Merrill, arXiv 2206.01784, for the passes. Wu, Koutsoukos and Alonso, arXiv 2312.00720, for the table"),
+            Sort => Proven(EachRow, "a pass for each digit in which the words differ, of 8 bits if threads of a subgroup can work together and otherwise of 4. If a sample shows that it helps, all rows are looked at before: nothing more is done if they are in order, and otherwise the words become one number with no more bits than the values need. Few rows are merged instead, which is faster for them"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
-                "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
-                "Wang, Fussell and Lin, PPoPP 2021, where it was the fastest on graphics cards. " + FewerRounds),
+                "go on with each row once, when its value is final",
+                "near values first, up to a limit that rises when nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
+                "Wang, Fussell and Lin, PPoPP 2021. Queues for threads, warps and the whole card together are faster, 1.9 to 2.7 times on average, by the card: Hu and others, arXiv 2602.10080. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",

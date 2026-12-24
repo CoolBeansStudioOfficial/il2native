@@ -425,6 +425,70 @@ public class RoundTests
     }
 
     /// <summary>
+    /// Rules of a repeat go over rows of finished facts that are chosen beforehand. These are not where they are in their table, and two rules can
+    /// go over the same.
+    /// </summary>
+    [Fact]
+    public void Rules_that_choose_from_finished_facts_agree()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct N(bool Start, int Kind);
+            [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To, int Number);
+            [Fact(Combine.Any)] public readonly partial record struct Link(Ref<N> From, Ref<N> To, int Number);
+            [Fact(Combine.Any)] public readonly partial record struct Way(Ref<N> From, Ref<N> To);
+            [Fact(Combine.Any)] public readonly partial record struct Turn(Ref<N> N, int Kind);
+            [Fact(Combine.Any)] public readonly partial record struct Got(Ref<N> N);
+            [Repeat(BoundedBy = "paths")] static class Turning
+            {
+                [Rule] static Facts<Turn> First(Table<N> ns) => from n in ns.Rows where n.Start select new Turn(n, n.Kind);
+                [Rule] static Facts<Turn> Next(Table<Link> links, Table<Turn> turns) =>
+                    from l in links where l.Number % 3 != 1 join t in turns on l.From equals t.N where t.Kind != l.Number select new Turn(l.To, t.Kind);
+                [Rule] static Facts<Turn> Back(Table<Turn> turns, Table<Link> links) =>
+                    from t in turns join l in (from l in links where l.Number == 1 select l) on t.N equals l.From select new Turn(l.To, l.Number);
+            }
+            [Repeat(BoundedBy = "paths")] static class Getting
+            {
+                [Rule] static Facts<Got> First(Table<Turn> turns) => from t in turns where t.Kind == 2 select new Got(t.N);
+                [Rule] static Facts<Got> Next(Table<L> ls, Table<Way> ways) => from l in ls where l.From.Got join w in ways on l.To equals w.From select new Got(w.To);
+            }
+            [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Turning), typeof(Getting)])]
+            public static class S
+            {
+                [Rule] static Facts<Link> Links(Table<L> ls) => from l in ls select new Link(l.From, l.To, l.Number);
+                [Rule] static Facts<Way> Ways(Table<L> ls) => from l in ls where l.Number == 0 select new Way(l.From, l.To);
+                [Rule] static Facts<Way> WaysBack(Table<L> ls) => from l in ls where l.Number == 1 select new Way(l.To, l.From);
+            }
+            [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(Turn), typeof(Got)])] public static partial class Chooses;
+            public static class Host
+            {
+                public static object Fill(int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new Chooses.Input();
+                    var size = 2 + 3 * seed;
+                    var all = input.N.Reserve(size);
+                    for (var i = 0; i < size; i++) input.N[all[i]] = new(random.Next(5) == 0, random.Next(4));
+                    for (var i = 0; i < 2 * size; i++) input.L.Add(new(all[random.Next(size)], all[random.Next(size)], random.Next(5)));
+                    return input;
+                }
+            }
+            """);
+        var (type, fill) = (program.GetType("Chooses")!, program.GetType("Host")!.GetMethod("Fill")!);
+        for (var seed = 0; seed < 30; seed++)
+        {
+            var input = fill.Invoke(null, [seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.For(100))
+            {
+                Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+                Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
+            }
+        }
+    }
+
+    /// <summary>
     /// What finds the rows of a growing fact gets longer with it, sometimes with room to spare and sometimes with none. However many rows come in
     /// each round, every one must be found, and once.
     /// </summary>
@@ -474,5 +538,173 @@ public class RoundTests
                 Agreement.SameSolved(type, input, expected, device, $"seed {seed}, {device.Name}");
             }
         }
+    }
+
+    static readonly Lazy<System.Reflection.Assembly> Closing = new(() => Build.Load("""
+        using Canopy;
+        using System.Linq;
+        [Table] public readonly partial record struct Edge(int From, int To, int Color);
+        [Table] public readonly partial record struct Place(int Number);
+        [Table] public readonly partial record struct Way(Ref<Place> From, Ref<Place> To);
+        [Fact(Combine.Any)] public readonly partial record struct Path(int From, int To);
+        [Fact(Combine.Any)] public readonly partial record struct Colored(int From, int To, int Color);
+        [Fact(Combine.Any)] public readonly partial record struct Wide(long Both);
+        [Fact(Combine.Union)] public readonly partial record struct Reaches(Ref<Place> From, Ref<Place> To);
+        [Fact(Combine.Any)] public readonly partial record struct Reached(Ref<Place> At);
+
+        // New facts meet old ones, and each other, in lists that grow with them.
+        [Repeat(BoundedBy = "the longest path")]
+        static class Doubling
+        {
+            [Rule] static Facts<Path> First(Table<Edge> edges) => from edge in edges select new Path(edge.From, edge.To);
+            [Rule] static Facts<Path> Further(Table<Path> ones, Table<Path> others) => from one in ones join other in others on one.To equals other.From select new Path(one.From, other.To);
+            [Rule] static Facts<Wide> Both(Table<Path> paths) => from path in paths where path.To % 3 == 0 select new Wide(((long)path.From << 33) + path.To);
+        }
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Coloring
+        {
+            [Rule] static Facts<Colored> First(Table<Edge> edges) => from edge in edges select new Colored(edge.From, edge.To, edge.Color);
+            [Rule] static Facts<Colored> Further(Table<Colored> ones, Table<Edge> edges) => from one in ones join edge in edges on one.To equals edge.From select new Colored(one.From, edge.To, (one.Color + edge.Color) % 5);
+        }
+
+        [Repeat(BoundedBy = "the longest path")]
+        static class Reaching
+        {
+            [Rule] static Facts<Reaches> First(Table<Way> ways) => from way in ways select new Reaches(way.From, way.To);
+            [Rule] static Facts<Reaches> Further(Table<Way> ways) => from way in ways from to in way.To.Reaches select new Reaches(way.From, to);
+            [Rule] static Facts<Reached> Some(Table<Place> places) => from place in places.Rows from to in place.Reaches where to.Number % 2 == 0 select new Reached(to);
+        }
+
+        [Stage(Reads = [typeof(Edge)], Rules = [typeof(Doubling), typeof(Coloring)])] public static class S;
+        [Pipeline(Inputs = [typeof(Edge)], Stages = [typeof(S)], Outputs = [typeof(Path), typeof(Colored), typeof(Wide)])] public static partial class Closed;
+        [Stage(Reads = [typeof(Place), typeof(Way)], Rules = [typeof(Reaching)])] public static class T;
+        [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(T)], Outputs = [typeof(Reaches), typeof(Reached)])] public static partial class Gone;
+        public static class Host
+        {
+            public static object Edges((int From, int To)[] edges)
+            {
+                var input = new Closed.Input();
+                foreach (var (from, to) in edges) input.Edge.Add(new(from, to, (from ^ to) & 3));
+                return input;
+            }
+
+            public static object Ways(int size, (int From, int To)[] ways)
+            {
+                var input = new Gone.Input();
+                var places = input.Place.Reserve(size);
+                for (var i = 0; i < size; i++) input.Place[places[i]] = new(i);
+                foreach (var (from, to) in ways) input.Way.Add(new(places[from], places[to]));
+                return input;
+            }
+        }
+        """));
+
+    /// <summary>
+    /// Closures of all shapes, whose tables become many times as large as they begin: long ways, on which few facts are new at a time, places with so
+    /// many ways that a single fact leads to very many, and those where everything meets everything.
+    /// </summary>
+    [Theory]
+    [InlineData("a long way")]
+    [InlineData("many short ways")]
+    [InlineData("very many from one")]
+    [InlineData("very many through one")]
+    [InlineData("a circle")]
+    [InlineData("anywhere")]
+    [InlineData("at the ends of all numbers")]
+    public void Closures_of_every_shape_agree(string shape)
+    {
+        var random = new Random(5);
+        (int From, int To)[] edges = shape switch
+        {
+            "a long way" => [.. Enumerable.Range(0, 260).Select(i => (i, i + 1))],
+            "many short ways" => [.. Enumerable.Range(0, 6000).Where(i => i % 6 != 5).Select(i => (i, i + 1))],
+            "very many from one" => [.. Enumerable.Range(0, 20).Select(i => (i, i + 1)), .. Enumerable.Range(21, 9000).Select(i => (20, i))],
+            "very many through one" => [.. Enumerable.Range(1, 250).SelectMany(i => new[] { (i, 0), (0, i + 1000) })],
+            "a circle" => [.. Enumerable.Range(0, 150).Select(i => (i, (i + 1) % 150))],
+            "anywhere" => [.. Enumerable.Range(0, 400).Select(_ => (random.Next(200), random.Next(200)))],
+
+            // As 64 bits these are what a place says when it has nothing.
+            _ => [(-1, -1), (-1, -2), (-2, -1), (0, 0), (0, -1), (-1, 0), (int.MaxValue, int.MinValue), (int.MinValue, int.MaxValue), (-2, 7)],
+        };
+        Agree("Closed", "Edges", [edges]);
+        if (edges.All(e => e is { From: >= 0, To: >= 0 })) Agree("Gone", "Ways", [edges.Max(e => Math.Max(e.From, e.To)) + 1, edges]);
+
+        void Agree(string pipeline, string fill, object[] with)
+        {
+            var type = Closing.Value.GetType(pipeline)!;
+            var input = Closing.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, with)!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in Devices.Parallel)
+            {
+                if (device is not Canopy.Cuda.CudaDevice card)
+                {
+                    Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}");
+                    continue;
+                }
+
+                // More than once, because what a card learned of a program changes the next run, and because its threads never do the same twice. When a kernel
+                // must end soon, whatever its threads are in the middle of has to go on in the next one.
+                var usual = card.LongestKernel;
+                foreach (var longest in (ulong[])[usual, usual, usual, 100_000, 30_000])
+                {
+                    card.LongestKernel = longest;
+                    Agreement.SameSolved(type, input, expected, device, $"{shape}, {device.Name}, {longest} ns");
+                }
+
+                card.LongestKernel = usual;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Many rules of a repeat that use the same long functions. A kernel for CUDA has them only once then, and gives them numbers of every kind, and what may be missing.
+    /// </summary>
+    [Fact]
+    public void Rules_that_share_long_functions_agree()
+    {
+        const int Rules = 24;
+        var steps = string.Concat(Enumerable.Range(0, 40).Select(i => $"x = (x ^ (x << {i % 7 + 1})) * {2 * i + 3} + (flag ? {i} : k); {(i % 20 == 7 ? $"if ((x & {i}) == 0) y = y * 0.5 + {i}; " : "")}flag = !flag || x % {i + 2} == 0;\n"));
+        var program = Build.Load($$"""
+            using Canopy;
+            using System.Linq;
+            public readonly record struct Pair(long Low, bool IsOdd, double Part);
+            [Table] public readonly partial record struct Seed(int Of, Ref<Seed>? Other);
+            [Fact(Combine.Any)] public readonly partial record struct Found(int Of, int Depth, bool IsOdd);
+            [Repeat(BoundedBy = "a depth of six")]
+            static class Finding
+            {
+                static Pair Mix(long k, bool flag, double y, int? more)
+                {
+                    long x = k + (more ?? 7);
+            {{steps}}
+                    return new Pair(x, flag, y);
+                }
+
+                static int Short(int of, int rule) => (int)((Mix(of, rule % 2 == 0, rule * 0.25, rule % 3 == 0 ? of : null).Low & 1023) % 700);
+                static bool IsOdd(int of, int rule) => Mix(rule, of % 3 == 0, of, null).IsOdd == Mix(of, true, rule, rule).Part > 3;
+
+                [Rule] static Facts<Found> First(Table<Seed> seeds) => from seed in seeds select new Found(seed.Of, 0, seed.Other is null);
+            {{string.Concat(Enumerable.Range(0, Rules).Select(r => $"    [Rule] static Facts<Found> Next{r}(Table<Found> all) => from one in all where one.Depth < 6 && (one.Of + {r}) % 5 == 0 select new Found(Short(one.Of, {r}), one.Depth + 1, IsOdd(one.Of, {r}));\n"))}}
+            }
+            [Stage(Reads = [typeof(Seed)], Rules = [typeof(Finding)])] public static class S;
+            [Pipeline(Inputs = [typeof(Seed)], Stages = [typeof(S)], Outputs = [typeof(Found)])] public static partial class Shared;
+            public static class Host
+            {
+                public static object Fill()
+                {
+                    var input = new Shared.Input();
+                    var all = input.Seed.Reserve(40);
+                    for (var i = 0; i < 40; i++) input.Seed[all[i]] = new(i * 17, i % 3 == 0 ? null : all[i / 2]);
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("Shared")!;
+        var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, null)!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+
+        // Only CUDA has calls. WebGPU's drivers take minutes for so many numbers of 64 bits, which are functions there.
+        foreach (var device in Devices.Parallel.Where(d => d is not GpuDevice)) Agreement.SameSolved(type, input, expected, device, device.Name);
     }
 }

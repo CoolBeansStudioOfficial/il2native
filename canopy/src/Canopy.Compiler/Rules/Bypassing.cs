@@ -31,14 +31,14 @@ namespace Canopy.Compiler.Rules;
     Rules = [typeof(ReadingOn)])]
 public static class Bypassing
 {
-    static bool HasValue(Ref<Declared> fact) => fact.Combine != Combining.Union && fact.Keys < fact.Columns.Count;
+    internal static bool HasValue(Ref<Declared> fact) => fact.Combine != Combining.Union && fact.Keys < fact.Columns.Count;
 
     /// <summary>Whether a fact only says that something is so of a row.</summary>
-    static bool IsFlag(Ref<Declared> fact) =>
+    internal static bool IsFlag(Ref<Declared> fact) =>
         fact.Combine != Combining.Union && fact.Keys == 1 && fact.Columns.Count == 1 && fact.Nesting == 0 && fact.Columns.At(0) is { } about && about.Type.Form == TypeForm.Ref;
 
     /// <summary>The table that a type refers to a row of.</summary>
-    static Ref<Declared>? RowOf(Ref<Typed> type) =>
+    internal static Ref<Declared>? RowOf(Ref<Typed> type) =>
         type.Form == TypeForm.Ref ? type.Declared : type.Form == TypeForm.Optional && type.Of is { } inside && inside.Form == TypeForm.Ref ? inside.Declared : null;
 
     [Rule]

@@ -55,11 +55,14 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         _ => throw new NotSupportedException(rows.GetType().Name),
     };
 
-    /// <summary>
-    /// Each rule that is not in a repeat in the general form, or null if it needs more than one pass over rows in their order. And the columns
-    /// of ranges that rules had better go through tables along. See <see cref="Generalizing"/>.
-    /// </summary>
-    public static (IReadOnlyList<General?> Rules, IReadOnlyList<Tiling> Tilings) Of(IReadOnlyList<Rule> rules, IEnumerable<Repeat> repeats, Library contents)
+    /// <summary>What there is to know of rules before they are solved. See <see cref="Generalizing"/>.</summary>
+    /// <param name="Others">The rules, by their numbers, that need more than one pass over rows in their order.</param>
+    /// <param name="Tilings">The columns of ranges that rules had better go through tables along.</param>
+    /// <param name="WithValues">The repeats, by their numbers, that find values.</param>
+    public sealed record Finding(HashSet<int> Others, IReadOnlyList<Tiling> Tilings, HashSet<int> WithValues);
+
+    /// <param name="rules">The rules that are in no repeat.</param>
+    public static Finding Find(IReadOnlyList<Rule> rules, IReadOnlyList<Repeat> repeats, Library contents)
     {
         var (tables, types) = (contents.Tables.ToDictionary(t => t.Name), contents.Types.ToDictionary(t => t.Name));
         var functions = contents.Functions.Concat<RowFunction>(contents.Descriptions).ToDictionary(f => f.Name);
@@ -69,14 +72,15 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         var result = GeneralFinding.Run(input, Device.SingleCore);
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
 
-        // The rules come first among all owners, in the order given.
-        var others = made.IsNotGeneral.Select(n => n.Rule.Index).ToHashSet();
-        return (
-            [.. rules.Select((rule, i) => others.Contains(i) ? null : From(rule, name => tables[name]))],
-            [.. made.TiledBy.Select(t => new Tiling(names.Tables[t.Owner.Index].Name, names.Names[t.Column.Index], names.Tables[t.Table.Index].Name))]);
+        // The rules come first among all owners, and are the first that belong together.
+        return new(
+            [.. made.IsNotGeneral.Select(n => n.Rule.Index)],
+            [.. made.TiledBy.Select(t => new Tiling(names.Tables[t.Owner.Index].Name, names.Names[t.Column.Index], names.Tables[t.Table.Index].Name))],
+            [.. made.FindsValues.Select(f => f.Repeat.Index - 1)]);
     }
 
-    static General From(Rule rule, Func<string, TableDeclaration> tables)
+    /// <summary>A rule in the general form, if it has that.</summary>
+    public static General From(Rule rule, Func<string, TableDeclaration> tables)
     {
         var general = From(rule.Rows, new(rule), tables);
         (general.Output, general.Rule) = (rule.Output, rule.Name);

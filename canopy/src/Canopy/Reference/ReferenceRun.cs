@@ -54,6 +54,20 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 break;
             }
 
+            case PickBest best:
+            {
+                // If the rows of each group are sorted by their words too, its best one is at one of its ends.
+                var (starts, order) = (Columns.Narrow(best.Start), Order(best.Order, Counts[best.Rows]));
+                var (begins, group) = (new int[order.Length], new int[order.Length]);
+                all.Apply(Counts[best.Groups], i => begins[starts[i]] = 1);
+                var before = all.RunningTotal(order.Length, i => begins[i]);
+                all.Apply(order.Length, i => group[order[i]] = (int)before[i + 1]);
+                var sorted = Sorted(order.Length, [group, .. best.Words.Select(Columns.Narrow)]);
+                var result = NewNarrow(best.Row, Counts[best.Groups]);
+                all.Apply(Counts[best.Groups], i => result[i] = sorted[best.Last ? starts[i + 1] - 1 : starts[i]]);
+                break;
+            }
+
             case GroupTotal total:
             {
                 var (values, starts, order) = (Columns.Wide(total.Value), Columns.Narrow(total.Start), Order(total.Order, Counts[total.Rows]));
@@ -501,10 +515,11 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     /// </summary>
     void Execute(Collapse collapse)
     {
-        var (rows, from, to) = (Counts[collapse.Rows], Columns.Narrow(collapse.From), Columns.Narrow(collapse.To));
+        var (rows, from, to, all_) = (Counts[collapse.Rows], Columns.Narrow(collapse.From), Columns.Narrow(collapse.To), Counts[collapse.Links]);
+        if (collapse.IsEitherWay) (from, to, all_) = ([.. from[..all_], .. to[..all_]], [.. to[..all_], .. from[..all_]], 2 * all_);
         var last = new int[rows];
         all.Apply(rows, i => last[i] = -1);
-        var links = Kept(Counts[collapse.Links], i => (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i]);
+        var links = Kept(all_, i => (uint)from[i] < (uint)rows && (uint)to[i] < (uint)rows && from[i] != to[i]);
         while (all.Total(rows, i => last[i] < 0 ? 1 : 0) > 0)
         {
             var above = Learned(to, from);

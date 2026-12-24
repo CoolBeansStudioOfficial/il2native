@@ -159,7 +159,7 @@ public enum Filling
 
 /// <summary>One of several that a frame may repeat something for.</summary>
 /// <param name="Value">The number of the column, for names.</param>
-[Fact(Combine.Any)] public readonly partial record struct Item(Ref<Filler> Of, Role Role, int Place, Ref<Filler>? Filler);
+[Fact(Combine.Any)] public readonly partial record struct Repeated(Ref<Filler> Of, Role Role, int Place, Ref<Filler>? Filler);
 
 /// <summary>A place of a kernel with what fills it. Their order is that of the text.</summary>
 /// <param name="Item">Which of the outer ones, and <paramref name="Other"/> which of the inner ones.</param>
@@ -215,9 +215,9 @@ public static class Framing
 
     // What there are several of.
 
-    [Rule] static Facts<Item> Inner(Table<Filler> fillers) => from one in fillers.Rows from inner in one.Inner.Rows select new Item(one, inner.Role, inner.Place, inner);
+    [Rule] static Facts<Repeated> Inner(Table<Filler> fillers) => from one in fillers.Rows from inner in one.Inner.Rows select new Repeated(one, inner.Role, inner.Place, inner);
 
-    [Rule] static Facts<Item> Names(Table<HasName> named) => from one in named select new Item(one.In, Role.Name, one.Column, null);
+    [Rule] static Facts<Repeated> Names(Table<HasName> named) => from one in named select new Repeated(one.In, Role.Name, one.Column, null);
 
     // Frames.
 
@@ -237,7 +237,7 @@ public static class Framing
         select new Filled(kernel, spot.Section, 0, 0, 0, spot, kernel.Whole, ValueOf(kernel.Whole, spot.Field, kernel.Number));
 
     [Rule]
-    static Facts<Filled> Each(Table<Kernel> kernels, Table<Item> items) =>
+    static Facts<Filled> Each(Table<Kernel> kernels, Table<Repeated> items) =>
         from kernel in kernels.Rows
         where IsWritten(kernel)
         from spot in kernel.Frame.Spots.Rows
@@ -248,7 +248,7 @@ public static class Framing
             kernel, spot.Section, item.Place, spot.Step, 0, spot, spot.Level == 0 ? kernel.Whole : item.Filler, spot.Level == 0 ? ValueOf(kernel.Whole, spot.Field, kernel.Number) : ValueOf(item.Filler, spot.Field, item.Place));
 
     [Rule]
-    static Facts<Filled> EachOfEach(Table<Kernel> kernels, Table<Item> items) =>
+    static Facts<Filled> EachOfEach(Table<Kernel> kernels, Table<Repeated> items) =>
         from kernel in kernels.Rows
         where IsWritten(kernel)
         from spot in kernel.Frame.Spots.Rows

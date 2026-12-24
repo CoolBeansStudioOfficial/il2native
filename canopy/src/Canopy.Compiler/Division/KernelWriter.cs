@@ -679,6 +679,37 @@ sealed class KernelWriter
         CountMade();
     }
 
+    // What a part of a rule ends with, in the kernels for repeats that do everything together.
+
+    /// <summary>Says which rows, next to each other, the next part is for.</summary>
+    public void Go(Leaf start, Leaf count) => Do(Act.Go, operands: [Of(start), Of(count)]);
+
+    /// <summary>The same for rows of which each leads to the next one.</summary>
+    public void Follow(Leaf first) => Do(Act.Follow, operands: Of(first));
+
+    /// <summary>Has a fact put into its table, by its number, the columns of its row, and the words that tell facts apart.</summary>
+    public void Insert(int fact, IReadOnlyList<Leaf> values, IReadOnlyList<Leaf> words)
+    {
+        var record = recorder.Records[fact];
+        for (var i = 0; i < values.Count; i++) Do(Act.KeepMade, values[i].Kind, x: record.Values[i], y: recorder.IsWide(record.Columns[i]) ? 1 : 0, operands: Of(values[i]));
+        for (var i = 0; i < words.Count; i++) Do(Act.KeepMade, words[i].Kind, x: record.Words[i], operands: Of(words[i]));
+        Do(Act.Insert, x: fact);
+        if (record.Most > 0) Do(Act.TooDeep, x: record.Depth, y: record.Most);
+    }
+
+    /// <summary>Says for which rule what is put there counts.</summary>
+    public void CountFor(int number) => Do(Act.CountFor, x: number);
+
+    /// <summary>The columns whose size it needs besides those that its lines say.</summary>
+    public SortedSet<int> Sizes { get; } = [];
+
+    /// <summary>The first row that a chain has for a hash, or a negative number.</summary>
+    public Leaf FirstOf(int heads, IReadOnlyList<Leaf> words)
+    {
+        Sizes.Add(heads);
+        return ColumnAt(heads, Bucket(words, Named($"n{heads}", Primitive.U32)));
+    }
+
     /// <summary>Adds a row to one result, or to the only one if that is -1.</summary>
     public void Make(int result, IReadOnlyList<Leaf> values, IReadOnlyList<int> writes)
     {

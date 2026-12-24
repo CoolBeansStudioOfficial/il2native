@@ -1,0 +1,224 @@
+using Canopy;
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
+namespace CanopyTests;
+
+/// <summary>Values that spread along links, over shapes in which devices take other ways than going from row to row.</summary>
+public class SpreadTests
+{
+    static readonly Lazy<System.Reflection.Assembly> Program = new(() => Build.Load("""
+        using Canopy;
+        using System.Linq;
+
+        [Table] public readonly partial record struct N(int X, bool Start);
+        [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To, int By, uint Up);
+        [Fact(Combine.Min)] public readonly partial record struct Far(Ref<N> N, int V);
+        [Fact(Combine.Max)] public readonly partial record struct Wide(Ref<N> N, uint V);
+        [Fact(Combine.Min)] public readonly partial record struct Low(Ref<N> N, int V);
+        [Fact(Combine.Max)] public readonly partial record struct High(Ref<N> N, int V);
+        [Fact(Combine.Any)] public readonly partial record struct Is(Ref<N> N);
+        [Fact(Combine.Min)] public readonly partial record struct After(Ref<N> N, uint V);
+
+        [Repeat(BoundedBy = "paths")]
+        static class Distances
+        {
+            [Rule] static Facts<Far> First(Table<N> ns) => from n in ns.Rows where n.Start select new Far(n, n.X);
+            [Rule] static Facts<Far> Next(Table<L> ls) => from l in ls from v in l.From.Far select new Far(l.To, Arithmetic.AddSaturating(v, l.By));
+        }
+
+        // Everything that a value may meet on its way, and a fact of the other kind that has nothing to do with it.
+        [Repeat(BoundedBy = "paths")]
+        static class Widths
+        {
+            [Rule] static Facts<Wide> First(Table<N> ns) => from n in ns.Rows where n.Start select new Wide(n, 4000000000u - (uint)n.X);
+            [Rule] static Facts<Wide> Next(Table<L> ls) => from l in ls where l.By % 7 != 3 from v in l.From.Wide let less = Arithmetic.SubtractSaturating(v, l.Up) select new Wide(l.To, Math.Min(less, 4000000000u - l.Up / 3u));
+            [Rule] static Facts<Wide> Least(Table<L> ls) => from l in ls where l.By % 7 == 3 from v in l.From.Wide select new Wide(l.To, Math.Max(Arithmetic.SubtractSaturating(v, 5u), l.Up));
+            [Rule] static Facts<Low> Own(Table<N> ns) => from n in ns.Rows select new Low(n, n.X);
+            [Rule] static Facts<Low> Pass(Table<L> ls) => from l in ls from v in l.From.Low select new Low(l.To, v);
+        }
+
+        // Values that end where only something is so, and begin again from there.
+        [Repeat(BoundedBy = "paths")]
+        static class Turns
+        {
+            [Rule] static Facts<High> First(Table<N> ns) => from n in ns.Rows where n.Start select new High(n, n.X);
+            [Rule] static Facts<High> Next(Table<L> ls) => from l in ls where l.By % 16 != 5 from v in l.From.High select new High(l.To, Arithmetic.AddSaturating(Math.Min(v, l.By), -1));
+            [Rule] static Facts<Is> There(Table<L> ls) => from l in ls where l.By % 16 == 5 from v in l.From.High select new Is(l.To);
+            [Rule] static Facts<Is> On(Table<L> ls) => from l in ls where l.From.Is select new Is(l.To);
+            [Rule] static Facts<After> Again(Table<L> ls) => from l in ls where l.From.Is && l.By % 5 == 1 select new After(l.To, l.Up);
+            [Rule] static Facts<After> Further(Table<L> ls) => from l in ls from v in l.From.After where l.To.Is select new After(l.To, Arithmetic.AddSaturating(v, l.Up));
+        }
+
+        [Fact(Combine.Any)] public readonly partial record struct Got(Ref<N> N);
+        [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<L> L);
+        [Fact(Combine.Any)] public readonly partial record struct Linked(Ref<N> N);
+
+        [Repeat(BoundedBy = "paths")]
+        static class Reaches
+        {
+            [Rule] static Facts<Got> First(Table<N> ns) => from n in ns.Rows where n.Start select new Got(n);
+            [Rule] static Facts<Seen> Next(Table<L> ls) => from l in ls.Rows where l.From.Got && l.By % 23 != 7 select new Seen(l);
+            [Rule] static Facts<Got> Last(Table<L> ls) => from l in ls.Rows where l.Seen select new Got(l.To);
+        }
+
+        [Repeat(BoundedBy = "paths")]
+        static class Links
+        {
+            [Rule] static Facts<Linked> First(Table<N> ns) => from n in ns.Rows where n.Start select new Linked(n);
+            [Rule] static Facts<Linked> There(Table<L> ls) => from l in ls where l.From.Linked && l.By % 23 != 7 select new Linked(l.To);
+            [Rule] static Facts<Linked> Back(Table<L> ls) => from l in ls where l.By % 23 != 7 && l.To.Linked select new Linked(l.From);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Reaches), typeof(Links)])] static class ReachStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(ReachStage)], Outputs = [typeof(Got), typeof(Linked)])] public static partial class ReachRun;
+        [Repeat(BoundedBy = "paths")]
+        static class Gets
+        {
+            [Rule] static Facts<Got> First(Table<N> ns) => from n in ns.Rows where n.Start select new Got(n);
+            [Rule] static Facts<Got> Next(Table<L> ls) => from l in ls where l.From.Got && l.By % 23 != 7 select new Got(l.To);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Gets)])] static class GetStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(GetStage)], Outputs = [typeof(Got)])] public static partial class GetRun;
+
+        // Links that a value goes along both ways, if they count, and what only looks like it.
+        [Fact(Combine.Min)] public readonly partial record struct First(Ref<N> N, int V);
+        [Fact(Combine.Max)] public readonly partial record struct Last(Ref<N> N, uint V);
+        [Repeat(BoundedBy = "paths")]
+        static class Firsts
+        {
+            [Rule] static Facts<First> Own(Table<N> ns) => from n in ns.Rows where n.X % 3 != 0 select new First(n, n.X);
+            [Rule] static Facts<First> There(Table<L> ls) => from l in ls where l.By % 9 != 4 from v in l.From.First select new First(l.To, v);
+            [Rule] static Facts<First> Back(Table<L> ls) => from l in ls from v in l.To.First where l.By % 9 != 4 select new First(l.From, v);
+        }
+
+        [Repeat(BoundedBy = "paths")]
+        static class Lasts
+        {
+            [Rule] static Facts<Last> Own(Table<N> ns) => from n in ns.Rows where n.Start select new Last(n, (uint)n.X);
+            [Rule] static Facts<Last> Other(Table<L> ls) => from l in ls where l.By == 1 select new Last(l.To, l.Up);
+            [Rule] static Facts<Last> There(Table<L> ls) => from l in ls where l.By % 9 != 4 from v in l.From.Last select new Last(l.To, v);
+            [Rule] static Facts<Last> Back(Table<L> ls) => from l in ls where l.By % 9 != 5 from v in l.To.Last select new Last(l.From, v);
+        }
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Firsts), typeof(Lasts)])] static class GroupStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(GroupStage)], Outputs = [typeof(First), typeof(Last)])] public static partial class GroupRun;
+
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Distances)])] static class FarStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Widths)])] static class WideStage;
+        [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Turns)])] static class TurnStage;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(FarStage)], Outputs = [typeof(Far)])] public static partial class FarRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(WideStage)], Outputs = [typeof(Wide), typeof(Low)])] public static partial class WideRun;
+        [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(TurnStage)], Outputs = [typeof(High), typeof(Is), typeof(After)])] public static partial class TurnRun;
+
+        public static class Fill
+        {
+            public static object Of(System.Type type, int size, (int From, int To)[] links, int seed, int most, int starts)
+            {
+                var random = new System.Random(seed);
+                var input = System.Activator.CreateInstance(type)!;
+                var (nodes, table) = ((TableBuilder<N>)type.GetProperty("N")!.GetValue(input)!, (TableBuilder<L>)type.GetProperty("L")!.GetValue(input)!);
+                var all = nodes.Reserve(size);
+                var begins = Enumerable.Range(0, starts).Select(_ => random.Next(size)).ToHashSet();
+                for (var i = 0; i < size; i++) nodes[all[i]] = new(random.Next(1000), begins.Contains(i));
+                foreach (var (from, to) in links) table.Add(new(all[from], all[to], random.Next(most), (uint)random.Next(most)));
+                return input;
+            }
+        }
+        """));
+
+    /// <summary>Links in a shape, and some that lead anywhere, twice or back to where they begin.</summary>
+    internal static (int, int)[] Links(string shape, int size, Random random, int others)
+    {
+        var order = Enumerable.Range(0, size).ToArray();
+        random.Shuffle(order);
+        IEnumerable<(int A, int B)> links = shape[..shape.IndexOf(',')] switch
+        {
+            "line" => Enumerable.Range(0, size - 1).Select(i => (i, i + 1)),
+            "ring" => Enumerable.Range(0, size).Select(i => (i, (i + 1) % size)),
+            "rings" => Enumerable.Range(0, size).Select(i => (i, i % 40 == 39 ? i - 39 : Math.Min(i + 1, size - 1))),
+            "comb" => Enumerable.Range(0, size / 4).SelectMany(i => new[] { (4 * i, 4 * i + 1), (4 * i + 1, 4 * i + 2), (4 * i + 2, 4 * i + 3), (4 * i, 4 * i + 4) }).Where(l => l.Item2 < size),
+            "ladder" => Enumerable.Range(0, size / 2).SelectMany(i => new[] { (2 * i, 2 * i + 1), (2 * i, 2 * i + 2), (2 * i + 1, 2 * i + 3) }).Where(l => l.Item2 < size),
+            "tree" => Enumerable.Range(1, size - 1).Select(i => (Math.Max(0, i - 1 - random.Next(30)), i)),
+            _ => Enumerable.Range(0, size * 2).Select(_ => (random.Next(size), random.Next(size))),
+        };
+        if (shape.Contains("both ways")) links = links.SelectMany(l => new[] { l, (l.B, l.A) });
+        if (shape.Contains("any order")) links = links.Select(l => (order[l.A], order[l.B]));
+        var list = links.ToList();
+        for (var i = 0; i < others; i++)
+        {
+            var (a, b) = (random.Next(size), random.Next(size));
+            list.AddRange(random.Next(3) switch { 0 => [(a, a)], 1 => [list[random.Next(list.Count)]], _ => [(a, b)] });
+        }
+
+        return [.. list];
+    }
+
+    public static TheoryData<string> Shapes => [.. from shape in new[] { "line", "ring", "rings", "comb", "ladder", "tree", "random" } from ways in new[] { ",", ", any order", ", both ways", ", both ways, any order" } select shape + ways];
+
+    /// <summary>Only a value that goes back along every link that it comes along is the same for all rows that are linked.</summary>
+    [Fact]
+    public void Values_that_go_both_ways_are_found_by_groups()
+    {
+        var solved = Canopy.Compiler.Solving.Solver.Solve(PlanText.Read<Pipeline>((string)Program.Value.GetType("GroupRun")!.GetProperty("Plan")!.GetValue(null)!));
+        foreach (var target in Enum.GetValues<Target>())
+        {
+            var bodies = new Bodies();
+            var divided = Divider.Divide(solved, target, bodies, isMerged: true);
+            bodies.Lower();
+            var commands = divided().Commands;
+            Assert.True(commands.Count(c => c.Contains("Collapse(") && c.Contains("true)")) == 1 && string.Concat(commands).Split("Push(").Length == 2, $"{target}\n{string.Join("\n", commands)}");
+        }
+    }
+
+    /// <summary>What makes long ways faster takes memory. If the host does not allow that much, the run does without.</summary>
+    [Theory]
+    [InlineData("line, any order")]
+    [InlineData("comb, both ways")]
+    public void Values_need_no_more_memory_than_before(string shape)
+    {
+        const int Size = 9000;
+        var type = Program.Value.GetType("FarRun")!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, Links(shape, Size, new Random(3), 0), 3, 100, 1])!;
+        var expected = Agreement.Run(type, input, Device.SingleCore);
+        foreach (var device in Devices.Parallel)
+        {
+            // Each amount is tried on a program that knows nothing yet of how much it takes.
+            var done = 0;
+            for (var memory = 1L << 19; memory <= 1L << 24; memory += memory / 4)
+            {
+                object result;
+                do result = type.GetMethod("Run")!.Invoke(null, [input, device, new RunOptions { Memory = memory }])!;
+                while (RunStatus.NeedsMoreRounds.Equals(Get(result, "Status")));
+                if (RunStatus.NeedsMoreRoom.Equals(Get(result, "Status")) && done == 0) continue;
+                Assert.True(RunStatus.Done.Equals(Get(result, "Status")), $"{device.Name}, {memory} bytes: {Get(result, "Status")} {Get(result, "Problem")}");
+                done++;
+                var (left, right) = (Get(Get(expected, "Output")!, "Far")!, Get(Get(result, "Output")!, "Far")!);
+                Assert.True(((System.Collections.IEnumerable)left).Cast<object>().Select(f => f.ToString()).SequenceEqual(((System.Collections.IEnumerable)right).Cast<object>().Select(f => f.ToString())), $"{device.Name}, {memory} bytes: Far differs.");
+            }
+
+            Assert.True(done > 0, device.Name);
+        }
+
+        static object? Get(object of, string name) => of.GetType().GetProperty(name)!.GetValue(of);
+    }
+
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void Values_spread_alike_along_every_shape(string shape)
+    {
+        foreach (var pipeline in new[] { "FarRun", "WideRun", "TurnRun", "GroupRun", "ReachRun", "GetRun" })
+        {
+            var type = Program.Value.GetType(pipeline)!;
+            foreach (var (size, others, most, starts) in new[] { (2, 0, 9, 1), (5, 2, 100, 1), (60, 3, 1 << 30, 2), (700, 0, 100, 1), (9000, 0, 1 << 20, 1), (9000, 12, 100, 3) })
+            {
+                var random = new Random(size + others);
+                var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, size, Links(shape, size, random, others), size, most, starts])!;
+                var expected = Agreement.Run(type, input, Device.SingleCore);
+                if (size < 100) Agreement.Same(type, Agreement.Run(type, input, Device.Scalar), expected, $"{pipeline}, {shape}, {size} rows");
+                foreach (var device in Devices.For(size < 100 ? size : int.MaxValue)) Agreement.SameSolved(type, input, expected, device, $"{pipeline}, {shape}, {size} rows, {others} other links, {device.Name}");
+            }
+        }
+    }
+}

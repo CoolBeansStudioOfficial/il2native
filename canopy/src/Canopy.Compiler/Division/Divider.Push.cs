@@ -83,9 +83,16 @@ sealed partial class Divider
             layouts.Tables.Add(fact.Fact.Name, new(fact.Fact, rows, columns) { Bits = bits[fact.Fact.Name].Known, Words = bits[fact.Fact.Name].Values });
         }
 
+        var passing = new List<Passing>();
         foreach (var step in repeat.Rules)
             foreach (var wait in waits[step])
-                bits[wait.Fact].Uses.Add(Prepare(step, wait));
+            {
+                var waiting = Prepare(step, wait);
+                bits[wait.Fact].Uses.Add(waiting);
+                if (isGpu && waits[step].Count == 1 && LinkOf(step, wait, frames[step], growing, (w, isKnown) => Walk(w, step, isKnown ? wait : null, !isKnown)) is { } link)
+                    passing.Add(new(bits[wait.Fact].Known, bits[((Emit)step.Output).Fact].Known, frames[step].Rows, waiting.Members, link));
+            }
+
         foreach (var fact in bits.Values.Where(f => f.Uses.Count > 0 && isGpu))
             for (var i = 0; i < 2; i++)
             {
@@ -128,9 +135,21 @@ sealed partial class Divider
 
         void Go()
         {
-            var (reads, looked) = isGpu ? card.AddPush(spreading, changed) : cpu.AddPush(spreading);
-            Command("Push", kernels++, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows}, {f.Known}, {f.Next.Append(-1).First()})"))}]",
-                $"[{string.Join(", ", (isGpu ? Spreading.LinksOf(spreading) : []).Select(l => $"new({l.From}, {l.Start}, {l.Members}, {l.To})"))}]", preferred);
+            // Along links that change values shortcuts are found once. Only whether something is so can be learned from any row far away.
+            var links = Spreading.LinksOf(spreading).Select(l => $"new({l.From}, {l.Start}, {l.Members}, {l.To}, -1, -1)").ToList();
+            var numbers = spreading.ConvertAll(f => f.Known);
+            List<Passing> passed = spreading.Any(f => f.Words >= 0) && card.HasShortcuts(spreading) ? [.. passing.Where(p => spreading[numbers.IndexOf(p.To)].Uses.Count > 0)] : [];
+            var (reads, looked) = isGpu ? card.AddPush(spreading, changed, passed.Count) : cpu.AddPush(spreading);
+            var kernel = kernels++;
+            foreach (var list in passed)
+            {
+                var needs = card.AddLinks(list.Link);
+                (reads, looked) = ([.. reads.Union(needs.Columns)], [.. looked.Union(needs.Counts).Union([list.Rows])]);
+                links.Add($"new({numbers.IndexOf(list.From)}, -1, {list.Members}, {numbers.IndexOf(list.To)}, {kernels++}, {list.Rows})");
+            }
+
+            Command("Push", kernel, spreading.Where(f => f.Uses.Count > 0).Select(f => f.Rows), reads, looked, marks, changed, news, rounds, 4, $"[{string.Join(", ", spreading.Select(f => $"new({f.Words}, {(f.IsSmallest ? "true" : "false")}, {f.Rows}, {f.Known}, {f.Next.Append(-1).First()}, {(f.Next.Count == 0 ? -1 : f.Next[^1])})"))}]",
+                $"[{string.Join(", ", isGpu ? links : [])}]", preferred);
         }
 
         if (spreading.Any(f => f.Uses.Count > 0))
@@ -240,7 +259,8 @@ sealed partial class Divider
                 w.Bind(frame.Variables);
                 Mark(w, step, null);
             };
-            if (isOwn && !isLast) return new(-1, -1, target, body);
+            var isOnly = waits[step].Count == 1;
+            if (isOwn && !isLast) return new(-1, -1, target, body, isOnly);
             var (key, value) = (isOwn ? -1 : Column(), isLast ? Column() : RowNumber);
             Apply(frame, [.. new[] { key, value }.Where(c => c >= 0)], w =>
             {
@@ -248,10 +268,10 @@ sealed partial class Divider
                 if (key >= 0) w.Store(key, w.If(holds, w.Evaluate(wait.Read!.Row).Only, w.Int(-1)));
                 if (value >= 0) w.Store(value, w.If(holds, w.Evaluate(emit.Columns[0]).Only, w.Int(-1)));
             });
-            if (isOwn) return new(-1, value, target, body);
+            if (isOwn) return new(-1, value, target, body, isOnly);
             var (start, members) = (Column(), Column());
             Command("Gather", key, value, frame.Rows, layouts.Tables[((RefType)growing[wait.Fact].Fact.Columns[0].Type).Table].Rows, start, members);
-            return new(start, members, target, isLast ? null : InOrder(step, frame, key, members));
+            return new(start, members, target, isLast ? null : InOrder(step, frame, key, members), isOnly);
         }
     }
 }

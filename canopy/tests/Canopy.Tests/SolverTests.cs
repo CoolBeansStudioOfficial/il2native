@@ -209,6 +209,74 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     }
 
     [Fact]
+    public void Repeats_become_as_few_as_must_wait_for_each_other()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            using System.Linq;
+            [Table] public readonly partial record struct N(bool Start);
+            [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To);
+            [Fact(Combine.Any)] public readonly partial record struct A(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct B(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct C(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct D(Ref<N> N);
+            [Fact(Combine.Any)] public readonly partial record struct Missing(Ref<N> N);
+            [Repeat(BoundedBy = "path")] static class First
+            {
+                [Rule] static Facts<A> Begin(Table<N> ns) => from n in ns.Rows where n.Start select new A(n);
+                [Rule] static Facts<A> Go(Table<L> ls) => from l in ls where l.From.A select new A(l.To);
+            }
+            [Repeat(BoundedBy = "path")] static class Second
+            {
+                [Rule] static Facts<B> Begin(Table<Missing> all) => from one in all select new B(one.N);
+                [Rule] static Facts<B> Back(Table<L> ls) => from l in ls where l.To.B select new B(l.From);
+            }
+            [Repeat(BoundedBy = "path")] static class Third
+            {
+                [Rule] static Facts<C> Begin(Table<N> ns) => from n in ns.Rows where n.A && n.Missing select new C(n);
+                [Rule] static Facts<C> Next(Table<L> ls) => from l in ls where l.To.A && l.To.Missing select new C(l.From);
+                [Rule] static Facts<C> Go(Table<L> ls) => from l in ls where l.From.C select new C(l.To);
+            }
+            [Repeat(BoundedBy = "path")] static class Fourth
+            {
+                [Rule] static Facts<D> Begin(Table<N> ns) => from n in ns.Rows where !n.Start select new D(n);
+                [Rule] static Facts<D> Go(Table<L> ls) => from l in ls where l.From.D select new D(l.To);
+            }
+            [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(First), typeof(Second), typeof(Third), typeof(Fourth)])]
+            public static class S
+            {
+                [Rule] static Facts<Missing> Without(Table<L> ls) => from l in ls where !l.From.A || !l.To.A group l by l.To into some where some.Count() > 1 select new Missing(some.Key);
+            }
+            [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(S)], Outputs = [typeof(A), typeof(B), typeof(C), typeof(D)])] public static partial class P;
+            public static class Fill
+            {
+                public static object Of(int size, int seed)
+                {
+                    var random = new System.Random(seed);
+                    var input = new P.Input();
+                    var all = input.N.Reserve(size);
+                    for (var i = 0; i < size; i++) input.N[all[i]] = new(random.Next(5) == 0);
+                    for (var i = 0; i < size * 3 / 2; i++) input.L.Add(new(all[random.Next(size)], all[random.Next(size)]));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("P")!;
+        var steps = Solver.Solve(PlanText.Read<Pipeline>((string)type.GetProperty("Plan")!.GetValue(null)!)).Contents.Stages[0].Steps;
+        Assert.Equal([["A", "D"], ["B", "C"]], steps.OfType<Repeat>().Select(r => r.Grows.ToArray()));
+
+        // What the later repeats begin with needs the first to end, and comes between them.
+        Assert.IsType<Repeat>(steps[0]);
+        Assert.IsType<Repeat>(steps[^1]);
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var input = program.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [1 + seed, seed])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in (Device[])[Device.SingleCore, Device.OnCores(4)]) Agreement.Same(type, expected, Agreement.Run(type, input, device), $"seed {seed}, {device.Name}");
+        }
+    }
+
+    [Fact]
     public void Costs_say_what_rules_became_and_how_good_that_is()
     {
         var input = new Encoded.Input();
@@ -228,6 +296,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         foreach (var type in typeof(Canopy.Parallel.Command).Assembly.GetTypes().Where(t => t.IsSubclassOf(typeof(Canopy.Parallel.Command)) && !books.Contains(t.Name)))
         {
             var command = (Canopy.Parallel.Command)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+            if (command is Canopy.Cuda.Grouping) command = new Canopy.Cuda.Grouping(new([], 0, 0), new([], 0, 0, 0, 0), []);
             foreach (var backend in Enum.GetValues<Backend>())
             {
                 var limit = Limits.Of(command, backend);

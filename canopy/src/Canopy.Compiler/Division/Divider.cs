@@ -233,6 +233,14 @@ sealed partial class Divider
         return row;
     }
 
+    /// <summary>The row of each group whose words come first, or last. That needs no other order than the one that groups have.</summary>
+    int PickBest(IReadOnlyList<int> words, int order, int rows, int start, int groups, bool last)
+    {
+        var row = Column();
+        Command("PickBest", words, order, rows, start, groups, last, row);
+        return row;
+    }
+
     int Total(int value, int order, int rows, int start, int groups)
     {
         var total = Column('w');
@@ -403,7 +411,7 @@ sealed partial class Divider
             FindEnough(step, fact);
             var writes = ColumnsFor(fact).SelectMany(c => c).ToList();
             var route = RouteOf(step.Rows, VariablesOf(emit.Columns));
-            if (repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
+            if (flow is null && repeating.ContainsKey(fact.Name) && IsAboutRow(fact) && !fact.HasValue)
             {
                 // A fact that is there already need not be made again. A reference that is missing is dropped before.
                 var index = layouts.Tables[fact.Name].Index;
@@ -653,8 +661,7 @@ sealed partial class Divider
         {
             if (total.Combine is Combining.Min or Combining.Max)
             {
-                var extreme = Sort([.. words, .. KeyWords(rows, [total.Value])], rows.Rows);
-                var chosen = Pick(extreme, start, groups, last: total.Combine == Combining.Max);
+                var chosen = PickBest(KeyWords(rows, [total.Value]), order, rows.Rows, start, groups, last: total.Combine == Combining.Max);
                 var source = Compute(rows, total.Value);
                 result.Variables[total.Result.Id] = source with { Columns = source.Columns.Count == 0 ? [chosen] : Take(chosen, groups, source.Columns) };
                 continue;

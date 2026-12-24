@@ -1,6 +1,7 @@
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
+using Waiting = Canopy.Compiler.Division.Waiting;
 
 namespace Canopy.Compiler.Cpu;
 
