@@ -81,6 +81,9 @@ public enum Role
     /// <summary>Where rows come from, a part of a rule, a row met before the one that it is for, and which rows the next part is told.</summary>
     Source, Task, Found, Passed,
 
+    /// <summary>All parts of rules, of which each task stands for one or some, and the table of each use of a fact.</summary>
+    Step, Table,
+
     /// <summary>A row that a task has met, everything that a task has, a register, and a column that several parts have in common.</summary>
     Met, Array, Register, Renamed,
 
@@ -235,12 +238,10 @@ public enum Filling
 /// <summary>How many columns have names.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct NameCount(Ref<Filler> In, int Count);
 
-/// <summary>The columns that others change while a kernel runs. A thread must not remember what it has read of them.</summary>
-[Fact(Combine.Union)] public readonly partial record struct LiveIn(Ref<Filler> Kernel, int Column);
-
 /// <summary>One of several that a frame may repeat something for.</summary>
 /// <param name="Value">The number of the column, for names.</param>
-[Fact(Combine.Any)] public readonly partial record struct Repeated(Ref<Filler> Of, Role Role, int Place, Ref<Filler>? Filler);
+/// <param name="Traits">What is so of it. It has A to D itself, because rules may have found them.</param>
+[Fact(Combine.Any)] public readonly partial record struct Repeated(Ref<Filler> Of, Role Role, int Place, Ref<Filler>? Filler, int Traits, int A, int B, int C, int D);
 
 /// <summary>A place of a kernel with what fills it. Their order is that of the text.</summary>
 /// <param name="Item">Which of the outer ones, and <paramref name="Other"/> which of the inner ones.</param>
@@ -260,7 +261,8 @@ public enum Filling
 [Fact(Combine.Any)] public readonly partial record struct NeedsText(Ref<Filler> Kernel, Ref<LibraryText> Text);
 
 [Stage(
-    Reads = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte)],
+    Reads = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte),
+        typeof(LiveIn), typeof(StoodForBy), typeof(StandsForOthers), typeof(IsToldList), typeof(ToldColumn), typeof(ToldAs), typeof(IsToldSize), typeof(ToldName), typeof(CalledInstead), typeof(ChoiceOf)],
     Rules = [typeof(Calling), typeof(Needing)])]
 public static class Framing
 {
@@ -346,15 +348,68 @@ public static class Framing
 
     [Rule] static Facts<NameCount> Counting(Table<HasName> names) => from one in names where !one.IsSize select new NameCount(one.In, 1);
 
-    [Rule] static Facts<LiveIn> Changing(Table<Filler> fillers) => from one in fillers.Rows where one.Role == Role.Live from kernel in one.Whole select new LiveIn(kernel, one.A);
-
     // What there are several of.
 
-    [Rule] static Facts<Repeated> Inner(Table<Filler> fillers) => from one in fillers.Rows from inner in one.Inner.Rows select new Repeated(one, inner.Role, inner.Place, inner);
+    // Parts of rules, and tables whose rows are awaited, are chosen from.
+    [Rule]
+    static Facts<Repeated> Inner(Table<Filler> fillers) =>
+        from one in fillers.Rows
+        from inner in one.Inner.Rows
+        where inner.Role is not (Role.Step or Role.Table)
+        select new Repeated(one, inner.Role, inner.Place, inner, (int)inner.Traits, inner.A, inner.B, inner.C, inner.D);
 
-    [Rule] static Facts<Repeated> Named(Table<HasName> named) => from one in named select new Repeated(one.In, one.IsSize ? Role.Size : Role.Name, one.Column, null);
+    static int If(bool holds, Traits trait) => holds ? (int)trait : 0;
 
-    [Rule] static Facts<Repeated> Called(Table<Needs> needs) => from need in needs where need.Kernel.In.Target != Target.Cpu select new Repeated(need.Kernel, need.Function.Role, need.Function.Place, need.Function);
+    static int Told(Ref<Filler> part) => If(true, Traits.Shared) | If(part.IsToldList, Traits.Follows) | If(part.B >= 0, Traits.Leads);
+
+    // A part that stands for others is told where it goes on.
+    [Rule]
+    static Facts<Repeated> Tasks(Table<StoodForBy> parts) =>
+        from one in parts
+        where one.By == one.Part
+        from kernel in one.Part.Whole
+        select new Repeated(kernel, Role.Task, one.Part.Place, one.Part, (int)one.Part.Traits | (one.Part.StandsForOthers ? Told(one.Part) : 0), one.Part.A, one.Part.B, one.Part.C, one.Part.D);
+
+    [Rule]
+    static Facts<Repeated> ToldColumns(Table<StoodForBy> parts, Table<ToldColumn> columns) =>
+        from one in parts
+        join column in columns.Rows on one.By equals column.Part
+        from name in column.ToldAs
+        let own = PartSharing.ColumnAt(one.Part, column.Line)
+        select new Repeated(one.Part, Role.Told, name, null, If(column.IsToldSize, Traits.Checked), name, own, own, -1);
+
+    [Rule] static Facts<Repeated> Renamed(Table<ToldName> names) => from one in names select new Repeated(one.Kernel, Role.Renamed, one.Name, null, 0, one.Name, one.Like, -1, -1);
+
+    // One of many by its number. At each place some choices end, the inner ones first, one goes to its other side, and some begin, the outer ones first.
+
+    static Role ChosenAs(Role role) => role == Role.Step ? Role.Branch : Role.Wait;
+
+    [Rule]
+    static Facts<Repeated> Begun(Table<ChoiceOf> choices) =>
+        from one in choices where one.Count > 1
+        select new Repeated(one.Kernel, ChosenAs(one.Role), 64 * one.From + 24 + one.Depth, null, (int)Traits.Opens, -1, one.From + one.Count / 2, -1, one.From + one.Count / 2);
+
+    [Rule]
+    static Facts<Repeated> Turned(Table<ChoiceOf> choices) =>
+        from one in choices where one.Count > 1 select new Repeated(one.Kernel, ChosenAs(one.Role), 64 * (one.From + one.Count / 2) + 23, null, (int)Traits.Turns, -1, -1, -1, -1);
+
+    [Rule]
+    static Facts<Repeated> Ended(Table<ChoiceOf> choices) =>
+        from one in choices where one.Count > 1 select new Repeated(one.Kernel, ChosenAs(one.Role), 64 * (one.From + one.Count) + 22 - one.Depth, null, (int)Traits.Closes, -1, -1, -1, -1);
+
+    [Rule]
+    static Facts<Repeated> Chosen(Table<ChoiceOf> choices, Table<Filler> fillers) =>
+        from filler in fillers.Rows
+        where filler.Role is Role.Step or Role.Table
+        from kernel in filler.Whole
+        join one in choices on new { Kernel = kernel, filler.Role, From = filler.Place, Count = 1 } equals new { one.Kernel, one.Role, one.From, one.Count }
+        let by = filler.StoodForBy ?? filler
+        select new Repeated(
+            one.Kernel, ChosenAs(one.Role), 64 * one.From + 63, filler, one.Role == Role.Table ? (int)filler.Traits : by.StandsForOthers ? Told(by) : (int)Traits.Alone, one.Role == Role.Table ? filler.A : by.A, filler.B, filler.C, filler.D);
+
+    [Rule] static Facts<Repeated> Named(Table<HasName> named) => from one in named select new Repeated(one.In, one.IsSize ? Role.Size : Role.Name, one.Column, null, 0, one.Column, -1, -1, -1);
+
+    [Rule] static Facts<Repeated> Called(Table<Needs> needs) => from need in needs where need.Kernel.In.Target != Target.Cpu select new Repeated(need.Kernel, need.Function.Role, need.Function.Place, need.Function, (int)need.Function.Traits, need.Function.A, need.Function.B, need.Function.C, need.Function.D);
 
     // The library of WebGPU.
 
@@ -379,12 +434,14 @@ public static class Framing
 
     static bool Has(Traits all, Traits one) => ((int)all & (int)one) != 0;
 
-    [Rule] static Facts<Repeated> Library(Table<NeedsText> needs) => from need in needs select new Repeated(need.Kernel, Role.Library, need.Text.Filler.Place, need.Text.Filler);
+    [Rule] static Facts<Repeated> Library(Table<NeedsText> needs) => from need in needs select new Repeated(need.Kernel, Role.Library, need.Text.Filler.Place, need.Text.Filler, 0, -1, -1, -1, -1);
 
     // Frames.
 
     /// <summary>A function of the CPU is there once, if anything calls it.</summary>
     static bool IsWritten(Ref<Kernel> kernel) => kernel.Whole.Role != Role.Function || kernel.Whole.IsCalled;
+
+    static int ValueIn(Repeated item, int field) => field switch { 0 => item.A, 1 => item.B, 2 => item.C, 3 => item.D, _ => ValueOf(item.Filler, field, item.Place) };
 
     static long TraitsOf(Ref<Filler>? filler) => filler is { } one ? (long)(int)one.Traits : 0;
 
@@ -405,9 +462,9 @@ public static class Framing
         from spot in kernel.Frame.Spots.Rows
         where spot.Outer != Role.None && spot.Inner == Role.None
         join item in items on new { Of = kernel.Whole, Role = spot.Outer } equals new { item.Of, item.Role }
-        where IsThere(spot, TraitsOf(kernel.Whole) | TraitsOf(item.Filler) << 20)
+        where IsThere(spot, TraitsOf(kernel.Whole) | (long)item.Traits << 20)
         select new Filled(
-            kernel, spot.Section, item.Place, spot.Step, 0, spot, spot.Level == 0 ? kernel.Whole : item.Filler, spot.Level == 0 ? ValueOf(kernel.Whole, spot.Field, kernel.Number) : ValueOf(item.Filler, spot.Field, item.Place));
+            kernel, spot.Section, item.Place, spot.Step, 0, spot, spot.Level == 0 ? kernel.Whole : item.Filler, spot.Level == 0 ? ValueOf(kernel.Whole, spot.Field, kernel.Number) : ValueIn(item, spot.Field));
 
     [Rule]
     static Facts<Filled> EachOfEach(Table<Kernel> kernels, Table<Repeated> items) =>
@@ -418,10 +475,10 @@ public static class Framing
         join item in items on new { Of = kernel.Whole, Role = spot.Outer } equals new { item.Of, item.Role }
         from filler in item.Filler
         join inner in items on new { Of = spot.IsOfKernel ? kernel.Whole : filler, Role = spot.Inner } equals new { inner.Of, inner.Role }
-        where IsThere(spot, TraitsOf(kernel.Whole) | TraitsOf(filler) << 20 | TraitsOf(inner.Filler) << 40)
+        where IsThere(spot, TraitsOf(kernel.Whole) | (long)item.Traits << 20 | (long)inner.Traits << 40)
         select new Filled(
             kernel, spot.Section, item.Place, spot.Step, inner.Place, spot, spot.Level == 0 ? kernel.Whole : spot.Level == 1 ? filler : inner.Filler,
-            spot.Level == 0 ? ValueOf(kernel.Whole, spot.Field, kernel.Number) : spot.Level == 1 ? ValueOf(filler, spot.Field, item.Place) : ValueOf(inner.Filler, spot.Field, inner.Place));
+            spot.Level == 0 ? ValueOf(kernel.Whole, spot.Field, kernel.Number) : spot.Level == 1 ? ValueIn(item, spot.Field) : ValueIn(inner, spot.Field));
 
     // Texts.
 
@@ -478,5 +535,5 @@ static class Needing
 /// <summary>Writes all kernels of a program.</summary>
 [Pipeline(
     Inputs = [typeof(Frame), typeof(Spot), typeof(Filler), typeof(StoredColumn), typeof(Divided), typeof(NumberOf), typeof(Kernel), typeof(Instruction), typeof(Operand), typeof(LibraryText), typeof(LibraryNeed), typeof(byte)],
-    Stages = [typeof(Framing)], Outputs = [])]
+    Stages = [typeof(PartSharing), typeof(Framing)], Outputs = [])]
 public static partial class KernelWriting;
