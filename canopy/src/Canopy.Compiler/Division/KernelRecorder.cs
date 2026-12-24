@@ -14,7 +14,13 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
     readonly Dictionary<string, List<KernelWriter>> functions = [];
     readonly List<KernelWriter> finished = [];
 
+    readonly Dictionary<TablePlace, int> placed = [];
+
     public Bodies Bodies => bodies;
+
+    /// <summary>The number that expressions name the place of a table by, as it is now.</summary>
+    /// <param name="learn">Says where it is, if nobody has asked before.</param>
+    public int NumberOf(TablePlace place, Func<Placing> learn) => placed.TryGetValue(place, out var known) ? known : placed[place] = bodies.Expressions.Add(learn(), layouts, bodies);
 
     public Layouts Layouts => layouts;
 
@@ -51,6 +57,7 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
     public KernelWriter Record(
         Func<KernelWriter, IReadOnlyList<Leaf>> body, IEnumerable<int>? changes = null, bool mayBeVectors = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null)
     {
+        bodies.Expressions.Learn(layouts.Contents);
         var writer = new KernelWriter(this, changes, mayBeVectors, spreads);
         writer.Give(body(writer));
         writer.CloseLoops();
