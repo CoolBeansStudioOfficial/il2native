@@ -34,7 +34,7 @@ public enum FaultSite
 public enum FaultKind
 {
     // Rules, and the repeats that hold them.
-    TwoRules, Tie, NoBound, InsideRepeat, RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSet, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange, KeyWithoutEnd,
+    TwoRules, Tie, NoBound, InsideRepeat, RowWithoutPlace, ConditionMayStop, KeyMayChange, UnknownSet, NeedsAll, WritesBytes, IsTotal, ComparesPlaces, ColumnMayChange, KeyWithoutCeiling, KeyWithoutFloor, KeyWithoutEither,
 
     // Stages.
     NotGiven, MadeTwice, Loops,
@@ -68,7 +68,7 @@ public static class Faults
         FaultKind.Tie => 5,
         FaultKind.NotGiven => 10,
         FaultKind.Loops => 11,
-        FaultKind.KeyWithoutEnd => 7,
+        FaultKind.KeyWithoutCeiling or FaultKind.KeyWithoutFloor or FaultKind.KeyWithoutEither => 7,
         FaultKind.MadeTwice or FaultKind.RowWithoutPlace or FaultKind.ConditionMayStop or FaultKind.KeyMayChange or FaultKind.UnknownSet or FaultKind.NeedsAll or FaultKind.WritesBytes or FaultKind.IsTotal
             or FaultKind.ComparesPlaces or FaultKind.ColumnMayChange => 8,
         _ => 1,
@@ -116,8 +116,12 @@ public static class Faults
         FaultKind.WritesBytes => Write.Text("A rule in a repeat cannot write bytes, which would be written again each round."),
         FaultKind.IsTotal => Write.Text("A total changes with every round, so a fact combined by Sum cannot be produced inside a repeat."),
         FaultKind.ComparesPlaces => Last(fault.One) + Write.Text(" keeps the smallest or largest row of a table, and rows of an unfinished fact have no final place yet."),
-        FaultKind.KeyWithoutEnd => Write.Text("A key of ") + Last(fault.One)
-            + Write.Text(" is computed from an unfinished fact and nothing limits it, so the repeat could make rows without end. Compare what it is computed from with a value that no round changes, as in where here.At < 100, or nest the fact with a limit."),
+        FaultKind.KeyWithoutCeiling => Write.Text("A key of ") + Last(fault.One)
+            + Write.Text(" is computed from an unfinished fact and nothing keeps it from going up without end, so the repeat could make rows without end. Compare what it is computed from with a value that no round changes, as in where here.At < 100, or nest the fact with a limit."),
+        FaultKind.KeyWithoutFloor => Write.Text("A key of ") + Last(fault.One)
+            + Write.Text(" is computed from an unfinished fact and nothing keeps it from going below without end, so the repeat could make rows without end. Compare what it is computed from with a value that no round changes, as in where here.At > 0, or nest the fact with a limit."),
+        FaultKind.KeyWithoutEither => Write.Text("A key of ") + Last(fault.One)
+            + Write.Text(" is computed from an unfinished fact and nothing keeps it from going either way without end, as a product or a call may, so the repeat could make rows without end. Compare what it is computed from with a value that no round changes, as in where here.At >= 0 && here.At < 100, or nest the fact with a limit."),
         _ => Write.Text("The column ") + Text(fault.One) + Write.Text(" depends on an unfinished fact in a way that could change a ") + Last(fault.Other)
             + Write.Text(" already produced. Pass values on unchanged, or with Math.Min, Math.Max or Arithmetic.AddSaturating."),
     };
