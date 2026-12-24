@@ -150,10 +150,14 @@ public enum Happening
 /// <summary>Where the commands are that have put the rows into buckets which a step looks for.</summary>
 [Fact(Combine.Only)] public readonly partial record struct BucketsAt(Ref<Seek> Side, int Place);
 
+/// <summary>That what a rule gives goes to the place of a row's group, because linked rows have the fact together. See <see cref="Uniting"/>.</summary>
+/// <param name="Fact">Its number among the facts that repeats make.</param>
+[Fact(Combine.Only)] public readonly partial record struct GoesToGroup(Ref<Node> Output, int Fact);
+
 [Stage(
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Seek), typeof(SideStep),
-        typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide)])]
+        typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact)])]
 public static class Arrivals
 {
     internal static bool HasCome(Task task) => task is Task.Enter or Task.At;
@@ -167,6 +171,13 @@ public static class Arrivals
         select new NextCame(one, other.Place);
 
     [Rule] static Facts<BodyTask> Own(Table<Doing> all) => from one in all.Rows select new BodyTask(one.In, one.Body, one.Place, 0, one.Do, one.Node, one.Number);
+
+    [Rule]
+    static Facts<GoesToGroup> ToGroups(Table<UnitedRepeat> repeats, Table<Owner> owners) =>
+        from one in repeats.Rows
+        join rule in owners.Rows on one.Rules equals rule.In
+        from output in rule.Root.Second
+        select new GoesToGroup(output, one.Fact.Number);
 
     static bool IsBucketed(Ref<Seek> side) => !side.IsSearched;
 
@@ -218,7 +229,7 @@ public static class Untelling
 [Stage(
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
-        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(IsSearched), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal)])]
+        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(IsSearched), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup)])]
 public static class BodyTelling
 {
     // The order of what is said for one step.
@@ -603,7 +614,15 @@ public static class BodyTelling
         where one.Do == Task.GiveToPlace
         join part in parts.Rows on one.Node equals part.Of
         where IsRowOf(part)
-        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Owner), Reckoned.Leaf, 0, Nowhere(), Nowhere(), part.Part, Marks.Kernel(), Marks.Kernel());
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, one.Node.GoesToGroup is null ? Marks.Owner : Marks.Member), Reckoned.Leaf, 0, Nowhere(), Nowhere(), part.Part, Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> GroupsGivenTo(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace
+        from fact in one.Node.GoesToGroup
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Owner), Reckoned.Column, 0, Unite.GroupOf(fact), Nowhere(), null, Of(one.Node, Marks.Member), Marks.Kernel());
 
     static Happening ChangeBy(Combining combine) => combine == Combining.Sum ? Happening.AddTo : combine is Combining.Min or Combining.All ? Happening.Lower : Happening.Raise;
 
