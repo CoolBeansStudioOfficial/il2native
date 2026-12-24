@@ -19,6 +19,9 @@ sealed class Bodies
     readonly Dictionary<FactPlace, Ref<FactPlace>> places = [];
     int most = 8;
 
+    /// <summary>What each body reads and which row counts it looks at, with what the functions that it calls do, by its number.</summary>
+    ILookup<int, int> columns = Array.Empty<int>().ToLookup(n => n), counts = Array.Empty<int>().ToLookup(n => n);
+
     /// <summary>Everything that is computed, with what it is called if it has a name or is a constant.</summary>
     readonly List<(Quantity Quantity, string Text)> quantities = [];
     readonly List<Effect> effects = [];
@@ -46,7 +49,7 @@ sealed class Bodies
     public (Ref<Body> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, bool mayBeVectors)
     {
         writers.Add(writer);
-        return (input.Body.Add(new(target, isFunction, mayBeVectors, Range<Slot>.Empty)), writers.Count - 1);
+        return (input.Body.Add(new(writers.Count - 1, target, isFunction, mayBeVectors, Range<Slot>.Empty)), writers.Count - 1);
     }
 
     /// <summary>The body with a number.</summary>
@@ -86,15 +89,10 @@ sealed class Bodies
         var all = new SortedSet<int>();
         foreach (var number in list.Value.Trim('[', ']').Split(',').Select(n => int.Parse(n, CultureInfo.InvariantCulture)))
             if (number > ColumnsFrom) all.Add(number);
-            else if (number > CountsFrom) all.UnionWith(ColumnsOf(writers[ColumnsFrom - number]));
-            else all.UnionWith(CountsOf(writers[CountsFrom - number]));
+            else if (number > CountsFrom) all.UnionWith(columns[ColumnsFrom - number]);
+            else all.UnionWith(counts[CountsFrom - number]);
         return $"[{string.Join(", ", all)}]";
     });
-
-    IEnumerable<int> ColumnsOf(KernelWriter body) =>
-        body.Lines.Reads.Concat(body.Lines.Sets.SelectMany(s => body.Recorder.Sets[s] is { Slots: >= 0 } set ? set.Held.Append(set.Slots) : [])).Concat(body.Lines.Functions.SelectMany(f => ColumnsOf(writers[f])));
-
-    IEnumerable<int> CountsOf(KernelWriter body) => body.Lines.Counts.Concat(body.Lines.Functions.SelectMany(f => CountsOf(writers[f])));
 
     /// <summary>Has the rules find what every body does, line by line.</summary>
     public void Lower()
@@ -106,6 +104,8 @@ sealed class Bodies
         foreach (var writer in writers) input.Body[writer.Body] = input.Body[writer.Body] with { Slots = slots };
         var result = BodyLowering.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        columns = output.BodyReads.ToLookup(r => r.Body.Index, r => r.Column);
+        counts = output.BodyCounts.ToLookup(c => c.Body.Index, c => c.Rows);
         new Spelling(this, output, writers).All();
     }
 }
