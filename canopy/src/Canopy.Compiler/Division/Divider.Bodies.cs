@@ -150,6 +150,7 @@ sealed partial class Divider
             var variable = (Local)divided.Parts[one.Variable.Index];
             switch (one.As)
             {
+                case BoundAs.Read: w.Define(variable.Id, w.ReadAt(new(variable.Type, [.. layouts.Storage(variable.Type).Select((_, leaf) => NumberOf(partition, one.Column with { Part = one.Column.Part + leaf }))]), Of(one.Row))); break;
                 case BoundAs.Row: w.Attach(new Dictionary<int, Source> { [variable.Id] = new(variable.Type, []) }, Of(one.Row)); break;
                 case BoundAs.Kept:
                     if (FrameOf(partition, one.Node!.Index).Variables.TryGetValue(variable.Id, out var source)) w.Attach(new Dictionary<int, Source> { [variable.Id] = source }, Of(one.Row));
