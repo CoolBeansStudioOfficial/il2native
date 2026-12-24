@@ -361,6 +361,21 @@ sealed class GpuRecording
         finished.AddRange([spare, ranges, difference, keys, nextKeys, counts_]);
     }
 
+    /// <summary>Whether the device has what <see cref="GpuCommands.KeepAtOnce"/> and its like need.</summary>
+    bool IsAtOnce => ReferenceEquals(digits, GpuCommands.WideDigits);
+
+    /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
+    /// <param name="words">How many words say a total.</param>
+    int Said(int rows, int words)
+    {
+        var (said, count, blocks) = (NewSlot(), NewCount(), NewCount());
+        Add(Step.Divide, blocks, rows, GpuCommands.RowsAtOnce);
+        Add(Step.Scale, count, blocks, words, words);
+        Place(said, count);
+        Run(GpuCommands.Fill, count, [count, said, 0]);
+        return said;
+    }
+
     /// <summary>Places for the totals of a column of small numbers, one entry more than there are rows.</summary>
     int TotalsOf(int source, int rows)
     {
@@ -1168,13 +1183,9 @@ sealed class GpuRecording
                 break;
             }
 
-            case Keep keep when ReferenceEquals(digits, GpuCommands.WideDigits):
+            case Keep keep when IsAtOnce:
             {
-                var (said, words, blocks) = (NewSlot(), NewCount(), NewCount());
-                Add(Step.Divide, blocks, Rows(keep.Rows), GpuCommands.RowsAtOnce);
-                Add(Step.Scale, words, blocks, 2, 2);
-                Place(said, words);
-                Run(GpuCommands.Fill, words, [words, said, 0]);
+                var said = Said(Rows(keep.Rows), 2);
                 yield return default;
                 PlaceColumn(keep.Index, Rows(keep.Rows));
                 Run(GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said, Slot(keep.Index)], group: GpuCommands.RowsAtOnce);
@@ -1212,6 +1223,18 @@ sealed class GpuRecording
                 Place(flags, rows);
                 Run(GpuCommands.Begins, rows, [rows, SlotOrNone(divide.Order), flags, divide.Words.Length, .. divide.Words.Select(Slot)]);
                 yield return default;
+                if (IsAtOnce)
+                {
+                    var said = Said(rows, 2);
+                    yield return default;
+                    PlaceColumn(divide.Start, rows, more: 1);
+                    Run(GpuCommands.StartsAtOnce, rows, [rows, flags, said, Slot(divide.Start)], group: GpuCommands.RowsAtOnce, least: 1);
+                    yield return default;
+                    finished.AddRange([flags, said]);
+                    Add(Step.Read, Rows(divide.Groups), said, Rows(Schedule.One));
+                    break;
+                }
+
                 var places = PlacesOf(flags, rows, out var groups);
                 yield return default;
                 finished.AddRange([flags, places]);
@@ -1238,6 +1261,16 @@ sealed class GpuRecording
                 var words = Scaled(Rows(total.Groups), 2);
                 Run(GpuCommands.Fill, words, [words, Slot(total.Total), 0]);
                 OverGroups(GpuCommands.GroupTotal, Rows(total.Rows), total.Start, Rows(total.Groups), total.Order, total.Total, [Slot(total.Value)]);
+                break;
+            }
+
+            case Parallel.RunningTotal running when IsAtOnce:
+            {
+                PlaceColumn(running.Before, Rows(running.Rows));
+                var said = Said(Rows(running.Rows), 4);
+                yield return default;
+                Run(GpuCommands.RunningAtOnce, Rows(running.Rows), [Rows(running.Rows), Slot(running.Amount), said, Slot(running.Before)], group: GpuCommands.RowsAtOnce);
+                finished.Add(said);
                 break;
             }
 

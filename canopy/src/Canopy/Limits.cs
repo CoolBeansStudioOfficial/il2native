@@ -72,14 +72,15 @@ static class Limits
                 + "Where they do not, many matches can give one result. The CPU then finds pairs as bits if a rule joins two sides, and otherwise a method that needs fewer steps in the worst case is proven but not used. "
                 + "It is proven for the worst case of a single circle too. For inputs with few results in it, better may be possible, and for several circles through each other this is not proven",
                 "Yannakakis, VLDB 1981, without circles, and Hu, arXiv 2406.05536, for results that leave out what rows were joined by. Ngo, Porat, Re and Rudra, arXiv 1203.1952, with circles"),
+            Keep or Divide or RunningTotal when on == Backend.WebGpu => Proven(
+                Tiles,
+                "read each row and write each result once",
+                "where the device has subgroups of at least 8, the totals before the rows are found and used in one pass over them, in which each tile of rows waits for where the one "
+                + "before it ends and finds that out itself if the wait is long. Elsewhere a total combined up a tree, and then another pass",
+                "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025"),
             Emplace => Proven(Total, "read each row and write each result once", "a total of how many each row makes, and then every one in its place. The rows themselves are gone over twice"),
             Compact => Proven(Tiles, "read each row and write each result once", "one pass, in which each tile of rows waits for where the one before it ends", "Merrill and Garland, NVR-2016-002"),
             Update => Proven("32 steps of a climb on average over lists whose rows are in random order in memory (Helman and JaJa), and at most c", EachRow, "each row is changed once, or gives what it has to another's place, on a climb of 32 steps on average", "Helman and JaJa, for lists"),
-            Keep when on == Backend.WebGpu => Proven(
-                Tiles,
-                "read each row and write each result once",
-                "one pass over the rows where the device has subgroups of at least 8, in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
-                + "Elsewhere a total of the flags, and then every row in its place", "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025"),
             Keep or Expand or Take or Concat or Scatter or Pick or Unpack => Proven(Total, "read each row and write each result once", "a total of the sizes, and then every row in its place"),
             WriteBytes when on == Backend.Cpu => Proven(Total, "read each piece and write each byte once", "a total of the sizes, and then every piece in its place"),
             WriteBytes when on == Backend.Cuda => Proven(

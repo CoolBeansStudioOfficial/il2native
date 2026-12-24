@@ -973,115 +973,182 @@ static class GpuCommands
     /// and adds up what those before it said until one says what all before it have. No device promises that a workgroup goes on while another
     /// waits for it. So whoever waits too long finds out itself what the other's rows have (Smith, Levien and Owens, "Decoupled Fallback", 2025).
     /// The first numbers of its script are where the row count, the amounts and what workgroups say are, which is zero at first: how many have
-    /// begun, the total of all, and then two words for each. A word has half of a sum, and above it 1 if that is of its own rows, or 2 if it is
-    /// of all rows up to them. Whoever writes one of them writes the same, so the larger is always right.
+    /// begun, one word that is not used or two for the total of all, and then the words of each workgroup. A word has 16 bits of a sum, and above
+    /// them 1 if that is of its own rows, or 2 if it is of all rows up to them. Whoever writes one of them writes the same, so the larger is
+    /// always right. A wide total has 64 bits: four words say it, and lanes add it in parts of 16 bits, which cannot run over.
     /// </summary>
     /// <param name="body">What to do with a <c>row</c> that has an <c>amount</c>, with the total <c>place</c> before it.</param>
-    static string AtOnce(string body) => (Subgroups + Common + $$"""
-        var<workgroup> tile_: u32;
-        var<workgroup> parts: array<u32, 32>;
-        var<workgroup> before: u32;
-        var<workgroup> looks_at: u32;
-        var<workgroup> stalls: u32;
-        var<workgroup> found: atomic<u32>;
+    /// <param name="isWide">Whether the amounts and the totals have two words.</param>
+    /// <param name="empty">What the one workgroup of no rows does.</param>
+    static string AtOnce(string body, bool isWide = false, string empty = "")
+    {
+        var (part, value, words) = isWide ? ("vec4<u32>", "vec2<u32>", 4) : ("u32", "u32", 2);
+        var helpers = isWide
+            ? """
+              fn amount_of(row: u32, rows: u32) -> vec4<u32> {
+                  if (row >= rows) { return vec4<u32>(); }
+                  let low = atomicLoad(&heap[at(1u) + 2u * row]);
+                  let high = atomicLoad(&heap[at(1u) + 2u * row + 1u]);
+                  return vec4<u32>(low & 0xffffu, low >> 16u, high & 0xffffu, high >> 16u);
+              }
 
-        fn amount_of(row: u32, rows: u32) -> u32 {
-            if (row >= rows) { return 0u; }
-            return atomicLoad(&heap[at(1u) + row]);
-        }
+              fn plus(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+                  let low = a.x + b.x;
+                  return vec2<u32>(low, a.y + b.y + select(0u, 1u, low < a.x));
+              }
 
-        fn say(tile: u32, sum: u32, kind: u32) {
-            let place = at(2u) + 2u + 2u * tile;
-            atomicMax(&heap[place], (sum & 0xffffu) | (kind << 16u));
-            atomicMax(&heap[place + 1u], (sum >> 16u) | (kind << 16u));
-        }
+              fn whole_of(a: vec4<u32>) -> vec2<u32> {
+                  return plus(plus(vec2<u32>(a.x, 0u), vec2<u32>(a.y << 16u, a.y >> 16u)), plus(vec2<u32>(0u, a.z), vec2<u32>(0u, a.w << 16u)));
+              }
 
-        @compute @workgroup_size(256)
-        fn main(
-            @builtin(local_invocation_index) member: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32,
-            @builtin(subgroup_id) subgroup: u32) {
-            let rows = at(0u);
-            if (member == 0u) {
-                tile_ = atomicAdd(&heap[at(2u)], 1u);
-                if (tile_ * {{RowsAtOnce}}u >= rows) { tile_ = 0xffffffffu; }
+              fn halves_of(a: vec2<u32>) -> vec4<u32> { return vec4<u32>(a.x & 0xffffu, a.x >> 16u, a.y & 0xffffu, a.y >> 16u); }
+              """
+            : """
+              fn amount_of(row: u32, rows: u32) -> u32 {
+                  if (row >= rows) { return 0u; }
+                  return atomicLoad(&heap[at(1u) + row]);
+              }
+
+              fn plus(a: u32, b: u32) -> u32 { return a + b; }
+              fn whole_of(a: u32) -> u32 { return a; }
+              fn halves_of(a: u32) -> vec4<u32> { return vec4<u32>(a & 0xffffu, a >> 16u, 0u, 0u); }
+              """;
+        return (Subgroups + Common + helpers + "\n\n" + $$"""
+            var<workgroup> tile_: u32;
+            var<workgroup> parts: array<{{part}}, 32>;
+            var<workgroup> before: {{value}};
+            var<workgroup> looks_at: u32;
+            var<workgroup> stalls: u32;
+            var<workgroup> found: array<atomic<u32>, 4>;
+
+            fn say(tile: u32, sum: {{value}}, kind: u32) {
+                let place = at(2u) + {{words}}u + {{words}}u * tile;
+                let halves = halves_of(sum);
+                for (var i = 0u; i < {{words}}u; i++) { atomicMax(&heap[place + i], halves[i] | (kind << 16u)); }
             }
-            let tile = workgroupUniformLoad(&tile_);
-            if (tile == 0xffffffffu) { return; }
-            let first = tile * {{RowsAtOnce}}u + subgroup * 16u * lanes + lane;
-            var amounts: array<u32, 16>;
-            var places: array<u32, 16>;
-            var sum = 0u;
-            for (var i = 0u; i < 16u; i++) {
-                let amount = amount_of(first + i * lanes, rows);
-                amounts[i] = amount;
-                places[i] = sum + subgroupExclusiveAdd(amount);
-                sum += subgroupAdd(amount);
-            }
-            if (lane == 0u) { parts[subgroup] = sum; }
-            workgroupBarrier();
-            var place_ = 0u;
-            var all = 0u;
-            for (var i = 0u; i < 256u / lanes; i++) {
-                if (i == subgroup) { place_ = all; }
-                all += parts[i];
-            }
-            if (member == 0u) {
-                before = 0u;
-                looks_at = tile;
-                say(tile, all, select(1u, 2u, tile == 0u));
-            }
-            loop {
+
+            @compute @workgroup_size(256)
+            fn main(
+                @builtin(local_invocation_index) member: u32, @builtin(subgroup_invocation_id) lane: u32, @builtin(subgroup_size) lanes: u32,
+                @builtin(subgroup_id) subgroup: u32) {
+                let rows = at(0u);
                 if (member == 0u) {
-                    var spins = 0u;
-                    while (looks_at > 0u && spins < 8u) {
-                        let place = at(2u) + 2u * looks_at;
-                        let low = atomicLoad(&heap[place]);
-                        let high = atomicLoad(&heap[place + 1u]);
-                        if (low < 0x10000u || (low >> 16u) != (high >> 16u)) {
-                            spins++;
-                            continue;
-                        }
-                        before += (low & 0xffffu) | (high << 16u);
-                        spins = 0u;
-                        looks_at = select(looks_at - 1u, 0u, low >= 0x20000u);
+                    tile_ = atomicAdd(&heap[at(2u)], 1u);
+                    if (tile_ * {{RowsAtOnce}}u >= rows) {
+                        if (rows == 0u && tile_ == 0u) { {{empty}} }
+                        tile_ = 0xffffffffu;
                     }
-                    stalls = looks_at;
-                    atomicStore(&found, 0u);
                 }
-                let stalled = workgroupUniformLoad(&stalls);
-                if (stalled == 0u) { break; }
-
-                // Nobody knows whether that workgroup ever goes on.
-                let theirs = (stalled - 1u) * {{RowsAtOnce}}u + member;
-                var own = 0u;
-                for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }
-                let whole = subgroupAdd(own);
-                if (lane == 0u) { atomicAdd(&found, whole); }
+                let tile = workgroupUniformLoad(&tile_);
+                if (tile == 0xffffffffu) { return; }
+                let first = tile * {{RowsAtOnce}}u + subgroup * 16u * lanes + lane;
+                var amounts: array<{{part}}, 16>;
+                var places: array<{{part}}, 16>;
+                var sum = {{part}}();
+                for (var i = 0u; i < 16u; i++) {
+                    let amount = amount_of(first + i * lanes, rows);
+                    amounts[i] = amount;
+                    places[i] = sum + subgroupExclusiveAdd(amount);
+                    sum += subgroupAdd(amount);
+                }
+                if (lane == 0u) { parts[subgroup] = sum; }
                 workgroupBarrier();
+                var place_ = {{part}}();
+                var all = {{part}}();
+                for (var i = 0u; i < 256u / lanes; i++) {
+                    if (i == subgroup) { place_ = all; }
+                    all += parts[i];
+                }
+                let total = whole_of(all);
                 if (member == 0u) {
-                    let whole_ = atomicLoad(&found);
-                    say(stalled - 1u, whole_, select(1u, 2u, stalled == 1u));
-                    before += whole_;
-                    looks_at = stalled - 1u;
+                    before = {{value}}();
+                    looks_at = tile;
+                    say(tile, total, select(1u, 2u, tile == 0u));
                 }
-                workgroupBarrier();
+                loop {
+                    if (member == 0u) {
+                        var spins = 0u;
+                        while (looks_at > 0u && spins < 8u) {
+                            let place = at(2u) + {{words}}u * looks_at;
+                            var said = vec4<u32>();
+                            for (var i = 0u; i < {{words}}u; i++) { said[i] = atomicLoad(&heap[place + i]); }
+                            let kinds = said >> vec4<u32>(16u);
+                            if (kinds.x == 0u || {{(isWide ? "any(kinds != kinds.xxxx)" : "kinds.y != kinds.x")}}) {
+                                spins++;
+                                continue;
+                            }
+                            said &= vec4<u32>(0xffffu);
+                            before = plus(before, {{(isWide ? "whole_of(said)" : "said.x | (said.y << 16u)")}});
+                            spins = 0u;
+                            looks_at = select(looks_at - 1u, 0u, kinds.x == 2u);
+                        }
+                        stalls = looks_at;
+                        for (var i = 0u; i < 4u; i++) { atomicStore(&found[i], 0u); }
+                    }
+                    let stalled = workgroupUniformLoad(&stalls);
+                    if (stalled == 0u) { break; }
+
+                    // Nobody knows whether that workgroup ever goes on.
+                    let theirs = (stalled - 1u) * {{RowsAtOnce}}u + member;
+                    var own = {{part}}();
+                    for (var i = 0u; i < 16u; i++) { own += amount_of(theirs + 256u * i, rows); }
+                    let together = subgroupAdd(own);
+                    if (lane == 0u) {
+                        {{(isWide ? "for (var i = 0u; i < 4u; i++) { atomicAdd(&found[i], together[i]); }" : "atomicAdd(&found[0], together);")}}
+                    }
+                    workgroupBarrier();
+                    if (member == 0u) {
+                        var theirsAll = {{part}}();
+                        {{(isWide ? "for (var i = 0u; i < 4u; i++) { theirsAll[i] = atomicLoad(&found[i]); }" : "theirsAll = atomicLoad(&found[0]);")}}
+                        let whole = whole_of(theirsAll);
+                        say(stalled - 1u, whole, select(1u, 2u, stalled == 1u));
+                        before = plus(before, whole);
+                        looks_at = stalled - 1u;
+                    }
+                    workgroupBarrier();
+                }
+                let ahead = workgroupUniformLoad(&before);
+                let through = plus(ahead, total);
+                if (member == 0u) { say(tile, through, 2u); }
+                let isLast = (tile + 1u) * {{RowsAtOnce}}u >= rows;
+                let base = plus(ahead, whole_of(place_));
+                for (var i = 0u; i < 16u; i++) {
+                    let row = first + i * lanes;
+                    let amount = amounts[i];
+                    let place = plus(base, whole_of(places[i]));
+                    {{body}}
+                }
             }
-            let ahead = workgroupUniformLoad(&before);
-            if (member == 0u) {
-                say(tile, ahead + all, 2u);
-                if ((tile + 1u) * {{RowsAtOnce}}u >= rows) { atomicStore(&heap[at(2u) + 1u], ahead + all); }
-            }
-            for (var i = 0u; i < 16u; i++) {
-                let row = first + i * lanes;
-                let amount = amounts[i];
-                let place = ahead + place_ + places[i];
-                {{body}}
-            }
-        }
-        """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+            """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+    }
+
+    /// <summary>Says the total of all rows, which is where a kernel of <see cref="AtOnce"/> tells what to read.</summary>
+    const string SayTotal = "if (isLast && member == 0u) { atomicStore(&heap[at(2u) + 1u], through); }";
 
     // Rows, flags, what workgroups say, index.
-    public static readonly string KeepAtOnce = AtOnce("if (amount != 0u) { atomicStore(&heap[at(3u) + place], row); }");
+    public static readonly string KeepAtOnce = AtOnce(
+        "if (i == 0u) { " + SayTotal + " }\n            if (amount != 0u) { atomicStore(&heap[at(3u) + place], row); }");
+
+    // Rows, flags, what workgroups say, starts, groups. There is one entry after the last group.
+    public static readonly string StartsAtOnce = AtOnce(
+        """
+        if (i == 0u && isLast && member == 0u) {
+                    atomicStore(&heap[at(2u) + 1u], through);
+                    atomicStore(&heap[at(3u) + through], rows);
+                }
+                if (amount != 0u) { atomicStore(&heap[at(3u) + place], row); }
+        """,
+        empty: "atomicStore(&heap[at(3u)], 0u);");
+
+    // Rows, amounts of two words, what workgroups say, totals before each row.
+    public static readonly string RunningAtOnce = AtOnce(
+        """
+        if (row < rows) {
+                    atomicStore(&heap[at(3u) + 2u * row], place.x);
+                    atomicStore(&heap[at(3u) + 2u * row + 1u], place.y);
+                }
+        """,
+        isWide: true);
 
     // Rows, flags, places, index.
     public static readonly string Keep = Placed("heap[at(3u) + place] = row;");
@@ -1461,7 +1528,7 @@ static class GpuCommands
         """);
 
     /// <summary>What there is besides on a device with subgroups.</summary>
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, RunningAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
