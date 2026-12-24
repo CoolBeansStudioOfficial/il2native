@@ -483,6 +483,6 @@ public static class Routing
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks),
-        typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(SameSide), typeof(IsQuickAlong), typeof(WaitsOn),
+        typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(UsesBucketsOf), typeof(IsQuickAlong), typeof(WaitsOn),
         typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(Walks), typeof(Closure), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadVariant)])]
 public static partial class RuleDividing;

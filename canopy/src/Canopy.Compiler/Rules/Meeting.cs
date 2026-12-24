@@ -37,6 +37,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a step looks for the same rows by the same keys as one before it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SameSide(Ref<Node> User, int Number, Ref<Node> First, int FirstNumber);
 
+/// <summary>That the buckets of a side are those that another step, the first to look for the same rows, has put them into.</summary>
+[Fact(Combine.Any)] public readonly partial record struct UsesBucketsOf(Ref<Node> User, int Number, Ref<Node> First, int FirstNumber);
+
 /// <summary>That another step has put the rows into buckets.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSharedSide(Ref<Seek> Side);
 
@@ -147,6 +150,13 @@ public static class Meeting
         join first in sides.Rows on new { User = one.First, Number = one.FirstNumber } equals new { first.User, first.Number }
         where !first.IsSearched
         select new IsSharedSide(side);
+
+    [Rule]
+    static Facts<UsesBucketsOf> Theirs(Table<SameSide> same, Table<Seek> sides) =>
+        from one in same
+        join first in sides.Rows on new { User = one.First, Number = one.FirstNumber } equals new { first.User, first.Number }
+        where !first.IsSearched
+        select new UsesBucketsOf(one.User, one.Number, one.First, one.FirstNumber);
 
     [Rule] static Facts<IsGivenOn> GivenOn(Table<SameSide> same) => from one in same select new IsGivenOn(one.First);
 

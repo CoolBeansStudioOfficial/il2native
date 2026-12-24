@@ -1,15 +1,16 @@
+using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
 
 // Where a plan keeps each of its facts, as far as what it does with them decides that. All plans of a program are looked at together.
 
-/// <summary>Whether something is for graphics cards or for the CPU.</summary>
-[Table] public readonly partial record struct ForCards(bool Is);
+/// <summary>One of the targets that facts are kept for, each on its own.</summary>
+[Table] public readonly partial record struct ForTarget(Target Of);
 
 /// <param name="IsSolved">Whether it is a solution, whose rules are no longer looked at one by one.</param>
 /// <param name="IsMerged">Whether steps are merged into larger kernels.</param>
-[Table] public readonly partial record struct KeptPlan(bool IsSolved, bool IsMerged, Range<ForCards> Both);
+[Table] public readonly partial record struct KeptPlan(bool IsSolved, bool IsMerged, Range<ForTarget> All);
 
 /// <summary>A rule or a solution of a step.</summary>
 /// <param name="Step">The number of the step, as <see cref="Time.Step"/> has it.</param>
@@ -62,11 +63,11 @@ namespace Canopy.Compiler.Rules;
 
 /// <summary>What a plan does with one of its facts. See <see cref="FactIn"/>.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FactUse(
-    Ref<KeptPlan> In, Ref<Declared> Fact, bool OnCards, bool IsDirect, bool HasPlaces, bool IsOfOneRule, bool IsByRow, int First, int Last, int GrownAt, bool IsGrownInOrder, bool IsRead, bool HasTable,
+    Ref<KeptPlan> In, Ref<Declared> Fact, Target On, bool IsDirect, bool HasPlaces, bool IsOfOneRule, bool IsByRow, int First, int Last, int GrownAt, bool IsGrownInOrder, bool IsRead, bool HasTable,
     FinishingWay Way);
 
 [Stage(Reads = [
-    typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForCards), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
+    typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
     typeof(PlanFact), typeof(PlanCover), typeof(OneWordType)])]
 public static class FactKeeping
 {
@@ -183,20 +184,26 @@ public static class FactKeeping
         && (fact.Combine == Combining.Sum
             || (fact.Combine != Combining.Only && (fact.Columns.At(fact.Keys) is { } value ? value.Type.HasOneWord : fact.Combine == Combining.Any)));
 
+    // What a device does another way. A card puts a value that must be one in its place only if one rule goes over the rows.
+    static bool PutsOnlyByRow(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
+
+    // A card makes no table of what it keeps at places that a rule goes over once.
+    static bool LeavesOutTables(Target target) => target switch { Target.Cpu => false, Target.Cuda => true, _ => true };
+
     /// <summary>Whether a fact needs no table, because rules only ask for that of a row they have. Then it stays at that row's place, and is read with one look.</summary>
-    static bool IsDirect(Ref<PlanFact> fact, bool onCards) =>
+    static bool IsDirect(Ref<PlanFact> fact, Target target) =>
         fact.In.IsSolved && IsAboutRow(fact.Table) && fact.Table.Nesting == 0 && !fact.NeedsRows && fact.LastGrowing is null
-        && (IsReducible(fact.Table) || (fact.Table.Combine == Combining.Only && (!onCards || fact.IsByRow)));
+        && (IsReducible(fact.Table) || (fact.Table.Combine == Combining.Only && (!PutsOnlyByRow(target) || fact.IsByRow)));
 
     /// <summary>
     /// Whether rules give what they make of a fact straight to its places. In a program that is not solved they do not, so that how much each
     /// rule made can be counted.
     /// </summary>
-    static bool HasPlaces(Ref<PlanFact> fact, bool onCards) => IsDirect(fact, onCards) || (fact.In.IsSolved && IsReducible(fact.Table) && fact.LastGrowing is null);
+    static bool HasPlaces(Ref<PlanFact> fact, Target target) => IsDirect(fact, target) || (fact.In.IsSolved && IsReducible(fact.Table) && fact.LastGrowing is null);
 
     /// <summary>How the table of a fact is made, if what rules make of it is not in order already.</summary>
-    static FinishingWay WayOf(Ref<PlanFact> fact, bool onCards) =>
-        fact.In.IsMerged && IsDirect(fact, onCards) ? FinishingWay.InPlace
+    static FinishingWay WayOf(Ref<PlanFact> fact, Target target) =>
+        fact.In.IsMerged && IsDirect(fact, target) ? FinishingWay.InPlace
         : fact.In.IsMerged && IsReducible(fact.Table) ? FinishingWay.ByPlace
         : fact.In.IsMerged && IsAboutRow(fact.Table) && fact.Table.Combine != Combining.Sum && fact.Table.Nesting == 0 ? FinishingWay.ByRow
         : fact.Table.Combine != Combining.Union ? FinishingWay.Sorted
@@ -206,16 +213,16 @@ public static class FactKeeping
     static Facts<FactUse> Uses(Table<PlanFact> facts) =>
         from fact in facts.Rows
         where fact.Table.IsFact
-        from side in fact.In.Both.Rows
+        from target in fact.In.All.Rows
         select new FactUse(
-            fact.In, fact.Table, side.Is, IsDirect(fact, side.Is), HasPlaces(fact, side.Is), fact.MakerCount == 1, fact.IsByRow, fact.FirstMaking ?? 0, fact.LastMaking is { } last ? last + 1 : 0, fact.LastGrowing ?? -1,
-            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(side.Is && IsDirect(fact, true) && fact.IsByRow), WayOf(fact, side.Is));
+            fact.In, fact.Table, target.Of, IsDirect(fact, target.Of), HasPlaces(fact, target.Of), fact.MakerCount == 1, fact.IsByRow, fact.FirstMaking ?? 0, fact.LastMaking is { } last ? last + 1 : 0, fact.LastGrowing ?? -1,
+            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(LeavesOutTables(target.Of) && IsDirect(fact, target.Of) && fact.IsByRow), WayOf(fact, target.Of));
 }
 
 /// <summary>Finds where plans keep their facts.</summary>
 [Pipeline(
     Inputs = [
-        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForCards), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
+        typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
         typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(GrowsHere), typeof(byte)],
     Stages = [typeof(FactKeeping), typeof(RuleCutting)],
     Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross)])]

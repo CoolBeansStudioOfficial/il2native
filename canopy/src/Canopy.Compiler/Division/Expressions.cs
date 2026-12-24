@@ -81,7 +81,7 @@ sealed class Expressions(BodyLowering.Input input)
     {
         if (types.ContainsKey(type)) return;
         var (leaves, words) = (layouts.Leaves(type), layouts.Words(type));
-        types.Add(type, (bodies.ShapeOf(type, layouts), leaves.Count, leaves[0], words.Count, words.Count == 1 ? null : bodies.Shape(Grouped.Plain, words), words[0]));
+        types.Add(type, (bodies.ShapeOf(type, layouts), leaves.Count, leaves[0], words.Count, words.Count == 1 ? null : bodies.Shape(words), words[0]));
     }
 
     public int Add(Placing place, Layouts layouts, Bodies bodies)

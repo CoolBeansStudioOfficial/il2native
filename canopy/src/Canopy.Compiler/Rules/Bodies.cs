@@ -119,27 +119,13 @@ public enum QuantityKind
     Leb,
 }
 
-/// <summary>What several leaves are together.</summary>
-public enum Grouped
-{
-    /// <summary>A number, a range, or anything else whose leaves mean something by themselves.</summary>
-    Plain,
-
-    Struct,
-
-    /// <summary>A reference that may be missing: whether it is there, and the reference.</summary>
-    Reference,
-
-    /// <summary>Another value that may be missing.</summary>
-    Optional,
-
-    OptionalStruct,
-}
-
 [Table] public readonly partial record struct LeafKind(Primitive Kind);
 
-/// <summary>The leaves of a type.</summary>
-[Table] public readonly partial record struct Shape(Grouped As, Range<LeafKind> Leaves);
+/// <summary>Leaves that are something together, which each language has its own name and ways for.</summary>
+/// <param name="IsOptional">Whether they are a value that may be missing: the first says whether it is there.</param>
+/// <param name="IsOfReference">Whether that value is a reference to a row.</param>
+/// <param name="IsStruct">Whether the value is a struct.</param>
+[Table] public readonly partial record struct Shape(bool IsOptional, bool IsOfReference, bool IsStruct, Range<LeafKind> Leaves);
 
 /// <summary>How a value is kept in columns.</summary>
 public enum Storing
