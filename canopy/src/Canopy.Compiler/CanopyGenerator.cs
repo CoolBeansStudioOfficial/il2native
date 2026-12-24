@@ -53,6 +53,7 @@ public sealed class CanopyGenerator : IIncrementalGenerator
 
         // Rules use the properties that were just written, so they are read with them in place.
         var program = ProgramReader.Read(compilation.AddSyntaxTrees(trees), output.CancellationToken);
+        foreach (var missing in program.Missing) output.ReportDiagnostic(missing);
         foreach (var (name, code) in PipelineWriter.Write(program, isMerged, hasCards, budget, output.ReportDiagnostic)) output.AddSource(name, SourceText.From(code, code.Length, Encoding.UTF8));
         if (program.Library is { } library) output.AddSource("Library.g.cs", PipelineWriter.WriteLibrary(library));
     }

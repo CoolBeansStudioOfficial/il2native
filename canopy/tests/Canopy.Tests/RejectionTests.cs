@@ -23,12 +23,43 @@ public class RejectionTests
 
     static void Rejects(string id, string at, string source)
     {
-        var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        // That a pipeline is not generated is said besides.
+        var errors = Build.Compile(Tables + source).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error && e.Id != "CANOPY014");
         var error = Assert.Single(errors);
         Assert.Equal(id, error.Id);
         var text = error.Location.SourceTree!.GetText().ToString(error.Location.SourceSpan);
         Assert.True(text.Contains(at), $"Reported at '{text}': {error.GetMessage()}");
     }
+
+    [Theory]
+    // A C# error inside a rule.
+    [InlineData("CS0103", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.X == missing select new Hit(n); }")]
+    // A recursion outside a repeat.
+    [InlineData("CANOPY011", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); [Rule] static Facts<Miss> Q(Table<N> ns) => from n in ns.Rows where n.Hit select new Miss(n); }")]
+    // A stage that wants a fact that nobody makes.
+    [InlineData("CANOPY010", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); }")]
+    // A stage that says that it reads a fact that nobody makes.
+    [InlineData("CANOPY0", "static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n); }", "typeof(N), typeof(Miss)")]
+    public void A_pipeline_that_is_not_generated_is_said_to_be_so(string cause, string stage, string reads = "typeof(N)")
+    {
+        var errors = Build.Compile(Tables + $"[Stage(Reads = [{reads}])] " + stage + " [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Hit)])] static partial class P;").Errors;
+        Assert.True(errors.Any(e => e.Id == "CANOPY014"), string.Join(" | ", errors));
+        var said = Assert.Single(errors, e => e.Id == "CANOPY014");
+        Assert.Contains("Pipeline", said.Location.SourceTree!.GetText().ToString(said.Location.SourceSpan));
+        Assert.Contains("P is not generated. The first cause at line ", said.GetMessage());
+        Assert.Contains(cause, said.GetMessage());
+    }
+
+    /// <summary>A rule may be called like the type that rules give, and the pipeline is generated.</summary>
+    [Fact]
+    public void A_rule_may_be_called_Facts() => Assert.Empty(Build.Compile(Tables + """
+        [Stage(Reads = [typeof(N)])] static class S
+        {
+            [Rule] static Facts<Hit> Facts(Table<N> ns) => from n in ns.Rows select new Hit(n);
+            [Rule] static Facts<Miss> Other(Table<Hit> hits) => from h in hits select new Miss(h.N);
+        }
+        [Pipeline(Inputs = [typeof(N), typeof(M)], Stages = [typeof(S)], Outputs = [typeof(Miss)])] static partial class P;
+        """).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
 
     [Theory]
     // Unsupported types.
