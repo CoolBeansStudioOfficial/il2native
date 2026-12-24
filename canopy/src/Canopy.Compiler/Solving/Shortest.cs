@@ -44,11 +44,12 @@ sealed class Shortest
     /// <summary>What rules find of the steps before anything is said of them. See <see cref="Sayings"/>.</summary>
     /// <param name="Mentions">For each step the tables that it has to do with in any way but making them.</param>
     /// <param name="Kinds">How much of each rule clauses say.</param>
-    /// <param name="Flagged">The rows of facts that are gone over as the rows that these are about.</param>
+    /// <param name="Asked">For a rule that one clause says its rows and tests.</param>
+    /// <param name="Known">For such a rule the columns that are a row itself.</param>
     /// <param name="Spreads">For a rule that finds groups the repeats that find something of the rows in them.</param>
     /// <param name="Lines">For a rule of a tree or of groups the lines of the clauses that say it.</param>
     sealed record Look(
-        IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, HashSet<object> Flagged, ILookup<object, int> Spreads,
+        IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, ILookup<object, Laying> Asked, ILookup<object, (object Column, object Scan)> Known, ILookup<object, int> Spreads,
         IReadOnlyDictionary<object, IReadOnlyList<Dictation>> Lines);
 
     /// <summary>Leaves out the steps that nobody needs, and looks at the others.</summary>
@@ -73,7 +74,9 @@ sealed class Shortest
         var mentions = made.StepMentions.ToLookup(m => m.Step.Index, m => names.Tables[m.Table.Index].Name);
         return new(
             [.. used.Select(i => (IReadOnlyList<string>)[.. mentions[i]])], made.SaidAs.ToDictionary(k => flat.Owners[k.Rule.Index], k => k.Kind, ReferenceEqualityComparer.Instance),
-            new(made.IsOverRows.Select(o => flat.Parts[o.Scan.Index])), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance),
+            made.Laid.Select(l => (Rule: flat.Owners[l.Rule.Index], Line: new Laying(l.At.Index, l.Place, l.What, flat.Parts[l.Node.Index], l.Wrap, l.Other is { } other ? flat.Parts[other.Index] : null)))
+                .OrderBy(l => l.Line.At).ThenBy(l => l.Line.Place).ToLookup(l => l.Rule, l => l.Line, ReferenceEqualityComparer.Instance),
+            made.IsKnownRow.ToLookup(k => flat.Owners[k.Rule.Index], k => (flat.Parts[k.Column.Index], flat.Parts[k.Scan.Index]), ReferenceEqualityComparer.Instance), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance),
             made.Dictated.GroupBy(l => l.Rule.Index).ToDictionary(
                 g => flat.Owners[g.Key], g => Dictation.InOrder(g.Select(l => new Dictation(l.Number, l.Does, l.Node is { } node ? flat.Parts[node.Index] : null, l.A, l.B, l.C, l.D))), ReferenceEqualityComparer.Instance));
     }
@@ -82,99 +85,59 @@ sealed class Shortest
 
     /// <summary>A rule as rows and tests. All its variables are different from those of other rules.</summary>
     /// <param name="Named">What the other variables stand for.</param>
-    sealed record Parts(List<(Local Row, string Table)> Rows, List<Expr> Tests, Dictionary<Local, Expr> Named, Emit Made)
-    {
-        /// <summary>What a test says if it is only a name, or asks whether there is something in one.</summary>
-        public Expr Plain(Expr test) => test switch
-        {
-            Local local when Named.TryGetValue(local, out var value) => Plain(value),
-            HasValue { Optional: Local local } asked when Named.TryGetValue(local, out var value) => Plain(asked with { Optional = value }),
-            _ => test,
-        };
+    sealed record Parts(List<(Local Row, string Table)> Rows, List<Expr> Tests, Dictionary<Local, Expr> Named, Emit Made);
 
-        public void Require(Expr condition)
-        {
-            if (Plain(condition) is Binary { Kind: BinaryKind.And, Type: PrimitiveType { Kind: Primitive.Bool } } both)
-            {
-                Require(both.Left);
-                Require(both.Right);
-            }
-            else
-            {
-                Tests.Add(Plain(condition));
-            }
-        }
-    }
+    /// <summary>A line that <see cref="RowsAndTests"/> wrote, with the parts of a plan that it names, and its place.</summary>
+    sealed record Laying(int At, long Place, Lay What, object Node, Wrapping Wrap, object? Other);
 
-    /// <summary>A rule that brings rows together and looks at them, as rows and tests.</summary>
-    Parts PartsOf(Rule given, HashSet<object> overRows)
+    /// <summary>Writes a rule that brings rows together and looks at them as the rows and tests that rules found.</summary>
+    /// <param name="lines">What it asks, in order.</param>
+    /// <param name="known">Columns of rows of flags, and the scans of those rows.</param>
+    Parts PartsOf(Rule given, IReadOnlyList<Laying> lines, IReadOnlyList<(object Column, object Scan)> known)
     {
-        var rule = Nodes.Replace(given, Nodes.All(given).OfType<Local>().Distinct().ToDictionary(l => l.Id, l => (Expr)numbers.New(l.Type)));
+        var names = Nodes.All(given).OfType<Local>().Distinct().ToDictionary(l => l.Id, l => (Expr)numbers.New(l.Type));
+        T Renamed<T>(T node) where T : class => Nodes.Replace(node, names);
 
         // Going over a fact that something is so of rows is going over these rows.
+        var flags = new HashSet<object>(lines.Where(l => l.What == Lay.FlagRow).Select(l => l.Node));
         var flagged = new Dictionary<Local, Local>();
-        foreach (var (scan, own) in Nodes.All(given.Rows).OfType<Scan>().Zip(Nodes.All(rule.Rows).OfType<Scan>()))
-            if (overRows.Contains(scan)) flagged.TryAdd(own.Row, numbers.New(tables[own.Table].Columns[0].Type));
-        if (flagged.Count > 0) rule = Nodes.Rewrite(rule, node => node is ColumnOf { Row: Local row } && flagged.TryGetValue(row, out var known) ? known : node);
-        var parts = new Parts([], [], [], (Emit)rule.Output);
-        Take(rule.Rows);
-        return parts;
+        foreach (var scan in Nodes.All(given.Rows).OfType<Scan>().Where(flags.Contains))
+            flagged.TryAdd((Local)Renamed(scan).Row, numbers.New(tables[scan.Table].Columns[0].Type));
+        var instead = known.Select(k => (Column: Renamed((Expr)k.Column), Row: flagged[(Local)Renamed((Scan)k.Scan).Row])).ToDictionary(k => k.Column, k => k.Row);
+        T Written<T>(T node) where T : class => instead.Count == 0 ? Renamed(node) : Nodes.Rewrite(Renamed(node), n => n is Expr e && instead.TryGetValue(e, out var row) ? row : n);
 
-        void Take(Relation rows)
-        {
-            switch (rows)
+        var parts = new Parts([], [], [], Written((Emit)given.Output));
+        foreach (var line in lines)
+            switch (line.What)
             {
-                case Unit: break;
-
-                case Scan scan when flagged.TryGetValue(scan.Row, out var row):
+                case Lay.Row: var scan = Written((Scan)line.Node); parts.Rows.Add(((Local)scan.Row, scan.Table)); break;
+                case Lay.FlagRow:
+                    var flag = Renamed((Scan)line.Node);
+                    var row = flagged[(Local)flag.Row];
                     parts.Rows.Add((row, ((RefType)row.Type).Table));
-                    parts.Tests.Add(new FactOf(Bool, row, scan.Table));
+                    parts.Tests.Add(new FactOf(Bool, row, flag.Table));
                     break;
-
-                case Scan scan: parts.Rows.Add((scan.Row, scan.Table)); break;
-
-                case Filter filter:
-                    Take(filter.Input);
-                    parts.Require(filter.Condition);
-                    break;
-
-                case Let let:
-                    Take(let.Input);
-                    parts.Named.Add(let.Variable, let.Value);
-                    break;
-
-                case Present present:
-                    Take(present.Input);
-                    parts.Require(new HasValue(Bool, present.Optional));
-                    parts.Named.Add(present.Value, new ValueOf(present.Value.Type, present.Optional));
-                    break;
-
-                case Join join:
-                    Take(join.Left);
-                    Take(join.Right);
-                    AreEqual(join.LeftKeys, join.RightKeys);
-                    break;
-
-                case Exists exists:
-                    Take(exists.Input);
-                    Take(exists.Other);
-                    AreEqual(exists.Keys, exists.OtherKeys);
-                    break;
-
-                case Expand expand:
-                    Take(expand.Input);
+                case Lay.Test: parts.Tests.Add(Wrapped(Written((Expr)line.Node), line.Wrap)); break;
+                case Lay.Name: var let = Written((Let)line.Node); parts.Named.Add(let.Variable, let.Value); break;
+                case Lay.Inside: var present = Written((Present)line.Node); parts.Named.Add(present.Value, new ValueOf(present.Value.Type, present.Optional)); break;
+                case Lay.Equal: parts.Tests.Add(new Binary(Bool, BinaryKind.Equal, Written((Expr)line.Node), Written((Expr)line.Other!))); break;
+                case Lay.Expand:
+                    var expand = Written((Expand)line.Node);
                     parts.Rows.Add((expand.Row, ((RefType)expand.Row.Type).Table));
                     parts.Tests.Add(new RangeContains(Bool, expand.Range, expand.Row));
                     break;
-
-                default: throw new NotSupportedException(rows.GetType().Name);
+                default: throw new NotSupportedException(line.What.ToString());
             }
-        }
 
-        void AreEqual(Seq<Expr> ones, Seq<Expr> others)
+        return parts;
+
+        static Expr Wrapped(Expr node, Wrapping wrap) => wrap switch
         {
-            foreach (var (one, other) in ones.Zip(others)) parts.Tests.Add(new Binary(Bool, BinaryKind.Equal, one, other));
-        }
+            Wrapping.Itself => node,
+            Wrapping.Inside => new ValueOf(((OptionalType)node.Type).Of, node),
+            Wrapping.Has => new HasValue(Bool, node),
+            _ => new HasValue(Bool, new ValueOf(((OptionalType)node.Type).Of, node)),
+        };
     }
 
     /// <summary>What there is to say of a clause, before its formulas are in tables.</summary>
@@ -250,7 +213,7 @@ sealed class Shortest
             foreach (var (place, rule) in RulesOf(steps[i]).Index())
             {
                 var kind = look.Kinds.GetValueOrDefault(rule, SayingKind.More);
-                if (kind == SayingKind.Whole) said.Add(SaidOf(i, place, PartsOf(rule, look.Flagged)));
+                if (kind == SayingKind.Whole) said.Add(SaidOf(i, place, PartsOf(rule, [.. look.Asked[rule]], [.. look.Known[rule]])));
                 else if (kind == SayingKind.Tree) said.AddRange(ClausesOf(i, look.Lines[rule], MadeBy(rule)!, null, null));
                 else if (kind == SayingKind.Groups)
                     foreach (var repeat in look.Spreads[rule])
@@ -318,7 +281,7 @@ sealed class Shortest
     {
         readonly Dictionary<(int Case, int Term), int> places = made.At.Index().ToDictionary(a => (a.Item.In.Index, a.Item.Term.Index), a => a.Index);
         readonly Dictionary<(int By, int At), int> saidAs = made.IsSaidAs.ToDictionary(s => (s.By.Index, s.At.Index), s => s.Other.Index);
-        readonly ILookup<int, NewTest> tests = made.NewTest.ToLookup(t => t.In.Index);
+        readonly ILookup<int, NewCondition> conditionsOf = made.NewCondition.OrderBy(c => c.Last).ThenBy(c => c.Depth).ThenBy(c => c.Test.Index).ThenBy(c => c.Place).ThenBy(c => c.Source.Index).ToLookup(c => c.In.Index);
 
         public IEnumerable<Rule> RulesFor(int clause, string name, string fact) => made.NewRule.Where(r => r.For.Index == clause).Select(rule => RuleOf(rule, name, fact));
 
@@ -329,27 +292,17 @@ sealed class Shortest
             var row = numbers.New(type);
             var written = new Dictionary<int, Expr>();
 
-            var (conditions, equal) = (new List<Expr>(), new List<Expr>());
-            foreach (var test in tests[by].OrderBy(t => t.Depth).ThenBy(t => t.Test.Index))
-                if (test.Kind == TestKind.OfRow) conditions.Add(new FactOf(Bool, Of(test.At.Index), fact));
-                else if (test.Kind == TestKind.Plain) Require(Of(test.At.Index));
-                else if (made.Term[made.At[test.At.Index].Term.Index].Kind != NodeKind.Local && Itself(test.At.Index) is var own && !own.Equals(Of(test.At.Index))) equal.Add(new Binary(Bool, BinaryKind.Equal, own, Of(test.At.Index)));
+            List<Expr> all =
+            [
+                .. conditionsOf[by].Select(c => c.Kind switch
+                {
+                    TestKind.Plain => Itself(c.Is.Index),
+                    TestKind.OfRow => new FactOf(Bool, Itself(c.Is.Index), fact),
+                    _ => new Binary(Bool, BinaryKind.Equal, Itself(c.Source.Index), Itself(c.Is.Index)),
+                }).Distinct(),
+            ];
             var about = Of(rule.About.Index);
-            List<Expr> all = [.. conditions.Concat(equal).Distinct()];
             return new(name, all.Aggregate((Relation)new Scan(type.Table, row), (rows, condition) => new Filter(rows, condition)), new Emit(fact, Seq.Of(about)), ReadsOf(type.Table, all.Append(about)));
-
-            void Require(Expr condition)
-            {
-                if (condition is Binary { Kind: BinaryKind.And, Type: PrimitiveType { Kind: Primitive.Bool } } both)
-                {
-                    Require(both.Left);
-                    Require(both.Right);
-                }
-                else
-                {
-                    conditions.Add(condition);
-                }
-            }
 
             // Everything is written as the shortest that is the same.
             Expr Of(int at) => written.TryGetValue(at, out var known) ? known : written[at] = Itself(saidAs[(by, at)]);
