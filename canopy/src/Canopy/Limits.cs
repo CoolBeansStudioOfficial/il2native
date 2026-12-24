@@ -90,6 +90,7 @@ static class Limits
                 "one pass over the rows where the device has subgroups of at least 8, in which each tile of rows waits for where the one before it ends and finds that out itself if the wait is long. "
                 + "Elsewhere a total of the flags, and then every row in its place. No method does less work",
                 "Smith, Levien and Owens, Decoupled Fallback, SPAA 2025. A tree of totals needs only 2 lg n steps, but goes over the rows twice, so tiles are not proven to be the fewest steps"),
+            Cover => Proven(Constant, "give each row of the table a place where its fact is found by the row's number", "the entries of rows that came since are filled. A column that is full gets one twice as large, so all copies together take less than one for each row"),
             Take or Concat or Scatter or Pick => Proven(Constant, "read each row and write each result once", "every row is copied to its place, which is known without a total"),
             Keep or Expand or Unpack when on == Backend.Cuda => BestKnown(Tiles + ". For Unpack four times as many tiles, of 4 words for each thread", "read each row and write each result once", "a total of the sizes, in one pass over tiles that wait for each other, and then every row in its place. No method does less work", OnePass),
             Keep or Expand or Unpack => Proven(Total, "read each row and write each result once", "a total of the sizes, and then every row in its place"),
