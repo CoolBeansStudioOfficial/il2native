@@ -51,7 +51,7 @@ public class FusedTests
         for (var seed = 0; seed < 60; seed++)
         {
             var steps = Steps(seed, 13, 2 + seed % 4, links);
-            Assert.Equal(Fewest(steps), PassesOf(steps, Fused.Levels(steps, []).Levels));
+            Assert.Equal(Fewest(steps), PassesOf(steps, Fused.Levels(steps, new([], [], [])).Levels));
         }
     }
 
@@ -60,7 +60,7 @@ public class FusedTests
     public void A_long_chain_takes_a_pass_for_each_step()
     {
         (int, IReadOnlyList<int>)[] chain = [.. Enumerable.Range(0, 300).Select(i => (i % 2, (IReadOnlyList<int>)(i == 0 ? [] : [i - 1])))];
-        Assert.Equal(300, PassesOf(chain, Fused.Levels(chain, []).Levels));
+        Assert.Equal(300, PassesOf(chain, Fused.Levels(chain, new([], [], [])).Levels));
     }
 
     /// <summary>Nothing can try all orders of these.</summary>
@@ -69,6 +69,6 @@ public class FusedTests
     {
         var random = new Random(1);
         (int, IReadOnlyList<int>)[] tangled = [.. Enumerable.Range(0, 100).Select(i => (random.Next(40), (IReadOnlyList<int>)[.. Enumerable.Range(0, i).Where(_ => random.NextDouble() < 0.03)]))];
-        Assert.InRange(PassesOf(tangled, Fused.Levels(tangled, []).Levels), 40, 70);
+        Assert.InRange(PassesOf(tangled, Fused.Levels(tangled, new([], [], [])).Levels), 40, 70);
     }
 }
