@@ -142,7 +142,8 @@ public static class Compacting
         {
             for (; i < to && at <= end - Word; i++)
             {
-                var (word, own) = ((uint)bits[i], index.AsSpan(at, Word));
+                var word = (uint)bits[i];
+                var own = index.AsSpan(at, Word);
                 at += BitOperations.PopCount(word);
                 for (var next = 0; word != 0; next += AtOnce)
                     for (var j = next; j < next + AtOnce; j++, word &= word - 1) own[j] = Word * i + BitOperations.TrailingZeroCount(word);

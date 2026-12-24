@@ -1003,7 +1003,8 @@ class CpuRun
 
     void Execute(Gather gather)
     {
-        var (rows, places) = (counts[gather.Rows], PlacesOf(gather));
+        // There is always one place, even if it is empty.
+        var (rows, places) = (counts[gather.Rows], Math.Max(counts[gather.Places], 1));
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
         Lists.Make(new ByColumn(keys, values), rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
@@ -1061,42 +1062,6 @@ class CpuRun
                 var (low, high) = (uint.MaxValue, 0u);
                 for (var i = from; i < to; i++)
                     if (left[i] >= 0) (low, high) = (Math.Min(low, (uint)words[i]), Math.Max(high, (uint)words[i]));
-                ranges[part] = (low, high);
-            });
-            return (ranges.Min(r => r.Least), ranges.Max(r => r.Most));
-        }
-    }
-
-    /// <summary>
-    /// How many places there are to look in. There is always one, even if it is empty. If rows are found by numbers, this also
-    /// gives each the place of its own.
-    /// </summary>
-    protected int PlacesOf(Gather gather)
-    {
-        if (gather.Words is null) return Math.Max(counts[gather.Places], 1);
-        const int Apart = 4;
-        var (rows, keys, first) = (counts[gather.Rows], columns.Narrow(gather.Key), columns.Narrow(gather.Words[0]));
-        var second = gather.Words.Length > 1 ? columns.Narrow(gather.Words[1]) : null;
-        var (one, two) = (RangeOf(first), second is null ? (0, 0) : RangeOf(second));
-        var places = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
-        var isHashed = places > Math.Min((long)Apart * rows, Array.MaxLength - 2);
-        if (isHashed) places = rows;
-        var index = columns.Indexes[gather.Start] = new(one.Least, two.Least, second is null || isHashed ? 1 : two.Most - two.Least + 1, (int)places, isHashed ? 1 : 0);
-        workers.For(rows, (_, from, to) =>
-        {
-            for (var i = from; i < to; i++)
-                if (keys[i] >= 0) keys[i] = second is null ? index.Place(first[i]) : index.Place(first[i], second[i]);
-        });
-        return (int)places + 1;
-
-        (uint Least, uint Most) RangeOf(int[] words)
-        {
-            var ranges = new (uint Least, uint Most)[workers.PartsOf(rows)];
-            workers.For(rows, (part, from, to) =>
-            {
-                var (low, high) = (uint.MaxValue, 0u);
-                for (var i = from; i < to; i++)
-                    if (keys[i] >= 0) (low, high) = (Math.Min(low, (uint)words[i]), Math.Max(high, (uint)words[i]));
                 ranges[part] = (low, high);
             });
             return (ranges.Min(r => r.Least), ranges.Max(r => r.Most));

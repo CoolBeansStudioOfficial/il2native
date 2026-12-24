@@ -522,7 +522,7 @@ public class CommandTests
             foreach (var workers in (Workers[])[new(1, int.MaxValue), new(4, 1 << 12)])
             {
                 var starts = new int[size + 1];
-                var members = Lists.Make(new ByWord(index, left, words), size, size, starts, count => new int[2 * count], workers, new());
+                var members = Canopy.Cpu.Lists.Make(new ByWord(index, left, words), size, size, starts, count => new int[2 * count], workers, new());
                 Assert.True(expected.SequenceEqual(Enumerable.Range(0, expected.Length).Select(at => index.Row(members, at))));
                 Assert.True(Enumerable.Range(0, expected.Length).All(at => index.Has(members, at, words[expected[at]])));
                 Assert.Equal((0, expected.Length), (starts[0], starts[size]));
