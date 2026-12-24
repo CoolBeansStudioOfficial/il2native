@@ -122,8 +122,8 @@ static class CudaPreparing
         Step.IfAtMost => "wrrr-",
         Step.Part => "wrr--",
 
-        // A column for b * c bytes that others can do without. It gets none if the host allows less than that and d bytes besides, which e says, and keeps its place if that is large enough.
-        Step.PlaceIfAllowed => "pr-rr",
+        // A column for b * c bytes that others can do without. It gets none if the host allows less than that, which e says, and keeps its place if that is large enough.
+        Step.PlaceIfAllowed => "pr--r",
 
         // The number c of column b, which becomes zero.
         Step.Hear => "wr---",
@@ -441,7 +441,7 @@ static class CudaPreparing
 
         // Every gap between two columns is looked at by one thread, and the first that is large enough is taken.
         // Without room the run ends, but not if others can do without the column and the host allows no more.
-        void place_column(uint column, ulong size, ulong besides, ulong allowed) {
+        void place_column(uint column, ulong size, ulong allowed) {
             var count = (uint)near[5];
             var needs = taken(size);
             if (tid == 0u) { found[0] = none; }
@@ -457,7 +457,7 @@ static class CudaPreparing
             var at_ = found[0];
             var used = near[2];
             var start = near[7];
-            if (allowed != 0ul && (used + needs + besides > allowed || (at_ == none && near[4] >= allowed))) { return; }
+            if (allowed != 0ul && (used + needs > allowed || (at_ == none && near[4] >= allowed))) { return; }
             if (at_ != none && at_ > 0u) { start = place_start(at_ - 1u) + taken(place_size(at_ - 1u)); }
             sync();
             if (at_ != none) { make_room(at_); }
@@ -594,7 +594,7 @@ static class CudaPreparing
             if (step == {{(int)Step.Release}}u || step == {{(int)Step.Trim}}u) { return; }
             if (size != 0ul) {
                 var isWish = step == {{(int)Step.PlaceIfAllowed}}u;
-                place_column(a, size, isWish ? near[d] : 0ul, isWish ? near[e] : 0ul);
+                place_column(a, size, isWish ? near[e] : 0ul);
                 if (tid == 0u) {
                     if (grows) {
                         near[e] = rows;

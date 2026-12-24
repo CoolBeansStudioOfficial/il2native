@@ -44,6 +44,44 @@ public class NestingTests
         Assert.Contains("WithOne", result.Why(outer)!.Rule);
     }
 
+    /// <summary>Rows are put in order once their repeat has ended. A row function that rules of the repeat use too then finds them where they are.</summary>
+    [Fact]
+    public void A_row_function_reads_a_fact_while_it_grows_and_after()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(int Value);
+            [Fact(Combine.Any, Nesting = 3)] public readonly partial record struct Box(int X, Ref<Box>? In);
+            [Fact(Combine.Any)] public readonly partial record struct Seen(int X);
+            [Fact(Combine.Any)] public readonly partial record struct Last(int X, int Inner);
+            [Repeat(BoundedBy = "depth")] static class Boxing
+            {
+                internal static int? InnerOf(Ref<Box> box) => box.In is { } inner ? inner.X : null;
+                [Rule] static Facts<Box> First(Table<N> ns) => from n in ns select new Box(n.Value, null);
+                [Rule] static Facts<Box> Next(Table<Box> boxes) => from box in boxes.Rows where box.Nesting < 3 select new Box((box.X * 7 + 3) % 50, box);
+                [Rule] static Facts<Seen> See(Table<Box> boxes) => from box in boxes.Rows from x in InnerOf(box) select new Seen(x);
+            }
+            [Stage(Reads = [typeof(N)], Rules = [typeof(Boxing)])]
+            public static class S
+            {
+                [Rule] static Facts<Last> Lasts(Table<Box> boxes) => from box in boxes.Rows from x in Boxing.InnerOf(box) select new Last(box.X, x);
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Seen), typeof(Last)])] public static partial class P;
+            public static class Host
+            {
+                public static string Run(Device device)
+                {
+                    var input = new P.Input();
+                    foreach (var value in (int[])[41, 7, 30, 12, 3, 25]) input.N.Add(new(value));
+                    var result = P.Run(input, device);
+                    return $"{result.Status} {result.Problem} {string.Join(" ", result.Output!.Seen)} {string.Join(" ", result.Output.Last)}";
+                }
+            }
+            """);
+        string Run(Device device) => (string)program.GetType("Host")!.GetMethod("Run")!.Invoke(null, [device])!;
+        var expected = Run(Device.Scalar);
+        Assert.All(Devices.For(100), device => Assert.Equal(expected, Run(device)));
+    }
+
     [Fact]
     public void A_row_nested_deeper_than_its_fact_states_is_a_defect()
     {

@@ -394,6 +394,7 @@ sealed unsafe class CudaSession : IDisposable
         (initial[CudaState.Placed], initial[CudaState.Heap], initial[CudaState.LastRule]) = ((ulong)placed.Count, heap.Address, (ulong)schedule.Rules.Count);
         (initial[CudaState.Epoch], initial[CudaState.Tiles]) = (epoch, status.Size / 8);
         initial[CudaRecording.Rows(Schedule.One)] = 1;
+        initial[recording.Allowed] = allowed;
         initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
         initial[recording.Longest] = longest;
         initial[recording.Allowed] = allowed;

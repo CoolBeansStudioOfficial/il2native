@@ -595,11 +595,12 @@ sealed class CudaRecording
         }
 
         Go();
+        var needed = new List<int> { starts };
         var outer = nodes;
         nodes = [];
         if (hasShortcuts)
         {
-            FindShortcuts(push, starts, shortcuts, made, firsts);
+            needed.AddRange(FindShortcuts(push, room, starts, shortcuts, made, firsts));
             Add(Step.Scale, doublings, one, 0, 63);
         }
         else
@@ -610,7 +611,7 @@ sealed class CudaRecording
         Go();
         outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
         nodes = outer;
-        finished.Add(starts);
+        finished.AddRange(needed);
         rule = -1;
 
         // Goes on until nothing is left, or until long chains are.
@@ -664,10 +665,12 @@ sealed class CudaRecording
     /// Finds shortcuts along chains, and then along the chains of those, as long as each graph has at most half as many links as the one before. If
     /// the host does not allow the memory for that, there are none.
     /// </summary>
+    /// <param name="queued">Where the state says how often rows can be put in the queue.</param>
     /// <param name="starts">Gets where the shortcuts of each row begin, if there are any.</param>
     /// <param name="made">Gets how many there are.</param>
     /// <param name="firsts">Get the numbers of the facts' first rows among those of all facts.</param>
-    void FindShortcuts(Push push, int starts, int shortcuts, int made, int[] firsts)
+    /// <returns>What must stay until nothing spreads any more.</returns>
+    IReadOnlyList<int> FindShortcuts(Push push, int queued, int starts, int shortcuts, int made, int[] firsts)
     {
         const int Link = 4 * 5, Way = 4 * 5, Word = 4, EachPost = 12 * Word + 3 * (Word + Link);
         var one = Rows(Schedule.One);
@@ -691,9 +694,10 @@ sealed class CudaRecording
         var bytes = Scaled(all, Link + 2 * Word);
         Add(Step.Add, bytes, bytes, Scaled(rows, 4 * Word));
 
-        // The kernel in which facts spread still needs its queue then.
-        var besides = Scaled(rows, Word, Word * ((1 << 17) + 17 * 32 + 4 * CudaLibrary.MostJobs) + 1024);
-        Add(Step.PlaceIfAllowed, first, bytes, 1, besides, Allowed);
+        // The kernel in which facts spread needs its queue again after this. So the places that it just had are kept for it.
+        int[] queue = [NewSlot(), NewSlot(), NewSlot()];
+        PlaceQueue(queue[0], queue[1], queue[2], queued);
+        Add(Step.PlaceIfAllowed, first, bytes, 1, 0, Allowed);
         Add(Step.Part, links, first, one, 0);
         Add(Step.Part, previous, links, all, Link);
         Add(Step.Part, had, previous, all, Word);
@@ -732,7 +736,7 @@ sealed class CudaRecording
 
             Add(Step.Scale, ended, ended, 2);
             Add(Step.IfAtMost, posts, ended, counted, posts);
-            Add(Step.PlaceIfAllowed, second, posts, EachPost, besides, Allowed);
+            Add(Step.PlaceIfAllowed, second, posts, EachPost, 0, Allowed);
             Add(Step.If, posts, posts, second + 1);
             Add(Step.Divide, room, second + 1, EachPost);
             Add(Step.Part, list, second, one, 0);
@@ -774,6 +778,9 @@ sealed class CudaRecording
         var (places, rest) = (NewCount(), NewCount());
         Add(Step.If, places, rows, made);
         Add(Step.Part, starts, into, rows, Word);
+
+        // What finds where they begin writes one number even for no rows, so there must be room for that in any case.
+        Add(Step.If, starts, starts, first + 1, more);
         Add(Step.Part, shortcuts, second, one, 0);
         Run(CudaCommands.Fill, [places, into, 0, 4]);
         Flush();
@@ -791,11 +798,23 @@ sealed class CudaRecording
         }
 
         Flush();
-        finished.AddRange([first, links, counting, previous, had, into, best, second, list, ways, next, isEnd, found, more]);
+        finished.AddRange(queue);
+        ReleaseFinished();
+        return [first, links, counting, previous, had, into, best, second, list, ways, next, isEnd, found, more];
     }
 
     /// <summary>What turns the words of a fact round if the largest is the best.</summary>
     static int Turning(SpreadFact fact) => fact.Words >= 0 && !fact.IsSmallest ? -1 : 0;
+
+    /// <summary>Gives places to what such a kernel needs, and says how many numbers all warps count and how many the jobs have.</summary>
+    (int Counts, int Entries) PlaceQueue(int counted, int jobs, int queue, int room)
+    {
+        var (counts, entries) = (Scaled(Rows(Schedule.One), 17 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
+        Place(counted, counts);
+        Place(jobs, entries);
+        Place(queue, room);
+        return (counts, entries);
+    }
 
     /// <summary>Runs a kernel in which work makes more work. What is being prepared and what has been added are done before.</summary>
     /// <param name="room">Where the state says how often rows can be put in its queue.</param>
@@ -803,10 +822,7 @@ sealed class CudaRecording
     void RunQueue(string? command, int kernel, int room, int[] numbers)
     {
         var (counted, jobs, queue) = (NewSlot(), NewSlot(), NewSlot());
-        var (counts, entries) = (Scaled(Rows(Schedule.One), 17 * 32), Scaled(Rows(Schedule.One), 4 * CudaLibrary.MostJobs));
-        Place(counted, counts);
-        Place(jobs, entries);
-        Place(queue, room);
+        var (counts, entries) = PlaceQueue(counted, jobs, queue, room);
         Run(CudaCommands.Fill, [counts, counted, 0, 4]);
         Run(CudaCommands.Fill, [entries, jobs, 0, 4]);
         Run(CudaCommands.Fill, [room, queue, -1, 4]);
@@ -1065,20 +1081,14 @@ sealed class CudaRecording
                 break;
 
             case GroupTotal total:
-            {
-                var before = NewSlot();
-                Place(before, Rows(total.Rows), 8, 8);
-                TotalWide(Slot(total.Value), SlotOrNone(total.Order), Rows(total.Rows), before, hasTotal: true);
-                yield return default;
-                finished.Add(before);
                 PlaceColumn(total.Total, Rows(total.Groups));
-                Run(CudaCommands.GroupTotal, [Rows(total.Groups), before, Slot(total.Start), Slot(total.Total)]);
+                Run(CudaCommands.Fill, [Rows(total.Groups), Slot(total.Total), 0, 8]);
+                Run(CudaCommands.GroupTotal, [Rows(total.Rows), Slot(total.Start), Rows(total.Groups), SlotOrNone(total.Order), Slot(total.Total), Slot(total.Value)]);
                 break;
-            }
 
             case Parallel.RunningTotal running:
                 PlaceColumn(running.Before, Rows(running.Rows));
-                TotalWide(Slot(running.Amount), 0, Rows(running.Rows), Slot(running.Before), hasTotal: false);
+                TotalWide(Slot(running.Amount), Rows(running.Rows), Slot(running.Before));
                 break;
 
             case Take take:
@@ -1272,12 +1282,12 @@ sealed class CudaRecording
         }
     }
 
-    void TotalWide(int source, int order, int rows, int result, bool hasTotal)
+    void TotalWide(int source, int rows, int result)
     {
         var (tiles, sums) = (NewCount(), NewSlot());
         Add(Step.Divide, tiles, rows, 2048);
         Place(sums, tiles, 16, 16);
-        RunChain(CudaCommands.TotalWide, [rows, source, order, result, sums, hasTotal ? 1 : 0], total: 0, last: hasTotal ? result : 0, isWide: hasTotal, each: 2048);
+        RunChain(CudaCommands.TotalWide, [rows, source, result, sums], each: 2048);
         finished.Add(sums);
     }
 

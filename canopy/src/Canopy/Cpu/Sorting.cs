@@ -1,5 +1,8 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace Canopy.Cpu;
 
@@ -18,14 +21,47 @@ sealed record SortedKeys(int Order, int[] Words, long[] Keys, int[] Below)
 /// <summary>
 /// The loops of a sort. Several words are packed into one 64-bit key, each with only as many bits as its values need, and
 /// with the row's number if that fits too. So a pass over up to 11 bits moves nothing but keys, and there are few passes.
+/// What is best depends on whether the keys fit in the last cache that all cores share, because beyond it each core waits for
+/// memory: one alone if it writes to more places than it can keep track of, and several together for how much memory can move.
 /// </summary>
 static unsafe class Sorting
 {
     /// <summary>The most bits a pass sorts by. More places than this no longer fit in a core's own cache.</summary>
     public const int MostBits = 11;
 
+    /// <summary>The same for one core with keys that do not fit in the last cache. With one bit more each pass takes twice as long.</summary>
+    public const int MostBitsFar = 10;
+
+    /// <summary>How many bytes the last cache holds, or what is usual if the processor does not say.</summary>
+    static readonly long LastCache = FindLastCache();
+
+    static long FindLastCache()
+    {
+        const int Intel = 4, Amd = unchecked((int)0x8000001D);
+        var most = 0L;
+        if (X86Base.IsSupported)
+            foreach (var leaf in (int[])[Intel, Amd])
+                for (var i = 0; i < 8 && (uint)X86Base.CpuId(leaf & int.MinValue, 0).Eax >= (uint)leaf; i++)
+                {
+                    var (kind, sizes, sets, _) = X86Base.CpuId(leaf, i);
+                    if ((kind & 31) == 0) break;
+                    most = Math.Max(most, ((sizes >> 22 & 1023) + 1L) * ((sizes >> 12 & 1023) + 1) * ((sizes & 4095) + 1) * ((uint)sets + 1L));
+                }
+
+        return most > 0 ? most : 32 << 20;
+    }
+
+    /// <summary>Whether so many keys, and as many places to move them to, are more than the last cache holds.</summary>
+    public static bool IsFar(int keys) => 2L * sizeof(long) * keys > LastCache;
+
     /// <summary>The fewest rows for which passes are faster than comparing keys.</summary>
-    public const int FewRows = 256;
+    public const int FewRows = 64;
+
+    /// <summary>How many times the rows that are worth a core there must be before several sort.</summary>
+    public const int GrainsForCores = 32;
+
+    /// <summary>From how many rows on it is faster to begin with the highest digit if rows do not fit beside their keys.</summary>
+    public const int ManyRows = 1 << 17;
 
     /// <summary>The smallest and the largest of some words.</summary>
     public static (uint Least, uint Most) RangeOf(ReadOnlySpan<int> words)
@@ -70,6 +106,20 @@ static unsafe class Sorting
         for (var i = 0; i < keys.Length; i++) keys[i] = keys[i] << bits | ((uint)words[order[i]] - least);
     }
 
+    /// <summary>The same for the places of the keys themselves, the first of which is given.</summary>
+    public static void AppendPlaces(Span<ulong> keys, int first, int bits)
+    {
+        var i = 0;
+        var places = Vector.CreateSequence((ulong)first, 1ul);
+        for (; i <= keys.Length - Vector<ulong>.Count; i += Vector<ulong>.Count)
+        {
+            (Vector.ShiftLeft(new Vector<ulong>(keys[i..]), bits) | places).CopyTo(keys[i..]);
+            places += new Vector<ulong>((ulong)Vector<ulong>.Count);
+        }
+
+        for (; i < keys.Length; i++) keys[i] = keys[i] << bits | (uint)(first + i);
+    }
+
     public static bool IsSorted(ReadOnlySpan<ulong> keys)
     {
         var i = 1;
@@ -95,6 +145,24 @@ static unsafe class Sorting
         return true;
     }
 
+    /// <summary>Counts every digit of some keys, a few keys at a time so that they are read from memory once.</summary>
+    /// <param name="shifts">Where each digit begins, and where the last one ends.</param>
+    /// <param name="places">The counts of all digits, each as long as the longest needs.</param>
+    public static void Count(ReadOnlySpan<long> keys, ReadOnlySpan<int> shifts, Span<int> places)
+    {
+        const int Some = 1 << 10;
+        var most = places.Length / (shifts.Length - 1);
+        fixed (long* key = keys)
+        fixed (int* place = places)
+            for (var from = 0; from < keys.Length; from += Some)
+                for (var digit = 0; digit + 1 < shifts.Length; digit++)
+                {
+                    var (shift, mask, to) = (shifts[digit], (1ul << (shifts[digit + 1] - shifts[digit])) - 1, Math.Min(from + Some, keys.Length));
+                    var own = place + digit * most;
+                    for (var i = from; i < to; i++) own[(ulong)key[i] >> shift & mask]++;
+                }
+    }
+
     public static void Count(long[] keys, int from, int to, int shift, Span<int> places)
     {
         var mask = (ulong)places.Length - 1;
@@ -109,6 +177,118 @@ static unsafe class Sorting
         fixed (long* key = keys, result = target)
         fixed (int* place = places)
             for (var i = from; i < to; i++) result[place[(ulong)key[i] >> shift & mask]++] = key[i];
+    }
+
+    static void Move(long* keys, int rows, int shift, Span<int> places, long* target)
+    {
+        var mask = (ulong)places.Length - 1;
+        fixed (int* place = places)
+            for (var i = 0; i < rows; i++) target[place[(ulong)keys[i] >> shift & mask]++] = keys[i];
+    }
+
+    /// <summary>
+    /// The same for keys that go to memory. A line of 64 bytes is collected for each place and written at once, past the caches. Otherwise
+    /// memory would send every line first, only to have all of it replaced. A line is written when the next one begins, because a core that
+    /// reads a whole line right after it wrote the last part of it waits for that.
+    /// </summary>
+    public static void MoveFar(long[] keys, int from, int to, int shift, Span<int> places, long[] target)
+    {
+        const int Line = 8;
+        var mask = (ulong)places.Length - 1;
+        var lines = (long*)NativeMemory.AlignedAlloc((nuint)(places.Length * Line * sizeof(long)), Line * sizeof(long));
+        var firsts = places.ToArray();
+        fixed (long* key = keys, result = target)
+        fixed (int* place = places, first = firsts)
+        {
+            // Places are counted from the last beginning of a line in memory before the target.
+            var before = (int)((nuint)result / sizeof(long) % Line);
+            var origin = result - before;
+            for (var digit = 0; digit < places.Length; digit++) first[digit] = place[digit] += before;
+            for (var i = from; i < to; i++)
+            {
+                var digit = (ulong)key[i] >> shift & mask;
+                var at = place[digit]++;
+                var line = lines + Line * digit;
+                if ((at & (Line - 1)) == 0) Write(line, origin, first[digit], at);
+                line[at & (Line - 1)] = key[i];
+            }
+
+            for (var digit = 0; digit < places.Length; digit++)
+            {
+                var end = place[digit];
+                for (var j = Math.Max(first[digit], (end - 1) & -Line); j < end; j++) origin[j] = lines[Line * digit + (j & (Line - 1))];
+            }
+        }
+
+        NativeMemory.AlignedFree(lines);
+        Thread.MemoryBarrier();
+
+        // Another core may have the rest of the first line and of the last.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void Write(long* line, long* origin, int first, int end)
+        {
+            var begin = end - Line;
+            if (begin < first)
+            {
+                for (var j = first; j < end; j++) origin[j] = line[j & (Line - 1)];
+            }
+            else if (Vector512.IsHardwareAccelerated)
+            {
+                Vector512.StoreAlignedNonTemporal(Vector512.LoadAligned(line), origin + begin);
+            }
+            else
+            {
+                Vector256.StoreAlignedNonTemporal(Vector256.LoadAligned(line), origin + begin);
+                Vector256.StoreAlignedNonTemporal(Vector256.LoadAligned(line + Line / 2), origin + begin + Line / 2);
+            }
+        }
+    }
+
+    /// <summary>Sorts a few keys by some of their bits on one core. Whatever is below these must be in order already.</summary>
+    /// <param name="shifts">Where each digit begins, and where the last one ends.</param>
+    /// <param name="places">As many entries as all digits need, each as many as the longest.</param>
+    /// <param name="other">Room for as many keys, where they are afterwards if the number of digits is odd.</param>
+    public static void SortNear(Span<long> keys, Span<long> other, ReadOnlySpan<int> shifts, Span<int> places)
+    {
+        var digits = shifts.Length - 1;
+        if (keys.Length < FewRows)
+        {
+            MemoryMarshal.Cast<long, ulong>(keys).Sort();
+            if (digits % 2 != 0) keys.CopyTo(other);
+            return;
+        }
+
+        places.Clear();
+        fixed (long* key = keys, target = other)
+        {
+            Count(keys, shifts, places);
+            long* source = key, result = target;
+            for (var digit = 0; digit < digits; digit++)
+            {
+                var own = places.Slice(digit * (places.Length / digits), 1 << (shifts[digit + 1] - shifts[digit]));
+                Accumulate(own);
+                Move(source, keys.Length, shifts[digit], own, result);
+                var moved = source;
+                source = result;
+                result = moved;
+            }
+        }
+    }
+
+    /// <summary>Turns how many keys have each digit into where the first of them goes.</summary>
+    public static int Accumulate(Span<int> places)
+    {
+        var total = 0;
+        foreach (ref var place in places) (place, total) = (total, total + place);
+        return total;
+    }
+
+    /// <summary>Divides bits into digits that are about as long as each other.</summary>
+    public static int[] Shifts(int from, int size, int most)
+    {
+        var shifts = new int[(size + most - 1) / most + 1];
+        for (var digit = 0; digit < shifts.Length; digit++) shifts[digit] = from + size * digit / (shifts.Length - 1);
+        return shifts;
     }
 
     /// <summary>The same with rows that did not fit in the keys.</summary>
