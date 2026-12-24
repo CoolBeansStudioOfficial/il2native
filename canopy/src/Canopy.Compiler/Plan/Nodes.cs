@@ -64,6 +64,19 @@ public static class Nodes
         }
     }
 
+    /// <summary>A node and everything inside it, and inside the row functions that it calls, each of these once.</summary>
+    public static IEnumerable<object> AllCalled(object root, Func<string, RowFunction> functions)
+    {
+        var entered = new HashSet<string>();
+        var waiting = new Queue<object>([root]);
+        while (waiting.Count > 0)
+            foreach (var node in All(waiting.Dequeue()))
+            {
+                yield return node;
+                if (((node as Call)?.Function ?? (node as CallPiece)?.Description) is { } name && entered.Add(name)) waiting.Enqueue(functions(name));
+            }
+    }
+
     /// <summary>The same node with other expressions in place of some variables.</summary>
     public static T Replace<T>(T node, IReadOnlyDictionary<int, Expr> variables) where T : notnull =>
         variables.Count == 0 ? node : Rewrite(node, inner => inner is Local local && variables.TryGetValue(local.Id, out var known) ? known : inner);
