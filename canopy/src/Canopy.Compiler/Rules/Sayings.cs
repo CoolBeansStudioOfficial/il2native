@@ -38,6 +38,28 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That a repeat finds one thing of rows for which a rule finds the groups.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsSpreadInGroups(Ref<Owner> Groups, Ref<Equation> Repeat);
 
+/// <summary>What an item of a clause says, of a rule that is said as clauses but not as it stands.</summary>
+public enum ItemForm
+{
+    /// <summary>The rows of the tree.</summary>
+    TreeRow,
+
+    /// <summary>That the rule's step gives what is so of a row.</summary>
+    TreeBecomes,
+
+    /// <summary>That a row has a parent, and that the fact is so of it.</summary>
+    HasParent, ParentFact,
+
+    /// <summary>The links of a graph, and that they have both ends.</summary>
+    LinkRow, HasFrom, HasTo,
+
+    /// <summary>That what spreads is so of the group of the end that gives it, and that the ends are in different groups, each way round.</summary>
+    GiverFact, Differ, DifferBack,
+}
+
+/// <summary>An item of a clause of such a rule. A tree has one for the start and one for what a parent gives, groups have one each way.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SaidItem(Ref<Owner> Rule, ClauseKind Clause, int Place, ItemForm Form);
+
 [Stage(
     Reads = [
         typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Equation), typeof(HeldByStep), typeof(GivenOut), typeof(StepLooks),
@@ -106,6 +128,27 @@ public static class Sayings
         join of in groups.Rows on new { Of = output, Place = 1, first.Part } equals new { of.Of, of.Place, of.Part }
         select new SaidAs(part.Owner, SayingKind.Groups);
 
+    // What clauses of trees and groups are made of.
+
+    [Rule] static Facts<SaidItem> TreeRow(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Tree select new SaidItem(one.Rule, ClauseKind.Start, 0, ItemForm.TreeRow);
+    [Rule] static Facts<SaidItem> TreeBecomes(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Tree select new SaidItem(one.Rule, ClauseKind.Start, 1, ItemForm.TreeBecomes);
+    [Rule] static Facts<SaidItem> NextRow(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Tree select new SaidItem(one.Rule, ClauseKind.Next, 0, ItemForm.TreeRow);
+    [Rule] static Facts<SaidItem> NextBecomes(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Tree select new SaidItem(one.Rule, ClauseKind.Next, 1, ItemForm.TreeBecomes);
+    [Rule] static Facts<SaidItem> NextHasParent(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Tree select new SaidItem(one.Rule, ClauseKind.Next, 2, ItemForm.HasParent);
+    [Rule] static Facts<SaidItem> NextParent(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Tree select new SaidItem(one.Rule, ClauseKind.Next, 3, ItemForm.ParentFact);
+    [Rule] static Facts<SaidItem> AlongLinkRow(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Along, 0, ItemForm.LinkRow);
+    [Rule] static Facts<SaidItem> AlongHasFrom(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Along, 1, ItemForm.HasFrom);
+    [Rule] static Facts<SaidItem> AlongHasTo(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Along, 2, ItemForm.HasTo);
+    [Rule] static Facts<SaidItem> AlongGiverFact(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Along, 3, ItemForm.GiverFact);
+    [Rule] static Facts<SaidItem> AlongDiffer(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Along, 4, ItemForm.Differ);
+    [Rule] static Facts<SaidItem> AlongDifferBack(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Along, 5, ItemForm.DifferBack);
+    [Rule] static Facts<SaidItem> BackLinkRow(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Back, 0, ItemForm.LinkRow);
+    [Rule] static Facts<SaidItem> BackHasFrom(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Back, 1, ItemForm.HasFrom);
+    [Rule] static Facts<SaidItem> BackHasTo(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Back, 2, ItemForm.HasTo);
+    [Rule] static Facts<SaidItem> BackGiverFact(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Back, 3, ItemForm.GiverFact);
+    [Rule] static Facts<SaidItem> BackDiffer(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Back, 4, ItemForm.Differ);
+    [Rule] static Facts<SaidItem> BackDifferBack(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups select new SaidItem(one.Rule, ClauseKind.Back, 5, ItemForm.DifferBack);
+
     [Rule] static Facts<GivenFacts> Count(Table<StepGives> all) => from one in all group one by one.Step into facts select new GivenFacts(facts.Key, facts.Count());
 
     [Rule]
@@ -158,5 +201,5 @@ static class TalkingOf
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Equation), typeof(HeldByStep), typeof(GivenOut), typeof(byte)],
     Stages = [typeof(StepUsing), typeof(Sayings)],
-    Outputs = [typeof(IsOfUse), typeof(IsTalkedOf), typeof(StepMentions), typeof(SaidAs), typeof(IsOverRows), typeof(IsSpreadInGroups)])]
+    Outputs = [typeof(IsOfUse), typeof(IsTalkedOf), typeof(StepMentions), typeof(SaidAs), typeof(IsOverRows), typeof(IsSpreadInGroups), typeof(SaidItem)])]
 public static partial class SayingFinding;
