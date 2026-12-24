@@ -126,7 +126,7 @@ sealed partial class Divider
         {
             var all = Count();
             foreach (var part in first) Command("Tally", all, part.Rows);
-            var (reads, looked) = isGpu ? card.AddFirst(first, spreading, changed, all) : cpu.AddFirst(first, spreading).AsReads();
+            var (reads, looked) = isGpu ? card.AddFirst(first, spreading, changed, all) : cpu.AddFirst(first, spreading);
             Command("Mark", kernels++, all, reads, looked, marks, changed);
         }
 
@@ -139,7 +139,7 @@ sealed partial class Divider
             var links = Spreading.LinksOf(spreading).Select(l => $"new({l.From}, {l.Start}, {l.Members}, {l.To}, -1, -1)").ToList();
             var numbers = spreading.ConvertAll(f => f.Known);
             List<Passing> passed = spreading.Any(f => f.Words >= 0) && card.HasShortcuts(spreading) ? [.. passing.Where(p => spreading[numbers.IndexOf(p.To)].Uses.Count > 0)] : [];
-            var (reads, looked) = isGpu ? card.AddPush(spreading, changed, passed.Count) : cpu.AddPush(spreading).AsReads();
+            var (reads, looked) = isGpu ? card.AddPush(spreading, changed, passed.Count) : cpu.AddPush(spreading);
             var kernel = kernels++;
             foreach (var list in passed)
             {

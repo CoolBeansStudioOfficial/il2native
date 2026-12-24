@@ -2,13 +2,6 @@ using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Division;
 
-/// <summary>One number, bool or reference inside a kernel.</summary>
-readonly record struct Leaf(string Text, Primitive Kind)
-{
-    /// <summary>Something whose kind does not matter.</summary>
-    public static implicit operator Leaf(string text) => new(text, default);
-}
-
 /// <summary>A value inside a kernel, as the leaves of its type.</summary>
 /// <param name="Set">For a set, the fact that holds its members.</param>
 sealed record Value(PlanType Type, IReadOnlyList<Leaf> Leaves, string? Set = null)
@@ -101,8 +94,6 @@ sealed class Layouts(Library contents)
     public Function Function(string name) => functions[name];
 
     public Description Description(string name) => descriptions[name];
-
-    public RowFunction RowFunction(string name) => functions.TryGetValue(name, out var function) ? function : descriptions[name];
 
     public EnumDeclaration Enumeration(NamedType type) => (EnumDeclaration)types[type.Name];
 

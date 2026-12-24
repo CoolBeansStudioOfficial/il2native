@@ -415,7 +415,7 @@ sealed partial class Divider
             body(w);
         }
 
-        var (reads, looked) = isGpu ? card.AddStage(Bound, writes, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true).AsReads();
+        var (reads, looked) = isGpu ? card.AddStage(Bound, writes, rows.Rows) : cpu.Add(Bound, writes, isUpdate: true);
         Command("Apply", kernels++, rows.Rows, 1, reads, looked, writes);
     }
 
@@ -440,7 +440,7 @@ sealed partial class Divider
         {
             var values = Bound(w);
             for (var i = 0; i < values.Count; i++) w.Store(columns[i], values[i]);
-        }, columns).AsReads();
+        }, columns);
         Command("Chain", kernels++, rows.Rows, reads, looked, columns, heads, next);
         return (columns, heads, next);
     }
