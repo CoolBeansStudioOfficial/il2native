@@ -22,6 +22,22 @@ public class CostTests
         Assert.All(costs, c => Assert.True(c.Memory > 0, c.Rule));
     }
 
+    /// <summary>Section 6: the rows of every rule, also of one that was solved away, on every device.</summary>
+    [Fact]
+    public void Every_rule_has_its_rows()
+    {
+        var expected = Encoded.Run(Ops(1000), Device.SingleCore, new() { Unsolved = true }).Costs.Where(c => !c.Rule.Contains(' ')).ToDictionary(c => c.Rule, c => c.Rows);
+        foreach (var device in Devices.Parallel.Prepend(Device.Scalar))
+        {
+            foreach (var isUnsolved in (bool[])[false, true])
+            {
+                var costs = Encoded.Run(Ops(1000), device, new() { Unsolved = isUnsolved }).Costs;
+                Assert.All(costs, c => Assert.True(c.Rows >= 0, $"{device.Name}: {c}"));
+                foreach (var (rule, rows) in expected) Assert.Equal(rows, costs.Where(c => c.Rule == rule).Sum(c => c.Rows));
+            }
+        }
+    }
+
     /// <summary>Section 6: "for each rule ... the kernel it was merged into". Rules that were solved away are not in the report.</summary>
     [Fact]
     public void A_solved_run_names_every_rule()
