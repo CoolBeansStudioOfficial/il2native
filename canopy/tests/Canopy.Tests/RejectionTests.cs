@@ -68,6 +68,14 @@ public class RejectionTests
     [InlineData("CANOPY002", "To", "[Table] public readonly partial record struct T(Ref<Kind> To);")]
     [InlineData("CANOPY002", "T", "[Table] public readonly partial record struct T(int? X);")]
     [InlineData("CANOPY002", "Rows", "[Table] public readonly partial record struct T(Range<M>? Rows);")]
+    // Rules that use such a table, or one that refers to it, leave the fault at its column.
+    [InlineData("CANOPY002", "T", "[Table] public readonly partial record struct T(int? X); [Table] public readonly partial record struct U(Ref<T> Of, Range<T> All); [Stage(Reads = [typeof(T), typeof(U)])] static class Read { [Rule] static Facts<Hit> Q(Table<T> ts, Table<U> us, Table<N> ns) => from t in ts.Rows from u in us.Rows from n in ns.Rows select new Hit(n); }")]
+    [InlineData("CANOPY002", "T", "[Table] public readonly partial record struct T(long? X); [Table] public readonly partial record struct U(Ref<T> Of, int V); [Stage(Reads = [typeof(U)])] static class Read { [Rule] static Facts<Hit> Q(Table<U> us, Table<N> ns) => from u in us.Rows from n in ns.Rows select new Hit(n); }")]
+    [InlineData("CANOPY002", "T", "[Table] public readonly partial record struct T(bool? X); [Stage(Reads = [typeof(T)])] static class Read { [Rule] static Facts<Hit> Q(Table<T> ts, Table<N> ns) => from t in ts.Rows from n in ns.Rows select new Hit(n); }")]
+    [InlineData("CANOPY002", "T", "public enum E { A, B } [Table] public readonly partial record struct T(E? X); [Stage(Reads = [typeof(T)])] static class Read { [Rule] static Facts<Hit> Q(Table<T> ts, Table<N> ns) => from t in ts.Rows from n in ns.Rows select new Hit(n); }")]
+    [InlineData("CANOPY002", "T", "public readonly record struct P(int A); [Table] public readonly partial record struct T(P? X); [Stage(Reads = [typeof(T)])] static class Read { [Rule] static Facts<Hit> Q(Table<T> ts, Table<N> ns) => from t in ts.Rows from n in ns.Rows select new Hit(n); }")]
+    [InlineData("CANOPY002", "X", "[Table] public readonly partial record struct T(int[] X); [Stage(Reads = [typeof(T)])] static class Read { [Rule] static Facts<Hit> Q(Table<T> ts, Table<N> ns) => from t in ts.Rows from n in ns.Rows select new Hit(n); }")]
+    [InlineData("CANOPY002", "X", "[Table] public readonly partial record struct T(string? X); [Stage(Reads = [typeof(T)])] static class Read { [Rule] static Facts<Hit> Q(Table<T> ts, Table<N> ns) => from t in ts.Rows from n in ns.Rows select new Hit(n); }")]
     // Malformed declarations.
     [InlineData("CANOPY001", "T", "[Table] public partial record struct T(int X);")]
     [InlineData("CANOPY001", "T", "[Table] public readonly partial record struct T(int X) { public int Y => X; }")]
