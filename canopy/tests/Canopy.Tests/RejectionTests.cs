@@ -45,6 +45,13 @@ public class RejectionTests
     [InlineData("CANOPY001", "Kind", "static partial class In { [Fact(Combine.Only)] public readonly partial record struct Kind(Ref<N> N, int V); }")]
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Union, Nesting = 2)] public readonly partial record struct T(int X, int Y);")]
     [InlineData("CANOPY001", "Fact", "[Fact(Combine.Any, Nesting = 2)] public readonly partial record struct T(int Nesting);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Max)] public readonly partial record struct T(int X, double Y);")]
+    [InlineData("CANOPY001", "Fact", "[Fact(Combine.Only)] public readonly partial record struct T(int X, Ref<N>? Y);")]
+    [InlineData("CANOPY001", "T", "[Table, Fact(Combine.Any)] public readonly partial record struct T(int X);")]
+    [InlineData("CANOPY001", "T", "static class In { [Table] public readonly partial record struct T(int X); }")]
+    [InlineData("CANOPY001", "T", "static partial class In { [Table] private readonly partial record struct T(int X); }")]
+    [InlineData("CANOPY002", "Pair", "public readonly record struct Pair(int A, Ref<N> B); [Table] public readonly partial record struct T(Pair X);")]
+    [InlineData("CANOPY002", "Text", "public readonly record struct Named(int A, string Text); [Table] public readonly partial record struct T(Named X);")]
     public void Declarations(string id, string at, string source) => Rejects(id, at, source);
 
     [Theory]
@@ -139,6 +146,24 @@ public class RejectionTests
             [Rule] static Facts<Miss> R2(Table<N> ns) => from n in ns.Rows where n.Hit select new Miss(n);
         }
         """);
+
+    [Fact]
+    public void Two_rules_with_one_name() => Rejects(
+        "CANOPY001", "R",
+        "[Stage(Reads = [typeof(N), typeof(M)])] static class S { [Rule] static Facts<Hit> R(Table<N> ns) => from n in ns.Rows select new Hit(n); [Rule] static Facts<Miss> R(Table<N> ns, Table<M> ms) => from n in ns.Rows select new Miss(n); }");
+
+    [Fact]
+    public void Every_rule_that_is_wrong_is_named()
+    {
+        var errors = Build.Compile(Tables + """
+            [Stage(Reads = [typeof(N)])] static class S
+            {
+                [Rule] static Facts<Hit> First(Table<N> ns) => from n in ns.Rows where n.Miss select new Hit(n);
+                [Rule] static Facts<One> Second(Table<N> ns) => from n in ns.Rows where n.Miss select new One(n, 1);
+            }
+            """).Errors.Where(e => e.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        Assert.Equal(["First", "Second"], errors.Select(e => e.Location.SourceTree!.GetText().ToString(e.Location.SourceSpan)).Order());
+    }
 
     [Theory]
     [InlineData("Inputs = [typeof(N)], Stages = [typeof(S)], Outputs = [typeof(Hit)]")]
