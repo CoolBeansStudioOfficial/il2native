@@ -1530,11 +1530,8 @@ sealed class CudaRecording
             case Scatter scatter:
             {
                 var size = SizeOf(scatter.Result);
-                if (scatter.Rest is { } rest)
-                {
-                    PlaceColumn(scatter.Result, Rows(scatter.Places));
-                    Run(CudaCommands.Fill, [Rows(scatter.Places), Slot(scatter.Result), rest, size]);
-                }
+                if (scatter.Rest is not null || scatter.IsWhole == true) PlaceColumn(scatter.Result, Rows(scatter.Places));
+                if (scatter.Rest is { } rest) Run(CudaCommands.Fill, [Rows(scatter.Places), Slot(scatter.Result), rest, size]);
 
                 Run(CudaCommands.Scatter, [Rows(scatter.Rows), SlotOrNone(scatter.At), SlotOrNone(scatter.Value), Slot(scatter.Result), size]);
                 break;
