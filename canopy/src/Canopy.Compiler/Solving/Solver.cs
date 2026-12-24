@@ -142,7 +142,7 @@ sealed class Solver
     }
 
     Tiling? TilingOf(Expand along) =>
-        along is { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row) && tables[owner.Table] is InputTable && tables[rows] is InputTable
+        along is { Input: Scan owner, Range: ColumnOf { Row: Local row, Type: RangeType { Table: var rows } } column } && row.Equals(owner.Row)
             ? new(owner.Table, column.Name, rows)
             : null;
 
