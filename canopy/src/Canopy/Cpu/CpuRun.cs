@@ -46,11 +46,12 @@ class CpuRun
 
     public DeviceResult Execute(InputColumns input)
     {
+        var start = 0L;
         try
         {
             var tables = 0;
             foreach (var table in schedule.Inputs) Place(table, input, ref tables);
-            var start = Stopwatch.GetTimestamp();
+            start = Stopwatch.GetTimestamp();
             Execute(schedule.Commands, liveness);
             var computation = Stopwatch.GetElapsedTime(start);
 
@@ -64,7 +65,7 @@ class CpuRun
         }
         catch (RunStopped stopped)
         {
-            return new(stopped.Status, stopped.Message, most, Costs());
+            return new(stopped.Status, stopped.Message, most, Costs()) { Computation = start == 0 ? default : Stopwatch.GetElapsedTime(start) };
         }
     }
 
