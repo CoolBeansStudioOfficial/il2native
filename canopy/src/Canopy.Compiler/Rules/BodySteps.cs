@@ -37,6 +37,9 @@ public static class Marks
     /// <summary>For each word of the keys: what a row has there, what is looked for, and whether they are the same.</summary>
     public const int Has = 32, Wanted = 33, IsSame = 34, OfWord = 3;
 
+    /// <summary>What a mark is of that is only a number, which is its role.</summary>
+    public const int Literal = -3;
+
     /// <summary>The row that the kernel is at.</summary>
     public static Mark Kernel() => new(-1, 0);
 }
@@ -83,6 +86,20 @@ public enum Reckoned
 
     /// <summary>The row at such a place.</summary>
     RowOf,
+
+    // What only bodies with lines have. See Lines.cs.
+
+    /// <summary>Whether the first operand refers to a row, and whether such a row is one of those that are picked as if at random.</summary>
+    IsRow, IsSampled,
+
+    /// <summary>The place of an entry, which is the second operand, among those of the row that the first is. The number says how many each row has.</summary>
+    Entry,
+
+    /// <summary>The value of the node. If the number is 1, some variables in it are what <see cref="Supposed"/> says.</summary>
+    Under,
+
+    /// <summary>The number of the state that the first operand is, and the state that has the first operand as its number. It is of the same type as the node.</summary>
+    NumberOfState, State,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -140,6 +157,38 @@ public enum Happening
 
     /// <summary>The value of the fact that the node emits is the only one of that row. If there is another one, that is a problem of the program.</summary>
     Claim,
+
+    // What only bodies with lines have. What gives something gives it as the third mark. See Lines.cs.
+
+    /// <summary>All leaves of a value are given.</summary>
+    GiveAll,
+
+    /// <summary>The first mark is stored at the row that the second is, as a number or with all parts of its value.</summary>
+    Put, PutAll,
+
+    /// <summary>The value of the node, a variable, is stored for the row of the kernel, and what it is a set of is remembered.</summary>
+    PutVariable,
+
+    /// <summary>What a column that the kernel changes has now. If the number is 1 there may be no such row, and if it is 2 it says whether something is so.</summary>
+    See,
+
+    /// <summary>What a column has as soon as there is something, or after some time. And what it had before one was taken from it.</summary>
+    Await, TakeOne,
+
+    /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
+    Vary, Set, Look,
+
+    /// <summary>Room for as many numbers as the number says, one of them, and what one is from now on.</summary>
+    Room, From, Into,
+
+    /// <summary>What follows is done again and again, up to its end. Where <see cref="While"/> comes in it, that is over if its mark does not hold.</summary>
+    Loop, While,
+
+    /// <summary>What follows up to its end is only done if the mark holds.</summary>
+    When, End,
+
+    /// <summary>The kernel is done with the row.</summary>
+    Stop,
 }
 
 /// <summary>Something that happens in a body.</summary>
@@ -147,6 +196,9 @@ public enum Happening
 /// <param name="Field">What it is about in place of the node: what is kept for a column of a table.</param>
 /// <param name="Kept">Where that is, at the row that the body begins with: the first of the columns that have something of it.</param>
 [Fact(Combine.Any)] public readonly partial record struct Happens(Ref<Partition> In, Label Body, Moment At, Happening Do, int Number, Label Column, Mark A, Mark B, Mark C, Ref<Node>? Node, Ref<Field>? Field, Label Kept);
+
+/// <summary>What a variable is in a value that a body computes, if that is not what it is in the rest of the body.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Supposed(Ref<Partition> In, Label Body, Mark Of, Ref<Node> Variable, Mark Is);
 
 /// <summary>That there are no rules yet for something that a body does.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsUntold(Ref<Partition> In, Label Body);
@@ -226,7 +278,7 @@ public static class Untelling
     /// <summary>Whether there are rules for a task.</summary>
     static bool IsTold(Ref<BodyTask> one) => one.Do switch
     {
-        Task.Bind => true,
+        Task.Bind or Task.Solve => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || (LooksForRows(one.Node.Kind) && !IsInRounds(one.Node)),
         Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.Join && !IsInRounds(one.Node))),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,

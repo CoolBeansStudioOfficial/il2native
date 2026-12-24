@@ -341,7 +341,7 @@ sealed partial class Divider
             KernelReads Climb()
             {
                 var (_, tree, at, number) = tasks[0];
-                return Solve((Relation)tree, at, number, command.Do, rows, writes, Changes(Parameter.UpdateChanges), command.Do == CommandKind.Count ? named[new(Parameter.CountNumbers, kernel.Label.Of, 0)] : -1);
+                return Solve((Relation)tree, partition, told!, at, number, command.Do, rows, writes, Changes(Parameter.UpdateChanges), command.Do == CommandKind.Count ? named[new(Parameter.CountNumbers, kernel.Label.Of, 0)] : -1);
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(

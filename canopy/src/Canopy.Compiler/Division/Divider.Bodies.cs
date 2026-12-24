@@ -6,17 +6,55 @@ namespace Canopy.Compiler.Division;
 /// <summary>Records what rules say that a body does.</summary>
 sealed partial class Divider
 {
+    /// <summary>Writes a body.</summary>
+    /// <param name="part">For a body that has parts, each with something that it is given: which one. Otherwise -1.</param>
     /// <returns>What the body gives.</returns>
-    IReadOnlyList<Leaf> Tell(KernelWriter w, int partition, PlanDivision.Told told)
+    IReadOnlyList<Leaf> Tell(KernelWriter w, int partition, PlanDivision.Told told, int part = -1, params Value[] handed)
     {
         // What a loop gives is known once it is open. All else is found where it is first asked for.
         var known = new Dictionary<Mark, Leaf> { [Marks.Kernel()] = w.Current };
+        var whole = handed.Select((value, i) => (Of: new Mark(told.Node, Say.Given + i), value)).ToDictionary(h => h.Of, h => h.value);
         var given = new List<Leaf>();
         var next = 0;
-        foreach (var one in told.All)
+        var (all, bound) = part < 0 ? (told.All, told.Bound) : ([.. told.All.Where(h => h.At.Place == part)], [.. told.Bound.Where(b => b.At.Place == part)]);
+        Run(0);
+        for (; next < bound.Count; next++) Bind(bound[next]);
+        return given;
+
+        // Does what comes from somewhere on, up to where what it is in ends or asks whether to go on. Gives where that is.
+        int Run(int at)
         {
-            // What a variable means is said before anything that comes after it.
-            for (; next < told.Bound.Count && PlanDivision.WhenIs(told.Bound[next].At).CompareTo(PlanDivision.WhenIs(one.At)) < 0; next++) Bind(told.Bound[next]);
+            for (; at < all.Count && all[at].Do is not (Happening.End or Happening.While); at++)
+            {
+                var from = at + 1;
+
+                // What a variable means is said before anything that comes after it.
+                for (; next < bound.Count && PlanDivision.WhenIs(bound[next].At).CompareTo(PlanDivision.WhenIs(all[at].At)) < 0; next++) Bind(bound[next]);
+                switch (all[at].Do)
+                {
+                    case Happening.Loop:
+                        w.Repeat(() => Of(all[at = Run(from)].A), () => at = Run(at + 1));
+                        break;
+                    case Happening.When:
+                        var isDone = false;
+                        w.When(Of(all[at].A), () => (at, isDone) = (Run(from), true));
+                        if (!isDone) at = EndOf(at);
+                        break;
+                    default: Do(all[at]); break;
+                }
+            }
+
+            return at;
+        }
+
+        int EndOf(int at)
+        {
+            for (var depth = 1; depth > 0;) depth += all[++at].Do switch { Happening.When or Happening.Loop => 1, Happening.End => -1, _ => 0 };
+            return at;
+        }
+
+        void Do(Happens one)
+        {
             switch (one.Do)
             {
                 case Happening.Require: w.Require(Of(one.A)); break;
@@ -47,12 +85,37 @@ sealed partial class Divider
                     var (isThere, places) = ReducedOf(Fact(divided.Tables[one.Column.Of]));
                     Reduce(w, isThere, places, Of(one.A), [ValueOf(one)]);
                     break;
+                case Happening.GiveAll: given.AddRange(Whole(one.A).Leaves); break;
+                case Happening.Put: w.StoreAt([NumberOf(partition, one.Column)], [Of(one.A)], Of(one.B)); break;
+                case Happening.PutAll: PutAll(one, Whole(one.A), Of(one.B)); break;
+                case Happening.PutVariable:
+                    var handedOn = (Local)divided.Parts[one.Node!.Index];
+                    var its = w.Evaluate(handedOn);
+                    setsOf[handedOn.Id] = its.Set;
+                    PutAll(one, its, w.Current);
+                    break;
+                case Happening.See:
+                    var (column, row) = (NumberOf(partition, one.Column), Of(one.A));
+                    known[one.C] = one.Number switch { 0 => w.ColumnAt(column, row), 1 => w.ColumnAtOrNothing(column, row), _ => w.ColumnAt(column, row, Primitive.Bool) };
+                    break;
+                case Happening.Await: known[one.C] = w.Await(NumberOf(partition, one.Column), Of(one.A)); break;
+                case Happening.TakeOne: known[one.C] = w.TakeOne(NumberOf(partition, one.Column), Of(one.A)); break;
+                case Happening.Vary: known[one.C] = w.Declare(Of(one.A)); break;
+                case Happening.Set: w.Assign(Of(one.A), Of(one.B)); break;
+                case Happening.Look: known[one.C] = w.Keep(Of(one.A)); break;
+                case Happening.Room: known[one.C] = w.NewArray(one.Number); break;
+                case Happening.From: known[one.C] = w.LoadArray(Of(one.A), Of(one.B)); break;
+                case Happening.Into: w.StoreArray(Of(one.A), Of(one.B), Of(one.C)); break;
+                case Happening.Stop: w.StopRow(); break;
                 default: throw new NotSupportedException(one.Do.ToString());
             }
         }
 
-        for (; next < told.Bound.Count; next++) Bind(told.Bound[next]);
-        return given;
+        void PutAll(Happens one, Value value, Leaf row)
+        {
+            var parts = w.Parts(value);
+            w.StoreAt([.. parts.Select((_, i) => NumberOf(partition, one.Column with { Part = one.Column.Part + i }))], parts, row);
+        }
 
         void Bind(Rules.Binding one)
         {
@@ -75,7 +138,10 @@ sealed partial class Divider
         Leaf Of(Mark mark)
         {
             if (known.TryGetValue(mark, out var leaf)) return leaf;
+            if (mark.Of == Marks.Literal) return w.Int(mark.Role);
+            if (whole.TryGetValue(mark, out var value)) return value.Only;
             var one = told.Reckoned[mark];
+            if (one.As is Reckoned.Under or Reckoned.State) return Whole(mark).Only;
             return known[mark] = one.As switch
             {
                 Reckoned.Leaf => w.Evaluate((Expr)divided.Parts[one.Node!.Index]).Leaves[one.Number],
@@ -97,9 +163,29 @@ sealed partial class Divider
                 Reckoned.OwnBucket => w.Bucket(WordsOf(w, KeysOf(StepAt(one), one.Number)), Of(one.A)),
                 Reckoned.HasKey => w.HasKey(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A), WordsOf(w, WantedBy(StepAt(one), 0))),
                 Reckoned.RowOf => w.RowOf(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A)),
+                Reckoned.IsRow => IsRow(w, Of(one.A)),
+                Reckoned.IsSampled => w.IsSampled(Of(one.A)),
+                Reckoned.Entry => Entry(w, Of(one.A), one.Number, Of(one.B)),
+                Reckoned.NumberOfState => Whole(one.A) is var state ? new States(layouts, state.Type).NumberOf(w, state) : default,
                 _ => throw new NotSupportedException(one.As.ToString()),
             };
         }
+
+        // The same for what has several leaves.
+        Value Whole(Mark mark)
+        {
+            if (whole.TryGetValue(mark, out var value)) return value;
+            var one = told.Reckoned[mark];
+            var node = (Expr)divided.Parts[one.Node!.Index];
+            return whole[mark] = one.As == Reckoned.State ? new States(layouts, node.Type).ValueOf(w, Of(one.A)) : one.Number == 0 ? w.Evaluate(node) : w.Assume([.. told.Supposed[mark].Select(Suppose)], node);
+        }
+
+        (int, Value) Suppose(Supposed one)
+        {
+            var variable = (Local)divided.Parts[one.Variable.Index];
+            return (variable.Id, told.Reckoned.TryGetValue(one.Is, out var known) && known.As is Reckoned.Under or Reckoned.State || whole.ContainsKey(one.Is) ? Whole(one.Is) : new(variable.Type, [Of(one.Is)]));
+        }
+
         // The value of a node, or what is kept for a column of a table.
         Value ValueOf(Happens one)
         {
