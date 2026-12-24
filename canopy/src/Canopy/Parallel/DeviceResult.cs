@@ -18,6 +18,8 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
 
     public TimeSpan Preparation { get; init; }
 
+    public int Submissions { get; init; } = 1;
+
     public IReadOnlyDictionary<string, byte[]> Written { get; init; } = new Dictionary<string, byte[]>();
 }
 
@@ -100,7 +102,7 @@ public static class PipelineRun
         if (device.IsScalar)
         {
             var plain = ScalarRun.Execute(input, options, scalar, output);
-            plain.Measurement = new(device.Name, Estimates.SizeOf(input.ToColumns(1)), Stopwatch.GetElapsedTime(start), plain.MemoryNeeded);
+            plain.Measurement = Measured(plain.Status, device, input.ToColumns(1), Stopwatch.GetElapsedTime(start), plain.MemoryNeeded);
             plain.FindCosts = costs => Completed(costs, program().CpuSchedule);
             return plain;
         }
@@ -114,7 +116,12 @@ public static class PipelineRun
         DeviceResult result, long start) where O : class
     {
         if (result.Status != RunStatus.Done)
-            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options) { Preparation = result.Preparation };
+            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options)
+            {
+                Measurement = Measured(result.Status, device, columns, default, result.Memory),
+                Preparation = result.Preparation,
+                Submissions = result.Submissions,
+            };
         var store = new Store(run =>
         {
             var tables = new FinishedTables(run, columns, result);
@@ -127,13 +134,22 @@ public static class PipelineRun
         var made = output(new(store, result.Written));
         return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
         {
-            Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
+            Measurement = Measured(result.Status, device, columns, Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
+            Submissions = result.Submissions,
             Preparation = result.Preparation,
             Reasons = reasons,
             Computation = result.Computation,
             FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),
         };
     }
+
+    // What a run teaches estimates. One without room says how much memory is needed at least, but not how long a run takes.
+    static Measurement? Measured(RunStatus status, Device device, InputColumns input, TimeSpan time, long memory) => status switch
+    {
+        RunStatus.Done => new(device.Name, Estimates.SizeOf(input), time, memory),
+        RunStatus.NeedsMoreRoom => new(device.Name, Estimates.SizeOf(input), null, memory),
+        _ => null,
+    };
 
     // Scalar runs the rules as written. How wide their rows are and how many states they have is said by their division.
     static List<RuleCost> Completed(IReadOnlyList<RuleCost> costs, Schedule schedule)

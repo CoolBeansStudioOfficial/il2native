@@ -12,7 +12,7 @@ sealed partial class GpuSession
     readonly int firstRounds;
 
     /// <summary>The fewest and the most words of outputs that come back with the submission itself.</summary>
-    const uint FewestResults = 1 << 14, MostResults = 1 << 20;
+    const uint FewestResults = 1 << 14;
 
     /// <summary>What every browser provides, in bytes.</summary>
     const long UsualRoom = 128 << 20;
@@ -52,6 +52,15 @@ sealed partial class GpuSession
     readonly Dictionary<ParallelProgram, double> learned = [];
 
     public int Submissions { get; private set; }
+
+    /// <summary>The bytes that the last attempt asked the card for.</summary>
+    public ulong Asked { get; private set; }
+
+    /// <summary>For tests: what the card has, as if it had no more.</summary>
+    public ulong MostBytes { get; set; } = ulong.MaxValue;
+
+    /// <summary>Whether the run that is going on takes the time of each rule.</summary>
+    bool isTimedByRule;
 
     async ValueTask<Prepared> Prepare(ParallelProgram program, bool capture, int longest, long room, int digitsFrom)
     {
@@ -95,6 +104,8 @@ sealed partial class GpuSession
 
     public async ValueTask<DeviceResult> RunAsync(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
     {
+        (Submissions, isTimedByRule) = (0, options.TimeRules);
+
         // Again while only a guess of the memory or the rounds was too small, and not what the host allows. Such an attempt leaves
         // nothing behind.
         while (true)
@@ -104,7 +115,6 @@ sealed partial class GpuSession
 
     async ValueTask<DeviceResult?> Try(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
     {
-        Submissions = 0;
         var schedule = program.WebGpuSchedule;
         var longest = input.Tables.Select(t => t.Rows).Append(input.Bytes?.Length ?? 0).Max();
         var words = WordsOf(schedule, input);
@@ -164,7 +174,10 @@ sealed partial class GpuSession
         rounds[program] = enough;
         var size = 0L;
         foreach (var output in recording.Outputs) size += (long)final[output.Rows] * output.WordsPerRow;
-        results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, MostResults);
+
+        // The next run has room for outputs like these to come back with it, as far as one binding shows them.
+        var largest = Math.Max(FewestResults, Math.Min((ulong)allowed, Math.Min(api.MaxBinding, api.MaxBufferSize / 2) / 4));
+        results[(program, options.Capture)] = (uint)Math.Clamp(BitOperations.RoundUpToPowerOf2((ulong)size), FewestResults, largest);
         var done = new DeviceResult(RunStatus.Done, null, most * 4, costs)
         {
             Computation = times.Length > 0 && times[^1] > times[0] ? TimeSpan.FromMicroseconds((times[^1] - times[0]) / 1000.0) : default,
