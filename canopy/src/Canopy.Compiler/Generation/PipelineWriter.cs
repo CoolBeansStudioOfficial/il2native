@@ -55,8 +55,10 @@ static class PipelineWriter
             [.. Enum.GetValues<PipeLineKind>().SelectMany(line => Enum.GetValues<StepPart>().Where(p => p == StepPart.Begin || line == PipeLineKind.Step).Select(part => new PipeLine(line, part)))]);
         // The lines of all kernels are found together.
         var bodies = new Bodies();
-        var divisions = program.Pipelines.Select(p => (
-            Parts: ScheduleWriter.Divide(p.Plan, bodies, isMerged, hasCards), Solved: isMerged ? ScheduleWriter.Divide(Solving.Solver.Solve(p.Plan), bodies, isMerged, hasCards) : null)).ToList();
+        var plans = program.Pipelines.Select(p => (p.Plan, Solved: isMerged ? Solving.Solver.Solve(p.Plan) : null)).ToList();
+        var byRules = new PlanDivision([.. plans.SelectMany(p => p.Solved is null ? new[] { (p.Plan, false) } : [(p.Plan, false), (p.Solved, true)])], isMerged, hasCards);
+        var divisions = plans.ConvertAll(p => (
+            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards) : null));
         bodies.Lower();
         var schedules = new ScheduleWriter(input, tables);
         foreach (var ((symbol, plan), divided) in program.Pipelines.Zip(divisions))

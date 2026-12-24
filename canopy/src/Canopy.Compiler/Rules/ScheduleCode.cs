@@ -1,3 +1,5 @@
+using Canopy.Parallel;
+
 namespace Canopy.Compiler.Rules;
 
 // The classes that have what parallel back ends need to run a pipeline: its schedule for each of them, and their kernels.
@@ -17,7 +19,7 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Columns">A letter for each column, which says how it is stored.</param>
 /// <param name="Texts">What rows write that is always the same, as a literal of C#, or nothing.</param>
 [Table] public readonly partial record struct Division(
-    Range<byte> Packed, Range<byte> Columns, int Counts, Range<PlacedTable> Inputs, Range<PlacedTable> Facts, Range<PlacedRule> Rules, Range<Commanding> Commands, Range<byte> Texts);
+    Range<byte> Packed, Range<byte> Columns, int Counts, Range<PlacedTable> Inputs, Range<PlacedTable> Facts, Range<PlacedRule> Rules, Range<GivenCommand> Commands, Range<GivenArgument> Arguments, Range<byte> Texts);
 
 /// <param name="Rows">Its row count.</param>
 /// <param name="UnknownRows">For sets with a limit, how many are unknown.</param>
@@ -30,9 +32,6 @@ namespace Canopy.Compiler.Rules;
 [Table] public readonly partial record struct PlacedRule(Ref<Name> Name, int Rows, int Bytes, int Rounds, int Width, int States, Range<byte> Operation);
 
 [Table] public readonly partial record struct NumberOf(int Value);
-
-/// <param name="Text">A command as C#.</param>
-[Table] public readonly partial record struct Commanding(Range<byte> Text);
 
 /// <summary>Where the starts and the counts of ranges are that cover a table, and that table, or -1 for the bytes.</summary>
 [Table] public readonly partial record struct AssumedTiling(int Owner, int Column, int Table);
@@ -52,16 +51,20 @@ public enum ItemStep { Begin, Numbers, Middle, MoreNumbers, End }
 [Fact(Combine.Min)] public readonly partial record struct BytesAt(Ref<ProgramParts> In, int Place);
 
 /// <summary>Something that is written for a class.</summary>
+/// <param name="Item">Which of several it is for. For commands, the step of the plan.</param>
+/// <param name="Turn">For commands: when they come in that step.</param>
+/// <param name="As">For commands: the argument that it is a part of.</param>
+/// <param name="Number">Which of several numbers of an item it is, or for an argument its place in that.</param>
 [Fact(Combine.Any)] public readonly partial record struct SchedulePiece(
-    Ref<ProgramParts> In, Section Section, SchedulePart Part, int Item, ItemStep Step, int Number, Ref<PlacedTable>? Table, Ref<NumberOf>? Value, Ref<PlacedRule>? Rule, Ref<Commanding>? Command, Ref<TableUse>? Use,
-    Ref<AssumedTiling>? Tiling);
+    Ref<ProgramParts> In, Section Section, SchedulePart Part, int Item, long Turn, Parameter As, ItemStep Step, long Number, Ref<PlacedTable>? Table, Ref<NumberOf>? Value, Ref<PlacedRule>? Rule,
+    Ref<GivenCommand>? Command, Ref<GivenArgument>? Argument, Ref<TableUse>? Use, Ref<AssumedTiling>? Tiling);
 
 /// <summary>A back end's schedule in a class.</summary>
 [Fact(Combine.Any)] public readonly partial record struct DivisionOf(Ref<ProgramParts> In, Section Section, Ref<Division> Division);
 
 [Stage(Reads =
 [
-    typeof(ProgramParts), typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(Commanding), typeof(AssumedTiling), typeof(PartOf), typeof(TableUse), typeof(Declared), typeof(Name), typeof(byte),
+    typeof(ProgramParts), typeof(Division), typeof(PlacedTable), typeof(PlacedRule), typeof(NumberOf), typeof(CommandForm), typeof(ListOf), typeof(GivenCommand), typeof(GivenArgument), typeof(AssumedTiling), typeof(PartOf), typeof(TableUse), typeof(Declared), typeof(Name), typeof(byte),
 ])]
 public static class ScheduleCode
 {
@@ -76,55 +79,106 @@ public static class ScheduleCode
 
     // What there is once.
 
-    [Rule] static Facts<SchedulePiece> Head(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Head, SchedulePart.Packed, 0, ItemStep.Begin, 0, null, null, null, null, null, null);
+    [Rule] static Facts<SchedulePiece> Head(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Head, SchedulePart.Packed, 0, 0, None, ItemStep.Begin, 0, null, null, null, null, null, null, null);
 
     [Rule]
-    static Facts<SchedulePiece> BeforeKernels(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.KernelNames, SchedulePart.Packed, -1, ItemStep.Begin, 0, null, null, null, null, null, null);
+    static Facts<SchedulePiece> BeforeKernels(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.KernelNames, SchedulePart.Packed, -1, 0, None, ItemStep.Begin, 0, null, null, null, null, null, null, null);
 
     [Rule]
-    static Facts<SchedulePiece> AfterKernels(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.KernelNames, SchedulePart.Packed, one.Kernels.Count, ItemStep.End, 0, null, null, null, null, null, null);
+    static Facts<SchedulePiece> AfterKernels(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.KernelNames, SchedulePart.Packed, one.Kernels.Count, 0, None, ItemStep.End, 0, null, null, null, null, null, null, null);
 
     [Rule]
-    static Facts<SchedulePiece> BeforeAssumed(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Assumes, SchedulePart.Packed, -1, ItemStep.Begin, 0, null, null, null, null, null, null);
+    static Facts<SchedulePiece> BeforeAssumed(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Assumes, SchedulePart.Packed, -1, 0, None, ItemStep.Begin, 0, null, null, null, null, null, null, null);
 
     [Rule]
-    static Facts<SchedulePiece> AfterAssumed(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Assumes, SchedulePart.Packed, one.Assumes.Count, ItemStep.End, 0, null, null, null, null, null, null);
+    static Facts<SchedulePiece> AfterAssumed(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Assumes, SchedulePart.Packed, one.Assumes.Count, 0, None, ItemStep.End, 0, null, null, null, null, null, null, null);
 
     [Rule]
-    static Facts<SchedulePiece> Methods(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Methods, SchedulePart.Packed, 0, ItemStep.Begin, 0, null, null, null, null, null, null);
+    static Facts<SchedulePiece> Methods(Table<ProgramParts> programs) => from one in programs.Rows select new SchedulePiece(one, Section.Methods, SchedulePart.Packed, 0, 0, None, ItemStep.Begin, 0, null, null, null, null, null, null, null);
 
     [Rule]
     static Facts<SchedulePiece> OfSchedules(Table<DivisionOf> divisions) =>
         from one in divisions
         from part in one.In.Parts.Rows
         where part.Part is SchedulePart.Open or SchedulePart.EndOfInputs or SchedulePart.EndOfFacts or SchedulePart.EndOfRules or SchedulePart.End || (part.Part == SchedulePart.Packed && one.Section != Section.Cpu)
-        select new SchedulePiece(one.In, one.Section, part.Part, 0, ItemStep.Begin, 0, null, null, null, null, null, null);
+        select new SchedulePiece(one.In, one.Section, part.Part, 0, 0, None, ItemStep.Begin, 0, null, null, null, null, null, null, null);
 
     // What there are several of.
 
     [Rule]
     static Facts<SchedulePiece> KernelNames(Table<ProgramParts> programs) =>
-        from one in programs.Rows from kernel in one.Kernels.Rows select new SchedulePiece(one, Section.KernelNames, SchedulePart.Packed, one.Kernels.IndexOf(kernel) ?? 0, ItemStep.Numbers, 0, null, kernel, null, null, null, null);
+        from one in programs.Rows from kernel in one.Kernels.Rows select new SchedulePiece(one, Section.KernelNames, SchedulePart.Packed, one.Kernels.IndexOf(kernel) ?? 0, 0, None, ItemStep.Numbers, 0, null, kernel, null, null, null, null, null);
 
     [Rule]
     static Facts<SchedulePiece> Tilings(Table<ProgramParts> programs) =>
-        from one in programs.Rows from tiling in one.Assumes.Rows select new SchedulePiece(one, Section.Assumes, SchedulePart.Packed, one.Assumes.IndexOf(tiling) ?? 0, ItemStep.Numbers, 0, null, null, null, null, null, tiling);
+        from one in programs.Rows from tiling in one.Assumes.Rows select new SchedulePiece(one, Section.Assumes, SchedulePart.Packed, one.Assumes.IndexOf(tiling) ?? 0, 0, None, ItemStep.Numbers, 0, null, null, null, null, null, null, tiling);
 
     [Rule]
     static Facts<SchedulePiece> InputTables(Table<ProgramParts> programs) =>
-        from one in programs.Rows from use in one.Inputs.Rows select new SchedulePiece(one, Section.Tables, SchedulePart.Packed, one.Inputs.IndexOf(use) ?? 0, ItemStep.Begin, 0, null, null, null, null, use, null);
+        from one in programs.Rows from use in one.Inputs.Rows select new SchedulePiece(one, Section.Tables, SchedulePart.Packed, one.Inputs.IndexOf(use) ?? 0, 0, None, ItemStep.Begin, 0, null, null, null, null, null, use, null);
 
     [Rule]
     static Facts<SchedulePiece> FactTables(Table<ProgramParts> programs) =>
-        from one in programs.Rows from use in one.Facts.Rows select new SchedulePiece(one, Section.FactTables, SchedulePart.Packed, one.Facts.IndexOf(use) ?? 0, ItemStep.Begin, 0, null, null, null, null, use, null);
+        from one in programs.Rows from use in one.Facts.Rows select new SchedulePiece(one, Section.FactTables, SchedulePart.Packed, one.Facts.IndexOf(use) ?? 0, 0, None, ItemStep.Begin, 0, null, null, null, null, null, use, null);
 
     [Rule]
     static Facts<SchedulePiece> Rules(Table<DivisionOf> divisions) =>
-        from one in divisions from rule in one.Division.Rules.Rows select new SchedulePiece(one.In, one.Section, SchedulePart.Rules, one.Division.Rules.IndexOf(rule) ?? 0, ItemStep.Begin, 0, null, null, rule, null, null, null);
+        from one in divisions from rule in one.Division.Rules.Rows select new SchedulePiece(one.In, one.Section, SchedulePart.Rules, one.Division.Rules.IndexOf(rule) ?? 0, 0, None, ItemStep.Begin, 0, null, null, rule, null, null, null, null);
+
+    // A command is its name, its arguments, and what ends it. Those that are in a loop come before the end of that.
+
+    /// <summary>What comes before and after every argument.</summary>
+    const Parameter None = 0, Last = (Parameter)int.MaxValue;
 
     [Rule]
-    static Facts<SchedulePiece> Commands(Table<DivisionOf> divisions) =>
-        from one in divisions from command in one.Division.Commands.Rows select new SchedulePiece(one.In, one.Section, SchedulePart.Commands, one.Division.Commands.IndexOf(command) ?? 0, ItemStep.Begin, 0, null, null, null, command, null, null);
+    static Facts<SchedulePiece> BeforeCommands(Table<DivisionOf> divisions) =>
+        from one in divisions
+        from command in one.Division.Commands.Rows
+        select new SchedulePiece(one.In, one.Section, SchedulePart.Commands, command.At.Step, Times.Turn(command.At), None, ItemStep.Begin, 0, null, null, null, command, null, null, null);
+
+    [Rule]
+    static Facts<SchedulePiece> AfterCommands(Table<DivisionOf> divisions) =>
+        from one in divisions
+        from command in one.Division.Commands.Rows
+        select new SchedulePiece(
+            one.In, one.Section, SchedulePart.Commands, command.At.Step, command.Do.Kind == CommandKind.Loop ? Times.EndOfLoop(command.At) : Times.Turn(command.At), Last, ItemStep.End, 0, null, null, null,
+            command, null, null, null);
+
+    [Rule]
+    static Facts<SchedulePiece> BeforeLists(Table<DivisionOf> divisions) =>
+        from one in divisions
+        from command in one.Division.Commands.Rows
+        from list in command.Do.Lists.Rows
+        select new SchedulePiece(one.In, one.Section, SchedulePart.Commands, command.At.Step, Times.Turn(command.At), list.As, ItemStep.Begin, 0, null, null, null, command, null, null, null);
+
+    [Rule]
+    static Facts<SchedulePiece> AfterLists(Table<DivisionOf> divisions) =>
+        from one in divisions
+        from command in one.Division.Commands.Rows
+        from list in command.Do.Lists.Rows
+        select new SchedulePiece(one.In, one.Section, SchedulePart.Commands, command.At.Step, Times.Turn(command.At), list.As, ItemStep.End, 0, null, null, null, command, null, null, null);
+
+    /// <summary>After everything that is in the same list or record.</summary>
+    const int AfterAll = int.MaxValue, AfterFields = 255;
+
+    static long PlaceOf(int item, int field, int place) => ((long)item << 40) + ((long)field << 32) + place;
+
+    [Rule]
+    static Facts<SchedulePiece> Arguments(Table<DivisionOf> divisions) =>
+        from one in divisions
+        from argument in one.Division.Arguments.Rows
+        select new SchedulePiece(
+            one.In, one.Section, SchedulePart.Commands, argument.At.Step, Times.Turn(argument.At), argument.As, ItemStep.Numbers, PlaceOf(argument.Item, argument.Field, argument.Place), null, null, null, null, argument,
+            null, null);
+
+    [Rule]
+    static Facts<SchedulePiece> EndsOfItems(Table<DivisionOf> divisions) =>
+        from one in divisions
+        from argument in one.Division.Arguments.Rows
+        where argument.Is is ArgumentKind.List or ArgumentKind.Record or ArgumentKind.LastList
+        select new SchedulePiece(
+            one.In, one.Section, SchedulePart.Commands, argument.At.Step, Times.Turn(argument.At), argument.As, ItemStep.Numbers,
+            PlaceOf(argument.Item, argument.Is == ArgumentKind.Record ? AfterFields : argument.Field, AfterAll), null, null, null, null, argument, null, null);
 
     // A table is a name, its columns, and those of its unknown sets.
 
@@ -136,19 +190,19 @@ public static class ScheduleCode
     static Facts<Listed> PlacedFacts(Table<DivisionOf> divisions) =>
         from one in divisions from table in one.Division.Facts.Rows select new Listed(one.In, one.Section, SchedulePart.Facts, one.Division.Facts.IndexOf(table) ?? 0, table);
 
-    [Rule] static Facts<SchedulePiece> BeforeColumns(Table<Listed> tables) => from one in tables select new SchedulePiece(one.In, one.Section, one.Part, one.Item, ItemStep.Begin, 0, one.Table, null, null, null, null, null);
+    [Rule] static Facts<SchedulePiece> BeforeColumns(Table<Listed> tables) => from one in tables select new SchedulePiece(one.In, one.Section, one.Part, one.Item, 0, None, ItemStep.Begin, 0, one.Table, null, null, null, null, null, null);
 
-    [Rule] static Facts<SchedulePiece> BetweenColumns(Table<Listed> tables) => from one in tables select new SchedulePiece(one.In, one.Section, one.Part, one.Item, ItemStep.Middle, 0, one.Table, null, null, null, null, null);
+    [Rule] static Facts<SchedulePiece> BetweenColumns(Table<Listed> tables) => from one in tables select new SchedulePiece(one.In, one.Section, one.Part, one.Item, 0, None, ItemStep.Middle, 0, one.Table, null, null, null, null, null, null);
 
-    [Rule] static Facts<SchedulePiece> AfterColumns(Table<Listed> tables) => from one in tables select new SchedulePiece(one.In, one.Section, one.Part, one.Item, ItemStep.End, 0, one.Table, null, null, null, null, null);
+    [Rule] static Facts<SchedulePiece> AfterColumns(Table<Listed> tables) => from one in tables select new SchedulePiece(one.In, one.Section, one.Part, one.Item, 0, None, ItemStep.End, 0, one.Table, null, null, null, null, null, null);
 
     [Rule]
     static Facts<SchedulePiece> Columns(Table<Listed> tables) =>
-        from one in tables from number in one.Table.Columns.Rows select new SchedulePiece(one.In, one.Section, one.Part, one.Item, ItemStep.Numbers, one.Table.Columns.IndexOf(number) ?? 0, one.Table, number, null, null, null, null);
+        from one in tables from number in one.Table.Columns.Rows select new SchedulePiece(one.In, one.Section, one.Part, one.Item, 0, None, ItemStep.Numbers, one.Table.Columns.IndexOf(number) ?? 0, one.Table, number, null, null, null, null, null);
 
     [Rule]
     static Facts<SchedulePiece> UnknownColumns(Table<Listed> tables) =>
-        from one in tables from number in one.Table.Unknown.Rows select new SchedulePiece(one.In, one.Section, one.Part, one.Item, ItemStep.MoreNumbers, one.Table.Unknown.IndexOf(number) ?? 0, one.Table, number, null, null, null, null);
+        from one in tables from number in one.Table.Unknown.Rows select new SchedulePiece(one.In, one.Section, one.Part, one.Item, 0, None, ItemStep.MoreNumbers, one.Table.Unknown.IndexOf(number) ?? 0, one.Table, number, null, null, null, null, null);
 
     // As C#.
 
@@ -158,7 +212,8 @@ public static class ScheduleCode
         piece.Table is { } table ? OfTable(piece, table)
         : piece.Rule is { } rule ? Texts.Indent(piece.In.Depth + 2) + Write.Text("new(\"") + Write.Bytes(rule.Name.Text) + Write.Text("\", ") + Number(rule.Rows) + Write.Text(", ") + Number(rule.Bytes) + Write.Text(", ") + Number(rule.Rounds)
             + Write.Text(", ") + Number(rule.Width) + Write.Text(", ") + Number(rule.States) + Write.Text(", \"") + Write.Bytes(rule.Operation) + Write.Text("\"),\n")
-        : piece.Command is { } command ? Texts.Indent(piece.In.Depth + 2) + Write.Bytes(command.Text) + Write.Text(",\n")
+        : piece.Argument is { } argument ? OfArgument(argument, piece.Number)
+        : piece.Command is { } command ? OfCommand(piece, command)
         : piece.Use is { } use ? Texts.Indent(piece.In.Depth + 2) + OfUse(piece, use)
         : piece.Tiling is { } tiling ? (piece.Item > 0 ? Write.Text(", new(") : Write.Text("new(")) + Number(tiling.Owner) + Write.Text(", ") + Number(tiling.Column) + Write.Text(", ") + Number(tiling.Table) + Write.Text(")")
         : piece.Value is { } kernel ? (piece.Item > 0 ? Write.Text(", K") : Write.Text("K")) + Number(kernel.Value)
@@ -176,6 +231,51 @@ public static class ScheduleCode
         ItemStep.Middle => Write.Text("], ") + Number(table.UnknownRows) + Write.Text(", ["),
         ItemStep.End => Write.Text("]),\n"),
         _ => (piece.Number > 0 ? Write.Text(", ") : Write.Nothing) + (piece.Value is { } number ? Number(number.Value) : Write.Nothing),
+    };
+
+    static Write IndentOf(Ref<SchedulePiece> piece, Ref<GivenCommand> command) => Texts.Indent(piece.In.Depth + (command.At.Inside > 0 ? 3 : 2));
+
+    static Write OfCommand(Ref<SchedulePiece> piece, Ref<GivenCommand> command) =>
+        piece.As == None ? IndentOf(piece, command) + Write.Text("new global::Canopy.Parallel.") + Write.Bytes(command.Do.Name) + Write.Text("(")
+        : piece.As != Last ? (piece.Step == ItemStep.End ? Write.Text("]") : IsFirst(piece.As) ? Write.Text("[") : Write.Text(", ["))
+        : (command.Do.Kind == CommandKind.Loop ? IndentOf(piece, command) + Write.Text("])") : Write.Text(")"))
+            + (command.Rule < 0 ? Write.Nothing : Write.Text(" { Rule = ") + Number(command.Rule) + Write.Text(" }")) + Write.Text(",\n");
+
+    static bool IsFirst(Parameter parameter) => (int)parameter % 32 == 0;
+
+    /// <summary>Whether something comes before an argument that a comma parts it from.</summary>
+    static bool IsNext(Ref<GivenArgument> argument) =>
+        argument.Place > 0 ? argument.Place > 1
+        : argument.Field > 0 ? argument.Field > 1
+        : argument.Is is ArgumentKind.List or ArgumentKind.Record ? argument.Item > 0
+        : !IsFirst(argument.As);
+
+    static Write OfArgument(Ref<GivenArgument> argument, long place) =>
+        (int)place == AfterAll ? (argument.Is == ArgumentKind.Record ? Write.Text(")") : Write.Text("]")) : (IsNext(argument) ? Write.Text(", ") : Write.Nothing) + ValueOf(argument);
+
+    static Write ValueOf(Ref<GivenArgument> argument) => argument.Is switch
+    {
+        ArgumentKind.Number => Number((int)argument.Number),
+        ArgumentKind.Long or ArgumentKind.Text => Write.Bytes(argument.Text),
+        ArgumentKind.True => Write.Text("true"),
+        ArgumentKind.False => Write.Text("false"),
+        ArgumentKind.Null => Write.Text("null"),
+        ArgumentKind.Combine => Write.Text("global::Canopy.Parallel.GrownCombine.") + ((GrownCombine)argument.Number switch
+        {
+            GrownCombine.None => Write.Text("None"),
+            GrownCombine.Smallest => Write.Text("Smallest"),
+            GrownCombine.Largest => Write.Text("Largest"),
+            GrownCombine.Only => Write.Text("Only"),
+            _ => Write.Text("Union"),
+        }),
+        ArgumentKind.Rounds => Write.Text("global::Canopy.Parallel.Rounds.") + ((Rounds)argument.Number switch
+        {
+            Rounds.Waits => Write.Text("Waits"),
+            Rounds.Doublings => Write.Text("Doublings"),
+            _ => Write.Text("DoublingsInInput"),
+        }) + Write.Text(", [\n"),
+        ArgumentKind.Record => Write.Text("new("),
+        _ => Write.Text("["),
     };
 
     // The bytes have no number among the inputs.

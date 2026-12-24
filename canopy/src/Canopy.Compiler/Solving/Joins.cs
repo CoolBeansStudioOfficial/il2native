@@ -6,9 +6,6 @@ namespace Canopy.Compiler.Solving;
 /// <summary>Has Canopy's own rules put the steps of rules that join tables in the order in which they do the least. See <see cref="Joining"/>.</summary>
 sealed class Joins
 {
-    /// <summary>How many circles of a rule are split. Each doubles its kernels.</summary>
-    const int MostCircles = 2;
-
     /// <summary>What a rule does with some rows.</summary>
     /// <param name="First">The rows that it begins with.</param>
     sealed record Rows(Ref<Walk> At, Func<Relation> First, List<Link> Steps);
@@ -232,9 +229,7 @@ sealed class Joins
     IReadOnlyList<Rule> Turned(Rule rule, Rows rows, JoinPlacing.Output made)
     {
         var numbers = rows.Steps.Index().ToDictionary(s => s.Item.At.Index, s => s.Index);
-        var pairs = new List<(int Near, int Far)>();
-        foreach (var (near, far) in made.CanTurn.Where(c => numbers.ContainsKey(c.Near.Index)).Select(c => (Near: numbers[c.Near.Index], Far: numbers[c.Far.Index])).Order())
-            if (pairs.Count < MostCircles && (pairs.Count == 0 || near > pairs[^1].Far)) pairs.Add((near, far));
+        var pairs = made.Circle.Where(c => numbers.ContainsKey(c.Near.Index)).OrderBy(c => c.Place).Select(c => (Near: numbers[c.Near.Index], Far: numbers[c.Far.Index])).ToList();
         if (pairs.Count == 0) return [];
         var early = made.IsEarlyKey.ToLookup(k => k.Join.Index, k => k.Key);
         return [.. Enumerable.Range(0, 1 << pairs.Count).Select(way =>

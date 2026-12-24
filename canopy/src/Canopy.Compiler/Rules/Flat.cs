@@ -17,12 +17,17 @@ sealed class Flat
     /// <summary>The rules, functions and orders, by their numbers.</summary>
     public IReadOnlyList<object> Owners { get; }
 
+    /// <summary>What each node is in the plan, by its number.</summary>
+    public List<object> Parts { get; } = [];
+
     /// <summary>The rules that belong together, in the order given.</summary>
     public IReadOnlyList<Ref<Together>> Groups { get; }
 
+    /// <param name="others">Orders and solutions. They come after all rules and functions.</param>
+    /// <param name="functionOf">The row functions, or null if they are of no interest.</param>
     public Flat(
         FlatTables tables, (TableBuilder<Node>, TableBuilder<Inside>, TableBuilder<Together>, TableBuilder<Owner>) into,
-        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<Number> orders, Func<string, RowFunction> functionOf, out Range<Owner> places)
+        IReadOnlyList<(IReadOnlyList<Plan.Rule> Rules, bool IsRepeat)> given, IReadOnlyList<object> others, Func<string, RowFunction>? functionOf, out Range<Owner> places)
     {
         this.tables = tables;
         (nodes, insides, var groups, owners) = into;
@@ -30,10 +35,10 @@ sealed class Flat
         for (var i = 0; i < given.Count; i++)
         {
             all.AddRange(given[i].Rules.Select(rule => ((object)rule, i)));
-            all.AddRange(given[i].Rules.SelectMany(r => Checks.Dependencies.FunctionsCalledBy(r, functionOf)).Distinct().OrderBy(f => f, StringComparer.Ordinal).Select(f => ((object)functionOf(f), i)));
+            if (functionOf is not null) all.AddRange(given[i].Rules.SelectMany(r => Checks.Dependencies.FunctionsCalledBy(r, functionOf)).Distinct().OrderBy(f => f, StringComparer.Ordinal).Select(f => ((object)functionOf(f), i)));
         }
 
-        all.AddRange(orders.Select(order => ((object)order, given.Count)));
+        all.AddRange(others.Select(other => (other, given.Count)));
         Owners = [.. all.Select(o => o.Owner)];
         foreach (var node in Owners.SelectMany(Nodes.All)) tables.LearnNode(node);
         tables.Fill();
@@ -44,7 +49,7 @@ sealed class Flat
         for (var i = 0; i < all.Count; i++) Add(all[i].Owner, ownerPlaces[i], together[all[i].Group]);
     }
 
-    /// <summary>Adds a rule, a function or an order. Its parts come before what they are in.</summary>
+    /// <summary>Adds a rule, a function, an order or a solution. Its parts come before what they are in.</summary>
     void Add(object owner, Ref<Owner> at, Ref<Together> group)
     {
         var known = new Dictionary<object, Ref<Node>>();
@@ -81,19 +86,24 @@ sealed class Flat
                     case PlanType of: type = of; break;
                     case string when node is Plan.TextPiece: break;
                     case string text when Shape.IsTable(property): table ??= text; break;
-                    case string text: name ??= text; break;
+                    case string text:
+                        name ??= text;
+                        if (node is Plan.Const) number = text switch { "true" => 1, "false" => 2, _ => 0 };
+                        break;
                     case Enum of: number = System.Convert.ToInt32(of, null); break;
                     case bool of: number = of ? 1 : 0; break;
                     case int of when number == 0: number = of; break;
                 }
 
-            nodes[known[node]] = new(shape.Kind, at, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number);
+            nodes[known[node]] = new(shape.Kind, at, type is null ? null : tables.TypeOf(type), singles[0], singles[1], singles[2], table is null ? null : tables.TableOf(table), name is null ? null : tables.NameOf(name), number, known[node].Index);
+            Parts.Add(node);
         }
 
         owners[at] = owner switch
         {
             Plan.Rule rule => new(OwnerKind.Rule, tables.NameOf(rule.Name), group, places, known[owner]),
             RowFunction function => new(OwnerKind.Function, tables.NameOf(function.Name), group, places, known[owner]),
+            Solved solution => new(OwnerKind.Solution, tables.NameOf(solution.Name), group, places, known[owner]),
             _ => new(OwnerKind.Order, null, group, places, known[owner]),
         };
 

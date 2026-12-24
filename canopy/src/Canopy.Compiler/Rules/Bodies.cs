@@ -10,9 +10,10 @@ namespace Canopy.Compiler.Rules;
 [Table] public readonly partial record struct Slot(int Number);
 
 /// <summary>What one kernel or one row function does, or a part of a kernel that is written by itself.</summary>
+/// <param name="Number">What calls name it by.</param>
 /// <param name="MayBeVectors">Whether it may do several rows at a time, if all that it does has a form for that.</param>
 /// <param name="Slots">All of them.</param>
-[Table] public readonly partial record struct Body(Target Target, bool IsFunction, bool MayBeVectors, Range<Slot> Slots);
+[Table] public readonly partial record struct Body(int Number, Target Target, bool IsFunction, bool MayBeVectors, Range<Slot> Slots);
 
 /// <summary>A part of a body that is run together: all of it, what is inside a loop, or one side of a choice.</summary>
 /// <param name="From">The number of the effect that begins what it is inside of. What is computed for the block and is there before it comes before that.</param>
@@ -50,7 +51,7 @@ public enum QuantityKind
     /// <summary>What a fact says of a row.</summary>
     FactOf,
 
-    /// <summary>Whether a growing set has something. A is the words of what is asked for, B the set and Number the growing table.</summary>
+    /// <summary>Whether a growing set has something. A is the words of what is asked for, B the set, Number the growing table, and Kept what finds it there.</summary>
     Contains,
 
     /// <summary>Something that has a name already.</summary>

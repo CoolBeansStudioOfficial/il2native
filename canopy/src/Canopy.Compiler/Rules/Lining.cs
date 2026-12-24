@@ -430,6 +430,6 @@ static class AreasIn
 [Pipeline(
     Inputs = [
         typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Quantity), typeof(byte)],
-    Stages = [typeof(Operating), typeof(Placing), typeof(Lining)],
-    Outputs = [typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine)])]
+    Stages = [typeof(Operating), typeof(Placing), typeof(Lining), typeof(ReadingBodies)],
+    Outputs = [typeof(Deed), typeof(KernelLine), typeof(LineOperand), typeof(BodyLine), typeof(BodyReads), typeof(BodyCounts)])]
 public static partial class BodyLowering;
