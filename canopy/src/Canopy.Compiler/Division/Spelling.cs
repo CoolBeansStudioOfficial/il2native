@@ -65,6 +65,10 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         {
             case Act.Load or Act.HasBit: Column(line.A, isRead: true, line.Do == Act.HasBit || line.B == 1); break;
             case Act.Await or Act.TakeOne: Column(line.A, isRead: true); break;
+            case Act.HasKey or Act.RowOf:
+                Column(line.A, isRead: true);
+                Column(line.B, isRead: true);
+                break;
             case Act.OverChain:
                 Column(line.A, isRead: true, isChecked: true);
                 Column(line.B, isRead: true);

@@ -131,7 +131,8 @@ public enum Side
 /// <summary>Finds where steps are done.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Said), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded), typeof(Quantity), typeof(Stands), typeof(FirstSaid),
+        typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Setting),
         typeof(Deed), typeof(Takes), typeof(Given)],
     Rules = [typeof(Weighting), typeof(HavingZones), typeof(BlocksIn), typeof(MaybeBeingIn), typeof(NotBeingIn), typeof(Deepening), typeof(Rising), typeof(Turning), typeof(BeingDue), typeof(Seeing)])]
 public static class Placing
@@ -332,6 +333,15 @@ public static class Placing
         _ => false,
     };
 
+    // What a kernel makes of only some of its rows is put together, whichever those are.
+    static bool HasVector(Ref<Effect> effect) => effect.Do switch
+    {
+        Act.Store => effect.Y == 0,
+        Act.GrowColumn or Act.StoreMade => effect.From == Primitive.I32,
+        Act.SkipUnless or Act.Grow or Act.EndOfGrow or Act.CountMade => true,
+        _ => false,
+    };
+
     [Rule] static Facts<IsSingle> BySteps(Table<Due> dues) => from due in dues.Rows where due.Zone.Body.MayBeVectors && !HasVector(due.Step.Is) select new IsSingle(due.Zone.Body);
 
     [Rule]
@@ -340,12 +350,12 @@ public static class Placing
 
     [Rule]
     static Facts<IsSingle> ByEffect(Table<Effect> effects) =>
-        from effect in effects.Rows where effect.Block.Body.MayBeVectors && (effect.Do != Act.Store || effect.Y == 1) select new IsSingle(effect.Block.Body);
+        from effect in effects.Rows where effect.Block.Body.MayBeVectors && !HasVector(effect) select new IsSingle(effect.Block.Body);
 
     [Rule]
     static Facts<IsSingle> ByOperands(Table<Given> all) =>
         from one in all
-        where one.Of.Block.Body.MayBeVectors && ((one.Place == 0 && one.Is.Is.Do != Act.Row) || !FitsVector(one.Is.Is.Kind))
+        where one.Of.Block.Body.MayBeVectors && ((one.Of.Do == Act.Store && one.Place == 0 && one.Is.Is.Do != Act.Row) || !FitsVector(one.Is.Is.Kind))
         select new IsSingle(one.Of.Block.Body);
 
     [Rule] static Facts<Zone> ForVectors(Table<Body> bodies) => from body in bodies.Rows where body.MayBeVectors select new Zone(body, null, null, Side.Vectors);

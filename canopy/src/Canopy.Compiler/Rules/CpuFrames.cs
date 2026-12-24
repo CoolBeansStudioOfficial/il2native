@@ -138,7 +138,16 @@ static class CpuFrames
                     var o§write§ = o.§stored column§(§write§);
                     §end§
                     var made = 0;
-                    for (var i = from; i < to; i++)
+                    var i = from;
+                    §for vectors§
+                    for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)
+                    {
+                        var kept = global::System.Numerics.Vector<int>.AllBitsSet;
+                        §lines§
+                    }
+
+                    §end§
+                    for (; i < to; i++)
                     {
                         §lines body§
                     }
@@ -179,7 +188,15 @@ static class CpuFrames
                     }
 
                     §end§
-                    for (var i = from; i < to; i++)
+                    var i = from;
+                    §for vectors§
+                    for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)
+                    {
+                        §lines§
+                    }
+
+                    §end§
+                    for (; i < to; i++)
                     {
                         §lines body§
                     }

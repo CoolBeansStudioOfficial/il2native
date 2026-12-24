@@ -66,6 +66,9 @@ public enum Act
     /// <summary>A is the column.</summary>
     HasBit, Await, TakeOne,
 
+    /// <summary>A is the column of starts that rows are found by, and B that of the members.</summary>
+    RowOf,
+
     IsSampled, LoadArray,
 
     /// <summary>The bytes of a number. A is 1 if it has a sign.</summary>
@@ -81,6 +84,9 @@ public enum Act
 
     /// <summary>A is the column of starts.</summary>
     Place,
+
+    /// <summary>Whether the row at the first operand has a key. A is the column of starts, and B that of the members.</summary>
+    HasKey,
 
     /// <summary>A is the function, and B the result that it writes to.</summary>
     WriteCall,
@@ -117,28 +123,25 @@ public enum Act
 
     VectorRows, VectorCopy, VectorLoad, VectorStore, VectorRowCount, VectorChoose, VectorUnary, VectorBinary, VectorConvert, VectorWord,
 
+    // Those that are kept of several rows, which are put next to each other.
+
+    /// <summary>Leaves out the rows for which the operand does not hold.</summary>
+    VectorKeep,
+
+    /// <summary>Begins to make room for as many rows as a vector has.</summary>
+    VectorGrow,
+
+    /// <summary>Puts the values of those that are kept next to each other. B is the column of the result.</summary>
+    VectorPut,
+
+    /// <summary>Counts those that are kept.</summary>
+    VectorMade,
+
     /// <summary>A is how many numbers it has.</summary>
     NewArray,
 
-    // Graphics cards. The frames of their kernels are texts with holes. Each text between two holes is a piece, and so is what fills one.
-
-    /// <summary>An operand as it is, or the word that stands for it.</summary>
-    Put, PutWord,
-
-    /// <summary>A as a number.</summary>
-    PutNumber,
-
-    /// <summary>The type of Kind.</summary>
-    PutType,
-
-    /// <summary>Where the column that is A begins, how large it is, and how many rows the count that is A says.</summary>
-    PutPlace, PutSize, PutRows,
-
     /// <summary>Names the hash that follows.</summary>
     HashedKey, EndOfLine,
-
-    /// <summary>A column's place and size as names of their own.</summary>
-    NamePlace, NameSize,
 
     // Values that only graphics cards need.
 
@@ -170,26 +173,6 @@ public enum Act
 
     /// <summary>A variable that begins as its operand.</summary>
     Vary,
-
-    // Folds. A is the number of a total, or -1 for the state. B is the number of a state, or -1 for the one that a loop is at.
-
-    /// <summary>A field of the map that is the operand.</summary>
-    MapFieldOf,
-
-    /// <summary>What has several fields declares each. Those with few states have one for each state, and otherwise B is how many there are.</summary>
-    DeclareField, DeclareArray, DeclareTotal,
-
-    /// <summary>One of a map's fields by a state that is only known when it runs: opened once for each state but the first.</summary>
-    PickOpen, PickNext, PickPlace,
-
-    /// <summary>Two totals together, one on each side.</summary>
-    SumOpen, SumBetween, SumClose,
-
-    /// <summary>A total at the place that is the operand. B is how many words are before it.</summary>
-    LoadTotal,
-
-    /// <summary>Stores the value that is the second operand.</summary>
-    StoreTotal,
 
     // What is found out before there are lines, and never written.
 

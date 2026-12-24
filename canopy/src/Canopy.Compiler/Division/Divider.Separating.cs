@@ -17,7 +17,8 @@ sealed partial class Divider
     FactTable Fact(string name) => helpers.TryGetValue(name, out var helper) ? helper : (FactTable)plan.Contents.Tables.First(t => t.Name == name);
 
     /// <summary>The same repeat with rules that each use the values of growing facts only in what they make.</summary>
-    Repeat Separated(Repeat repeat)
+    /// <param name="helpers">All facts that only pass rows on. Those that this repeat needs are added.</param>
+    public static Repeat Separated(Repeat repeat, Dictionary<string, FactTable> helpers)
     {
         var grows = repeat.Grows.ToHashSet();
         var (rules, made, names) = (new List<Rule>(), new List<Rule>(), new List<string>());
