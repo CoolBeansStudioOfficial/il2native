@@ -40,13 +40,20 @@ public static partial class RuleReading
             at += length + 1;
             var item = walker.Items[one.At.Index];
             refused.Add(item.In);
-            if (one.Reason == Reason.NotCSharp) continue;
-            if (one.Reason != Reason.Type) model.Report(Diagnostic.Create(Problems.All[one.Problem - 1], item.Location ?? Location.None, message));
+            if (one.Reason == Reason.NotCSharp && IsReported(model, item.In.Method)) continue;
+            if (one.Reason != Reason.Type) model.Report(Diagnostic.Create(Problems.All[one.Problem - 1], item.Location ?? Location.None, message is "" ? NotSaid(item.In) : message));
             else if (item.Symbol is { } type) model.Try<object>(() => model.Type(type, item.Location));
         }
 
         return refused;
     }
+
+    static string NotSaid(OperationWalker.Code code) => $"Canopy cannot read {code.Method.Name} and does not know why. This is a fault of Canopy.";
+
+    /// <summary>Whether something says what is wrong with a rule or a function that rules only call wrong: the C# compiler, or the model about a type.</summary>
+    static bool IsReported(Model model, IMethodSymbol method) =>
+        model.Problems.Any(p => p.Id == Problems.Declaration.Id || p.Id == Problems.Type.Id)
+        || method.DeclaringSyntaxReferences.Select(r => r.GetSyntax(model.Cancel)).Any(s => model.Semantics(s.SyntaxTree).GetDiagnostics(s.Span, model.Cancel).Any(d => d.Severity == DiagnosticSeverity.Error));
 
     /// <summary>Makes records of the parts that rules made.</summary>
     sealed class Records
@@ -63,13 +70,14 @@ public static partial class RuleReading
         readonly Dictionary<int, int> locals = [];
         readonly Dictionary<int, Course> courses;
         readonly Dictionary<int, long> states;
+        readonly HashSet<OperationWalker.Code> refused;
         readonly Dictionary<OperationWalker.Code, bool> soundness = [];
         readonly Dictionary<OperationWalker.Code, int> roots = [];
         readonly ILookup<OperationWalker.Code, int> orders;
 
         public Records(Model model, OperationWalker walker, FlatTables flat, Output output, HashSet<OperationWalker.Code> refused)
         {
-            (this.model, this.walker, this.flat) = (model, walker, flat);
+            (this.model, this.walker, this.flat, this.refused) = (model, walker, flat, refused);
             types = [.. flat.Types.OrderBy(t => t.Value.Index).Select(t => t.Key)];
             made = [.. output.Made];
             (parts, known) = (new List<Holds>?[made.Count], new object?[made.Count]);
@@ -102,9 +110,9 @@ public static partial class RuleReading
 
         public (Rule?, List<(Number, Location)>) RuleOf(OperationWalker.Code code)
         {
-            if (!IsSound(code)) return (null, []);
+            if (!IsSound(code) || model.Try(() => (Rule)Build(roots[code])) is not { } rule) return (null, []);
             var order = orders[code].Select(at => (OrderOf(at), PlaceOf(at) ?? Location.None)).ToList();
-            return ((Rule)Build(roots[code]), order);
+            return (rule, order);
         }
 
         Location? PlaceOf(int order) => (made[order].Slot is Slots.Output or Slots.FinalOrder && ItemOf(order).Form == Form.Method ? ItemOf(order).A! : ItemOf(order)).Location;
@@ -119,8 +127,16 @@ public static partial class RuleReading
 
         public void AddFunctions()
         {
-            foreach (var code in walker.Codes.Where(c => c.Kind != BodyKind.Rule && IsSound(c)))
-                if (Build(roots[code]) is Function function) model.Add(function);
+            foreach (var code in walker.Codes.Where(c => c.Kind != BodyKind.Rule && IsSound(c)).ToList())
+                switch (model.Try(() => Build(roots[code])))
+                {
+                    case null: refused.Add(code); break;
+                    case Function function: model.Add(function); break;
+                }
+
+            // What calls one that could not be made is wrong too.
+            soundness.Clear();
+            foreach (var code in refused) soundness[code] = false;
         }
 
         Description DescriptionOf(int at)
@@ -138,7 +154,8 @@ public static partial class RuleReading
 
         string TableOf(int at) => made[at].Table is { } table ? flat.Tables[table.Index].Name : throw Unfinished(at, "a table");
 
-        InvalidOperationException Unfinished(int at, string what) => new($"Rules made a {made[at].Kind} in slot {made[at].Slot} without {what}, at {ItemOf(at).Location}: {ItemOf(at).Form}.");
+        /// <summary>What is said if rules did not make all of something and did not refuse it either.</summary>
+        Rejected Unfinished(int at, string what) => new(Problems.Operation, ItemOf(at).Location, $"{NotSaid(CodeOf(at))} It made a {made[at].Kind} without {what} from a {ItemOf(at).Form}.");
 
         IEnumerable<Holds> In(int at, int role) => (parts[at] ?? []).Where(p => p.Role == role).OrderBy(p => p.Place);
 

@@ -434,11 +434,11 @@ static class Evaluating
 
     [Rule]
     static Facts<Joined> OfLists(Table<Operation> all) =>
-        from op in all.Rows where op.Form is Form.Item or Form.Clause from a in op.A from next in op.Next from first in a.Value from second in next.Value select new Joined(op, op.Form == Form.Item, first, second);
+        from op in all.Rows where op.Form is Form.Item or Form.Clause from a in op.A from before in op.Before from first in before.Value from second in a.Value select new Joined(op, op.Form == Form.Item, first, second);
 
     [Rule]
     static Facts<Joined> WithParts(Table<Made> made) =>
-        from one in made.Rows where one.By.Form == Form.Parts && one.Slot == Slots.Has from item in one.By.First from asked in item.Value select new Joined(one.By, true, one, asked);
+        from one in made.Rows where one.By.Form == Form.Parts && one.Slot == Slots.Has from item in one.By.First from part in item.A from asked in part.Value select new Joined(item, true, one, asked);
 
     [Rule] static Facts<Value> WithoutParts(Table<Made> made) => from one in made.Rows where one.By.Form == Form.Parts && one.Slot == Slots.Has && one.By.First is null select new Value(one.By, one);
 
