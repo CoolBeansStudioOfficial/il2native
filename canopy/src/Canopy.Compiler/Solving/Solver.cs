@@ -308,8 +308,11 @@ sealed class Solver
         for (var i = 0; i < steps.Count; i++) steps[i].Level = levels[i];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
-        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum))], plan.Contents)
-           .Zip(single).ToDictionary(j => j.Second, j => j.First);
+        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum, (Seq<string>?)null))], plan.Contents, name => functions[name])
+            .Zip(single).ToDictionary(j => j.Second, j => j.First);
+        var repeats = steps.Where(s => s.Plan is Repeat).ToList();
+        var ordered = new Queue<Rule>(Joins.Plan([.. repeats.SelectMany(s => RulesOf(s.Plan).Select(r => (r, true, (Seq<string>?)((Repeat)s.Plan).Grows)))], plan.Contents, name => functions[name]).Select(r => r.Single()));
+        foreach (var step in repeats) step.Plan = (Repeat)step.Plan with { Rules = ((Repeat)step.Plan).Rules.Select(_ => ordered.Dequeue()).ToSeq() };
 
         // Steps that are no pass stay what they are, and come before the passes of their level.
         var (solved, passes) = (new List<PlanStep?>(), new List<List<General>>());

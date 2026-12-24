@@ -87,16 +87,20 @@ public class ItselfTests
         Assert.Empty(translated.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
         try
         {
-            Devices.WithOwn(library =>
+            // The compiler has thousands of kernels, and a card keeps what it made of them until it is closed. So each card is opened alone.
+            for (var (at, cards) = (0, 1); at < cards; at++)
             {
-                foreach (var device in Devices.On(library).Where(d => d.Backend != Backend.Cpu))
+                Devices.WithOwn(library =>
                 {
-                    chosen.SetValue(null, device);
+                    var all = Devices.On(library).Where(d => d.Backend != Backend.Cpu).ToList();
+                    cards = all.Count;
+                    if (at >= cards) return;
+                    chosen.SetValue(null, all[at]);
                     var (_, files) = Made(compiler, program, Options);
                     Assert.Equal(expected.Keys, files.Keys);
-                    foreach (var (name, text) in expected) Assert.True(text == files[name], $"{device.Name}: {name} differs.");
-                }
-            });
+                    foreach (var (name, text) in expected) Assert.True(text == files[name], $"{all[at].Name}: {name} differs.");
+                });
+            }
         }
         finally
         {
