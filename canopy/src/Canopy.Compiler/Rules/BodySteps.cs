@@ -415,7 +415,7 @@ public static class Untelling
         Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide or Task.GiveKeys or Task.GiveReference => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.PutIn => true,
-        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.FactOf && one.Do is not (Task.Enter or Task.At)))),
+        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || one.Node.Kind == NodeKind.FactOf)),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveWordsOfKeys or Task.Unite or Task.Spread => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
@@ -1266,6 +1266,9 @@ public static class BodyTelling
     static Mark NewRowOf(Ref<Doing> one) =>
         one.IsInFlow ? (one.Node.Kind == NodeKind.Scan ? Marks.Kernel() : Of(one.Node, New)) : Of(one.Node, one.Node.IsOnlyGoneThrough ? Row : New);
 
+    /// <summary>The row that a body began with, which the task that it begins with found: it is the one that this came from, or the one at hand.</summary>
+    static Mark RootAfter(Ref<Doing> begins) => Arrivals.HasCome(begins.Do) && !begins.IsInFlow ? Of(begins.Node, Marks.Owner) : HandOf(begins);
+
     // A set's new member is the value of the column after the key, at the row that is new. It is read where the body begins.
 
     [Rule]
@@ -1276,7 +1279,7 @@ public static class BodyTelling
         where begins.Place == -1
         from set in one.Node.Second
         from grown in set.GrownOf
-        select new Reckoning(one.In, one.Body, Of(one.Node, New), Reckoned.Column, 0, NewOf(grown.Fact), Nowhere(), null, HandOf(begins), Marks.Kernel(), Marks.Kernel());
+        select new Reckoning(one.In, one.Body, Of(one.Node, New), Reckoned.Column, 0, NewOf(grown.Fact), Nowhere(), null, RootAfter(begins), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
     static Facts<Binding> BindsMember(Table<Doing> all) =>
