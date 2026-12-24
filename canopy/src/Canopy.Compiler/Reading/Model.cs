@@ -109,7 +109,7 @@ sealed class Model(Compilation compilation, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         var symbolTables = new SymbolTables(this, asked);
-        var result = DeclarationCheck.Run(symbolTables.Input, Device.SingleCore);
+        var result = OwnRules.Finish(options => DeclarationCheck.Run(symbolTables.Input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var found = symbolTables.Found;
 

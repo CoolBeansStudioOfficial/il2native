@@ -26,7 +26,7 @@ static class Fused
         for (var i = 0; i < steps.Count; i++) input.Need.AddRange([.. steps[i].Needs.Select(n => new Need(all[i], all[n]))]);
         input.Equations.Add(new(all, isExact));
         foreach (var (number, (readers, makers)) in again.Index()) input.Recomputed.AddRange([.. readers.SelectMany(r => makers.Select(m => new Recomputed(number, all[r], all[m])))]);
-        var result = PassPlacing.Run(input, Device.SingleCore, new RunOptions { Memory = isExact ? MostMemory(steps.Count) : null });
+        var result = OwnRules.Finish(options => PassPlacing.Run(input, Device.SingleCore, options), isExact ? MostMemory(steps.Count) : null);
         if (result.Output is not { } output) return isExact && result.Status == RunStatus.NeedsMoreRoom ? null : throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var levels = new int[steps.Count];
         foreach (var level in output.Level) levels[level.Step.Index] = level.Number;

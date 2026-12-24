@@ -52,7 +52,7 @@ sealed class General(Relation rows, Func<string, TableDeclaration> tables)
         var input = new GeneralFinding.Input();
         var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
         _ = new Flat(names, (input.Node, input.Inside, input.Together, input.Owner), [(rules, false), .. repeats.Select(r => ((IReadOnlyList<Rule>)r.Rules, true))], [], name => functions[name], out _);
-        var result = GeneralFinding.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => GeneralFinding.Run(input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
 
         // The rules come first among all owners, and are the first that belong together.

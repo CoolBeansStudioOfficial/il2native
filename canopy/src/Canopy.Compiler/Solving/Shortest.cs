@@ -61,7 +61,7 @@ sealed class Shortest
         var stepOf = steps.SelectMany((s, i) => RulesOf(s).Select(_ => i));
         input.HeldByStep.AddRange([.. flat.Owners.Index().Where(o => o.Item is Rule).Zip(stepOf, (owner, step) => new HeldByStep(owners[owner.Index], all[step]))]);
         input.GivenOut.AddRange([.. outputs.Select(o => new GivenOut(names.TableOf(o)))]);
-        var result = SayingFinding.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => SayingFinding.Run(input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
 
         List<int> used = [.. made.IsOfUse.Select(s => s.Step.Index).Order()];
@@ -262,7 +262,7 @@ sealed class Shortest
         input.Grouping.AddRange([.. links.Select(l => new Grouping(sayings[l.Saying], turns[l.Repeat], names.TableOf(l.Table), clauses[l.First], clauses[l.First + 1]))]);
         for (var i = 0; i < steps.Count; i++) input.Mention.AddRange([.. look.Mentions[i].Select(t => new Mention(turns[i], names.TableOf(t)))]);
         input.IsOutput.AddRange([.. outputs.Select(o => new IsOutput(names.TableOf(o)))]);
-        var result = DetourFinding.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => DetourFinding.Run(input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         if (made.GoesByRows.Count == 0 && made.FirstSpare.Count == 0) return false;
 
