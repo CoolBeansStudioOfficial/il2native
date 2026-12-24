@@ -301,8 +301,9 @@ sealed class Solver
     /// </summary>
     Pipeline Combined()
     {
-        var numbers = new RelationNumbers();
-        var over = steps.Select(s => s.General is { } general ? numbers[general.Rows] : -1).ToList();
+        var alike = Likeness.Of([.. steps.Where(s => s.General is not null).Select(s => s.General!.Rows)], plan.Contents);
+        var next = 0;
+        var over = steps.Select(s => s.General is null ? -1 : alike[next++]).ToList();
         List<(string Rule, string Fact)> again = [.. replaced];
         var (ruleNames, factNames) = (again.Select(a => a.Rule).Distinct().ToList(), again.Select(a => a.Fact).Distinct().ToList());
         var computations = new Fused.Computations(
@@ -340,25 +341,5 @@ sealed class Solver
                 Stages = Seq.Of(stage),
             },
         };
-    }
-
-    /// <summary>
-    /// Relations by numbers. Two have the same one if they are written the same but for the names of their variables, and so have the same rows in
-    /// the same order.
-    /// </summary>
-    public sealed class RelationNumbers
-    {
-        readonly Dictionary<Relation, int> known = [];
-
-        public int this[Relation rows]
-        {
-            get
-            {
-                var map = General.VariablesOf(rows).Index().ToDictionary(v => v.Item.Id, v => (Expr)new Local(v.Item.Type, v.Index));
-                var written = Nodes.Replace(rows, map);
-                if (!known.TryGetValue(written, out var number)) known.Add(written, number = known.Count);
-                return number;
-            }
-        }
     }
 }
