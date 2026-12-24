@@ -969,8 +969,17 @@ class CpuRun
     {
         var (rows, before) = (counts[chain.Rows], columns.Chained.GetValueOrDefault(chain.Heads));
 
+        // In most rounds of a loop nothing is new.
+        if (columns[chain.Heads] is not null && rows == before) return;
+
         // Arrays that were asked for with the same length may differ, because each may be one that was used before.
-        var least = columns[chain.Heads] is null ? -1 : chain.Words.Append(chain.Next).Min(c => columns.Narrow(c).Length);
+        var least = -1;
+        if (columns[chain.Heads] is not null)
+        {
+            least = columns.Narrow(chain.Next).Length;
+            foreach (var word in chain.Words) least = Math.Min(least, columns.Narrow(word).Length);
+        }
+
         if (rows > least)
         {
             var room = Math.Max(rows, 2 * least);
@@ -1701,7 +1710,9 @@ class CpuRun
 
     void Execute(Concat concat)
     {
-        var total = Rows(concat.Rows.Sum(r => (long)counts[r]), 4);
+        var all = 0L;
+        foreach (var part in concat.Rows) all += counts[part];
+        var total = Rows(all, 4);
         counts[concat.Total] = total;
         for (var c = 0; c < concat.To.Length; c++)
         {
@@ -1710,6 +1721,7 @@ class CpuRun
             for (var part = 0; part < concat.Rows.Length; part++)
             {
                 var rows = counts[concat.Rows[part]];
+                if (rows == 0) continue;
                 Moving.Copy(columns[concat.From[part][c]]!, columns[concat.To[c]]!, at, rows, workers);
                 at += rows;
             }
