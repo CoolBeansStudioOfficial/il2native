@@ -150,11 +150,12 @@ static class Conditioning
     [Rule]
     static Facts<PartOfTest> Right(Table<PartOfTest> all, Table<AtA> lefts, Table<AtB> parts, Table<IsSaidAs> said, Table<IsSaidAs> also, Table<Conditions> counts) =>
         from one in all
-        where Rewriting.IsConjunction(one.Is.Term) && one.Place < Rewriting.Endless
+        where Rewriting.IsConjunction(one.Is.Term)
         join left in lefts on one.Is equals left.Of
         join before in also on new { By = one.In, At = left.Part } equals new { before.By, before.At }
         join count in counts on new { By = one.In, Is = before.Other } equals new { count.By, count.Is }
         join part in parts on one.Is equals part.Of
         join other in said on new { By = one.In, At = part.Part } equals new { other.By, other.At }
+        where one.Place >= 0L && one.Place < 1000000000L
         select new PartOfTest(one.In, one.Depth, one.Test, one.Place + count.Count, one.Source, other.Other);
 }

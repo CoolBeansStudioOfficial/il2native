@@ -234,9 +234,10 @@ static class Conjoining
     static Facts<OpenTest> Right(Table<OpenTest> all, Table<SaysInTheEnd> said, Table<Tested> counts) =>
         from one in all
         join what in said on one.Node equals what.Node
-        where RowsAndTests.IsConjunction(what.Is, what.Wrap) && one.Place < RowsAndTests.Endless
+        where RowsAndTests.IsConjunction(what.Is, what.Wrap)
         from before in what.Is.First
         from part in what.Is.Second
         join count in counts on before equals count.Node
+        where one.Place >= 0L && one.Place < 1000000000L
         select new OpenTest(one.At, one.Place + count.Count, part);
 }
