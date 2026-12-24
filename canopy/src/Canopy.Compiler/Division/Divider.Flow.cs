@@ -119,11 +119,13 @@ sealed partial class Divider
             // Rows are put into lists by their words as they come.
             foreach (var chain in step.Commands.Where(c => c.Do == CommandKind.Chain && c.At.Inside > 0))
             {
-                List<PlanDivision.Does> tasks = [.. divided.Bodies[(partition, step.Arguments[chain.At].Single(a => a.Value.Is == Giving.Kernel).Value.Label)]];
+                var body = step.Arguments[chain.At].Single(a => a.Value.Is == Giving.Kernel).Value.Label;
+                var told = divided.Tells.GetValueOrDefault((partition, body));
+                List<PlanDivision.Does> tasks = [.. divided.Bodies[(partition, body)]];
                 if (((Scan)tasks[0].Node).Table != fact.Name) continue;
                 part.Indexes.Add(new(
                     [.. step.Arguments[chain.At].Where(a => a.As == Parameter.ChainWords).Select(a => named[NameOf(a)])], named[new(Parameter.ChainHeads, chain.At.Inside, 0)], named[new(Parameter.ChainNext, chain.At.Inside, 0)],
-                    w => run(w, tasks, [], null)));
+                    w => told is null ? run(w, tasks, [], null) : Tell(w, partition, told)));
             }
 
             all.Add(part);
@@ -158,7 +160,8 @@ sealed partial class Divider
         {
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, use.Body)]];
             var before = tasks.Where(t => t.Do == Task.Enter).Select(t => GoesOf(partition, t.Node, t.Of, t.Number)).FirstOrDefault();
-            return new((w, members) => run(w, tasks, [], members), before is { Range: null } ? before.Next : -1);
+            var told = divided.Tells.GetValueOrDefault((partition, use.Body));
+            return new((w, members) => _ = told is null ? run(w, tasks, [], members) : Tell(w, partition, told, -1, [.. members.Select(m => new Value(new PrimitiveType(Primitive.I32), [m]))]), before is { Range: null } ? before.Next : -1);
         }
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, bool isBetter, IReadOnlyList<Value> values) => (

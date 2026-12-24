@@ -232,7 +232,7 @@ sealed class Joins
         var pairs = made.Circle.Where(c => numbers.ContainsKey(c.Near.Index)).OrderBy(c => c.Place).Select(c => (Near: numbers[c.Near.Index], Far: numbers[c.Far.Index])).ToList();
         if (pairs.Count == 0) return [];
         var early = made.IsEarlyKey.ToLookup(k => k.Join.Index, k => k.Key);
-        var ways = made.WayTake.Where(t => t.Walk == rows.At).GroupBy(t => t.Way, t => (t.Place, t.IsFirst)).OrderBy(w => w.Key);
+        var ways = made.WayTake.Where(t => t.Walk.Index == rows.At.Index).GroupBy(t => t.Way, t => (t.Place, t.IsFirst)).OrderBy(w => w.Key);
         return [.. ways.Select(way =>
         {
             var firstAt = way.ToDictionary(t => t.Place, t => t.IsFirst);
