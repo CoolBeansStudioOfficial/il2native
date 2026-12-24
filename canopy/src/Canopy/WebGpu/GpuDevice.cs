@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -35,6 +36,41 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     /// <summary>For tests: takes the device away.</summary>
     internal void Lose() => session!.Destroy();
 
+    /// <summary>For tests: called while the card's kernels are being prepared.</summary>
+    internal Action? WhilePreparing { get; set; }
+
+    /// <summary>What the card's own kernels take to prepare, and what each character of a program's takes, as measured on one computer.</summary>
+    const double SecondsToOpen = 1.5, SecondsPerCharacter = 4e-6;
+
+    /// <summary>Which programs are prepared. Read without waiting for a turn.</summary>
+    readonly ConcurrentDictionary<ParallelProgram, bool> ready = new();
+
+    internal override TimeSpan ExpectedPreparation(ParallelProgram program) =>
+        ready.ContainsKey(program) ? default : TimeSpan.FromSeconds((ready.IsEmpty ? SecondsToOpen : 0) + program.WebGpu.Sum(k => (long)k.Length) * SecondsPerCharacter);
+
+    internal override TimeSpan Prepare(ParallelProgram program)
+    {
+        lock (turn)
+        {
+            WhilePreparing?.Invoke();
+            var start = Stopwatch.GetTimestamp();
+            Renew();
+            session ??= new(library, native, choice, FirstRounds, WindowBits);
+            session.Translated(program);
+            ready[program] = true;
+            return Stopwatch.GetElapsedTime(start);
+        }
+    }
+
+    /// <summary>A device that was lost is given up, with what was prepared on it.</summary>
+    void Renew()
+    {
+        if (session is not { IsLost: true }) return;
+        session.Dispose();
+        session = null;
+        ready.Clear();
+    }
+
     internal override Backend Backend => Backend.WebGpu;
 
     internal override bool RunsSolutions => true;
@@ -45,18 +81,21 @@ sealed unsafe class GpuDevice(WebGpuLibrary library, Native native, WebGpuLibrar
     {
         lock (turn)
         {
-            if (session is { IsLost: true })
-            {
-                session.Dispose();
-                session = null;
-            }
-
+            Renew();
             try
             {
-                session ??= new(library, native, choice, FirstRounds, WindowBits);
+                var opened = TimeSpan.Zero;
+                if (session is null)
+                {
+                    var start = Stopwatch.GetTimestamp();
+                    session ??= new(library, native, choice, FirstRounds, WindowBits);
+                    opened = Stopwatch.GetElapsedTime(start);
+                }
+                session.Preparing = default;
                 var result = session.Run(program, input, options, DigitsFrom, AfterSubmit);
                 Submissions = session.Submissions;
-                return result;
+                ready[program] = true;
+                return result with { Preparation = opened + session.Preparing };
             }
             catch (DeviceLostException lost)
             {
@@ -215,6 +254,16 @@ sealed unsafe partial class GpuSession : IDisposable
 
     /// <summary>Through how many bindings kernels see a heap of so many words.</summary>
     int WindowsOf(long room) => (int)((room + (1L << windowBits) - 1) >> windowBits);
+
+    /// <summary>How long the last run had kernels translated and recordings made.</summary>
+    public TimeSpan Preparing { get; set; }
+
+    /// <summary>Has a program's kernels translated for a heap that one window covers, if they are not.</summary>
+    public void Translated(ParallelProgram program)
+    {
+        var view = ViewsOf(1);
+        if (!kernels.ContainsKey((program, 1))) kernels[(program, 1)] = Pipelines([.. program.WebGpu], 1, view.PipelineLayout);
+    }
 
     Loaded Make(ParallelProgram program, GpuRecording recording, int windows)
     {

@@ -16,6 +16,8 @@ sealed record DeviceResult(RunStatus Status, string? Problem, long Memory, IRead
     /// <summary>The time from the first step to the last.</summary>
     public TimeSpan Computation { get; init; }
 
+    public TimeSpan Preparation { get; init; }
+
     public IReadOnlyDictionary<string, byte[]> Written { get; init; } = new Dictionary<string, byte[]>();
 }
 
@@ -85,7 +87,7 @@ public static class PipelineRun
         var chosen = Chosen(device, options, program, solution, columns);
         var result = device.Run(chosen, columns, options);
         if (result.Status != RunStatus.Done)
-            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options);
+            return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options) { Preparation = result.Preparation };
         var store = new Store(run =>
         {
             var tables = new FinishedTables(run, columns, result);
@@ -98,7 +100,8 @@ public static class PipelineRun
         var made = output(new(store, result.Written));
         return new(RunStatus.Done, made, null, result.Memory, result.Costs, store, options)
         {
-            Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start), result.Memory),
+            Measurement = new(device.Name, Estimates.SizeOf(columns), Stopwatch.GetElapsedTime(start) - result.Preparation, result.Memory),
+            Preparation = result.Preparation,
             Reasons = reasons,
             Computation = result.Computation,
             FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),
@@ -108,7 +111,7 @@ public static class PipelineRun
     // Scalar runs the rules as written. How wide their rows are and how many states they have is said by their division.
     static List<RuleCost> Completed(IReadOnlyList<RuleCost> costs, Schedule schedule)
     {
-        var places = schedule.Rules.ToDictionary(r => r.Name);
+        var places = schedule.Rules.DistinctBy(r => r.Name).ToDictionary(r => r.Name);
         return [.. costs.Select(c => places.TryGetValue(c.Rule, out var place)
             ? c with { States = place.States, Memory = place.Bytes >= 0 ? c.Memory : c.Rows * place.Width }
             : c)];
@@ -117,11 +120,22 @@ public static class PipelineRun
     static ParallelProgram Chosen(Device device, RunOptions options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, InputColumns input) =>
         !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) && solved.Assumes.All(a => a.Holds(input)) ? solved : program();
 
+    public static TimeSpan Prepare(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        options ??= new();
+        if (device.IsScalar) return default;
+        var chosen = !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) ? solved : program();
+        return device.Prepare(chosen);
+    }
+
     public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(device);
         var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
-        return Estimates.Of(device, device.ScheduleOf(Chosen(device, options ?? new(), program, solution, columns)), columns, (past ?? []).Select(p => p.Measurement).OfType<Measurement>());
+        var chosen = Chosen(device, options ?? new(), program, solution, columns);
+        var estimate = Estimates.Of(device, device.ScheduleOf(chosen), columns, (past ?? []).Select(p => p.Measurement).OfType<Measurement>());
+        return estimate with { Time = estimate.Time + device.ExpectedPreparation(chosen) };
     }
 }

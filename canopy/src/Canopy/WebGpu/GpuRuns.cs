@@ -67,6 +67,7 @@ sealed unsafe partial class GpuSession
             return known;
         }
 
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var recording = new GpuRecording(program.WebGpuSchedule, capture, (int)alignment, room, given, recorded, most, doublings, digitsFrom, hasSubgroups ? GpuCommands.WideDigits : GpuCommands.NarrowDigits);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Recording.Steps.Count) + recording.Steps.Count > MostSteps)
         {
@@ -84,7 +85,9 @@ sealed unsafe partial class GpuSession
             learned.Remove(other);
         }
 
-        return programs[key] = new(recording, Make(program, recording, windows), given) { LastUse = uses };
+        var made = programs[key] = new(recording, Make(program, recording, windows), given) { LastUse = uses };
+        Preparing += System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        return made;
     }
 
     public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, int digitsFrom, Action? afterSubmit)
