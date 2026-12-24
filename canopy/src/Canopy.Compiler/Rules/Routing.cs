@@ -469,7 +469,7 @@ public static class Routing
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact),
         typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SameSide), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(StatesIn),
-        typeof(PiecesIn), typeof(LoneTree), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(MadeEarlier), typeof(RuleIn), typeof(byte)],
+        typeof(PiecesIn), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(MadeEarlier), typeof(RuleIn), typeof(byte)],
     Stages = [
         typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
         typeof(Collecting), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(SpreadDividing), typeof(Uniting), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting)],

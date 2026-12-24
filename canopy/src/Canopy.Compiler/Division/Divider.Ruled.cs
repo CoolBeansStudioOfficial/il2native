@@ -26,10 +26,8 @@ sealed partial class Divider
     /// by the names that a table has, and C# reads what rules make through the same layouts.
     /// </summary>
     int NumberOf(int partition, Label label) =>
-        label.As == Parameter.RelationRows && foreign.TryGetValue(label.Of, out var rows) ? rows.Rows
-
         // A table that grows is where its repeat has it, and not yet what it becomes.
-        : label.As == Parameter.TableRows && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var table) ? table.Rows
+        label.As == Parameter.TableRows && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var table) ? table.Rows
         : divided[partition, label] is { } other ? NumberOf(partition, other) : label.As switch
     {
         Parameter.One => One,
@@ -54,7 +52,7 @@ sealed partial class Divider
 
     /// <summary>The rows of a relation that are stored, or those of a table.</summary>
     /// <param name="number">The number of its node.</param>
-    Frame FrameOf(int partition, int number) => foreign.TryGetValue(number, out var known) ? known : divided!.Parts[number] switch
+    Frame FrameOf(int partition, int number) => divided!.Parts[number] switch
     {
         Unit => new(One, []),
         Scan scan => new(layouts.Tables[scan.Table].Rows, new() { [scan.Row.Id] = new(scan.Row.Type, []) }),

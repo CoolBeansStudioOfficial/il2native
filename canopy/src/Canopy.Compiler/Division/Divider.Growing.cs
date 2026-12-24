@@ -16,16 +16,6 @@ sealed partial class Divider
     /// <summary>For finished facts that state a nesting: the column of how deep each row is.</summary>
     readonly Dictionary<string, int> nestings = [];
 
-    /// <summary>Goes over the rows that facts are about, which gives the facts in their order.</summary>
-    (int Rows, IReadOnlyList<int> Columns) InOrder(FactTable fact, int index, IReadOnlyList<int> columns)
-    {
-        var inOrder = columns.Select(c => Column(storage[c])).ToList();
-        var made = Make(
-            new(new(KeyRows(fact), NoVariables), [new(w => w.Require(IsRow(w, w.Column(index))), _ => { })], []), inOrder,
-            w => columns.Select(c => w.ColumnAt(c, w.Column(index), storage[c] == 'w' ? Primitive.I64 : Primitive.I32)));
-        return (made, inOrder);
-    }
-
     /// <summary>A growing table, with whatever finds its facts.</summary>
     TableLayout Layout(Growing growing, IReadOnlyList<IReadOnlyList<int>> columns)
     {
@@ -55,43 +45,7 @@ sealed partial class Divider
 
     static bool IsAboutRow(FactTable fact) => fact.Keys == 1 && fact.Columns[0].Type is RefType;
 
-    static GrownCombine CombineOf(FactTable fact) => fact.Combine switch
-    {
-        Combining.Union => GrownCombine.Union,
-        Combining.Only => GrownCombine.Only,
-        _ when !fact.HasValue => GrownCombine.None,
-        Combining.Any or Combining.Max => GrownCombine.Largest,
-        _ => GrownCombine.Smallest,
-    };
-
     static string OnlyOne(FactTable fact) => $"There must be one value for each {Reading.ProgramReader.LastName(fact.Name)}, but rules gave two.";
-
-    void Merge(Growing growing)
-    {
-        var fact = growing.Fact;
-        var (rows, flat) = growing.Candidates;
-        var sources = SourcesOf(fact, flat);
-        var layout = layouts.Tables[fact.Name];
-        var from = flat.ToList();
-        if (fact.Nesting > 0)
-        {
-            var depth = Column();
-            Apply(new(rows, NoVariables), [depth], w => w.Store(depth, Nesting(w, fact, [.. sources.Select(w.Read)])));
-            if (isGpu) RequireNone(rows, w => w.Op(BinaryKind.Greater, w.Column(depth), w.Int(fact.Nesting)), TooDeep(fact));
-            from.Add(depth);
-        }
-
-        var words = Words(new(rows, NoVariables), w => sources.SelectMany(s => w.Words(w.Read(s))), sources.Sum(s => WordCount(s.Type)));
-        var keyWords = sources.Take(fact.Keys).Sum(s => WordCount(s.Type));
-        var isAboutRow = IsAboutRow(fact);
-        Command(CommandKind.Merge, layout.Grown, keyWords, words.Count - keyWords, CombineOf(fact), fact.Limit, fact.Nesting,
-            isAboutRow ? KeyRows(fact) : RowNumber, rows, words, from, growing.Known.Rows, growing.Known.Columns,
-            layout.Index, layout.First, layout.Count, layout.Next,
-            growing.New.Rows, growing.New.Place, isAboutRow ? growing.Changed.Rows : 0, isAboutRow ? growing.Changed.Row : RowNumber,
-            OnlyOne(fact),
-            TooDeep(fact),
-            layout.Slots, layout.Held, layout.Stamps);
-    }
 
     static string TooDeep(FactTable fact) => $"A row of {Reading.ProgramReader.LastName(fact.Name)} is nested deeper than {fact.Nesting}, which is the nesting that the fact states.";
 
