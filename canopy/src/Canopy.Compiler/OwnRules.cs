@@ -11,16 +11,15 @@ static class OwnRules
     /// rounds beforehand and each run that needs more records more the next time, and again with more memory if a run says how much it
     /// lacked.
     /// </summary>
-    /// <param name="exact">All the memory that the run may take, if more would not do.</param>
-    public static RunResult<O> Finish<O>(Func<RunOptions, RunResult<O>> run, long? exact = null) where O : class
+    public static RunResult<O> Finish<O>(Func<RunOptions, RunResult<O>> run) where O : class
     {
         var room = 128L << 20;
-        var options = new RunOptions { Memory = exact };
+        var options = new RunOptions();
         while (true)
         {
             var result = run(options);
             if (result.Status == RunStatus.NeedsMoreRounds) continue;
-            if (result.Status != RunStatus.NeedsMoreRoom || exact is not null || result.MemoryNeeded > MostMemory || room >= MostMemory) return result;
+            if (result.Status != RunStatus.NeedsMoreRoom || result.MemoryNeeded > MostMemory || room >= MostMemory) return result;
 
             // What is needed is known only as far as the run came, so this grows at least twice each time.
             room = Math.Min(MostMemory, Math.Max(result.MemoryNeeded, 2 * room));

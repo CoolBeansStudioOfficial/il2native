@@ -96,7 +96,7 @@ public static class TableTelling
     {
         Task.GiveToPlace => PartColumn(run, 0),
         Task.GiveTotals => At(run, Parameter.KeepIndex, Completing.Kept, 0),
-        _ => At(run, Parameter.MergeIndex, Completing.MergedAll, 0),
+        _ => At(run, run.Of.Way == FinishingWay.ScatteredSome ? Parameter.ScatterResult : Parameter.MergeIndex, Completing.MergedAll, 0),
     };
 
     [Rule]
@@ -286,7 +286,8 @@ public static class TableTelling
         where run.Gives == Task.GiveInOrder
         join column in columns.Rows on run.Of equals column.Of
         select new Reckoning(
-            run.Of.In, BodyOf(run), ColumnMark(column.Part), Reckoned.Stored, 0, At(run, Parameter.MergeKnown, Completing.MergedAll, column.Part), Nowhere(), null, Of(Row), Marks.Kernel(), Marks.Kernel());
+            run.Of.In, BodyOf(run), ColumnMark(column.Part), Reckoned.Stored, 0,
+            run.Of.Way == FinishingWay.ScatteredSome ? Completing.ColumnOf(run.Of, column.Part) : At(run, Parameter.MergeKnown, Completing.MergedAll, column.Part), Nowhere(), null, Of(Row), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
     static Facts<Happens> GivesParts(Table<TableRunning> runs, Table<FactColumn> columns) =>

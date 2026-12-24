@@ -70,4 +70,57 @@ public class ShapeTests
         var missing = rules.Where(r => !called.Any(a => a.Name == r.Name && a.Holder?.Split(',')[0] == r.DeclaringType!.FullName)).Select(r => $"{r.DeclaringType!.Name}.{r.Name}");
         Assert.True(rules.Count > 20 && !missing.Any(), $"{rules.Count} rules. Scalar calls no method of " + string.Join(", ", missing));
     }
+
+    /// <summary>
+    /// Sections 2.4 and 5.3: a rule whose conversions a browser makes otherwise, in itself or in a row function, has a copy that makes
+    /// them as .NET does. BrowserTests compares what the copies give.
+    /// </summary>
+    [Fact]
+    public void Rules_that_convert_have_copies_for_browsers()
+    {
+        const BindingFlags all = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var copies = typeof(Canopy.Examples.Specification).Assembly.GetTypes().Where(t => t.Namespace?.EndsWith("CanopyExactly", StringComparison.Ordinal) == true)
+            .SelectMany(t => t.GetMethods(all)).Select(m => m.Name).ToHashSet();
+        foreach (var name in (string[])["ConvertExactly", "OnFloatsExactly", "OnDoubles", "Single"])
+            Assert.Equal(name != "OnDoubles", copies.Contains(name));
+    }
+
+    /// <summary>A library's row functions have their copies in the library, and the copies of a project that builds on it call them.</summary>
+    [Fact]
+    public void A_copy_calls_the_copies_of_a_library()
+    {
+        var (library, errors) = Build.Compile("""
+            [Table] public readonly partial record struct N(double D);
+            [Fact(Combine.Only)] public readonly partial record struct Small(Ref<N> N, int Value);
+            [Stage(Reads = [typeof(N)])] public static class Smalls
+            {
+                public static int Whole(double value) => (int)value;
+                [Rule] static Facts<Small> Of(Table<N> ns) => from n in ns.Rows select new Small(n, Whole(n.D));
+            }
+            """, "Shared");
+        Assert.Empty(errors);
+        var image = Build.Emit(library);
+        var (consumer, problems) = Build.Compile("""
+            [Fact(Combine.Only)] public readonly partial record struct Twice(Ref<N> N, int Value);
+            [Stage(Reads = [typeof(N)])] public static class Doubled
+            {
+                [Rule] static Facts<Twice> Of(Table<N> ns) => from n in ns.Rows select new Twice(n, 2 * Smalls.Whole(n.D));
+            }
+            [Pipeline(Inputs = [typeof(N)], Stages = [typeof(Doubled)], Outputs = [typeof(Twice)])] public static partial class P;
+            """, "Consumer", Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(image));
+        Assert.Empty(problems);
+
+        var context = new System.Runtime.Loader.AssemblyLoadContext("copies", isCollectible: true);
+        var shared = context.LoadFromStream(new MemoryStream(image));
+        context.Resolving += (_, name) => name.Name == "Shared" ? shared : null;
+        var built = context.LoadFromStream(new MemoryStream(Build.Emit(consumer)));
+        var copy = built.GetType("CanopyExactly.Doubled")!.GetMethod("OfExactly", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!;
+
+        // The query of the rule is in a method that the C# compiler made for its lambda.
+        var called = copy.DeclaringType!.GetNestedTypes(BindingFlags.NonPublic).Prepend(copy.DeclaringType)
+            .SelectMany(t => t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
+            .SelectMany(ReferenceTests.Calls).Where(m => m.Name == "Whole").Select(m => m.DeclaringType!.FullName).Distinct();
+        Assert.Equal(["CanopyExactly.Smalls"], called);
+        context.Unload();
+    }
 }
