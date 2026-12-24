@@ -199,6 +199,7 @@ sealed partial class Divider
         if (isAtOnce) PlaceFlow(step);
         foreach (var command in step.Commands.Where(c => c is { Do: CommandKind.Merge, At.Inside: 0 } && step.Arguments[c.At].Any(a => a.Value.Is == Giving.Grown))) PlaceGrown(step.Arguments[command.At].ToLookup(a => a.As));
         var storing = new Dictionary<Label, KernelReads>();
+        var storingAt = new Dictionary<Label, int>();
         var (all, one, loops) = (commands, rule, new Dictionary<int, List<MadeCommand>>());
         foreach (var (command, part) in step.Commands.SelectMany(PartsOf))
         {
@@ -345,8 +346,10 @@ sealed partial class Divider
                 _ => throw new NotSupportedException(((KernelForm)kernel.Number).ToString()),
             };
             reads = reads.Columns is null ? new(columns, counts) : new(reads.Columns.With(columns), reads.Counts.With(counts));
+            if ((KernelForm)kernel.Number == KernelForm.Storing) return storingAt[kernel.Label];
             var first = kernels;
-            kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number == (int)KernelForm.CountingAndStoring ? 2 : 1;
+            if ((KernelForm)kernel.Number == KernelForm.Counting) storingAt.Add(kernel.Label, first + 1);
+            kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
             return first;
 
             // What says which rows have a result comes after the columns of all.
