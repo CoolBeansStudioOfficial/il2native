@@ -24,6 +24,9 @@ sealed class ProgramReader
 
     public IReadOnlyList<PipelineSource> Pipelines { get; private set; } = [];
 
+    /// <summary>For each pipeline that is not among them, why. Only the generator says this.</summary>
+    public IReadOnlyList<Diagnostic> Missing { get; private set; } = [];
+
     /// <summary>The plan the project's assembly carries, or null if it declares no stages.</summary>
     public Library? Library { get; private set; }
 
@@ -201,13 +204,49 @@ sealed class ProgramReader
         void Report(ProgramCheck.Output output)
         {
             foreach (var (fault, problem, message) in Model.Messages(output.FirstFault, output.FaultNumber, output.FaultSize, output.Messages))
-                model.Report(Diagnostic.Create(problem, fault.Site switch
+                model.Report(Diagnostic.Create(problem, PlaceOf(fault.Site, fault.At) ?? Location.None, message));
+        }
+
+        Location? PlaceOf(FaultSite site, int at) => site switch
+        {
+            FaultSite.Rule => held[at].Method.Place(),
+            FaultSite.Repeat => holders[at].Attribute("RepeatAttribute")!.Location(),
+            FaultSite.Order => orders[at].Place,
+            _ => pipelines[at].Attribute.Location(),
+        };
+
+        /// <summary>That a pipeline is not generated, with the cause that the rules put first, and where it is.</summary>
+        Diagnostic Why(int pipeline, long? cause)
+        {
+            var (place, said) = ((Location?)null, (string?)null);
+            if (cause is { } known)
+            {
+                var (rank, site, at) = ((int)(known >> 40), (FaultSite)((known >> 32) & 0xFF), (int)(uint)known);
+                place = PlaceOf(site, at);
+
+                // A rule that could not be read has its cause inside of it. What Canopy says of it comes before what C# says.
+                var within = rank == 0 ? held[at].Method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(model.Cancel) : null;
+                bool IsThere(Location found) => within is null ? found == place : found.SourceTree == within.SyntaxTree && within.Span.IntersectsWith(found.SourceSpan);
+                if (model.Problems.FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error && IsThere(p.Location)) is { } own)
+                    (place, said) = (own.Location, $"{own.Id}: {own.GetMessage()}");
+                else
                 {
-                    FaultSite.Rule => held[fault.At].Method.Place(),
-                    FaultSite.Repeat => holders[fault.At].Attribute("RepeatAttribute")!.Location(),
-                    FaultSite.Order => orders[fault.At].Place,
-                    _ => pipelines[fault.At].Attribute.Location(),
-                } ?? Location.None, message));
+                    var spot = within?.GetLocation() ?? place;
+                    if (spot?.SourceTree is { } tree
+                        && model.Semantics(tree).GetDiagnostics(within?.Span ?? spot.SourceSpan, model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error) is { } csharp)
+                        (place, said) = (csharp.Location, $"C# reports {csharp.Id} there: {csharp.GetMessage()}");
+                    else if (rank == 0) said = $"The rule {held[at].Method.Name} could not be read";
+                }
+            }
+
+            // What could not be read may be declared somewhere else. Then C# says where.
+            if (said is null && model.Compilation.GetDeclarationDiagnostics(model.Cancel).FirstOrDefault(p => p.Severity == DiagnosticSeverity.Error && p.Id != "CS0426" && p.Id != "CS0117") is { } first)
+                (place, said) = (first.Location, $"C# reports {first.Id} there: {first.GetMessage()}");
+            var line = place is { SourceTree: not null } ? place.GetLineSpan() : default;
+            var spelled = place is { SourceTree: not null } ? $" at {(line.Path.Length == 0 ? "line " : line.Path + "(")}{line.StartLinePosition.Line + 1}{(line.Path.Length == 0 ? "" : ")")}" : "";
+            return Diagnostic.Create(
+                Canopy.Compiler.Problems.NotGenerated, pipelines[pipeline].Attribute.Location() ?? Location.None,
+                $"{Names.Of(pipelines[pipeline].Symbol)} is not generated. The first cause{spelled}: {said ?? "something that it uses could not be read"}");
         }
 
         /// <summary>Makes the plans of the stages and pipelines that nothing is wrong with.</summary>
@@ -232,6 +271,8 @@ sealed class ProgramReader
             if (own.Count > 0) reader.Library = Contents(null, own);
 
             var silent = output.IsBrokenPipeline.Select(p => p.Pipeline.Index).Concat(output.FirstFault.Where(f => f.Site == FaultSite.Pipeline).Select(f => f.At)).ToHashSet();
+            var causes = output.FirstCause.ToDictionary(c => c.Pipeline.Index, c => c.Cause);
+            reader.Missing = [.. silent.OrderBy(p => p).Select(p => Why(p, causes.TryGetValue(p, out var cause) ? cause : null))];
             reader.Pipelines = [.. pipelines.Index().Where(p => !silent.Contains(p.Index)).Select(p => new PipelineSource(p.Item.Symbol, new(
                 Names.Of(p.Item.Symbol), p.Item.Inputs!.ToSeq(), p.Item.Outputs!.ToSeq(), Contents(p.Index, [.. p.Item.Stages.Select(s => plans[s]!)]), Seq<Tiling>.Empty)))];
 

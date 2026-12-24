@@ -283,5 +283,5 @@ static class Settling
     Stages = [typeof(Growing), typeof(Numbering), typeof(Ordering), typeof(Assembling), typeof(Bundling), typeof(Faults)],
     Outputs = [
         typeof(Reading), typeof(HasUnread), typeof(IsBrokenStage), typeof(IsBrokenPipeline), typeof(HoldsAt), typeof(RuleInStage), typeof(StepAfter), typeof(MadeIn), typeof(BundledOwner), typeof(BundledTable), typeof(BundledType), typeof(Fault), typeof(FirstFault), typeof(FaultNumber),
-        typeof(FaultSize)])]
+        typeof(FaultSize), typeof(FirstCause)])]
 public static partial class ProgramCheck;
