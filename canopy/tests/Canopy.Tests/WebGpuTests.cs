@@ -141,8 +141,14 @@ public class WebGpuTests
             {
                 {{string.Join("\n", all.Select(t => $"[Rule] static Facts<F{t}> R{t}(Table<T{t}> rows) => from r in rows group r by r.C{t % 16} into g select new F{t}(g.Key, g.Sum(r => (long)r.C{(t + 5) % 16}));"))}}
             }
-            [Stage(Reads = [{{string.Join(", ", all.Select(t => $"typeof(T{t})"))}}], Rules = [typeof(Rules)])] public static class S;
-            [Pipeline(Inputs = [{{string.Join(", ", all.Select(t => $"typeof(T{t})"))}}], Stages = [typeof(S)], Outputs = [{{string.Join(", ", all.Select(t => $"typeof(F{t})"))}}])] public static partial class Wide;
+            [Fact(Combine.Any)] public readonly partial record struct Leads(int From, int To);
+            [Repeat(BoundedBy = "the values of a column")] static class Closing
+            {
+                [Rule] static Facts<Leads> First(Table<T1> rows) => from r in rows select new Leads(r.C1, r.C2);
+                [Rule] static Facts<Leads> Further(Table<Leads> leads, Table<T2> rows) => from l in leads join r in rows on l.To equals r.C3 select new Leads(l.From, r.C5);
+            }
+            [Stage(Reads = [{{string.Join(", ", all.Select(t => $"typeof(T{t})"))}}], Rules = [typeof(Rules), typeof(Closing)])] public static class S;
+            [Pipeline(Inputs = [{{string.Join(", ", all.Select(t => $"typeof(T{t})"))}}], Stages = [typeof(S)], Outputs = [typeof(Leads), {{string.Join(", ", all.Select(t => $"typeof(F{t})"))}}])] public static partial class Wide;
             public static class Host
             {
                 public static object Fill()

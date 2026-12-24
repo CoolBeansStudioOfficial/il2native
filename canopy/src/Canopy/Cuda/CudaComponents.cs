@@ -382,7 +382,6 @@ static class CudaComponents
         shared uint flag;
         kernel(256) {
             if (is_idle() || block != 0u) { return; }
-            if (tid == 0u) { note(); }
             var count = (uint)at(0u);
             var links = words(1u);
             var others = words(5u);

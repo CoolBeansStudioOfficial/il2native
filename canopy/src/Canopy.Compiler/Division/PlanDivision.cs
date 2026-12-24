@@ -26,9 +26,6 @@ sealed class PlanDivision
         /// <summary>The parts of its rules, if few kernels make all of it at once.</summary>
         public IReadOnlyList<FlowUse> Flows { get; init; } = [];
 
-        /// <summary>The relations in it that rules do not divide, by their numbers.</summary>
-        public IReadOnlyList<int> Foreign { get; init; } = [];
-
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
@@ -143,7 +140,7 @@ sealed class PlanDivision
     public PlanDivision(IReadOnlyList<(Pipeline Plan, bool IsSolved)> plans, bool isMerged, bool hasCards)
     {
         // The rules come first among all owners, and then the solutions.
-        var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(p.Plan, s.Step, p.IsSolved, isMerged)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
+        var divided = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => CanDivide(s.Step)).Select(s => (Plan: i, s.Number, s.Step))).OrderBy(s => s.Step is Solved).ToList();
 
         var library = new Layouts(new Library(
             plans.SelectMany(p => p.Plan.Contents.Types).DistinctBy(t => t.Name).ToSeq(), plans.SelectMany(p => p.Plan.Contents.Tables).DistinctBy(t => t.Name).ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
@@ -153,7 +150,7 @@ sealed class PlanDivision
             .ToList();
 
         // Trees do not depend on what goes over their rows. So rules divide them even where the rest of a step is not divided by rules yet.
-        var others = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is not Solved && !CanDivide(p.Plan, s.Step, p.IsSolved, isMerged)).SelectMany(s => Reading.Model.RulesOf(s.Step)).Where(r => Nodes.All(r.Rows).Any(IsTree)).Select(r => (Plan: i, Rule: r))).ToList();
+        var others = plans.SelectMany((p, i) => StepsOf(p.Plan).Where(s => s.Step is not Solved && !CanDivide(s.Step) && !repeats.Any(r => r.Plan == i && r.Number == s.Number)).SelectMany(s => Reading.Model.RulesOf(s.Step)).Where(r => Nodes.All(r.Rows).Any(IsTree)).Select(r => (Plan: i, Rule: r))).ToList();
         var input = new RuleDividing.Input();
         var (tableOf, typeOf) = (new Dictionary<string, TableDeclaration>(), new Dictionary<string, TypeDeclaration>());
         foreach (var (plan, _) in plans)
@@ -291,13 +288,11 @@ sealed class PlanDivision
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)]));
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
-        var foreign = output.IsLeftToOthers.Select(f => f.Relation.Index).ToList();
         foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
             this.steps.Add(step.Key, new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. results[step.Key].OrderBy(r => r.Number)], [.. OwnersFor(step.Key).SelectMany(o => searched[o]).Distinct()])
             {
                 Rules = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. OwnersOf(dividedRepeats[step.Key]).Select(o => (o, ruleNodes[o], (Rule)flat.Owners[o], helpers.ContainsKey(((Emit)((Rule)flat.Owners[o]).Output).Fact)))],
                 Grows = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
-                Foreign = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. foreign.Where(f => OwnersOf(dividedRepeats[step.Key]).Contains(ruleNodes.BinarySearch(f) is var at && at < 0 ? ~at : at))],
                 Flows = [.. flows[step.Key]],
                 Left = [.. left[step.Key]],
             });
@@ -371,8 +366,6 @@ sealed class PlanDivision
 
     static Stored StoredAs(char kind) => kind switch { 'w' => Stored.Wide, 's' => Stored.Small, 'b' => Stored.Text, _ => Stored.Narrow };
 
-    /// <summary>Whether there are rules for everything that a step needs.</summary>
-    static bool CanDivide(Pipeline plan, PlanStep step, bool isSolved, bool isMerged) =>
-        step is Solved || (step is RunRule { Rule: { Output: Emit } rule } && Nodes.All(rule.Rows).OfType<Relation>().All(
-            r => r is Scan or Unit or Filter or Let or Present or Plan.Expand or Members or Join or Exists or Fewer or Group or Plan.Number or RunningTotal || IsTree(r)));
+    /// <summary>Whether a step is divided by rules. Repeats are not yet.</summary>
+    static bool CanDivide(PlanStep step) => step is Solved or RunRule;
 }

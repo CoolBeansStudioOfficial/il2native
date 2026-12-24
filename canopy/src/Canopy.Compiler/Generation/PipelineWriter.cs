@@ -55,10 +55,10 @@ static class PipelineWriter
             [.. Enum.GetValues<PipeLineKind>().SelectMany(line => Enum.GetValues<StepPart>().Where(p => p == StepPart.Begin || line == PipeLineKind.Step).Select(part => new PipeLine(line, part)))]);
         // The lines of all kernels are found together.
         var bodies = new Bodies();
-        var plans = program.Pipelines.Select(p => (p.Plan, Solved: isMerged ? Solving.Solver.Solve(p.Plan) : null)).ToList();
+        var plans = program.Pipelines.Select(p => (p.Plan, Solved: isMerged ? Solving.Solver.Solve(p.Plan) : null, Depth: DepthOf(p.Symbol))).ToList();
         var byRules = new PlanDivision([.. plans.SelectMany(p => p.Solved is null ? new[] { (p.Plan, false) } : [(p.Plan, false), (p.Solved, true)])], isMerged, hasCards);
         var divisions = plans.ConvertAll(p => (
-            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards) : null));
+            Parts: ScheduleWriter.Divide(p.Plan, bodies, byRules, isMerged, hasCards, p.Depth), Solved: p.Solved is { } solved ? ScheduleWriter.Divide(solved, bodies, byRules, isMerged, hasCards, p.Depth) : null));
         bodies.Lower();
         var schedules = new ScheduleWriter(input, tables);
         foreach (var ((symbol, plan), divided) in program.Pipelines.Zip(divisions))
@@ -67,7 +67,7 @@ static class PipelineWriter
                 step is Repeat,
                 input.RuleOf.AddRange([.. Model.RulesOf(step).Select(r => new RuleOf(tables.NameOf(r.Name), r.Output is Emit emit ? tables.TableOf(emit.Fact) : null))]),
                 Uses(step is Repeat repeat ? repeat.Grows : []))).ToArray();
-            var depth = symbol.ContainingNamespace.IsGlobalNamespace ? 1 : 2;
+            var depth = DepthOf(symbol);
             input.Pipe.Add(new(
                 tables.Bytes(symbol.ContainingNamespace.IsGlobalNamespace ? "" : symbol.ContainingNamespace.ToDisplayString()), tables.Bytes(symbol.Name),
                 Uses(plan.Inputs), Uses(plan.Outputs), input.StepOf.AddRange(steps), tables.Bytes(PackedText.Pack(PlanText.Write(plan))),
@@ -84,6 +84,9 @@ static class PipelineWriter
 
         Range<TableUse> Uses(IEnumerable<string> names) => input.TableUse.AddRange([.. names.Select(n => new TableUse(tables.TableOf(n)))]);
     }
+
+    /// <summary>How deep everything is that is in the class of a pipeline.</summary>
+    static int DepthOf(INamedTypeSymbol pipeline) => pipeline.ContainingNamespace.IsGlobalNamespace ? 1 : 2;
 
     static IEnumerable<(string, byte[])> Files(IEnumerable<string> names, ReadOnlyMemory<byte> code, IEnumerable<long> sizes)
     {

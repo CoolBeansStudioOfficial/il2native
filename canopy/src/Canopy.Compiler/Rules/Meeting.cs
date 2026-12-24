@@ -148,7 +148,7 @@ public static class Meeting
     static Facts<Bucketing> Buckets(Table<OwnerIn> rules, Table<Seek> sides) =>
         from one in rules.Rows
         join side in sides.Rows on one.Rule equals side.User.Owner
-        where !side.IsSearched && !side.IsSharedSide
+        where !side.IsSearched && !side.IsSharedSide && (!one.Rule.In.IsRepeat || side.User.IsInForeign)
         from first in side.Relation.RouteFrom
         select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
 

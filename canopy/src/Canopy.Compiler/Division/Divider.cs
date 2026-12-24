@@ -2,16 +2,16 @@ using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Cuda;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.WebGpu;
-using AlongResult = Canopy.Parallel.AlongResult;
 using CommandKind = Canopy.Compiler.Rules.CommandKind;
 
 namespace Canopy.Compiler.Division;
 
 /// <summary>A pipeline divided into commands for one back end, with its kernels.</summary>
+/// <param name="Cpu">The kernels of the CPU, as methods.</param>
 /// <param name="Texts">All constant texts that rows write, one after another. They are only there for graphics cards.</param>
 sealed record DividedPipeline(
     string Columns, int Counts, IReadOnlyList<TableLayout> Inputs, IReadOnlyList<TableLayout> Facts,
-    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<MadeCommand> Commands, int Kernels, IReadOnlyList<CodeLine> Cpu, IReadOnlyList<string> Card, string Texts);
+    IReadOnlyList<(string Name, int Rows, int Bytes, int Rounds)> Rules, IReadOnlyList<MadeCommand> Commands, int Kernels, string Cpu, IReadOnlyList<string> Card, string Texts);
 
 /// <summary>
 /// Divides a plan the unmerged way: one step, one kernel. What a step gives the next is stored in columns, and only
@@ -54,13 +54,13 @@ sealed partial class Divider
     /// <summary>Which step of the plan commands are made for, as <see cref="Time.Step"/>.</summary>
     int now;
 
-    Divider(Pipeline plan, Target target, Bodies bodies, PlanDivision? divided, bool isMerged, bool isLeftOut)
+    Divider(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isLeftOut, int depth)
     {
         (this.plan, this.target, isGpu, this.bodies, this.divided, this.isMerged, this.isLeftOut) = (plan, target, target != Target.Cpu, bodies, divided, isMerged, isLeftOut);
         inputs = [.. plan.Inputs];
         layouts = new(plan.Contents);
         recorder = new KernelRecorder(bodies, layouts, storage, target);
-        cpu = new(recorder);
+        cpu = new(recorder, depth);
         cuda = target == Target.Cuda ? new(recorder) : null;
         card = cuda ?? (CardKernels)new WgslKernels(recorder);
         never = Count();
@@ -68,9 +68,10 @@ sealed partial class Divider
     }
 
     /// <summary>Divides a pipeline. What its kernels do goes to the other bodies of the program, and the rest can be asked for once the lines of all are there.</summary>
-    /// <param name="divided">What rules made of its steps, or null to divide all of them here.</param>
-    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision? divided, bool isMerged, bool isWanted = true) =>
-        new Divider(plan, target, bodies, divided, isMerged, !isWanted).Divide();
+    /// <param name="divided">What rules made of its steps.</param>
+    /// <param name="depth">How deep the CPU's methods are in classes and namespaces.</param>
+    public static Func<DividedPipeline> Divide(Pipeline plan, Target target, Bodies bodies, PlanDivision divided, bool isMerged, bool isWanted = true, int depth = 0) =>
+        new Divider(plan, target, bodies, divided, isMerged, !isWanted, depth).Divide();
 
     /// <summary>The tables that the host supplies.</summary>
     readonly List<string> inputs;
@@ -87,14 +88,19 @@ sealed partial class Divider
         var facts = plan.Contents.Tables.OfType<FactTable>().ToList();
         foreach (var fact in facts) produced.Add(fact.Name, []);
 
-        var partition = divided!.PartitionOf(plan, target);
-        FinishAll(partition);
+        // What a back end does not have, rules did not divide for it.
+        var partition = 0;
         if (Missing(facts) is { } missing)
         {
             commands = [];
             Command(CommandKind.Unsupported, missing);
             foreach (var fact in facts.Where(f => !layouts.Tables.ContainsKey(f.Name))) layouts.Tables.Add(fact.Name, new(fact, never, ColumnsFor(fact)));
             steps = [];
+        }
+        else
+        {
+            partition = divided.PartitionOf(plan, target);
+            FinishAll(partition);
         }
 
         foreach (var (number, step) in steps.Index())
@@ -106,7 +112,7 @@ sealed partial class Divider
             }
             else if (step is Solved solved)
             {
-                var made = divided![plan, target, number]!;
+                var made = divided[plan, target, number]!;
                 if (isGpu) Take(made, solved, divided.Folds[(made.Partition, now)]);
                 else Take(made, solved);
             }
@@ -123,7 +129,7 @@ sealed partial class Divider
 
         return () => new(
             new string([.. storage]), counts, [.. inputs.Select(i => layouts.Tables[i])], [.. facts.Select(f => layouts.Tables[f.Name])],
-            rules, commands, kernels, isGpu ? [] : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
+            rules, commands, kernels, isGpu ? "" : cpu.Finish(), isGpu ? card.Finish(counts) : [], texts.ToString());
     }
 
     readonly System.Text.StringBuilder texts = new();
@@ -291,50 +297,17 @@ sealed partial class Divider
 
     void Run(Rule step)
     {
-        if (step.Output is Emit emit)
+        var made = divided[plan, target, (now - 1) / 2]!;
+        if (step.Output is not Emit emit)
         {
-            var fact = (FactTable)plan.Contents.Tables.First(t => t.Name == emit.Fact);
-            var made = divided?[plan, target, (now - 1) / 2];
-            if (GoesToPlaces(fact))
-            {
-                rules.Add((step.Name, Take(made!, step, fact).Rows, RowNumber, One));
-                return;
-            }
-
-            var part = made is null ? Emitted(step, emit) : Take(made, step, fact);
-            produced[emit.Fact].Add(part);
-            rules.Add((step.Name, part.Rows, RowNumber, One));
+            var (bytes, output) = TakeBytes(made);
+            rules.Add((step.Name, bytes, output, One));
             return;
         }
 
-        var write = (WriteBytes)step.Output;
-        var needed = VariablesOf(write.Pieces);
-        var sorted = InOrder(Rows(step.Rows, With(needed, [.. write.Order])), write.Order, needed);
-        if (!isGpu)
-        {
-            // Each block of rows writes its own bytes, one row after another, and nothing that a row does not write.
-            var (reads, looked) = cpu.AddAlong([], _ => [], (w, _) =>
-            {
-                w.Bind(sorted.Variables);
-                w.Write(0, write.Pieces);
-            }, [null], []);
-            var (count, output) = (Count(), Column('b'));
-            Command(CommandKind.Along, kernels++, -1, sorted.Rows, reads, looked, (IReadOnlyList<int>[])[[]], 0, (AlongResult[])[new(count, [], output, -1)], (IReadOnlyList<int>)[]);
-            rules.Add((step.Name, count, output, One));
-            return;
-        }
-
-        var pieces = PiecesOf(layouts, write);
-        var parts = Enumerable.Range(0, 4).Select(_ => Column()).ToList();
-        Apply(sorted, parts, w =>
-        {
-            for (var i = 0; i < pieces.Count; i++)
-            {
-                var leaves = LeavesOf(w, pieces[i]);
-                for (var j = 0; j < 4; j++) w.Store(parts[j], leaves[j], pieces.Count, i);
-            }
-        }, pieces.Count);
-        WritePieces(step.Name, sorted.Rows, pieces, parts);
+        var part = Take(made, step, Fact(emit.Fact));
+        if (!GoesToPlaces(Fact(emit.Fact))) produced[emit.Fact].Add(part);
+        rules.Add((step.Name, part.Rows, RowNumber, One));
     }
 
     /// <summary>A place for one piece of what a row writes: a piece, or one of two by a condition. Null for nothing.</summary>
@@ -388,14 +361,6 @@ sealed partial class Divider
         return [.. first.Zip(second, (a, b) => (a, b)).Select((both, i) =>
             i > 0 && slot.IfFalse is null ? both.a : i > 0 && slot.IfTrue is null ? both.b : both.a == both.b ? both.a
             : i == 0 ? w.If(holds, both.a, both.b) : w.If(holds, w.As(Primitive.U32, both.a), w.As(Primitive.U32, both.b)))];
-    }
-
-    void WritePieces(string name, int rows, IReadOnlyList<Slot> pieces, IReadOnlyList<int> parts)
-    {
-        var (bytes, output) = (Count(), Column('b'));
-        var input = pieces.Any(p => p.HasRange) ? layouts.Tables[Reading.Model.Bytes.Name].Columns[0][0] : RowNumber;
-        Command(CommandKind.WriteBytes, rows, pieces.Count, parts[0], parts[1], parts[2], parts[3], input, bytes, output);
-        rules.Add((name, bytes, output, One));
     }
 
     /// <summary>The facts a rule produces, before they are combined.</summary>

@@ -17,6 +17,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The last step of its route that goes over others.</summary>
 [Fact(Combine.Max)] public readonly partial record struct LastOver(Ref<Node> Relation, Ref<Node> Step);
 
+/// <summary>The rows that something puts in an order or into groups: a relation, or a rule that writes bytes.</summary>
+[Fact(Combine.Only)] public readonly partial record struct InputRows(Ref<Node> Node, Ref<Node> Input);
+
 /// <summary>That a route has a step that leaves out rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LeavesOut(Ref<Node> Relation);
 
@@ -32,7 +35,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct HasKey(Ref<Node> Group);
 
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(Slot)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(GrownFact), typeof(Slot)],
     Rules = [typeof(Following), typeof(HandingDown), typeof(Holding)])]
 public static class Shaping
 {
@@ -55,6 +58,10 @@ public static class Shaping
     [Rule] static Facts<LeavesOut> Leaving(Table<Node> nodes) => from node in nodes.Rows from step in node.RouteOf where Tests(step.Kind) select new LeavesOut(node);
 
     [Rule] static Facts<OwnerIn> Owners(Table<DividedRule> rules) => from one in rules.Rows select new OwnerIn(one.In, one.Step, one.Rule);
+
+    [Rule]
+    static Facts<OwnerIn> OfRepeats(Table<DividedRepeat> repeats, Table<Owner> owners) =>
+        from repeat in repeats.Rows join rule in owners.Rows on repeat.Rules equals rule.In where rule.Kind == OwnerKind.Rule select new OwnerIn(repeat.In, repeat.Step, rule);
 
     [Rule] static Facts<IsMerging> Merging(Table<OwnerIn> rules) => from one in rules.Rows where one.In.IsMerged select new IsMerging(one.Rule);
 
@@ -81,7 +88,22 @@ public static class Shaping
         where !type.HasOneWord
         select new IsSorted(part.Of);
 
+    // What is put in an order.
+
+    [Rule]
+    static Facts<InputRows> OfRelations(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind is NodeKind.Number or NodeKind.RunningTotal or NodeKind.Group from input in node.First select new InputRows(node, input);
+
+    [Rule]
+    static Facts<InputRows> OfBytes(Table<Owner> owners) =>
+        from owner in owners.Rows where owner.Kind == OwnerKind.Rule from output in owner.Root.Second where output.Kind == NodeKind.WriteBytes from input in owner.Root.First select new InputRows(output, input);
+
     // Variables that are asked for by whatever is given the rows.
+
+    /// <summary>Once its rows are in order, bytes only need what they are made of.</summary>
+    [Rule]
+    static Facts<NeededAfter> ByPieces(Table<Inside> parts) =>
+        from part in parts.Rows where part.Of.Kind == NodeKind.WriteBytes && part.Role == 1 from variable in part.Part.UsesVariable select new NeededAfter(part.Of, variable);
 
     [Rule]
     static Facts<NeededAfter> ByOutput(Table<Owner> owners) =>
@@ -169,7 +191,7 @@ static class HandingDown
 [Repeat(BoundedBy = "how deep rules are")]
 static class Holding
 {
-    static bool IsInOrder(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal;
+    static bool IsInOrder(NodeKind kind) => kind is NodeKind.Number or NodeKind.RunningTotal or NodeKind.WriteBytes;
 
     [Rule] static Facts<Keeps> Rows(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Scan from row in node.First select new Keeps(node, row, Located.Row);
 
@@ -208,7 +230,7 @@ static class Holding
     static Facts<Keeps> Passed(Table<Node> nodes, Table<Keeps> kept) =>
         from node in nodes.Rows
         where IsInOrder(node.Kind) || (node.Kind == NodeKind.Let && node.IsPlain)
-        from input in node.First
+        from input in IsInOrder(node.Kind) ? node.InputRows : node.First
         join one in kept on input equals one.Relation
         select new Keeps(node, one.Variable, one.As == Located.Row && IsInOrder(node.Kind) ? Located.Columns : one.As);
 }

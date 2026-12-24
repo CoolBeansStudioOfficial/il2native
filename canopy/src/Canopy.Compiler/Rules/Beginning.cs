@@ -27,10 +27,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That the rows of such a relation are stored, because something is done to find them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsKnownBefore(Ref<Node> Relation);
 
-/// <summary>That there are no rules here for how the rows of a relation are found: groups, orders and trees. All of it is known before the repeat begins.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsLeftToOthers(Ref<Node> Relation);
-
-/// <summary>That a relation is part of such a one, so that nobody else needs its rows.</summary>
+/// <summary>That a relation is part of a group, an order or a tree, which is known before the repeat begins. Then nothing in the repeat itself needs its rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsInForeign(Ref<Node> Relation);
 
 /// <summary>The relation that all rows of a rule begin with: that of its first sides alone.</summary>
@@ -115,9 +112,6 @@ public static class Beginning
         select new GivenBy(variable, node);
 
     [Rule] static Facts<IsKnownBefore> Stored(Table<LeafOf> leaves) => from one in leaves where one.Relation == one.Leaf && one.Leaf.Kind != NodeKind.Scan select new IsKnownBefore(one.Leaf);
-
-    [Rule]
-    static Facts<IsLeftToOthers> Foreign(Table<Node> nodes) => from node in nodes.Rows where Leafing.IsOther(node) && !node.IsInForeign select new IsLeftToOthers(node);
 
     [Rule] static Facts<GrownIn> Makes(Table<GrownFact> facts) => from fact in facts.Rows select new GrownIn(fact.In, fact.Fact);
 

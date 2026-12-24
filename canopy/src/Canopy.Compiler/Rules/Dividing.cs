@@ -205,6 +205,9 @@ public enum KernelForm
     /// <summary>Each row makes one or none.</summary>
     Compact,
 
+    /// <summary>Each row writes bytes, or stores the pieces that they are made of.</summary>
+    Bytes, Pieces,
+
     /// <summary>Rows are made findable by the words that the body gives.</summary>
     Chain,
 
@@ -310,6 +313,9 @@ public enum Task
 
     /// <summary>Gives what the places of the node, a group, have before anything is given to them, and what is at the place of a row in the end.</summary>
     GiveStart, GiveTotals,
+
+    /// <summary>Writes the bytes that the node says, or gives the pieces that they are made of.</summary>
+    GiveBytes,
 
     /// <summary>For a fact whose rows are put in an order: whether one is nested deeper than it states. How deep it is, is <see cref="GiveDepth"/>.</summary>
     CountDeep,

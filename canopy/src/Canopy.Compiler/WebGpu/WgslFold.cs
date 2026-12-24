@@ -58,6 +58,7 @@ sealed partial class WgslKernels
         {
             Begin();
             var codes = new[] { begin, moving, making }.Select(w => Code(w).ToList()).ToList();
+            var called = Called();
             const int State = -1;
 
             Primitive KindOf(int total) => total >= 0 && totals[total] ? Primitive.U64 : Primitive.U32;

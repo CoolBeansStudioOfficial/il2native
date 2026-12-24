@@ -81,7 +81,7 @@ sealed partial class Divider
     /// <summary>The places that a fact has for each row that it could be about.</summary>
     (int IsThere, IReadOnlyList<Reduced> Values) ReducedOf(FactTable fact)
     {
-        var (partition, table) = (divided!.PartitionOf(plan, target), divided.NumberOf(fact.Name));
+        var (partition, table) = (divided.PartitionOf(plan, target), divided.NumberOf(fact.Name));
         int Of(Parameter parameter, int part) => NumberOf(partition, new(parameter, table, part));
         var type = fact.HasValue ? fact.Columns[fact.Keys].Type : null;
         if (fact.Combine == Combining.Only)

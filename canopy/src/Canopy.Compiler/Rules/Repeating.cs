@@ -458,14 +458,6 @@ public static class Repeating
             repeat.In, repeat.Step, fact, isInOrder ? Routing.MadeBy(kind, InOrderAt(fact)) : new Label(Parameter.ConcatTotal, ConcatAt(fact, 3), 0),
             isInOrder ? new Label(Routing.WritesOf(kind), InOrderAt(fact), 0) : new Label(Parameter.ConcatTo, ConcatAt(fact, 3), 0), isInOrder);
 
-    // What does not depend on the repeat is computed once.
-    [Rule]
-    static Facts<Ending> KnownBefore(Table<DividedRepeat> repeats, Table<IsStored> all) =>
-        from repeat in repeats.Rows
-        join one in all on repeat.Rules equals one.Relation.Owner.In
-        where !one.Relation.IsInForeign
-        select new Ending(repeat.In, repeat.Step, 0, 0, Purpose.Variables, one.Relation, one.Relation);
-
     // Rules that need no facts run before the loop. In it, each runs from everything that it reads.
 
     /// <summary>The rows that are new: those of a table, or those that facts which are new are about. All rows if a rule goes over them.</summary>

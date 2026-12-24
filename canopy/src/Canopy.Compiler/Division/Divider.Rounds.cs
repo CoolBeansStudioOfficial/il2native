@@ -27,16 +27,6 @@ sealed partial class Divider
             if (!isHelper) rules.Add((rule.Name, Count(), RowNumber, step.Flows.Count > 0 ? One : Count()));
         }
 
-        // What there are no rules for is all before the loop. Everything in a repeat is merged.
-        var wasMerged = isMerged;
-        isMerged = true;
-        foreach (var number in step.Foreign)
-        {
-            foreign[number] = Rows((Relation)divided!.Parts[number], VariablesOf([divided.RuleOf(number)]));
-            named[new(Parameter.RelationRows, number, 0)] = foreign[number].Rows;
-        }
-
-        isMerged = wasMerged;
         Add(step);
         foreach (var left in step.Left)
         {

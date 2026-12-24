@@ -98,7 +98,7 @@ public static class Routing
 
     [Rule]
     static Facts<Ending> ByRules(Table<DividedRule> rules) =>
-        from one in rules.Rows from output in one.Rule.Root.Second from relation in one.Rule.Root.First
+        from one in rules.Rows from output in one.Rule.Root.Second where output.Kind == NodeKind.Emit from relation in one.Rule.Root.First
         select new Ending(one.In, one.Step, 0, 0, one.GoesToPlaces ? Purpose.Places : Purpose.Fact, output, relation);
 
     [Rule]
@@ -472,9 +472,9 @@ public static class Routing
         typeof(PiecesIn), typeof(LoneTree), typeof(byte)],
     Stages = [
         typeof(Beginning), typeof(Preferring), typeof(Shaping), typeof(Meeting), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
-        typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing)],
+        typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(HasMaps), typeof(TableDoing), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FactRead), typeof(ReferenceList),
-        typeof(MadeTable), typeof(HandedTo), typeof(IsLeftToOthers)])]
+        typeof(MadeTable), typeof(HandedTo)])]
 public static partial class RuleDividing;

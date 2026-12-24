@@ -15,8 +15,8 @@ static class CudaState
     /// <summary>In bytes: what is in use, the most that was, and what there is.</summary>
     public const int Used = 2, Most = 3, Room = 4;
 
-    /// <summary>How many columns have a place, and where the list of them begins, in the order of their places.</summary>
-    public const int Placed = 5, Places = 8;
+    /// <summary>How many columns have a place. The list of them, in the order of their places, is behind everything else.</summary>
+    public const int Placed = 5;
 
     /// <summary>The bytes that would have been enough, or which promise was broken.</summary>
     public const int Detail = 6;
@@ -24,10 +24,13 @@ static class CudaState
     /// <summary>Where the heap begins.</summary>
     public const int Heap = 7;
 
-    /// <summary>When the last step began and of which rule it was, and where the time of each rule is added up.</summary>
-    public const int Last = 9, LastRule = 10, Times = 13;
+    /// <summary>Where kernels find what they may use, if they look first. See <see cref="CudaChecks"/>.</summary>
+    public const int Regions = 8;
 
-    /// <summary>When the first step began.</summary>
+    /// <summary>When the last preparation began and of which rule it was.</summary>
+    public const int Last = 9, LastRule = 10;
+
+    /// <summary>When the first preparation began.</summary>
     public const int First = 15;
 
     /// <summary>A number that no chain of tiles had before. It goes on from run to run.</summary>
