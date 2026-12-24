@@ -589,7 +589,7 @@ sealed class GpuRecording
         {
             Run(GpuComponents.Spread, count, [count, left, from, to, above, below, changed]);
             Run(GpuComponents.LearnFurther, rows, [rows, above, below, group, changed]);
-            Run(GpuComponents.SpreadFar, count, [count, left, from, to, above, below, changed, mates], group: 64 * GpuComponents.LinksEach);
+            Run(GpuComponents.SpreadFar, count, [count, left, from, to, above, below, changed, mates, group], group: 64 * GpuComponents.LinksEach);
         }
 
         Flush();

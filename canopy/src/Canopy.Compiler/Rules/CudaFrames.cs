@@ -42,7 +42,7 @@ static class CudaFrames
         bool has§#grown§(§for held§§unless first§, §end§uint w§held§§end§) {
             var size = §size slots_of§ / 2u;
             if (size == 0u) { return false; }
-            var slots_ = (§pointer slots_of§)§slots_of§;
+            var slots_ = (live ulong*)§slots_of§;
             var hash = §for held§hash_word(§end§0u§for held§, w§held§)§end§;
             var place = hash % size;
             while (true) {

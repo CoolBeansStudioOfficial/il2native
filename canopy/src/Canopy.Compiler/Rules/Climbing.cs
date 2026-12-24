@@ -55,10 +55,6 @@ namespace Canopy.Compiler.Rules;
 /// <param name="All">For each state all others, one after another.</param>
 [Table] public readonly partial record struct ChildrenOf(Ref<Node> Tree, int States, int Start, Range<Joined> All);
 
-/// <summary>A tree in a step that is not divided by rules yet. All that it gives is asked for.</summary>
-/// <param name="Step">A number below zero that nothing else has.</param>
-[Table] public readonly partial record struct LoneTree(Ref<Partition> In, int Step, Ref<Node> Tree);
-
 /// <summary>That the states of children may be put together in any order and grouping.</summary>
 [Fact(Combine.Only)] public readonly partial record struct IsFree(Ref<Node> Tree, int Start);
 
@@ -229,7 +225,7 @@ public static class StoringRanges
 /// <summary>Divides trees.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(TypeColumn),
-    typeof(Slot), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(LoneTree), typeof(Has), typeof(RowIs)])]
+    typeof(Slot), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(NeededAfter), typeof(StatesIn), typeof(Has), typeof(RowIs)])]
 public static class Climbing
 {
     /// <summary>Which value of its rows a part of a tree is, or -1.</summary>
@@ -248,8 +244,6 @@ public static class Climbing
 
     [Rule] static Facts<TreeAt> InSolutions(Table<ClimbedBy> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
 
-    [Rule] static Facts<TreeAt> Alone(Table<LoneTree> all) => from one in all select new TreeAt(one.In, one.Tree, one.Step);
-
     [Rule] static Facts<StatesOf> States(Table<Inside> parts) => from part in parts.Rows where IsSolved(part.Of.Kind) && part.Part.Kind == NodeKind.Transition select new StatesOf(part.Of, part.Part.Operator);
 
     [Rule]
@@ -259,15 +253,13 @@ public static class Climbing
         where value >= 0 && part.Of.NeededAfter.Contains(part.Part)
         select new NeedsValue(part.Of, value);
 
-    [Rule] static Facts<NeedsValue> ByOthers(Table<LoneTree> all) => from one in all.Rows from slot in one.In.Slots.Part(0, 2).Rows select new NeedsValue(one.Tree, slot.Number);
-
     [Rule]
     static Facts<PassesOn> FromInput(Table<TreeAt> trees) =>
         from tree in trees.Rows
         where tree.Tree.Kind == NodeKind.SolveSequence
         from input in tree.Tree.First
         from variable in input.Has
-        where tree.Step < 0 || tree.Tree.NeededAfter.Contains(variable)
+        where tree.Tree.NeededAfter.Contains(variable)
         select new PassesOn(tree.Tree, variable);
 
     [Rule] static Facts<PassesAny> FromInputs(Table<PassesOn> all) => from one in all select new PassesAny(one.Sequence);
@@ -441,7 +433,7 @@ public static class Climbing
 
     // Arguments that are one thing.
 
-    static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Count or CommandKind.Climb or CommandKind.Rise or CommandKind.Ascend;
+    internal static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Count or CommandKind.Climb or CommandKind.Rise or CommandKind.Ascend;
 
     /// <summary>Whether several threads change the same places.</summary>
     static KernelForm FormOf(CommandKind kind, int number) => kind switch

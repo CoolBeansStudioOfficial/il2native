@@ -36,23 +36,6 @@ sealed partial class Divider
         };
     }
 
-    /// <summary>The trees that were solved for steps which rules do not divide yet.</summary>
-    readonly Dictionary<int, Frame> solvedTrees = [];
-
-    /// <summary>The rows of a tree in such a step. It is solved where it is first asked for.</summary>
-    Frame TreeRows(Relation relation)
-    {
-        var (made, tree) = divided[plan, target, relation];
-        if (!solvedTrees.ContainsKey(tree))
-        {
-            if (relation is SolveSequence { Input: not (Scan or Unit) } sequence) foreign.TryAdd(divided.InputOf(tree), Rows(sequence.Input, VariablesOf([sequence.Input, sequence.Range, sequence.Start])));
-            Add(made);
-            solvedTrees.Add(tree, FrameOf(made.Partition, tree));
-        }
-
-        return solvedTrees[tree] with { Variables = new(solvedTrees[tree].Variables) };
-    }
-
     /// <summary>What the kernel of one command does.</summary>
     sealed class TreeKernel(Divider divider, Relation tree, int n, int number)
     {
@@ -134,7 +117,7 @@ sealed partial class Divider
         public KernelReads AddRise(IReadOnlyList<int> writes)
         {
             var up = (SolveUp)tree;
-            var known = Together(divider.layouts, up)!.Value;
+            var known = divider.divided.Together[up];
             var (before, after) = (Value(0), Value(1));
             return divider.cpu.AddRise(Link, Of(new(Parameter.RiseWords, Times.Of(n, Tree.Once), 0)), writes, known.States, known.All, known.Start, (w, state) =>
             {

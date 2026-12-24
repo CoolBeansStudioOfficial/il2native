@@ -1,0 +1,677 @@
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
+namespace Canopy.Compiler.Rules;
+
+// What the bodies of kernels are made of. What a body has to do is said by tasks about the plan. From them comes what it computes, what the
+// variables of the plan mean in it, and what happens in it in its order. All of that is said with nodes of the plan and with the names of
+// columns, so nothing has a number here.
+
+/// <summary>What a body computes that is no expression of the plan has the number of the node that it is for, and what it is for that.</summary>
+/// <param name="Role">One of those in <see cref="Marks"/>.</param>
+public readonly record struct Mark(int Of, int Role);
+
+public static class Marks
+{
+    /// <summary>The row that another one came from, and the row that a step gives.</summary>
+    public const int Owner = 1, Member = 2;
+
+    /// <summary>What a step tests.</summary>
+    public const int Test = 3;
+
+    /// <summary>For a member that is a place among the rows of buckets, the row there.</summary>
+    public const int Row = 4;
+
+    /// <summary>The numbers 0 and 1.</summary>
+    public const int Zero = 5, One = 6;
+
+    /// <summary>
+    /// For each of up to two sides: the first of the rows that a step gives, and how many there are. Then what these come from if they are in
+    /// buckets: how many rows are, the bucket, the one after it, and where that begins.
+    /// </summary>
+    public const int Start = 8, Count = 9, All = 10, Bucket = 11, Next = 12, End = 13, OfSide = 8;
+
+    /// <summary>What is not so if the value is, and a value with 64 bits.</summary>
+    public const int Inverse = 14, Wide = 15;
+
+    /// <summary>For each word of the keys: what a row has there, what is looked for, and whether they are the same.</summary>
+    public const int Has = 32, Wanted = 33, IsSame = 34, OfWord = 3;
+
+    /// <summary>The row that the kernel is at.</summary>
+    public static Mark Kernel() => new(-1, 0);
+}
+
+public enum Reckoned
+{
+    /// <summary>A leaf of the value of the node. The number says which.</summary>
+    Leaf,
+
+    /// <summary>The number that the column has at a row, which is the first operand.</summary>
+    Column,
+
+    /// <summary>The same where there may be no such row, and for columns that have 64 bits or say whether something is so.</summary>
+    ColumnOrNothing, WideColumn, Flag,
+
+    /// <summary>What the column has there, as it is stored.</summary>
+    Stored,
+
+    /// <summary>The second operand if the first holds, and otherwise the third.</summary>
+    Choice,
+
+    /// <summary>The number itself, the same with 64 bits, and how many rows there are.</summary>
+    Number, WideNumber, Rows,
+
+    /// <summary>Whether the first operand is false, and that operand with 64 bits and with 32.</summary>
+    Not, Wide, Narrow,
+
+    /// <summary>What an operation makes of two operands. The number is the <see cref="BinaryKind"/>.</summary>
+    Operation,
+
+    /// <summary>
+    /// One of the words that the node, a step, looks for. The number says which among all of its keys.
+    /// </summary>
+    Word,
+
+    /// <summary>The bucket among as many as the first operand says for what the node looks for. The number is that of the side. The column is where the buckets begin.</summary>
+    Bucket,
+
+    /// <summary>The same for the keys of the rows that it looks for.</summary>
+    OwnBucket,
+
+    /// <summary>Whether the row at a place, which is the first operand, among those of all buckets has the keys that the node looks for. The other column has these rows.</summary>
+    HasKey,
+
+    /// <summary>The row at such a place.</summary>
+    RowOf,
+}
+
+/// <summary>Something that a body computes.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Reckoning(Ref<Partition> In, Label Body, Mark Is, Reckoned As, int Number, Label Column, Label Other, Ref<Node>? Node, Mark A, Mark B, Mark C);
+
+public enum BoundAs
+{
+    /// <summary>What is kept of it with the rows of the node, a relation, at a row.</summary>
+    Kept,
+
+    /// <summary>That row itself.</summary>
+    Row,
+
+    /// <summary>The value of the node.</summary>
+    Value,
+
+    /// <summary>What there is in the node, which has something.</summary>
+    Inner,
+}
+
+/// <summary>When something is said in a body: the number of its step, then what the step goes on with, and then the order of what is said for one.</summary>
+public readonly record struct Moment(int Place, int Part, int Order);
+
+/// <summary>What a variable of the plan means in a body from some time on.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Binding(Ref<Partition> In, Label Body, Moment At, Ref<Node> Variable, BoundAs As, Ref<Node>? Node, Mark Row);
+
+public enum Happening
+{
+    /// <summary>The row is left out unless this holds.</summary>
+    Require,
+
+    /// <summary>All that follows is done for each of so many rows from the first on. The row is the third mark.</summary>
+    Over,
+
+    /// <summary>The rows that the node, a step, looks for are found by halves among those that are in their order. The marks are the first and how many. The number of the side is the part.</summary>
+    Search,
+
+    /// <summary>The row is left out unless some row in the bucket of what the node looks for has the same keys.</summary>
+    RequireAny,
+
+    /// <summary>This is given, or all parts of the value of the node, or the words that order it.</summary>
+    Give, GiveValue, GiveWords,
+
+    /// <summary>The same for words by which the largest value comes first.</summary>
+    GiveInverted,
+
+    /// <summary>What the column, a place for the value that the node is, has at the row that is the first mark, is given: a total, or a value that is there as its word.</summary>
+    GiveTotal, GiveBest,
+
+    /// <summary>It is noted in the column that there is something about the row that is the first mark.</summary>
+    Note,
+
+    /// <summary>The value of the node is added there, or takes the place of a smaller or a larger one.</summary>
+    AddTo, Raise, Lower,
+
+    /// <summary>The value of the fact that the node emits is the only one of that row. If there is another one, that is a problem of the program.</summary>
+    Claim,
+}
+
+/// <summary>Something that happens in a body.</summary>
+/// <param name="Number">For some, the number of the side.</param>
+/// <param name="Field">What it is about in place of the node: what is kept for a column of a table.</param>
+/// <param name="Kept">Where that is, at the row that the body begins with: the first of the columns that have something of it.</param>
+[Fact(Combine.Any)] public readonly partial record struct Happens(Ref<Partition> In, Label Body, Moment At, Happening Do, int Number, Label Column, Mark A, Mark B, Mark C, Ref<Node>? Node, Ref<Field>? Field, Label Kept);
+
+/// <summary>That there are no rules yet for something that a body does.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsUntold(Ref<Partition> In, Label Body);
+
+/// <summary>A task of a body, or what is still to be done with a row that one has found.</summary>
+/// <param name="Part">0 for the task itself.</param>
+[Fact(Combine.Any)] public readonly partial record struct BodyTask(Ref<Partition> In, Label Body, int Place, int Part, Task Do, Ref<Node> Node, int Number);
+
+/// <summary>For the rows that a body begins with, or a step that has given the row at hand: the next step of which the latter is said.</summary>
+[Fact(Combine.Min)] public readonly partial record struct NextCame(Ref<Doing> Of, int Place);
+
+/// <summary>Where the commands are that have put the rows into buckets which a step looks for.</summary>
+[Fact(Combine.Only)] public readonly partial record struct BucketsAt(Ref<Seek> Side, int Place);
+
+/// <summary>That what a rule gives goes to the place of a row's group, because linked rows have the fact together. See <see cref="Uniting"/>.</summary>
+/// <param name="Fact">Its number among the facts that repeats make.</param>
+[Fact(Combine.Only)] public readonly partial record struct GoesToGroup(Ref<Node> Output, int Fact);
+
+[Stage(
+    Reads = [
+        typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Seek), typeof(SideStep),
+        typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact)])]
+public static class Arrivals
+{
+    internal static bool HasCome(Task task) => task is Task.Enter or Task.At;
+
+    [Rule]
+    static Facts<NextCame> Next(Table<Doing> all, Table<Doing> others) =>
+        from one in all.Rows
+        where one.Do == Task.Bind || HasCome(one.Do)
+        join other in others.Rows on new { one.In, one.Body } equals new { other.In, other.Body }
+        where HasCome(other.Do) && other.Place > one.Place
+        select new NextCame(one, other.Place);
+
+    [Rule] static Facts<BodyTask> Own(Table<Doing> all) => from one in all.Rows select new BodyTask(one.In, one.Body, one.Place, 0, one.Do, one.Node, one.Number);
+
+    [Rule]
+    static Facts<GoesToGroup> ToGroups(Table<UnitedRepeat> repeats, Table<Owner> owners) =>
+        from one in repeats.Rows
+        join rule in owners.Rows on one.Rules equals rule.In
+        from output in rule.Root.Second
+        select new GoesToGroup(output, one.Fact.Number);
+
+    static bool IsBucketed(Ref<Seek> side) => !side.IsSearched;
+
+    /// <summary>A bucket has only rows that meet their conditions.</summary>
+    [Rule]
+    static Facts<BodyTask> OfFound(Table<Doing> all, Table<Seek> sides, Table<SideStep> steps) =>
+        from one in all.Rows
+        where one.Node.Kind == NodeKind.Join && (one.Do == Task.GoOver || HasCome(one.Do))
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        join step in steps.Rows on new { side.User, side.Number } equals new { step.User, step.Number }
+        select new BodyTask(one.In, one.Body, one.Place, step.Step.Number + 1, IsBucketed(side) || one.Do == Task.At ? Task.Define : Task.Run, step.Step, 0);
+
+    [Rule] static Facts<BucketsAt> OwnBuckets(Table<Seek> sides) => from side in sides.Rows where !side.IsSearched && !side.IsSharedSide select new BucketsAt(side, Times.Of(side.User.Number, 2 * side.Number));
+
+    [Rule]
+    static Facts<BucketsAt> OtherBuckets(Table<Seek> sides, Table<SameSide> same) =>
+        from side in sides.Rows
+        where !side.IsSearched && side.IsSharedSide
+        join one in same.Rows on new { side.User, side.Number } equals new { one.User, one.Number }
+        select new BucketsAt(side, Times.Of(one.First.Number, 2 * one.FirstNumber));
+}
+
+[Stage(
+    Reads = [
+        typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(BodyTask), typeof(IsInForeign)])]
+public static class Untelling
+{
+    static bool IsPlainStep(NodeKind kind) => kind is NodeKind.Filter or NodeKind.Let or NodeKind.Present;
+
+    static bool LooksForRows(NodeKind kind) => kind is NodeKind.Join or NodeKind.Exists or NodeKind.Fewer;
+
+    /// <summary>In a repeat, rows that are looked for are in chains.</summary>
+    static bool IsInRounds(Ref<Node> node) => node.Owner.In.IsRepeat && !node.IsInForeign;
+
+    /// <summary>Whether there are rules for a task.</summary>
+    static bool IsTold(Ref<BodyTask> one) => one.Do switch
+    {
+        Task.Bind => true,
+        Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || (LooksForRows(one.Node.Kind) && !IsInRounds(one.Node)),
+        Task.GoOver or Task.StoreRange or Task.Enter or Task.At => one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || (one.Node.Kind == NodeKind.Join && !IsInRounds(one.Node))),
+        Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
+        Task.GiveKeys => !IsInRounds(one.Node),
+        _ => false,
+    };
+
+    [Rule] static Facts<IsUntold> Untold(Table<BodyTask> all) => from one in all.Rows where !IsTold(one) select new IsUntold(one.In, one.Body);
+}
+
+[Stage(
+    Reads = [
+        typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
+        typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(IsSearched), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup)])]
+public static class BodyTelling
+{
+    // The order of what is said for one step.
+
+    const int Finds = 0, Opens = 2, Binds = 3, Tests = 4;
+
+    static Label Nowhere() => new(Parameter.RowNumber, 0, 0);
+
+    static Mark Of(Ref<Node> node, int role) => new(node.Number, role);
+
+    /// <summary>The row at hand before a step has given another one. After the last such step that is the row of the kernel.</summary>
+    static Mark HandOf(Ref<Doing> one) => one.NextCame is { } next ? new Mark(next, Marks.Owner) : Marks.Kernel();
+
+    [Rule]
+    static Facts<Reckoning> Came(Table<Doing> all) =>
+        from one in all.Rows
+        where Arrivals.HasCome(one.Do)
+        from slot in one.In.Slots.Part(Marks.Owner, 2).Rows
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, slot.Number), Reckoned.Column, 0, new Label(slot.Number == Marks.Owner ? Parameter.ExpandOwner : Parameter.ExpandRow, one.Number, 0), Nowhere(), null, HandOf(one),
+            Marks.Kernel(), Marks.Kernel());
+
+    // The rows that a body begins with.
+
+    [Rule]
+    static Facts<Binding> OfTable(Table<Doing> all) =>
+        from one in all.Rows
+        where one.Do == Task.Bind && one.Node.Kind == NodeKind.Scan
+        from row in one.Node.First
+        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), row, BoundAs.Row, null, HandOf(one));
+
+    [Rule]
+    static Facts<Binding> OfRows(Table<Doing> all, Table<Keeps> kept) =>
+        from one in all.Rows
+        where one.Do == Task.Bind && one.Node.Kind != NodeKind.Scan
+        join variable in kept.Rows on one.Node equals variable.Relation
+        select new Binding(one.In, one.Body, new Moment(one.Place, 0, Binds), variable.Variable, BoundAs.Kept, one.Node, HandOf(one));
+
+    // Steps.
+
+    static bool HasTest(Ref<BodyTask> one) => one.Do == Task.Run && one.Node.Kind is NodeKind.Filter or NodeKind.Present;
+
+    [Rule]
+    static Facts<Reckoning> OfTests(Table<BodyTask> all) =>
+        from one in all.Rows
+        where HasTest(one)
+        from tested in one.Node.Second
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Test), Reckoned.Leaf, 0, Nowhere(), Nowhere(), tested, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    static bool IsTested(Ref<BodyTask> one) => HasTest(one) || (one.Do == Task.Run && one.Node.Kind == NodeKind.Fewer);
+
+    [Rule]
+    static Facts<Happens> Requires(Table<BodyTask> all) =>
+        from one in all.Rows
+        where IsTested(one)
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Require, 0, Nowhere(), Of(one.Node, Marks.Test), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    static bool IsRunOrDefined(Task task) => task is Task.Run or Task.Define;
+
+    [Rule]
+    static Facts<Binding> Names(Table<BodyTask> all) =>
+        from one in all.Rows
+        where IsRunOrDefined(one.Do) && one.Node.Kind == NodeKind.Let
+        from variable in one.Node.Second
+        select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), variable, BoundAs.Value, one.Node.Third, Marks.Kernel());
+
+    [Rule]
+    static Facts<Binding> Inner(Table<BodyTask> all) =>
+        from one in all.Rows
+        where IsRunOrDefined(one.Do) && one.Node.Kind == NodeKind.Present
+        from variable in one.Node.Third
+        select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), variable, BoundAs.Inner, one.Node.Second, Marks.Kernel());
+
+    // Rows that a step gives.
+
+    [Rule]
+    static Facts<Reckoning> Ranges(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do is Task.GoOver or Task.StoreRange && one.Node.Kind == NodeKind.Expand
+        from range in one.Node.Second
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Start + slot.Number), Reckoned.Leaf, slot.Number, Nowhere(), Nowhere(), range, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GoesOver(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GoOver
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Over, 0, Nowhere(), Of(one.Node, Marks.Start), Of(one.Node, Marks.Count), Of(one.Node, Marks.Member), null, null, Nowhere());
+
+    static bool HasMember(Ref<BodyTask> one) => one.Do == Task.GoOver || Arrivals.HasCome(one.Do);
+
+    [Rule]
+    static Facts<Binding> Members(Table<BodyTask> all) =>
+        from one in all.Rows
+        where HasMember(one) && one.Node.Kind == NodeKind.Expand
+        from row in one.Node.Third
+        select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), row, BoundAs.Row, null, Of(one.Node, Marks.Member));
+
+    // Rows that a step looks for. They are found by halves, or in the bucket of their keys.
+
+    static int RoleOf(Ref<Seek> side, int role) => role + Marks.OfSide * side.Number;
+
+    /// <summary>Whether a task has to know which rows there are. Whether there are any in a bucket is found one by one.</summary>
+    static bool FindsRows(Ref<BodyTask> one, Ref<Seek> side) =>
+        one.Do is Task.GoOver or Task.StoreRange || (one.Do == Task.Run && (one.Node.Kind == NodeKind.Fewer || (one.Node.Kind == NodeKind.Exists && side.IsSearched)));
+
+    static Label StartOf(Ref<Partition> target, int place) => new(target.Target == Target.Cpu ? Parameter.LookupStart : Parameter.GatherStart, place + 1, 0);
+
+    static Label MembersOf(Ref<Partition> target, int place) => new(target.Target == Target.Cpu ? Parameter.LookupMembers : Parameter.GatherMembers, place + 1, 0);
+
+    [Rule]
+    static Facts<Happens> Searches(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        join side in sides.Rows on one.Node equals side.User
+        where FindsRows(one, side) && side.IsSearched
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, Finds + side.Number), Happening.Search, side.Number, Nowhere(), Of(one.Node, RoleOf(side, Marks.Start)), Of(one.Node, RoleOf(side, Marks.Count)), Marks.Kernel(), one.Node, null, Nowhere());
+
+    /// <summary>What the rows of a bucket come from, one after another.</summary>
+    static Reckoned FormOf(int role) => role switch
+    {
+        Marks.Start or Marks.End => Reckoned.Column,
+        Marks.All => Reckoned.Rows,
+        Marks.Bucket => Reckoned.Bucket,
+        _ => Reckoned.Operation,
+    };
+
+    static int FirstOf(int role) => role switch { Marks.Start => Marks.Bucket, Marks.Count => Marks.End, Marks.End => Marks.Next, Marks.Bucket => Marks.All, _ => Marks.Bucket };
+
+    [Rule]
+    static Facts<Reckoning> InBuckets(Table<BodyTask> all, Table<Seek> sides, Table<SideRows> rows) =>
+        from one in all.Rows
+        join side in sides.Rows on one.Node equals side.User
+        where FindsRows(one, side) && !side.IsSearched
+        from place in side.BucketsAt
+        join found in rows.Rows on new { side.User, side.Number } equals new { found.User, found.Number }
+        from slot in one.In.Slots.Part(Marks.Start, 6).Rows
+        let role = slot.Number
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, RoleOf(side, role)), FormOf(role), role == Marks.Count ? (int)BinaryKind.Subtract : role == Marks.Next ? (int)BinaryKind.Add : side.Number,
+            role == Marks.All ? Labels.RowsOf(found.From) : StartOf(one.In, place), Nowhere(), one.Node, Of(one.Node, RoleOf(side, FirstOf(role))),
+            role == Marks.Count ? Of(one.Node, RoleOf(side, Marks.Start)) : Of(one.Node, Marks.One), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> Numbers(Table<BodyTask> all) =>
+        from one in all.Rows
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Zero + slot.Number), Reckoned.Number, slot.Number, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    /// <summary>The row that was found: at once, or at its place among those of all buckets.</summary>
+    static Mark Found(Ref<Seek> side) => Of(side.User, side.IsSearched ? Marks.Member : Marks.Row);
+
+    [Rule]
+    static Facts<Reckoning> RowsOfBuckets(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where HasMember(one) && one.Node.Kind == NodeKind.Join
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        where !side.IsSearched
+        from place in side.BucketsAt
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Row), Reckoned.RowOf, 0, StartOf(one.In, place), MembersOf(one.In, place), null, Of(one.Node, Marks.Member), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Binding> RowsFound(Table<BodyTask> all, Table<Seek> sides, Table<SideRows> rows) =>
+        from one in all.Rows
+        where HasMember(one) && one.Node.Kind == NodeKind.Join
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        join found in rows.Rows on new { side.User, side.Number } equals new { found.User, found.Number }
+        where found.From.Kind == NodeKind.Scan
+        from row in found.From.First
+        select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), row, BoundAs.Row, null, Found(side));
+
+    [Rule]
+    static Facts<Binding> KeptOfFound(Table<BodyTask> all, Table<Seek> sides, Table<SideRows> rows, Table<Keeps> kept) =>
+        from one in all.Rows
+        where HasMember(one) && one.Node.Kind == NodeKind.Join
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        join found in rows.Rows on new { side.User, side.Number } equals new { found.User, found.Number }
+        where found.From.Kind != NodeKind.Scan
+        join variable in kept.Rows on found.From equals variable.Relation
+        select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), variable.Variable, BoundAs.Kept, found.From, Found(side));
+
+    // Rows of other keys may be in the same bucket. On the CPU the buckets have the words of keys too.
+
+    static bool AsksForKey(Ref<BodyTask> one) => one.Do is Task.GoOver or Task.Enter && one.Node.Kind == NodeKind.Join;
+
+    [Rule]
+    static Facts<Reckoning> HasKeys(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where AsksForKey(one) && one.In.Target == Target.Cpu
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        where !side.IsSearched
+        from place in side.BucketsAt
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Test), Reckoned.HasKey, 0, StartOf(one.In, place), MembersOf(one.In, place), one.Node, Of(one.Node, Marks.Member), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> RequiresKey(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where AsksForKey(one) && one.In.Target == Target.Cpu
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        where !side.IsSearched
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Require, 0, Nowhere(), Of(one.Node, Marks.Test), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> WordsOfKeys(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where AsksForKey(one) && one.In.Target != Target.Cpu
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        where !side.IsSearched
+        from place in side.BucketsAt
+        from word in one.In.Slots.Part(0, (int)side.WordsOfSide).Rows
+        from slot in one.In.Slots.Part(0, Marks.OfWord).Rows
+        let first = Marks.OfWord * word.Number
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, Marks.Has + first + slot.Number), slot.Number == 0 ? Reckoned.Column : slot.Number == 1 ? Reckoned.Word : Reckoned.Operation,
+            slot.Number == 1 ? word.Number : (int)BinaryKind.Equal, new Label(Parameter.ApplyWrites, place, word.Number + 1), Nowhere(), one.Node,
+            Of(one.Node, slot.Number == 0 ? Marks.Row : Marks.Has + first), Of(one.Node, Marks.Wanted + first), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> RequiresWords(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where AsksForKey(one) && one.In.Target != Target.Cpu
+        join side in sides.Rows on new { User = one.Node, Number = 0 } equals new { side.User, side.Number }
+        where !side.IsSearched
+        from word in one.In.Slots.Part(0, (int)side.WordsOfSide).Rows
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, Tests + word.Number), Happening.Require, 0, Nowhere(), Of(one.Node, Marks.IsSame + Marks.OfWord * word.Number), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    // Whether there are any, and of which there are fewer.
+
+    [Rule]
+    static Facts<Reckoning> HasSome(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where one.Do == Task.Run && one.Node.Kind == NodeKind.Exists
+        join side in sides.Rows on one.Node equals side.User
+        where side.IsSearched
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, Marks.Test), Reckoned.Operation, (int)BinaryKind.Greater, Nowhere(), Nowhere(), null, Of(one.Node, Marks.Count), Of(one.Node, Marks.Zero), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> RequiresSome(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where one.Do == Task.Run && one.Node.Kind == NodeKind.Exists
+        join side in sides.Rows on one.Node equals side.User
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, Tests), side.IsSearched ? Happening.Require : Happening.RequireAny, 0, Nowhere(), Of(one.Node, Marks.Test), Marks.Kernel(), Marks.Kernel(), one.Node, null, Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> HasFewer(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.Run && one.Node.Kind == NodeKind.Fewer
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, Marks.Test), Reckoned.Operation, (int)(one.Node.Operator == 1 ? BinaryKind.LessOrEqual : BinaryKind.Greater), Nowhere(), Nowhere(), null,
+            Of(one.Node, Marks.Count), Of(one.Node, Marks.Count + Marks.OfSide), Marks.Kernel());
+
+    // What a body gives.
+
+    [Rule]
+    static Facts<Happens> GivesRange(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.StoreRange
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests + slot.Number), Happening.Give, 0, Nowhere(), Of(one.Node, Marks.Start + slot.Number), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> GivesFact(Table<BodyTask> all, Table<Inside> parts) =>
+        from one in all.Rows
+        where one.Do == Task.GiveFact
+        join part in parts.Rows on one.Node equals part.Of
+        select new Happens(one.In, one.Body, new Moment(one.Place, part.Place, 0), Happening.GiveValue, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> GivesValue(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do is Task.GiveVariable or Task.GiveValue
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.GiveValue, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), one.Node, null, Nowhere());
+
+    // The words of keys, and the bucket after them. The CPU chooses that when it runs, and only asks which rows there are.
+
+    [Rule]
+    static Facts<Happens> GivesKeys(Table<BodyTask> all, Table<SideKey> keys) =>
+        from one in all.Rows
+        where one.Do == Task.GiveKeys
+        join key in keys.Rows on one.Node equals key.Side.User
+        where key.Side.Number == one.Number
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, key.Place), Happening.GiveWords, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), key.Key, null, Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> OwnBucket(Table<BodyTask> all, Table<SideRows> rows) =>
+        from one in all.Rows
+        where one.Do == Task.GiveKeys && one.In.Target != Target.Cpu
+        join found in rows.Rows on new { User = one.Node, one.Number } equals new { found.User, found.Number }
+        from slot in one.In.Slots.Part(Marks.All, 2).Rows
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, slot.Number), slot.Number == Marks.All ? Reckoned.Rows : Reckoned.OwnBucket, one.Number, slot.Number == Marks.All ? Labels.RowsOf(found.From) : Nowhere(), Nowhere(), one.Node,
+            Of(one.Node, Marks.All), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesBucket(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveKeys
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 1, 0), Happening.Give, 0, Nowhere(), Of(one.Node, one.In.Target == Target.Cpu ? Marks.Zero : Marks.Bucket), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    // Words by which something is put in an order, and what is added up.
+
+    [Rule]
+    static Facts<Happens> GivesWords(Table<BodyTask> all, Table<OrderKey> keys) =>
+        from one in all.Rows
+        where one.Do == Task.GiveWords
+        join key in keys.Rows on one.Node equals key.By
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 0, key.Place), key.IsDescending ? Happening.GiveInverted : Happening.GiveWords, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), key.Value, null, Nowhere());
+
+    static bool IsAll(Ref<Node> total) => total.Kind == NodeKind.Total && (Combining)total.Operator == Combining.All;
+
+    [Rule]
+    static Facts<Reckoning> Amounts(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveAmount
+        from amount in one.Node.Second
+        from slot in one.In.Slots.Part(Marks.Inverse - 1, 3).Rows
+        let isValue = slot.Number < Marks.Inverse
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, isValue ? Marks.Test : slot.Number), isValue ? Reckoned.Leaf : slot.Number == Marks.Inverse ? Reckoned.Not : Reckoned.Wide, 0, Nowhere(), Nowhere(), amount,
+            Of(one.Node, slot.Number == Marks.Wide && IsAll(one.Node) ? Marks.Inverse : Marks.Test), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesAmount(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveAmount
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Give, 0, Nowhere(), Of(one.Node, one.Node.Kind == NodeKind.Total ? Marks.Wide : Marks.Test), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    // The places of a group: what they begin with, what each row gives them, and what they have in the end.
+
+    static Label PlaceIn(Ref<Node> group, int part) => new(Parameter.ApplyWrites, Times.Of(group.Number, 0), part);
+
+    [Rule]
+    static Facts<Happens> Begins(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveStart
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Give, 0, Nowhere(), Of(one.Node, Marks.Zero), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> Beginnings(Table<BodyTask> all, Table<NeededTotal> totals) =>
+        from one in all.Rows
+        where one.Do == Task.GiveStart
+        join total in totals.Rows on one.Node equals total.Group
+        let combine = (Combining)total.Total.Operator
+        select new Reckoning(
+            one.In, one.Body, Of(total.Total, Marks.Zero), combine == Combining.Sum ? Reckoned.WideNumber : Reckoned.Number, combine is Combining.Min or Combining.All ? -1 : 0, Nowhere(), Nowhere(), null, Marks.Kernel(),
+            Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesBeginnings(Table<BodyTask> all, Table<NeededTotal> totals) =>
+        from one in all.Rows
+        where one.Do == Task.GiveStart
+        join total in totals.Rows on one.Node equals total.Group
+        select new Happens(one.In, one.Body, new Moment(one.Place, 1, total.Place), Happening.Give, 0, Nowhere(), Of(total.Total, Marks.Zero), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Reckoning> RowsKept(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveTotals
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, Marks.Owner), Reckoned.Column, 0, new Label(Parameter.KeepIndex, Times.Of(one.Node.Number, Arranging.KeptBy), 0), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> GivesTotals(Table<BodyTask> all, Table<NeededTotal> totals) =>
+        from one in all.Rows
+        where one.Do == Task.GiveTotals
+        join total in totals.Rows on one.Node equals total.Group
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 0, total.Place), (Combining)total.Total.Operator == Combining.Sum ? Happening.GiveTotal : Happening.GiveBest, 0, PlaceIn(one.Node, 2 + total.Place),
+            Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel(), total.Total.Second, null, Nowhere());
+
+    static bool IsRowOf(Ref<Inside> part) => part.Place == 0 && part.Role == (part.Of.Kind == NodeKind.Group ? 2 : 0);
+
+    [Rule]
+    static Facts<Reckoning> RowsGivenTo(Table<BodyTask> all, Table<Inside> parts) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace
+        join part in parts.Rows on one.Node equals part.Of
+        where IsRowOf(part)
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, one.Node.GoesToGroup is null ? Marks.Owner : Marks.Member), Reckoned.Leaf, 0, Nowhere(), Nowhere(), part.Part, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> GroupsGivenTo(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace
+        from fact in one.Node.GoesToGroup
+        select new Reckoning(one.In, one.Body, Of(one.Node, Marks.Owner), Reckoned.Column, 0, Unite.GroupOf(fact), Nowhere(), null, Of(one.Node, Marks.Member), Marks.Kernel(), Marks.Kernel());
+
+    /// <summary>How the place of a row takes a value.</summary>
+    internal static Happening ChangeBy(Combining combine) => combine == Combining.Only ? Happening.Claim : combine == Combining.Sum ? Happening.AddTo : combine is Combining.Min or Combining.All ? Happening.Lower : Happening.Raise;
+
+    [Rule]
+    static Facts<Happens> NotesGroup(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace && one.Node.Kind == NodeKind.Group
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Note, 0, PlaceIn(one.Node, 1), Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> ChangesTotals(Table<BodyTask> all, Table<NeededTotal> totals) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace
+        join total in totals.Rows on one.Node equals total.Group
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 1, total.Place), ChangeBy((Combining)total.Total.Operator), 0, PlaceIn(one.Node, 2 + total.Place), Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel(),
+            total.Total.Second, null, Nowhere());
+
+    // The same for facts of which there is one for each row.
+
+    [Rule]
+    static Facts<Happens> NotesFact(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace
+        from fact in one.Node.Declared
+        where fact.Combine != Combining.Only
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 0, 0), Happening.Note, 0, new Label(Parameter.PlaceIsThere, fact.Number, 0), Of(one.Node, Marks.Owner), Marks.Kernel(),
+            Marks.Kernel(), one.Node, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> ChangesFact(Table<BodyTask> all, Table<Inside> parts) =>
+        from one in all.Rows
+        where one.Do == Task.GiveToPlace
+        from fact in one.Node.Declared
+        join part in parts.Rows on one.Node equals part.Of
+        where part.Place == 1
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, 1, 0), ChangeBy(fact.Combine), 0, new Label(Parameter.PlaceValue, fact.Number, 1), Of(one.Node, Marks.Owner), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+}

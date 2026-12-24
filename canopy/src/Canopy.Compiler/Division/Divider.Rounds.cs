@@ -13,9 +13,6 @@ sealed partial class Divider
     /// <summary>For the rules of a repeat, by the numbers of their nodes and of their owners: which of the rules it is whose cost is told, or -1.</summary>
     readonly Dictionary<int, int> costs = [], costsOf = [];
 
-    /// <summary>The rows of relations that C# divides, by the numbers of their nodes.</summary>
-    readonly Dictionary<int, Frame> foreign = [];
-
     int GrownAs(int number) => grownAs.TryGetValue(number, out var known) ? known : grownAs[number] = grownFacts++;
 
     /// <summary>Adds the commands of a repeat, and takes over the tables that it leaves.</summary>

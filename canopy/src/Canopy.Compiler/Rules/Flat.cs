@@ -38,7 +38,7 @@ sealed class Flat
             AddFunctions(given[i].Rules, i);
         }
 
-        AddFunctions(others.OfType<Solved>(), given.Count);
+        AddFunctions(others.Where(o => o is Solved or RowFunction or Expr), given.Count);
         all.AddRange(others.Select(other => (other, given.Count)));
         Owners = [.. all.Select(o => o.Owner)];
         foreach (var node in Owners.SelectMany(Nodes.All)) tables.LearnNode(node);

@@ -38,7 +38,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct IsNaming(Ref<Node> Relation);
 
 /// <summary>Something by which rows are put in an order, or into groups, or of which a total is the best: a key of the node.</summary>
-[Fact(Combine.Any)] public readonly partial record struct OrderKey(Ref<Node> By, int Place, Ref<Node> Value);
+[Fact(Combine.Any)] public readonly partial record struct OrderKey(Ref<Node> By, int Place, Ref<Node> Value, bool IsDescending);
 
 [Fact(Combine.Sum)] public readonly partial record struct WordsOfOrder(Ref<Node> By, long Number);
 
@@ -208,11 +208,11 @@ public static class Arranging
 
     [Rule]
     static Facts<OrderKey> OfOrders(Table<Inside> parts) =>
-        from part in parts.Rows where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null from value in part.Part.First select new OrderKey(part.Of, part.Place, value);
+        from part in parts.Rows where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null from value in part.Part.First select new OrderKey(part.Of, part.Place, value, part.Part.Operator == 1);
 
-    [Rule] static Facts<OrderKey> OfGroups(Table<Inside> parts) => from part in parts.Rows where part.Role == 2 && part.Of.IsSorted select new OrderKey(part.Of, part.Place, part.Part);
+    [Rule] static Facts<OrderKey> OfGroups(Table<Inside> parts) => from part in parts.Rows where part.Role == 2 && part.Of.IsSorted select new OrderKey(part.Of, part.Place, part.Part, false);
 
-    [Rule] static Facts<OrderKey> OfTotals(Table<NeededTotal> totals) => from one in totals where one.Group.IsSorted && IsBest(one.Total) from value in one.Total.Second select new OrderKey(one.Total, 0, value);
+    [Rule] static Facts<OrderKey> OfTotals(Table<NeededTotal> totals) => from one in totals where one.Group.IsSorted && IsBest(one.Total) from value in one.Total.Second select new OrderKey(one.Total, 0, value, false);
 
     [Rule]
     static Facts<WordsOfOrder> Words(Table<OrderKey> keys, Table<TypeColumn> columns) =>
