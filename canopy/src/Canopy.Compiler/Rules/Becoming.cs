@@ -22,16 +22,31 @@ namespace Canopy.Compiler.Rules;
 /// <summary>When a quantity was first said. What it is made of was said before. Lines that nothing else puts in an order have this one.</summary>
 [Fact(Combine.Min)] public readonly partial record struct FirstSaid(Ref<Quantity> Of, long Number);
 
+/// <summary>How many operands an effect has that takes any number of them.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Listing(Ref<Effect> Of, int Count);
+
 /// <summary>Finds which quantities there are.</summary>
 [Stage(
     Reads = [
-        typeof(Slot), typeof(Body), typeof(Block), typeof(Effect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded),
+        typeof(Slot), typeof(Digits), typeof(SaidBody), typeof(SaidBlock), typeof(SaidEffect), typeof(LeafKind), typeof(Shape), typeof(KeptColumn), typeof(Kept), typeof(FactPlace), typeof(Recorded),
         typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(byte),
-        typeof(Setting), typeof(Standing), typeof(Definition), typeof(OwnRow), typeof(Placement), typeof(PlacedColumn), typeof(Sees), typeof(Callee), typeof(LooksIn), typeof(TypeShape), typeof(FieldPlace),
+        typeof(SaidSetting), typeof(SaidStanding), typeof(SaidDefinition), typeof(SaidRow), typeof(Placement), typeof(PlacedColumn), typeof(SaidPlacement), typeof(SaidCallee), typeof(SaidGrowing), typeof(TypeShape), typeof(FieldPlace),
+        typeof(Body), typeof(Block), typeof(Effect), typeof(Setting), typeof(IsBody), typeof(IsBlock), typeof(IsEffect), typeof(IsSetting), typeof(Defines), typeof(CallsTo), typeof(LooksAt),
         typeof(LaidOut), typeof(FieldFrom), typeof(PartCount), typeof(IsGivenIn), typeof(IsOwnIn), typeof(SeenAt), typeof(NeededIn)],
     Rules = [typeof(Becoming)])]
 public static class Quantities
 {
+    [Rule]
+    static Facts<Holds> OfEffects(Table<SaidEffect> all) =>
+        from one in all.Rows
+        from effect in one.IsEffect
+        from slot in effect.Block.Body.All.Slots.Part(0, 4).Rows
+        from said in slot.Number switch { 0 => one.A, 1 => one.B, 2 => one.C, _ => one.D }
+        from q in said.Stands
+        select new Holds(effect, slot.Number, q);
+
+    [Rule] static Facts<Listing> Lists(Table<Holds> all) => from one in all where one.Place == 0 && Lower.TakesList(one.Of.Do) select new Listing(one.Of, one.Is.Size);
+
     [Rule] static Facts<FirstSaid> OfRecorded(Table<Recorded> all) => from one in all.Rows where one.In is null from q in one.Stands select new FirstSaid(q, (long)one.Order << 34);
 
     // What something is made of is less deep. After that comes the order of the plan.
@@ -44,31 +59,37 @@ static class Becoming
 {
     // What C# recorded.
 
+    static Ref<Effect>? PinOf(Ref<Recorded> one) => one.Pin is { } pin ? pin.IsEffect : null;
+
     [Rule]
     static Facts<Forming> OfNothing(Table<Recorded> all) =>
         from one in all.Rows
         where one.In is null && one.A is null && one.B is null && one.C is null
-        select new Forming(one, null, null, 0, one.Body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, one.Pin, null, null, null);
+        from body in one.Body.IsBody
+        select new Forming(one, null, null, 0, body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, PinOf(one), null, null, null);
 
     [Rule]
     static Facts<Forming> OfOne(Table<Recorded> all) =>
         from one in all.Rows
         where one.B is null && one.C is null
+        from body in one.Body.IsBody
         from part in one.A from a in part.Stands
-        select new Forming(one, null, null, 0, one.Body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, one.Pin, a, null, null);
+        select new Forming(one, null, null, 0, body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, PinOf(one), a, null, null);
 
     [Rule]
     static Facts<Forming> OfTwo(Table<Recorded> all) =>
         from one in all.Rows
         where one.C is null
+        from body in one.Body.IsBody
         from first in one.A from second in one.B from a in first.Stands from b in second.Stands
-        select new Forming(one, null, null, 0, one.Body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, one.Pin, a, b, null);
+        select new Forming(one, null, null, 0, body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, PinOf(one), a, b, null);
 
     [Rule]
     static Facts<Forming> OfThree(Table<Recorded> all) =>
         from one in all.Rows
+        from body in one.Body.IsBody
         from first in one.A from second in one.B from third in one.C from a in first.Stands from b in second.Stands from c in third.Stands
-        select new Forming(one, null, null, 0, one.Body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, one.Pin, a, b, c);
+        select new Forming(one, null, null, 0, body, one.Form, one.Shape, one.Size, one.Kind, one.Number, one.Kept, one.Place, one.Said, PinOf(one), a, b, c);
 
     // Which row a quantity is.
 
@@ -98,18 +119,18 @@ static class Becoming
     [Rule]
     static Facts<Stands> Asked(Table<Recorded> all, Table<Valued> values) =>
         from one in all.Rows
-        from setting in one.In
+        from said in one.In from setting in said.IsSetting
         from node in one.Node
         join value in values on new { In = setting, Node = node, Piece = 0 } equals new { value.In, value.Node, value.Piece }
         select new Stands(one, value.Is);
 
     // Variables.
 
-    [Rule] static Facts<Valued> Given(Table<Standing> all) => from one in all.Rows from q in one.Is.Stands select new Valued(one.In, one.Node, 0, q);
+    [Rule] static Facts<Valued> Given(Table<SaidStanding> all) => from one in all.Rows from setting in one.In.IsSetting from q in one.Is.Stands select new Valued(setting, one.Node, 0, q);
 
     [Rule]
-    static Facts<Valued> Defined(Table<Definition> all, Table<Valued> values) =>
-        from one in all.Rows join value in values on new { one.In, Node = one.Is, Piece = 0 } equals new { value.In, value.Node, value.Piece } select new Valued(one.In, one.Variable, 0, value.Is);
+    static Facts<Valued> Defined(Table<Defines> all, Table<Valued> values) =>
+        from one in all join value in values on new { one.In, Node = one.Is, Piece = 0 } equals new { value.In, value.Node, value.Piece } select new Valued(one.In, one.Variable, 0, value.Is);
 
     // Most expressions are the same with other parts.
 
@@ -284,71 +305,71 @@ static class Becoming
         select new Forming(null, list.In, list.Node, 0, list.In.Body, QuantityKind.Make, known.Shape, known.Size, known.Kind, 0, null, null, null, null, list.Is, null, null);
 
     [Rule]
-    static Facts<Forming> Calls(Table<Chained> lists, Table<Callee> functions) =>
+    static Facts<Forming> Calls(Table<Chained> lists, Table<CallsTo> functions) =>
         from list in lists
         where list.Node.Kind == NodeKind.Call && list.Count == (list.Node.PartCount ?? 0)
-        join function in functions.Rows on new { list.In, list.Node } equals new { function.In, Node = function.Call }
+        join function in functions on new { list.In, list.Node } equals new { function.In, Node = function.Call }
         from type in list.Node.Type from known in type.LaidOut
         select new Forming(null, list.In, list.Node, 0, list.In.Body, QuantityKind.Call, known.Size == 1 ? null : known.Shape, known.Size, known.Kind, function.Number, null, null, null, null, list.Is, null, null);
 
     // Sets. Whether one that is finished has a member says a function.
 
     [Rule]
-    static Facts<Forming> Both(Table<NeededIn> all, Table<Callee> functions, Table<Valued> values, Table<Valued> others) =>
+    static Facts<Forming> Both(Table<NeededIn> all, Table<CallsTo> functions, Table<Valued> values, Table<Valued> others) =>
         from need in all
         where need.Node.Kind == NodeKind.SetContains
-        join function in functions.Rows on new { need.In, need.Node } equals new { function.In, Node = function.Call }
+        join function in functions on new { need.In, need.Node } equals new { function.In, Node = function.Call }
         from set in need.Node.First from member in need.Node.Second
         join a in values on new { need.In, Node = set, Piece = 0 } equals new { a.In, a.Node, a.Piece }
         join b in others on new { need.In, Node = member, Piece = 0 } equals new { b.In, b.Node, b.Piece }
         select new Forming(null, need.In, need.Node, 2, need.In.Body, QuantityKind.Both, null, a.Is.Size + b.Is.Size, Primitive.Bool, 0, null, null, null, null, a.Is, b.Is, null);
 
     [Rule]
-    static Facts<Forming> Searches(Table<Valued> values, Table<Callee> functions) =>
+    static Facts<Forming> Searches(Table<Valued> values, Table<CallsTo> functions) =>
         from both in values
         where both.Piece == 2 && both.Node.Kind == NodeKind.SetContains
-        join function in functions.Rows on new { both.In, both.Node } equals new { function.In, Node = function.Call }
+        join function in functions on new { both.In, both.Node } equals new { function.In, Node = function.Call }
         select new Forming(null, both.In, both.Node, 0, both.In.Body, QuantityKind.Call, null, 1, Primitive.Bool, function.Number, null, null, null, null, both.Is, null, null);
 
     // The members of one that still grows are not in order yet. The first one says whose they are.
 
     [Rule]
-    static Facts<Forming> FirstMembers(Table<LooksIn> all, Table<Valued> values) =>
-        from need in all.Rows
+    static Facts<Forming> FirstMembers(Table<LooksAt> all, Table<Valued> values) =>
+        from need in all
         from set in need.Node.First
         join a in values on new { need.In, Node = set, Piece = 0 } equals new { a.In, a.Node, a.Piece }
         select new Forming(null, need.In, need.Node, 3, need.In.Body, QuantityKind.Part, null, 1, Primitive.I32, 0, null, null, null, null, a.Is, null, null);
 
     [Rule]
-    static Facts<Forming> OwnersOfSets(Table<LooksIn> all, Table<Valued> values) =>
-        from need in all.Rows
+    static Facts<Forming> OwnersOfSets(Table<LooksAt> all, Table<Valued> values) =>
+        from need in all
         join a in values on new { need.In, Node = need.Node, Piece = 3 } equals new { a.In, a.Node, a.Piece }
         select new Forming(null, need.In, need.Node, 4, need.In.Body, QuantityKind.Load, null, 1, Primitive.I32, 1, need.At.Owners, null, null, null, a.Is, null, null);
 
     [Rule]
-    static Facts<Forming> WordsOfOwners(Table<LooksIn> all, Table<Valued> values) =>
-        from need in all.Rows
+    static Facts<Forming> WordsOfOwners(Table<LooksAt> all, Table<Valued> values) =>
+        from need in all
         from type in need.At.OwnedBy from known in type.LaidOut
         join a in values on new { need.In, Node = need.Node, Piece = 4 } equals new { a.In, a.Node, a.Piece }
         select new Forming(null, need.In, need.Node, 5, need.In.Body, QuantityKind.Words, known.WordShape, known.Words, known.WordKind, 0, null, null, null, null, a.Is, null, null);
 
     [Rule]
-    static Facts<Forming> WordsOfMembers(Table<LooksIn> all, Table<Valued> values) =>
-        from need in all.Rows
+    static Facts<Forming> WordsOfMembers(Table<LooksAt> all, Table<Valued> values) =>
+        from need in all
         from member in need.Node.Second from type in member.Type from known in type.LaidOut
         join a in values on new { need.In, Node = member, Piece = 0 } equals new { a.In, a.Node, a.Piece }
         select new Forming(null, need.In, need.Node, 6, need.In.Body, QuantityKind.Words, known.WordShape, known.Words, known.WordKind, 0, null, null, null, null, a.Is, null, null);
 
     [Rule]
-    static Facts<Forming> WordsSought(Table<LooksIn> all, Table<Valued> values, Table<Valued> others) =>
-        from need in all.Rows
+    static Facts<Forming> WordsSought(Table<LooksAt> all, Table<Valued> values, Table<Valued> others) =>
+        from need in all
         join a in values on new { need.In, Node = need.Node, Piece = 5 } equals new { a.In, a.Node, a.Piece }
         join b in others on new { need.In, Node = need.Node, Piece = 6 } equals new { b.In, b.Node, b.Piece }
         select new Forming(null, need.In, need.Node, 7, need.In.Body, QuantityKind.Both, null, a.Is.Size + b.Is.Size, Primitive.Bool, 0, null, null, null, null, a.Is, b.Is, null);
 
     [Rule]
-    static Facts<Forming> InGrowing(Table<LooksIn> all, Table<Valued> values, Table<Valued> others) =>
-        from need in all.Rows
+    static Facts<Forming> InGrowing(Table<LooksAt> all, Table<Valued> values, Table<Valued> others) =>
+        from need in all
         from set in need.Node.First
         join a in values on new { need.In, Node = need.Node, Piece = 7 } equals new { a.In, a.Node, a.Piece }
         join b in others on new { need.In, Node = set, Piece = 0 } equals new { b.In, b.Node, b.Piece }
