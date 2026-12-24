@@ -178,6 +178,9 @@ sealed class PlanDivision
 
     public IReadOnlyDictionary<int, int> SpreadsFrom { get; } = new Dictionary<int, int>();
 
+    /// <summary>The parts of bodies of such repeats that go over rows of their own. See <see cref="Rules.SpreadPart"/>.</summary>
+    public ILookup<(int Partition, Label Body), (int Part, Label Rows, int Earlier)> SpreadParts { get; } = Array.Empty<int>().ToLookup(_ => (0, default(Label)), _ => (0, default(Label), 0));
+
     public ILookup<int, int> LaidOut { get; } = Array.Empty<int>().ToLookup(_ => 0);
 
     /// <summary>The steps of a plan, by their numbers.</summary>
@@ -345,6 +348,7 @@ sealed class PlanDivision
         (Parts, Declared, Tables) = (flat.Parts, tables.Tables, [.. tables.Tables.Select(t => t.Name)]);
         WaitsOf = output.WaitsOn.OrderBy(w => w.Read.Index).ToLookup(w => w.Rule.Index, w => w.Read.Index);
         SpreadsFrom = output.SpreadsFrom.ToDictionary(s => s.Rule.Index, s => s.From.Index);
+        SpreadParts = output.SpreadPart.OrderBy(x => x.Part).ToLookup(x => (x.In.Index, x.Body), x => (x.Part, x.Rows, Earlier: x.Earlier is { } of ? of.Index : -1));
         LaidOut = output.LaidColumn.OrderBy(c => c.Place).ToLookup(c => c.Rule.Index, c => c.Column.Index);
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
         Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));

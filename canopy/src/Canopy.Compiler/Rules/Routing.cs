@@ -476,11 +476,11 @@ public static class Routing
         typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(byte)],
     Stages = [
         typeof(Beginning), typeof(StateCounting), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
-        typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(Guarding), typeof(SpreadDividing), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
+        typeof(Collecting), typeof(FlowTables), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(Guarding), typeof(SpreadDividing), typeof(SpreadTelling), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
         typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(Untelling), typeof(NestingOfBodies), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(CutAt), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks), typeof(FactRead), typeof(ReferenceList),
         typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(SameSide), typeof(IsQuickAlong), typeof(SpreadsFrom), typeof(WaitsOn), typeof(LaidColumn),
-        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold)])]
+        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold), typeof(SpreadPart)])]
 public static partial class RuleDividing;
