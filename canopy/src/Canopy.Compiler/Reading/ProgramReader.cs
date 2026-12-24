@@ -255,14 +255,12 @@ sealed class ProgramReader
             var tables = flat.Tables;
             var typeNames = names.Types.Where(t => t.Key is NamedType).ToDictionary(t => t.Value.Index, t => ((NamedType)t.Key).Name);
             var broken = output.IsBrokenStage.Select(s => s.Stage.Index).ToHashSet();
-            var after = output.StepAfter.ToDictionary(s => (s.Stage, s.Step), s => s.Steps);
-            var places = output.HoldsAt.ToDictionary(h => (h.Stage.Index, h.Holder.Index), h => h.Place);
+            var places = output.StagePlace.ToDictionary(p => (p.Stage.Index, p.Step.Index), p => p.Place);
             var steps = output.RuleInStage.ToLookup(r => r.Stage.Index);
             var made = output.MadeIn.ToLookup(m => m.Stage.Index, m => tables[m.Fact.Index].Name);
             var plans = stages.Index().Select(s => !s.Item.IsStage || broken.Contains(s.Index) ? null : s.Item.Plan ?? new Stage(
                 Names.Of(s.Item.Symbol), s.Item.Reads!.ToSeq(), made[s.Index].OrderBy(f => f, StringComparer.Ordinal).ToSeq(),
-                steps[s.Index].GroupBy(r => r.Step).OrderBy(g => after.TryGetValue((g.First().Stage, g.Key), out var count) ? count : 0)
-                    .ThenBy(g => places[(s.Index, held[g.Key.Index].Holder)]).ThenBy(g => g.Key.Index).Select(StepOf).ToSeq())).ToList();
+                steps[s.Index].GroupBy(r => r.Step).OrderBy(g => places[(s.Index, g.Key.Index)]).Select(StepOf).ToSeq())).ToList();
 
             var usedTypes = output.BundledType.Select(b => (In: b.In?.Index ?? -1, Is: typeNames.GetValueOrDefault(b.Type.Index))).Where(b => b.Is is not null).ToLookup(b => b.In, b => b.Is!);
             var usedTables = output.BundledTable.ToLookup(b => b.In?.Index ?? -1, b => tables[b.Table.Index].Name);

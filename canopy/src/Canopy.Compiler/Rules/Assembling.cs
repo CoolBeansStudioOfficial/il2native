@@ -79,6 +79,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>For how many steps one must wait. In this order everything that a step reads is finished.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct StepAfter(Ref<StageClass> Stage, Ref<HeldRule> Step, int Steps);
 
+/// <summary>The same, and none where it waits for none.</summary>
+[Fact(Combine.Max)] public readonly partial record struct StepWaits(Ref<StageClass> Stage, Ref<HeldRule> Step, int Steps);
+
+/// <summary>The place of a step among those of its stage: after those that it waits for fewer steps than, and else where its class was named.</summary>
+[Fact(Combine.Only)] public readonly partial record struct StagePlace(Ref<StageClass> Stage, Ref<HeldRule> Step, int Place);
+
 [Fact(Combine.Any)] public readonly partial record struct IsLooping(Ref<StageClass> Stage, Ref<HeldRule> Step);
 
 [Fact(Combine.Min)] public readonly partial record struct FirstLoop(Ref<StageClass> Stage, Ref<HeldRule> Step);
@@ -129,6 +135,19 @@ namespace Canopy.Compiler.Rules;
 public static class Assembling
 {
     // Classes with rules.
+
+    [Rule] static Facts<StepWaits> Waiting(Table<RuleInStage> all) => from one in all select new StepWaits(one.Stage, one.Step, 0);
+
+    [Rule] static Facts<StepWaits> Waited(Table<StepAfter> all) => from one in all select new StepWaits(one.Stage, one.Step, one.Steps);
+
+    [Rule]
+    static Facts<StagePlace> Placing(Table<StepWaits> all, Table<HoldsAt> holds) =>
+        from one in (
+            from step in all
+            join at in holds on new { step.Stage, Holder = step.Step.In } equals new { at.Stage, at.Holder }
+            orderby step.Stage, step.Steps, at.Place, step.Step
+            select step).Number()
+        select new StagePlace(one.Row.Stage, one.Row.Step, one.Position);
 
     [Rule] static Facts<FirstHeld> FirstRules(Table<HeldRule> rules) => from rule in rules.Rows select new FirstHeld(rule.In, rule);
 
