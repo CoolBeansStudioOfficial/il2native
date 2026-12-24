@@ -5,8 +5,14 @@ namespace Canopy.Compiler.Rules;
 // The conditions of a rule that comes in the place of others: its tests in the order of what they are for, a test that is a conjunction as
 // many as it has parts, and last that things are what is written for them.
 
-/// <summary>A part of a test that is still to be looked at, as it is written, and its place among the parts.</summary>
-[Fact(Combine.Any)] public readonly partial record struct PartOfTest(Ref<Basis> In, int Depth, Ref<Item> Test, long Place, long Width, Ref<At> Source, Ref<At> Is);
+/// <summary>That something is written as a part of a condition.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsWritten(Ref<Basis> By, Ref<At> Is);
+
+/// <summary>How many conditions what is written is: one, or as many as the two that it joins together.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Conditions(Ref<Basis> By, Ref<At> Is, long Count);
+
+/// <summary>A part of a test that is still to be looked at, as it is written, and how many conditions come before it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct PartOfTest(Ref<Basis> In, int Depth, Ref<Item> Test, long Place, Ref<At> Source, Ref<At> Is);
 
 /// <summary>That what is written for a term reads as the term itself.</summary>
 [Fact(Combine.Union)] public readonly partial record struct WritesAlike(Ref<Basis> By, Ref<At> At);
@@ -16,12 +22,13 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Is">What is written.</param>
 [Fact(Combine.Any)] public readonly partial record struct NewCondition(Ref<Basis> In, int Last, int Depth, Ref<Item> Test, long Place, TestKind Kind, Ref<At> Source, Ref<At> Is);
 
-[Stage(Reads = [typeof(Term), typeof(Typed), typeof(Basis), typeof(At), typeof(AtA), typeof(AtB), typeof(AtC), typeof(IsSaidAs), typeof(NewRule), typeof(NewTest)], Rules = [typeof(Conditioning)])]
+[Stage(Reads = [typeof(Term), typeof(Typed), typeof(Basis), typeof(At), typeof(AtA), typeof(AtB), typeof(AtC), typeof(IsSaidAs), typeof(NewRule), typeof(NewTest)], Rules = [typeof(Reaching1), typeof(Counting1), typeof(Conditioning)])]
 public static class Rewriting
 {
-    const long WholeWidth = 4611686018427387904L;
+    /// <summary>More conditions than any rule has.</summary>
+    internal const long Endless = 4611686018427387904L;
 
-    static bool IsConjunction(Ref<Term> term) =>
+    internal static bool IsConjunction(Ref<Term> term) =>
         term.Kind == NodeKind.Binary && term.Number == (int)BinaryKind.And && term.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool;
 
     [Rule]
@@ -30,7 +37,7 @@ public static class Rewriting
         join test in tests on rule.By equals test.In
         where test.Kind == TestKind.Plain
         join one in said on new { By = rule.By, At = test.At } equals new { one.By, one.At }
-        select new PartOfTest(rule.By, test.Depth, test.Test, 0L, WholeWidth, test.At, one.Other);
+        select new PartOfTest(rule.By, test.Depth, test.Test, 0L, test.At, one.Other);
 
     [Rule]
     static Facts<NewCondition> Plain(Table<PartOfTest> all) =>
@@ -80,25 +87,74 @@ public static class Rewriting
         select new NewCondition(rule.By, 1, test.Depth, test.Test, 0L, TestKind.Same, test.At, one.Other);
 }
 
+// What is written for each part of a test that is a conjunction.
+
+[Repeat(BoundedBy = "how deep conditions are")]
+static class Reaching1
+{
+    [Rule]
+    static Facts<IsWritten> Tests(Table<NewRule> rules, Table<NewTest> tests, Table<IsSaidAs> said) =>
+        from rule in rules
+        join test in tests on rule.By equals test.In
+        where test.Kind == TestKind.Plain
+        join one in said on new { By = rule.By, At = test.At } equals new { one.By, one.At }
+        select new IsWritten(rule.By, one.Other);
+
+    [Rule]
+    static Facts<IsWritten> Left(Table<IsWritten> all, Table<AtA> parts, Table<IsSaidAs> said) =>
+        from one in all
+        where Rewriting.IsConjunction(one.Is.Term)
+        join part in parts on one.Is equals part.Of
+        join other in said on new { By = one.By, At = part.Part } equals new { other.By, other.At }
+        select new IsWritten(one.By, other.Other);
+
+    [Rule]
+    static Facts<IsWritten> Right(Table<IsWritten> all, Table<AtB> parts, Table<IsSaidAs> said) =>
+        from one in all
+        where Rewriting.IsConjunction(one.Is.Term)
+        join part in parts on one.Is equals part.Of
+        join other in said on new { By = one.By, At = part.Part } equals new { other.By, other.At }
+        select new IsWritten(one.By, other.Other);
+}
+
+[Repeat(BoundedBy = "how deep conditions are")]
+static class Counting1
+{
+    [Rule] static Facts<Conditions> One(Table<IsWritten> all) => from one in all where !Rewriting.IsConjunction(one.Is.Term) select new Conditions(one.By, one.Is, 1L);
+
+    [Rule]
+    static Facts<Conditions> Both(Table<IsWritten> all, Table<AtA> lefts, Table<AtB> rights, Table<IsSaidAs> said, Table<IsSaidAs> also, Table<Conditions> ones, Table<Conditions> others) =>
+        from one in all
+        where Rewriting.IsConjunction(one.Is.Term)
+        join left in lefts on one.Is equals left.Of
+        join right in rights on one.Is equals right.Of
+        join a in said on new { By = one.By, At = left.Part } equals new { a.By, a.At }
+        join b in also on new { By = one.By, At = right.Part } equals new { b.By, b.At }
+        join x in ones on new { By = one.By, Is = a.Other } equals new { x.By, x.Is }
+        join y in others on new { By = one.By, Is = b.Other } equals new { y.By, y.Is }
+        where x.Count < Rewriting.Endless && y.Count < Rewriting.Endless
+        select new Conditions(one.By, one.Is, x.Count + y.Count);
+}
+
 [Repeat(BoundedBy = "how deep conditions are")]
 static class Conditioning
 {
-    static bool IsConjunction(Ref<Term> term) =>
-        term.Kind == NodeKind.Binary && term.Number == (int)BinaryKind.And && term.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive == Primitive.Bool;
-
     [Rule]
     static Facts<PartOfTest> Left(Table<PartOfTest> all, Table<AtA> parts, Table<IsSaidAs> said) =>
         from one in all
-        where IsConjunction(one.Is.Term)
+        where Rewriting.IsConjunction(one.Is.Term)
         join part in parts on one.Is equals part.Of
         join other in said on new { By = one.In, At = part.Part } equals new { other.By, other.At }
-        select new PartOfTest(one.In, one.Depth, one.Test, one.Place, one.Width / 2L, one.Source, other.Other);
+        select new PartOfTest(one.In, one.Depth, one.Test, one.Place, one.Source, other.Other);
 
     [Rule]
-    static Facts<PartOfTest> Right(Table<PartOfTest> all, Table<AtB> parts, Table<IsSaidAs> said) =>
+    static Facts<PartOfTest> Right(Table<PartOfTest> all, Table<AtA> lefts, Table<AtB> parts, Table<IsSaidAs> said, Table<IsSaidAs> also, Table<Conditions> counts) =>
         from one in all
-        where IsConjunction(one.Is.Term)
+        where Rewriting.IsConjunction(one.Is.Term) && one.Place < Rewriting.Endless
+        join left in lefts on one.Is equals left.Of
+        join before in also on new { By = one.In, At = left.Part } equals new { before.By, before.At }
+        join count in counts on new { By = one.In, Is = before.Other } equals new { count.By, count.Is }
         join part in parts on one.Is equals part.Of
         join other in said on new { By = one.In, At = part.Part } equals new { other.By, other.At }
-        select new PartOfTest(one.In, one.Depth, one.Test, one.Place + one.Width / 2L, one.Width / 2L, one.Source, other.Other);
+        select new PartOfTest(one.In, one.Depth, one.Test, one.Place + count.Count, one.Source, other.Other);
 }

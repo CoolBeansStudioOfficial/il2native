@@ -575,7 +575,9 @@ class CpuRun
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
         workers.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet }));
-        arrays.Learn(kernel, 0, rows, parts.Sum(p => (long)p.Count));
+        var total = 0L;
+        foreach (var part in parts) total += part.Count;
+        arrays.Learn(kernel, 0, rows, total);
         Collect(parts, produce.Made, produce.Writes);
     }
 
@@ -909,7 +911,10 @@ class CpuRun
         }
     }
 
-    protected string Kinds(int[] of) => string.Concat(of.Select(c => schedule.Columns[c]));
+    protected string Kinds(int[] of) => string.Create(of.Length, (of, schedule.Columns), static (kinds, from) =>
+    {
+        for (var i = 0; i < kinds.Length; i++) kinds[i] = from.Columns[from.of[i]];
+    });
 
     /// <summary>
     /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to

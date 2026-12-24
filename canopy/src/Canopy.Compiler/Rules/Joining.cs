@@ -133,6 +133,8 @@ public enum WalkDeed { Over, Ask, Apply }
 
 [Fact(Combine.Any)] public readonly partial record struct IsNear(Ref<WalkStep> Step);
 
+[Fact(Combine.Any)] public readonly partial record struct IsFar(Ref<WalkStep> Step);
+
 /// <summary>What a way does at a step of rows that are taken round a circle.</summary>
 public enum TurnKind
 {
