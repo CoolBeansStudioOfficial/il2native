@@ -226,11 +226,11 @@ public enum KernelForm
     /// <summary>One of the kernels of a repeat whose facts spread, and one that says what a link does to a value. See <see cref="SpreadDividing"/>.</summary>
     Spread, Link,
 
-    /// <summary>One of the kernels of a repeat whose facts go along links both ways. See <see cref="Uniting"/>.</summary>
-    Unite,
-
     /// <summary>Goes along chains, where what a row gets depends on others.</summary>
     Tree,
+
+    /// <summary>The kernel by which facts spread, in rounds: there are too many for an entry of a queue to say which it is of.</summary>
+    SpreadInRounds,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

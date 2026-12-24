@@ -67,7 +67,7 @@ sealed partial class Passes
 
     RuleMerging.Output Run()
     {
-        var result = RuleMerging.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => RuleMerging.Run(input, Device.SingleCore, options));
         return result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
     }
 

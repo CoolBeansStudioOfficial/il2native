@@ -17,6 +17,15 @@ public enum OperandForm
 
     /// <summary>One of several values that a function gave. The text is what they are called together.</summary>
     Item,
+
+    /// <summary>The number of the row, or what the numbers of the rows are called where there are several.</summary>
+    Row, Rows,
+
+    /// <summary>One of how many bytes and the words with them, that a function gave. The text is what they are called together.</summary>
+    Part,
+
+    // What is read from the plan before it is written: a text that it says, or a number that is written there.
+    Said, Written,
 }
 
 /// <summary>What operands are called, and how numbers are written, in the language of each back end.</summary>
@@ -25,6 +34,9 @@ static class Constants
     public static Write Of(Ref<Operand> operand, Target target, bool isVector) => operand.By switch
     {
         OperandForm.Text => Write.Bytes(operand.Text),
+        OperandForm.Row => Write.Text("i"),
+        OperandForm.Rows => Write.Text("rows"),
+        OperandForm.Part => Write.Bytes(operand.Text) + (operand.Number == 0 ? Write.Text(".size") : operand.Number == 1 ? Write.Text(".first") : operand.Number == 2 ? Write.Text(".second") : Write.Text(".third")),
         OperandForm.Number => isVector ? OfVector(operand.Kind, operand.Number)
             : target switch { Target.Cpu => OfCpu(operand.Kind, operand.Number), Target.Cuda => OfCuda(operand.Kind, operand.Number), _ => OfWebGpu(operand.Kind, operand.Number) },
         OperandForm.Member => target switch { Target.Cpu => Write.Text("at"), Target.Cuda => Write.Text("(int)place"), _ => Write.Text("bitcast<i32>(place)") },

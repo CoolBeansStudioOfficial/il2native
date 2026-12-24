@@ -17,10 +17,8 @@ sealed partial class WgslKernels
     /// <param name="first">What to do with the rows of rules that wait for no fact.</param>
     /// <param name="given">The row counts of all there is to begin with.</param>
     /// <param name="uses">What the rows of each fact are for, and then those of all that is given.</param>
-    /// <param name="recordWords">How many words say all of a fact.</param>
-    public KernelReads AddAdvance(
-        IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first,
-        out IReadOnlyList<int> given, out IReadOnlyList<int> uses, out IReadOnlyList<WgslPart> parts, out int recordWords)
+    /// <param name="record">How many words say all of a fact, as the rules say.</param>
+    public KernelReads AddAdvance(IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first, int record, out IReadOnlyList<WgslPart> parts)
     {
         int WordsOf(IEnumerable<int> columns) => columns.Sum(c => recorder.IsWide(c) ? 2 : 1);
 
@@ -28,17 +26,15 @@ sealed partial class WgslKernels
         List<(int First, int Count, int Others)> words = [.. facts.Select(f => f.Keys.Count > 0
             ? (1, WordsOf(f.Keys.Take(f.KeyColumns)), WordsOf(f.Keys.Skip(f.KeyColumns)))
             : (1 + WordsOf(f.Known), f.Identity, f.Held.Count - f.Identity))];
-        var record = recordWords = 1 + facts.Max(f => WordsOf(f.Known) + f.Held.Count);
         recorder.Records = [.. facts.Select(f => new FactRecord(
             f.Known, [.. f.Known.Select((_, i) => 1 + WordsOf(f.Known.Take(i)))], [.. f.Held.Select((_, i) => 1 + WordsOf(f.Known) + i)], WordsOf(f.Known), f.Nesting))];
-        given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];
+        List<int> given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];
         List<IReadOnlyList<IReadOnlyList<FlowStage>>> sources =
         [
             .. facts.Select(f => (IReadOnlyList<IReadOnlyList<FlowStage>>)f.Uses),
             .. facts.Select((f, k) => (IReadOnlyList<IReadOnlyList<FlowStage>>)[[new((w, _) => { var (values, compared) = f.Candidate(w); w.Insert(k, values, compared); }, -1)]]),
             .. first.Select(f => (IReadOnlyList<IReadOnlyList<FlowStage>>)[f.Stages]),
         ];
-        uses = [.. sources.Select(s => s.Count)];
         var all = sources.SelectMany(s => s).ToList();
         var most = all.Max(u => u.Count);
         parts = [.. Enumerable.Range(0, most).Select(p => new WgslPart(all.Any(u => u.Count == p + 1), all.Any(u => u.Count > p + 1), all.Any(u => u.Count > p + 1 && u[p + 1].Next >= 0)))];

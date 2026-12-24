@@ -61,7 +61,7 @@ public enum Parameter
     PushKernel = 32 * (int)CommandKind.Push, PushFacts, PushReads, PushCounts, PushMarks, PushChanged, PushNews, PushRounds, PushTimes, PushSpreads, PushLinks, PushImproving,
     UnpackBits = 32 * (int)CommandKind.Unpack, UnpackWords, UnpackKept, UnpackIndex,
     CountKernel = 32 * (int)CommandKind.Count, CountRows, CountReads, CountCounts, CountNumbers, CountResults,
-    MarkKernel = 32 * (int)CommandKind.Mark, MarkRows, MarkReads, MarkCounts, MarkMarks, MarkChanged,
+    MarkKernel = 32 * (int)CommandKind.Mark, MarkRows, MarkReads, MarkCounts, MarkMarks, MarkChanged, MarkSwept, MarkSweptRows, MarkUnspread, MarkLeft,
     LoopLimit = 32 * (int)CommandKind.Loop, LoopRounds, LoopBody,
     BreakCounts = 32 * (int)CommandKind.Break,
     CarryFrom = 32 * (int)CommandKind.Carry, CarryTo, CarryCountsFrom, CarryCountsTo,
@@ -95,6 +95,9 @@ public enum Parameter
     /// <summary>The same for those that come in lists: where the facts about the row begin, and how many there are, or -1 for a set that is unknown.</summary>
     TableFirst, TableCount,
 
+    /// <summary>For a fact of a repeat: the rows that are new, and the rows that new or changed facts are about.</summary>
+    TableNew, TableChanged,
+
     /// <summary>For facts that state a nesting: how deep each is nested.</summary>
     TableNesting,
 
@@ -124,6 +127,9 @@ public enum Parameter
 
     /// <summary>For facts that have a place for each row that they could be about: whether it has one, and the value or the word that orders it.</summary>
     PlaceIsThere, PlaceValue,
+
+    /// <summary>A column of what one of those that make a fact has made, by a kernel that is there once for each of them. The number is that of the table.</summary>
+    AtHandColumn,
 }
 
 /// <summary>

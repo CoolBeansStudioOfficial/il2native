@@ -12,7 +12,13 @@ public abstract class Device
     {
     }
 
-    /// <summary>One processor core, running the rules as the C# they are written in.</summary>
+    /// <summary>
+    /// One processor core, running the rules as the C# they are written in. In a browser that C# is run by Mono, whose
+    /// conversions from <see cref="float"/> and <see cref="double"/> to whole numbers give other results than .NET elsewhere when
+    /// the number is out of range or NaN, and to 8 and 16 bits also below zero, and from a <see cref="long"/> or
+    /// <see cref="ulong"/> to a <see cref="float"/> some large numbers are rounded the other way. So scalar gives other bytes
+    /// there for rules that convert such numbers. Every other device gives .NET's.
+    /// </summary>
     public static Device Scalar { get; } = new ScalarDevice();
 
     /// <summary>Every processor core, running generated C# over whole columns.</summary>
@@ -122,7 +128,10 @@ public enum RunStatus
 /// fact, which has a space in it.
 /// </summary>
 /// <param name="Rule">The rule's name.</param>
-/// <param name="Rows">The rows it produced, over every round, or -1 if only an unsolved run would count them.</param>
+/// <param name="Rows">
+/// The rows it produced, over every round. A solved program does not count what it has solved away or does at once. Reading the report of such a
+/// run has the rules run unsolved once, to count them.
+/// </param>
 /// <param name="Rounds">How many times it ran.</param>
 /// <param name="Time">The time it took, over every round. A rule that is one with others shares theirs, and has none of its own.</param>
 public sealed record RuleCost(string Rule, long Rows, int Rounds, TimeSpan Time)
@@ -187,7 +196,7 @@ public sealed class RunResult<O> where O : class
     public TimeSpan Preparation { get; internal init; }
 
     /// <summary>
-    /// What each rule cost. In a solved program, a rule whose facts were solved away has no rows and no time of its own, and its
+    /// What each rule cost. In a solved program, a rule whose facts were solved away has no time of its own, and its
     /// <see cref="RuleCost.Operation"/> says what took it in.
     /// </summary>
     public IReadOnlyList<RuleCost> Costs => field ??= FindCosts is null ? costs : FindCosts(costs);

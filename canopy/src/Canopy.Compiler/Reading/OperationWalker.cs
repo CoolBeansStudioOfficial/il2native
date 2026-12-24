@@ -74,6 +74,7 @@ sealed class OperationWalker(Model model)
     readonly Dictionary<IMethodSymbol, Code> codeOf = new(SymbolEqualityComparer.Default);
     readonly Dictionary<ISymbol, Aim> aimOf = new(SymbolEqualityComparer.Default);
     readonly Dictionary<ITypeSymbol, PlanType?> typeOf = new(SymbolEqualityComparer.IncludeNullability);
+    readonly Dictionary<ITypeSymbol, (Shape Shape, bool IsRow)> kindOf = new(SymbolEqualityComparer.Default);
     readonly Dictionary<string, bool> soundness = new(StringComparer.Ordinal);
     readonly Dictionary<string, List<(string Owner, string Short, string Column)>> sequences = new(StringComparer.Ordinal);
     readonly HashSet<PlanType> types = [.. Always];
@@ -247,15 +248,16 @@ sealed class OperationWalker(Model model)
     /// <summary>The type in a plan, or null if it has none.</summary>
     PlanType? TypeOf(ITypeSymbol? type)
     {
-        if (!CanBeInPlan(type)) return null;
-        if (typeOf.TryGetValue(type!, out var known)) return known;
+        if (type is null) return null;
+        if (typeOf.TryGetValue(type, out var known)) return known;
+        if (!CanBeInPlan(type)) return typeOf[type] = null;
 
         // The model was asked about all types at once. One that a plan does not have is said to be wrong only where it is needed.
-        if (model.IsFit(type!) is null) model.Learn([type!]);
-        var found = model.IsFit(type!) == true ? model.Type(type!, null) : null;
+        if (model.IsFit(type) is null) model.Learn([type]);
+        var found = model.IsFit(type) == true ? model.Type(type, null) : null;
         if (found is not null && IsSound(found)) types.Add(found);
         else found = null;
-        return typeOf[type!] = found;
+        return typeOf[type] = found;
     }
 
     /// <summary>Whether all tables are well formed that a type is about.</summary>
@@ -319,9 +321,13 @@ sealed class OperationWalker(Model model)
         while (operation is IParenthesizedOperation inner) operation = inner.Operand;
         var item = Add(Form.Other, parent, operation);
         item.Symbol = operation.Type;
-        item.Shape = ShapeOf(operation.Type);
-        item.IsRow = operation.Type is { SpecialType: SpecialType.None } type && Model.IsTable(type);
-        if (item.Shape != Shape.Write) item.Type = TypeOf(operation.Type);
+        if (operation.Type is { } type)
+        {
+            if (!kindOf.TryGetValue(type, out var kind)) kindOf[type] = kind = (ShapeOf(type), type.SpecialType == SpecialType.None && Model.IsTable(type));
+            (item.Shape, item.IsRow) = kind;
+            if (kind.Shape != Shape.Write) item.Type = TypeOf(type);
+        }
+
         Fill(item, operation);
         item.Leave = time++;
         return item;

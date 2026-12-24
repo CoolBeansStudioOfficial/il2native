@@ -6,5 +6,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Translated before (tools/give-out.ps1), the compiler is only complete with AVX2: without it the translator leaves every
+         kernel that uses Vector<T> to the run. Methods of other assemblies are translated into it too, and each is checked against
+         what runs. -->
+    <PublishReadyToRunCrossgen2ExtraArgs Condition="'$(PublishReadyToRun)' == 'true' And $(RuntimeIdentifier.EndsWith('-x64'))">--opt-cross-module:*;--instruction-set:x86-64-v3</PublishReadyToRunCrossgen2ExtraArgs>
   </PropertyGroup>
 </Project>

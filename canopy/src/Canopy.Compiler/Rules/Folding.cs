@@ -10,13 +10,47 @@ namespace Canopy.Compiler.Rules;
 // A result that every row has goes to the place of its row. Where only some have one, a total counts them and says where each goes. If that
 // is not possible, each row says whether it has one, and they are gathered afterwards. What goes to other rows' places has a pass of its own.
 
-/// <summary>How many values all that is carried in a solution can have together.</summary>
-[Table] public readonly partial record struct StatesIn(Ref<Node> Solution, int Number);
+/// <summary>A state that a rule carries, and how many values it can have.</summary>
+/// <param name="Place">Its place among those of the rule.</param>
+[Table] public readonly partial record struct CarriedCount(Ref<Node> State, Ref<Owner> Owner, int Place, int Number);
 
-/// <summary>The places for the pieces that a row writes.</summary>
-/// <param name="Number">How many: as many as the longest row needs.</param>
-/// <param name="Input">The bytes that some of them are copied from, if any are.</param>
-[Table] public readonly partial record struct PiecesIn(Ref<Node> Output, int Number, Ref<Declared>? Input);
+/// <summary>A solution, its rule, and how many states that carries.</summary>
+[Table] public readonly partial record struct SolutionStates(Ref<Node> Solution, Ref<Owner> Owner, int Count);
+
+/// <summary>How many values the states of a rule before one have together, up to the largest number there is.</summary>
+[Fact(Combine.Only)] public readonly partial record struct CarriedUpTo(Ref<Owner> Owner, int Place, long Count);
+
+/// <summary>How many values all that is carried in a solution can have together.</summary>
+[Fact(Combine.Any)] public readonly partial record struct StatesIn(Ref<Node> Solution, int Number);
+
+/// <summary>A carried state as a digit of the number of all of them. The first counts for the least.</summary>
+/// <param name="Number">How many values it has.</param>
+/// <param name="Base">How much one of them counts for.</param>
+[Fact(Combine.Any)] public readonly partial record struct DigitOf(Ref<Node> State, int Number, int Base);
+
+[Repeat(BoundedBy = "how many states a rule carries")]
+static class CarriedMultiplying
+{
+    [Rule] static Facts<CarriedUpTo> Begin(Table<SolutionStates> all) => from one in all.Rows select new CarriedUpTo(one.Owner, 0, 1);
+
+    [Rule]
+    static Facts<CarriedUpTo> Next(Table<CarriedUpTo> all, Table<CarriedCount> states) =>
+        from one in all.Rows
+        join state in states.Rows on new { one.Owner, one.Place } equals new { state.Owner, state.Place }
+        select new CarriedUpTo(one.Owner, one.Place + 1, Math.Min(one.Count * state.Number, int.MaxValue));
+}
+
+[Stage(Reads = [typeof(CarriedCount), typeof(SolutionStates), typeof(Node), typeof(Owner), typeof(Together)], Rules = [typeof(CarriedMultiplying)])]
+public static class StateCounting
+{
+    [Rule]
+    static Facts<DigitOf> Digits(Table<CarriedCount> states, Table<CarriedUpTo> before) =>
+        from state in states.Rows join one in before.Rows on new { state.Owner, state.Place } equals new { one.Owner, one.Place } select new DigitOf(state.State, state.Number, (int)one.Count);
+
+    [Rule]
+    static Facts<StatesIn> Solutions(Table<SolutionStates> all, Table<CarriedUpTo> before) =>
+        from one in all.Rows join last in before.Rows on new { one.Owner, Place = one.Count } equals new { last.Owner, last.Place } select new StatesIn(one.Solution, (int)last.Count);
+}
 
 /// <summary>That something needs a total of the rows before a row, or anything else that is carried to it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsFromTotal(Ref<Node> Node);
@@ -29,6 +63,14 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A solution that a graphics card runs.</summary>
 /// <param name="Owner">The table whose rows it goes over, or whose ranges.</param>
 [Fact(Combine.Any)] public readonly partial record struct Folding(Ref<Partition> In, int Step, Ref<Node> Solved, Ref<Declared> Owner);
+
+/// <summary>Where a result is once the kernels have run.</summary>
+/// <param name="IsAppended">Whether its facts come after those that others made, in columns of their own.</param>
+/// <param name="Rows">How many there are, if so.</param>
+/// <param name="IsTaken">Whether only those that are there were taken from the rows.</param>
+/// <param name="Flags">Which rows have one, if <paramref name="IsFlagged"/>.</param>
+/// <param name="Skipped">How many columns of the fact are not stored, since the row says them.</param>
+[Fact(Combine.Any)] public readonly partial record struct FoldedInto(Ref<Folding> Of, int Number, bool IsAppended, Label Rows, bool IsTaken, bool IsFlagged, Label Flags, int Skipped);
 
 /// <summary>That something is carried, if only how many rows have a result.</summary>
 [Fact(Combine.Any)] public readonly partial record struct HasMaps(Ref<Folding> Folding);
@@ -244,6 +286,17 @@ public static class FoldDividing
         select new FoldedResult(
             one, part.Place, part.Part, goes, isEvery, isCounted, goes != Landing.Place && !isEvery && !isCounted && !(goes == Landing.OwnPlace && IsReference(table)), isOnce && goes == Landing.Next && table.Combine != Combining.Union, 1, null);
 
+    static Label RowsInto(Ref<FoldedResult> one) =>
+        one.HasFlags ? Fold.Kept(one.Of.Solved.Number, one.Number) : one.IsCounted ? Fold.Counted(one.Of.Solved.Number, one.Number) : RowsOf(one.Of);
+
+    [Rule]
+    static Facts<FoldedInto> Into(Table<FoldedResult> results) =>
+        from one in results.Rows
+        where one.Goes != Landing.Bytes
+        select new FoldedInto(
+            one.Of, one.Number, one.Goes == Landing.Next, RowsInto(one), one.HasFlags, !one.IsEvery && one.HasFlags, Fold.Flags(one.Of.Solved.Number, one.Of.HasMaps, one.Number),
+            one.Goes == Landing.OwnPlace ? 1 : 0);
+
     [Rule] static Facts<CountedIn> CountsIn(Table<FoldedResult> results) => from one in results where one.IsCounted select new CountedIn(one.Of, 1);
 
     [Rule]
@@ -299,9 +352,9 @@ public static class FoldDividing
 
     // Arguments.
 
-    static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
+    internal static Label BodyOf(Ref<FoldCommand> one) => new(Parameter.ApplyKernel, Times.Of(one.Of.Solved.Number, one.Number), 0);
 
-    static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
+    internal static bool HasKernel(CommandKind kind) => kind is CommandKind.Apply or CommandKind.Update or CommandKind.Fold;
 
     /// <summary>The rows that a command goes over.</summary>
     static Label Over(Ref<FoldCommand> one) =>

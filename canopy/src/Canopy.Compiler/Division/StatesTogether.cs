@@ -14,14 +14,13 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
     public static IReadOnlyDictionary<SolveUp, StatesTogether> Of(IEnumerable<(Library Contents, SolveUp Tree)> given)
     {
         var known = new Dictionary<SolveUp, StatesTogether>();
-        var trees = new List<(SolveUp Tree, IReadOnlyList<IReadOnlyList<long>> Values)>();
+        var trees = new List<(SolveUp Tree, IReadOnlyList<IReadOnlyList<long?>> Values)>();
         var (types, functions, tableOf) = (new Dictionary<string, TypeDeclaration>(), new Dictionary<string, RowFunction>(), new Dictionary<string, TableDeclaration>());
         foreach (var (contents, tree) in given.DistinctBy(g => g.Tree))
         {
             var layouts = new Layouts(contents);
             var states = new Divider.States(layouts, tree.Start.Type);
-            if (states.Known(layouts) is not { } values) continue;
-            trees.Add((tree, values));
+            trees.Add((tree, states.Known(layouts)));
             foreach (var type in contents.Types) types.TryAdd(type.Name, type);
             foreach (var table in contents.Tables) tableOf.TryAdd(table.Name, table);
             foreach (var function in contents.Functions.Concat<RowFunction>(contents.Descriptions)) functions.TryAdd(function.Name, function);
@@ -36,7 +35,8 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
         {
             var place = input.WorkedTree.Add(new(owners[first + 2 * i], owners[first + 2 * i + 1], tree.SoFar.Id, tree.Child.Id, values[0].Count, values.Count));
             foreach (var (number, value) in values.Index())
-                foreach (var (leaf, part) in value.Index()) input.StateValue.Add(new(place, number, leaf, part));
+                foreach (var (leaf, part) in value.Index())
+                    if (part is { } known_) input.StateValue.Add(new(place, number, leaf, known_));
         }
 
         for (var i = 0; i < owners.Count; i++)
@@ -50,14 +50,15 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
                     case Loop loop: input.LoopNumbers.Add(new(node, loop.Start, loop.Step, loop.Count)); break;
                 }
 
-        var result = StateWorking.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => StateWorking.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var whole = output.IsAllKnown.Select(k => k.Tree.Index).ToHashSet();
         var found = output.ComesTo.ToLookup(c => output.WorkedCase[c.Case.Index].Tree.Index, c => (Case: output.WorkedCase[c.Case.Index], c.Number));
         foreach (var (i, (tree, values)) in trees.Index())
         {
             // The start comes first, and then all pairs in their order.
             var all = found[i].OrderBy(c => c.Case.One).ThenBy(c => c.Case.Other).Select(c => c.Number).ToList();
-            if (all.Count == values.Count * values.Count + 1) known.Add(tree, new(values.Count, all[0], all[1..]));
+            if (whole.Contains(i)) known.Add(tree, new(values.Count, all[0], all[1..]));
         }
 
         return known;

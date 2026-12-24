@@ -98,6 +98,9 @@ static class GpuComponents
         atomicStore(&heap[at(4u) + row], select(0u, 1u, a < at(3u) && b < at(3u) && a != b));
         """);
 
+    /// <summary>Words, bits, where it adds how many bits are set.</summary>
+    public static readonly string Marked = ForEach("atomicAdd(&heap[at(2u)], countOneBits(load(at(1u) + row)));");
+
     /// <summary>Rows, above, below, group. Rows that have no group yet know only themselves.</summary>
     public static readonly string Begin = ForEach("""
         if (load(at(3u) + row) != 0u) { return; }
@@ -302,5 +305,5 @@ static class GpuComponents
     /// <summary>Rows, group, first.</summary>
     public static readonly string Name = ForEach("atomicStore(&heap[at(1u) + row], load(at(2u) + row_of(load(at(1u) + row))));");
 
-    public static IReadOnlyList<string> All { get; } = [Unite, Shorten, United, Exists, Begin, Spread, LearnFurther, SpreadFar, PickEnds, Pick, PeelPicked, Stays, StaysFar, Assign, Compact, First, Name];
+    public static IReadOnlyList<string> All { get; } = [Marked, Unite, Shorten, United, Exists, Begin, Spread, LearnFurther, SpreadFar, PickEnds, Pick, PeelPicked, Stays, StaysFar, Assign, Compact, First, Name];
 }

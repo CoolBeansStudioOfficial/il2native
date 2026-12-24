@@ -46,7 +46,10 @@ sealed class Shortest
     /// <param name="Kinds">How much of each rule clauses say.</param>
     /// <param name="Flagged">The rows of facts that are gone over as the rows that these are about.</param>
     /// <param name="Spreads">For a rule that finds groups the repeats that find something of the rows in them.</param>
-    sealed record Look(IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, HashSet<object> Flagged, ILookup<object, int> Spreads);
+    /// <param name="Lines">For a rule of a tree or of groups the lines of the clauses that say it.</param>
+    sealed record Look(
+        IReadOnlyList<IReadOnlyList<string>> Mentions, IReadOnlyDictionary<object, SayingKind> Kinds, HashSet<object> Flagged, ILookup<object, int> Spreads,
+        IReadOnlyDictionary<object, IReadOnlyList<Dictation>> Lines);
 
     /// <summary>Leaves out the steps that nobody needs, and looks at the others.</summary>
     Look LookAt()
@@ -61,7 +64,7 @@ sealed class Shortest
         var stepOf = steps.SelectMany((s, i) => RulesOf(s).Select(_ => i));
         input.HeldByStep.AddRange([.. flat.Owners.Index().Where(o => o.Item is Rule).Zip(stepOf, (owner, step) => new HeldByStep(owners[owner.Index], all[step]))]);
         input.GivenOut.AddRange([.. outputs.Select(o => new GivenOut(names.TableOf(o)))]);
-        var result = SayingFinding.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => SayingFinding.Run(input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
 
         List<int> used = [.. made.IsOfUse.Select(s => s.Step.Index).Order()];
@@ -70,7 +73,9 @@ sealed class Shortest
         var mentions = made.StepMentions.ToLookup(m => m.Step.Index, m => names.Tables[m.Table.Index].Name);
         return new(
             [.. used.Select(i => (IReadOnlyList<string>)[.. mentions[i]])], made.SaidAs.ToDictionary(k => flat.Owners[k.Rule.Index], k => k.Kind, ReferenceEqualityComparer.Instance),
-            new(made.IsOverRows.Select(o => flat.Parts[o.Scan.Index])), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance));
+            new(made.IsOverRows.Select(o => flat.Parts[o.Scan.Index])), made.IsSpreadInGroups.Where(g => placeOf.ContainsKey(g.Repeat.Index)).ToLookup(g => flat.Owners[g.Groups.Index], g => placeOf[g.Repeat.Index], ReferenceEqualityComparer.Instance),
+            made.Dictated.GroupBy(l => l.Rule.Index).ToDictionary(
+                g => flat.Owners[g.Key], g => Dictation.InOrder(g.Select(l => new Dictation(l.Number, l.Does, l.Node is { } node ? flat.Parts[node.Index] : null, l.A, l.B, l.C, l.D))), ReferenceEqualityComparer.Instance));
     }
 
     // Clauses.
@@ -181,34 +186,55 @@ sealed class Shortest
 
     static readonly Dictionary<Local, Expr> NoNames = [];
 
-    /// <summary>What is so of rows of a tree: from the start, and because it is so of a parent.</summary>
-    Said[] TreeOf(int step, Rule rule)
+    /// <summary>The clauses that <see cref="Equating"/> wrote for a rule of a tree or of groups.</summary>
+    /// <param name="made">What the rule makes.</param>
+    /// <param name="group">For groups the fact of them, and the one that spreads.</param>
+    Said[] ClausesOf(int step, IReadOnlyList<Dictation> lines, string made, string? group, string? spread)
     {
-        var (down, made) = ((SolveDown)((Filter)rule.Rows).Input, (Emit)rule.Output);
-        var row = numbers.New(down.Row.Type);
-        var parent = Nodes.Replace(down.Parent, new Dictionary<int, Expr> { [down.ParentRow.Id] = row });
-        var becomes = Nodes.Replace(down.Step.Result, new Dictionary<int, Expr> { [down.Step.Row.Id] = row, [down.Step.State.Id] = new Local(Bool, Weighing.Here) });
-        (Expr, string?)[] items = [(row, down.Table), (becomes, null)];
-        var start = new Said(step, 0, ClauseKind.Start, made.Fact, new(made.Fact, Seq.Of<Expr>(row)), items, NoNames, down.Start, becomes);
-        return [start, start with { Kind = ClauseKind.Next, Items = [.. items, (new HasValue(Bool, parent), null), (new FactOf(Bool, new ValueOf(((OptionalType)parent.Type).Of, parent), made.Fact), null)] }];
-    }
+        var said = new Dictionary<int, Expr>();
+        var clauses = new List<(Said Clause, List<(Expr Is, string? Table)> Items)>();
+        Expr Of(int line) => said[line];
+        foreach (var line in lines)
+        {
+            if (line.Expression(Of, numbers) is { } expression)
+            {
+                said.Add(line.Number, expression);
+                continue;
+            }
 
-    /// <summary>What it takes for a fact of groups to reach everyone in one: that it spreads along each link, or against each.</summary>
-    Said[] LinksOf(int step, Collapse collapse, string group, string spread)
-    {
-        var link = numbers.New(collapse.Link.Type);
-        var row = new RefType(collapse.Table);
-        var (from, to) = (End(collapse.From), End(collapse.To));
-        Expr[] ends = [new HasValue(Bool, from), new HasValue(Bool, to)];
-        return [Reaching(ClauseKind.Along, GroupOf(from), GroupOf(to)), Reaching(ClauseKind.Back, GroupOf(to), GroupOf(from))];
+            switch (line.Does)
+            {
+                case Does.Here:
+                    said.Add(line.Number, new Local(Bool, Weighing.Here));
+                    break;
+                case Does.AsRow:
+                    said.Add(line.Number, new ValueOf(new RefType(((Collapse)line.Node!).Table), Of(line.A)));
+                    break;
+                case Does.GroupOf:
+                    said.Add(line.Number, new FactOf(new OptionalType(new RefType(((Collapse)line.Node!).Table)), Of(line.A), group!));
+                    break;
+                case Does.Unwrap:
+                    said.Add(line.Number, new ValueOf(((OptionalType)Of(line.A).Type).Of, Of(line.A)));
+                    break;
+                case Does.Spread or Does.Own:
+                    said.Add(line.Number, new FactOf(Bool, Of(line.A), line.Does == Does.Spread ? spread! : made));
+                    break;
+                case Does.Clause:
+                    var fact = spread ?? made;
+                    var items = new List<(Expr Is, string? Table)>();
+                    clauses.Add((new(step, 0, (ClauseKind)line.A, fact, new(fact, Seq.Of(Of(line.B))), items, NoNames, line.C < 0 ? null : Of(line.C), line.D < 0 ? null : Of(line.D)), items));
+                    break;
+                case Does.RowItem:
+                    clauses[^1].Items.Add((Of(line.A), line.Node is SolveDown down ? down.Table : ((Collapse)line.Node!).Links));
+                    break;
+                case Does.Item:
+                    clauses[^1].Items.Add((Of(line.A), null));
+                    break;
+                default: throw new NotSupportedException(line.Does.ToString());
+            }
+        }
 
-        Expr End(Expr end) => Nodes.Replace(end, new Dictionary<int, Expr> { [collapse.Link.Id] = link });
-
-        Expr GroupOf(Expr end) => new ValueOf(row, new FactOf(new OptionalType(row), new ValueOf(row, end), group));
-
-        Said Reaching(ClauseKind kind, Expr giver, Expr taker) => new(
-            step, 0, kind, spread, new(spread, Seq.Of(taker)),
-            [(link, collapse.Links), .. ends.Append(new FactOf(Bool, giver, spread)).Append(new Binary(Bool, BinaryKind.NotEqual, giver, taker)).Append(new Binary(Bool, BinaryKind.NotEqual, taker, giver)).Select(t => (t, (string?)null))], NoNames);
+        return [.. clauses.Select(c => c.Clause)];
     }
 
     // What is found.
@@ -225,13 +251,12 @@ sealed class Shortest
             {
                 var kind = look.Kinds.GetValueOrDefault(rule, SayingKind.More);
                 if (kind == SayingKind.Whole) said.Add(SaidOf(i, place, PartsOf(rule, look.Flagged)));
-                else if (kind == SayingKind.Tree) said.AddRange(TreeOf(i, rule));
+                else if (kind == SayingKind.Tree) said.AddRange(ClausesOf(i, look.Lines[rule], MadeBy(rule)!, null, null));
                 else if (kind == SayingKind.Groups)
                     foreach (var repeat in look.Spreads[rule])
                     {
-                        var collapse = (Collapse)rule.Rows;
-                        links.Add((kinds.Count, repeat, collapse.Table, said.Count));
-                        said.AddRange(LinksOf(i, collapse, MadeBy(rule)!, ((Repeat)steps[repeat]).Grows[0]));
+                        links.Add((kinds.Count, repeat, ((Collapse)rule.Rows).Table, said.Count));
+                        said.AddRange(ClausesOf(i, look.Lines[rule], MadeBy(rule)!, MadeBy(rule), ((Repeat)steps[repeat]).Grows[0]));
                     }
 
                 kinds.Add((i, MadeBy(rule), kind));
@@ -243,7 +268,8 @@ sealed class Shortest
         foreach (var fact in kinds.Select(k => k.Makes).Concat(outputs).Concat(look.Mentions.SelectMany(m => m))) if (fact is not null) names.LearnTable(fact);
         var formulas = new Formulas(names, input.Formula, said.SelectMany(s => s.Items.Select(i => i.Is).Concat(s.Named.Keys).Concat(s.Named.Values).Concat<object?>([s.Made, s.Begins]).OfType<object>()));
 
-        var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count))]);
+        var whole = input.AllOfIt.Add(new(0));
+        var turns = input.Turn.AddRange([.. steps.Select(s => new Turn(s is Repeat, RulesOf(s).Count, whole))]);
         var sayings = input.Saying.AddRange([.. kinds.Select(k => new Saying(turns[k.Step], k.Makes is null ? null : names.TableOf(k.Makes), k.Kind))]);
         var sayingOf = kinds.Select((k, i) => (k.Step, i)).GroupBy(k => k.Step).ToDictionary(g => g.Key, g => g.First().i);
         var makers = new Dictionary<string, int>();
@@ -262,9 +288,9 @@ sealed class Shortest
         input.Grouping.AddRange([.. links.Select(l => new Grouping(sayings[l.Saying], turns[l.Repeat], names.TableOf(l.Table), clauses[l.First], clauses[l.First + 1]))]);
         for (var i = 0; i < steps.Count; i++) input.Mention.AddRange([.. look.Mentions[i].Select(t => new Mention(turns[i], names.TableOf(t)))]);
         input.IsOutput.AddRange([.. outputs.Select(o => new IsOutput(names.TableOf(o)))]);
-        var result = DetourFinding.Run(input, Device.SingleCore);
+        var result = OwnRules.Finish(options => DetourFinding.Run(input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        if (made.GoesByRows.Count == 0 && made.FirstSpare.Count == 0) return false;
+        if (made.GoesByRows.Count == 0 && made.SpareNow.Count == 0) return false;
 
         var writing = new Writing(made, formulas, numbers);
         var gone = new HashSet<int>();
@@ -276,13 +302,12 @@ sealed class Shortest
             gone.Add(reader.Step);
         }
 
-        if (gone.Count == 0)
-            foreach (var spare in made.FirstSpare)
-            {
-                var (at, clause) = (spare.Step.Index, said[spare.Clause.Index]);
-                var repeat = (Repeat)steps[at];
-                steps[at] = repeat with { Rules = repeat.Rules.Where((_, i) => i != clause.Rule).Concat(writing.RulesFor(spare.Clause.Index, repeat.Rules[clause.Rule].Name, clause.Makes)).ToSeq() };
-            }
+        foreach (var spare in made.SpareNow)
+        {
+            var (at, clause) = (spare.Step.Index, said[spare.Clause.Index]);
+            var repeat = (Repeat)steps[at];
+            steps[at] = repeat with { Rules = repeat.Rules.Where((_, i) => i != clause.Rule).Concat(writing.RulesFor(spare.Clause.Index, repeat.Rules[clause.Rule].Name, clause.Makes)).ToSeq() };
+        }
 
         steps = [.. steps.Where((_, i) => !gone.Contains(i))];
         return true;

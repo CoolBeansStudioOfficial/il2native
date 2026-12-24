@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Division;
 
@@ -132,14 +133,11 @@ sealed class Layouts(Library contents)
         : table is InputTable ? SmallStorage(table.Columns[column].Type)
         : Storage(table.Columns[column].Type);
 
-    /// <summary>
-    /// The same with a byte for each value that fits in one. Only the host writes these columns, so it does not matter that
-    /// threads of a graphics card cannot write parts of a word.
-    /// </summary>
+    /// <summary>The same for a column of an input table, with a byte for each value that <see cref="TableCode.IsNarrow"/>.</summary>
     string SmallStorage(PlanType type) => type switch
     {
-        PrimitiveType { Kind: var kind } when IsSmall(kind, null) => "s",
-        NamedType named when Structure(type) is null => IsSmall(Enumeration(named).Underlying, Enumeration(named)) ? "s" : Storage(type),
+        PrimitiveType { Kind: var kind } when TableCode.IsNarrow(true, IsSmall(kind, null)) => "s",
+        NamedType named when Structure(type) is null => TableCode.IsNarrow(true, IsSmall(Enumeration(named).Underlying, Enumeration(named))) ? "s" : Storage(type),
         NamedType => string.Concat(Structure(type)!.Fields.Select(f => SmallStorage(f.Type))),
         OptionalType { Of: not RefType } optional => "s" + SmallStorage(optional.Of),
         _ => Storage(type),

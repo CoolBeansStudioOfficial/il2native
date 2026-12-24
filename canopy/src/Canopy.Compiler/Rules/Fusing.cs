@@ -75,6 +75,9 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 /// <summary>How many steps must be finished one after another before a step can begin. Steps over the same rows with the same number are one pass.</summary>
 [Fact(Combine.Max)] public readonly partial record struct Level(Ref<Equation> Step, int Number);
 
+/// <summary>The first step that is in one pass with a step: over the same rows, and as many steps are finished before both.</summary>
+[Fact(Combine.Min)] public readonly partial record struct PassWith(Ref<Equation> Step, Ref<Equation> First);
+
 /// <summary>That a fact which is computed again is not finished before the pass that does so, so that reading it would take one pass more.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsWorthIt(int Number);
 
@@ -91,10 +94,24 @@ public readonly record struct PlaceSet(long A, long B, long C, long D);
 [Stage(Reads = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Rules = [typeof(Nearing), typeof(Preceding), typeof(Searching), typeof(Counting), typeof(Tracing), typeof(Leveling)])]
 public static class Fusing
 {
+    /// <summary>
+    /// How much memory the search for the best order may take, before a good one is looked for instead: enough for all that steps need, and
+    /// for some thousand states. IL2Native's front end has 17. Only steps that wait for each other in many ways at once take more, and no
+    /// search could go through all of those.
+    /// </summary>
+    public static long ExactWithin(int steps) => (1 << 19) + 64L * steps * steps;
+
     // Sets of places.
 
     /// <summary>How many places a set of them can have, four numbers of 64 bits.</summary>
     internal const int MostInPlaceSet = 256;
+
+    [Rule]
+    static Facts<PassWith> SamePass(Table<Level> one, Table<Level> other) =>
+        from step in one
+        join with in other on new { step.Number, step.Step.Over } equals new { with.Number, with.Step.Over }
+        where step.Step.Over >= 0
+        select new PassWith(step.Step, with.Step);
 
     internal static PlaceSet None() => new(0, 0, 0, 0);
 
@@ -424,5 +441,5 @@ static class Leveling
 }
 
 /// <summary>Puts the steps of a pipeline into passes.</summary>
-[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(IsWorthIt)])]
+[Pipeline(Inputs = [typeof(Equation), typeof(Need), typeof(Equations), typeof(Recomputed)], Stages = [typeof(Fusing)], Outputs = [typeof(Level), typeof(IsWorthIt), typeof(PassWith)])]
 public static partial class PassPlacing;

@@ -1,6 +1,8 @@
 # Makes the compiler as other projects use it, for the system that this runs on. Its own rules are much code of which most runs once in
 # each compilation, and .NET takes longer to translate that than to run it. So it is translated before. The folder that comes out has
 # all that a project needs: Canopy.Compiler.dll as its analyzer, and Canopy.dll as its analyzer and its reference.
+# For x64 the translation takes a processor with AVX2. On one without it the translated code is not used and .NET translates as the
+# compiler runs, so that it still works, only as slowly as a compiler that was not translated before.
 param(
     [string]$To = "$PSScriptRoot\..\..\.local\canopy\out",
 

@@ -106,6 +106,14 @@ public static class Sayings
         join of in groups.Rows on new { Of = output, Place = 1, first.Part } equals new { of.Of, of.Place, of.Part }
         select new SaidAs(part.Owner, SayingKind.Groups);
 
+    // What clauses of trees and groups are made of.
+
+    [Rule]
+    static Facts<Begun> OfTrees(Table<SaidAs> all) =>
+        from one in all where one.Kind == SayingKind.Tree from filter in one.Rule.Root.First from tree in filter.First select new Begun(tree, one.Rule, Passage.Tree);
+
+    [Rule] static Facts<Begun> OfGroups(Table<SaidAs> all) => from one in all where one.Kind == SayingKind.Groups from collapse in one.Rule.Root.First select new Begun(collapse, one.Rule, Passage.Groups);
+
     [Rule] static Facts<GivenFacts> Count(Table<StepGives> all) => from one in all group one by one.Step into facts select new GivenFacts(facts.Key, facts.Count());
 
     [Rule]
@@ -157,6 +165,6 @@ static class TalkingOf
 /// <summary>Finds which steps are of use, and what can be said of them.</summary>
 [Pipeline(
     Inputs = [typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Equation), typeof(HeldByStep), typeof(GivenOut), typeof(byte)],
-    Stages = [typeof(StepUsing), typeof(Sayings)],
-    Outputs = [typeof(IsOfUse), typeof(IsTalkedOf), typeof(StepMentions), typeof(SaidAs), typeof(IsOverRows), typeof(IsSpreadInGroups)])]
+    Stages = [typeof(StepUsing), typeof(Sayings), typeof(Equating)],
+    Outputs = [typeof(IsOfUse), typeof(IsTalkedOf), typeof(StepMentions), typeof(SaidAs), typeof(IsOverRows), typeof(IsSpreadInGroups), typeof(Dictated)])]
 public static partial class SayingFinding;

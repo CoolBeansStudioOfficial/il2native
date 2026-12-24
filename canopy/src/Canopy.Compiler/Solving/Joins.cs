@@ -64,7 +64,7 @@ sealed class Joins
             joins.input.EndUse.AddRange([.. VariablesOf(r.Rule.Output).Where(variables.ContainsKey).Select(v => new EndUse(variables[v]))]);
             return rows;
         }).ToList();
-        var result = JoinPlacing.Run(joins.input, Device.SingleCore);
+        var result = OwnRules.Finish(options => JoinPlacing.Run(joins.input, Device.SingleCore, options));
         var made = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         joins.Learn(made);
         return [.. rules.Zip(all, (rule, rows) => (rule.Rule with { Rows = joins.Built(rows) }, joins.Turned(rule.Rule, rows, made)))];
@@ -179,7 +179,7 @@ sealed class Joins
     {
         var by = links.ToDictionary(l => l.At.Index);
         asking = [.. made.OnlyAsks.Select(a => a.Join.Index)];
-        var ranks = made.Rank.ToDictionary(r => r.Step.Index, r => r.Number);
+        var ranks = made.PlaceAmong.ToDictionary(r => r.Step.Index, r => r.Number);
         places = made.ComesAfter.ToDictionary(c => c.Step.Index, c => (c.Number, ranks[c.Step.Index]));
         homes = made.HomeOf.Where(h => !by[h.Step.Index].GoesOver || asking.Contains(h.Step.Index)).ToLookup(h => h.Walk.Index, h => by[h.Step.Index]);
         meeting = made.KeepsWhatMeets.Where(k => k.Join is not null).ToLookup(k => k.Join!.Index, k => by[k.Later.Index]);
@@ -195,7 +195,7 @@ sealed class Joins
 
         // What takes a look into other rows comes after what is known at once.
         var between = homes[rows.At.Index].Concat(begin[rows.At.Index])
-            .OrderBy(l => places[l.At.Index].After).ThenBy(l => places[l.At.Index].Rank).ThenBy(l => l.Join is not null).ThenBy(l => l.At.Index).ToLookup(l => places[l.At.Index].After);
+            .OrderBy(l => places[l.At.Index].After).ThenBy(l => places[l.At.Index].Rank).ThenBy(l => l.At.Index).ToLookup(l => places[l.At.Index].After);
         var result = between[-1].Aggregate(rows.First(), Between);
         foreach (var (number, step) in rows.Steps.Index())
         {
@@ -232,8 +232,10 @@ sealed class Joins
         var pairs = made.Circle.Where(c => numbers.ContainsKey(c.Near.Index)).OrderBy(c => c.Place).Select(c => (Near: numbers[c.Near.Index], Far: numbers[c.Far.Index])).ToList();
         if (pairs.Count == 0) return [];
         var early = made.IsEarlyKey.ToLookup(k => k.Join.Index, k => k.Key);
-        return [.. Enumerable.Range(0, 1 << pairs.Count).Select(way =>
+        var ways = made.WayTake.Where(t => t.Walk.Index == rows.At.Index).GroupBy(t => t.Way, t => (t.Place, t.IsFirst)).OrderBy(w => w.Key);
+        return [.. ways.Select(way =>
         {
+            var firstAt = way.ToDictionary(t => t.Place, t => t.IsFirst);
             var result = rows.First();
             foreach (var (number, step) in rows.Steps.Index())
             {
@@ -247,7 +249,7 @@ sealed class Joins
                 }
 
                 Join JoinOf(Link link) => link.Join! with { Right = Plain(link.Other!) };
-                var (near, far, isFirst) = (JoinOf(rows.Steps[pairs[at].Near]), JoinOf(step), (way >> (pairs.Count - 1 - at) & 1) == 0);
+                var (near, far, isFirst) = (JoinOf(rows.Steps[pairs[at].Near]), JoinOf(step), firstAt[at]);
                 var isEarly = early[step.At.Index].ToHashSet();
                 Seq<Expr> Some(Seq<Expr> keys, bool areEarly) => keys.Where((_, k) => isEarly.Contains(k) == areEarly).ToSeq();
                 result = new Fewer(result, near.Right, near.LeftKeys, near.RightKeys, far.Right, Some(far.LeftKeys, true), Some(far.RightKeys, true), isFirst);

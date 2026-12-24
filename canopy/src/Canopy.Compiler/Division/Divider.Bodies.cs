@@ -6,21 +6,63 @@ namespace Canopy.Compiler.Division;
 /// <summary>Records what rules say that a body does.</summary>
 sealed partial class Divider
 {
+    /// <summary>Writes a body.</summary>
+    /// <param name="part">For a body that has parts, each with something that it is given: which one. Otherwise -1.</param>
     /// <returns>What the body gives.</returns>
-    IReadOnlyList<Leaf> Tell(KernelWriter w, int partition, PlanDivision.Told told)
+    IReadOnlyList<Leaf> Tell(KernelWriter w, int partition, PlanDivision.Told told, int part = -1, params Value[] handed)
     {
         // What a loop gives is known once it is open. All else is found where it is first asked for.
         var known = new Dictionary<Mark, Leaf> { [Marks.Kernel()] = w.Current };
+        var whole = handed.Select((value, i) => (Of: Say.MarkOf(told.Node, Say.Given + i, 0), value)).ToDictionary(h => h.Of, h => h.value);
         var given = new List<Leaf>();
         var next = 0;
-        foreach (var one in told.All)
+        var (all, bound) = part < 0 ? (told.All, told.Bound) : ([.. told.All.Where(h => h.At.Place == part)], [.. told.Bound.Where(b => b.At.Place == part)]);
+        Run(0);
+        for (; next < bound.Count; next++) Bind(bound[next]);
+        return given;
+
+        // Does what comes from somewhere on, up to where what it is in ends or asks whether to go on. Gives where that is.
+        int Run(int at)
         {
-            // What a variable means is said before anything that comes after it.
-            for (; next < told.Bound.Count && PlanDivision.WhenIs(told.Bound[next].At).CompareTo(PlanDivision.WhenIs(one.At)) < 0; next++) Bind(told.Bound[next]);
+            for (; at < all.Count && all[at].Do is not (Happening.End or Happening.While); at++)
+            {
+                var from = at + 1;
+
+                // What a variable means is said before anything that comes after it.
+                for (; next < bound.Count && PlanDivision.WhenIs(bound[next].At).CompareTo(PlanDivision.WhenIs(all[at].At)) < 0; next++) Bind(bound[next]);
+                switch (all[at].Do)
+                {
+                    case Happening.Loop:
+                        w.Repeat(() => Of(all[at = Run(from)].A), () => at = Run(at + 1));
+                        break;
+                    case Happening.When:
+                        var isDone = false;
+                        w.When(Of(all[at].A), () => (at, isDone) = (Run(from), true));
+                        if (!isDone) at = EndOf(at);
+                        break;
+                    default: Do(all[at]); break;
+                }
+            }
+
+            return at;
+        }
+
+        int EndOf(int at)
+        {
+            for (var depth = 1; depth > 0;) depth += all[++at].Do switch { Happening.When or Happening.Loop => 1, Happening.End => -1, _ => 0 };
+            return at;
+        }
+
+        void Do(Happens one)
+        {
             switch (one.Do)
             {
                 case Happening.Require: w.Require(Of(one.A)); break;
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
+                case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], 0)) : [Of(one.A)]); break;
+                case Happening.Go: w.Go(Of(one.A), Of(one.B)); break;
+                case Happening.Follow: w.Follow(w.FirstOf(NumberOf(partition, one.Column), one.Node is { } looked ? WordsOf(w, WantedBy(divided.Parts[looked.Index], 0)) : [Of(one.A)])); break;
+                case Happening.Insert: PutIn(w, (Emit)divided.Parts[one.Node!.Index], one.Node.Index); break;
                 case Happening.Search:
                     var (step, side) = (one.Node!.Index, one.Number);
                     (known[one.A], known[one.B]) = Found(partition, step, KeysOf(divided.Parts[step], side), WantedBy(divided.Parts[step], side), side).Range!(w);
@@ -45,25 +87,84 @@ sealed partial class Divider
                     break;
                 case Happening.Claim:
                     var (isThere, places) = ReducedOf(Fact(divided.Tables[one.Column.Of]));
-                    Reduce(w, isThere, places, Of(one.A), [ValueOf(one)]);
+                    Reduce(w, isThere, places, Of(one.A), one.Field is null && one.Node is null ? [] : [ValueOf(one)], isOnce: one.Number == 1);
+                    break;
+                case Happening.GiveAll: given.AddRange(Whole(one.A).Leaves); break;
+                case Happening.Put: w.StoreAt([NumberOf(partition, one.Column)], [Of(one.A)], Of(one.B)); break;
+                case Happening.PutAll: PutAll(one, Whole(one.A), Of(one.B)); break;
+                case Happening.PutVariable:
+                    var handedOn = (Local)divided.Parts[one.Node!.Index];
+                    var its = w.Evaluate(handedOn);
+                    setsOf[handedOn.Id] = its.Set;
+                    PutAll(one, its, w.Current);
+                    break;
+                case Happening.See:
+                    var (column, row) = (NumberOf(partition, one.Column), Of(one.A));
+                    known[one.C] = one.Number switch { 0 => w.ColumnAt(column, row), 1 => w.ColumnAtOrNothing(column, row), _ => w.ColumnAt(column, row, Primitive.Bool) };
+                    break;
+                case Happening.Await: known[one.C] = w.Await(NumberOf(partition, one.Column), Of(one.A)); break;
+                case Happening.TakeOne: known[one.C] = w.TakeOne(NumberOf(partition, one.Column), Of(one.A)); break;
+                case Happening.Vary: known[one.C] = w.Declare(Of(one.A)); break;
+                case Happening.Set: w.Assign(Of(one.A), Of(one.B)); break;
+                case Happening.Look: known[one.C] = w.Keep(Of(one.A)); break;
+                case Happening.VaryAll: whole[one.C] = Each(Whole(one.A), w.Declare); break;
+                case Happening.LookAll: whole[one.C] = Each(Whole(one.A), w.Keep); break;
+                case Happening.SetAll:
+                    // All of the value is known before any of it changes.
+                    var (held, becomes) = (Whole(one.A).Leaves, Each(Whole(one.B), w.Keep).Leaves);
+                    for (var i = 0; i < held.Count; i++) w.Assign(held[i], becomes[i]);
+                    break;
+                case Happening.Room: known[one.C] = w.NewArray(one.Number); break;
+                case Happening.From: known[one.C] = w.LoadArray(Of(one.A), Of(one.B)); break;
+                case Happening.Into: w.StoreArray(Of(one.A), Of(one.B), Of(one.C)); break;
+                case Happening.Stop: w.StopRow(); break;
+                case Happening.Make or Happening.MakeIf:
+                    var emitted = ((Emit)divided.Parts[one.Node!.Index]).Columns;
+                    List<Leaf> values = [.. emitted.SelectMany(c => w.Parts(w.Evaluate(c)))];
+                    List<int> to = [.. emitted.SelectMany((c, i) => layouts.Storage(c.Type).Select((_, leaf) => NumberOf(partition, one.Column with { Part = one.Column.Part + Labels.PartOf(i, leaf) })))];
+                    if (one.Do == Happening.Make) w.Make(one.Number, values, to);
+                    else w.MakeIf(Of(one.A), one.Number, values, to);
+                    break;
+                case Happening.Write: w.Write(one.Number, ((WriteBytes)divided.Parts[one.Node!.Index]).Pieces); break;
+                case Happening.PutPieces:
+                    var pieces = divided.Pieces[one.Node!.Index];
+                    List<int> four = [.. Enumerable.Range(0, 4).Select(i => NumberOf(partition, one.Column with { Part = one.Column.Part + i }))];
+                    for (var i = 0; i < pieces.Count; i++)
+                    {
+                        var leaves = LeavesOf(w, pieces[i]).ToList();
+                        if (one.Number == 1) leaves[0] = w.If(Of(one.B), leaves[0], w.Int(0));
+                        w.StoreAt(four, leaves, Entry(w, Of(one.A), pieces.Count, w.Int(i)));
+                    }
+
                     break;
                 default: throw new NotSupportedException(one.Do.ToString());
             }
         }
 
-        for (; next < told.Bound.Count; next++) Bind(told.Bound[next]);
-        return given;
+        static Value Each(Value value, Func<Leaf, Leaf> of) => new(value.Type, [.. value.Leaves.Select(of)], value.Set);
+
+        void PutAll(Happens one, Value value, Leaf row)
+        {
+            var parts = w.Parts(value);
+            w.StoreAt([.. parts.Select((_, i) => NumberOf(partition, one.Column with { Part = one.Column.Part + i }))], parts, row);
+        }
 
         void Bind(Rules.Binding one)
         {
             var variable = (Local)divided.Parts[one.Variable.Index];
             switch (one.As)
             {
+                case BoundAs.Read: w.Define(variable.Id, w.ReadAt(new(variable.Type, [.. layouts.Storage(variable.Type).Select((_, leaf) => NumberOf(partition, one.Column with { Part = one.Column.Part + leaf }))]), Of(one.Row))); break;
                 case BoundAs.Row: w.Attach(new Dictionary<int, Source> { [variable.Id] = new(variable.Type, []) }, Of(one.Row)); break;
                 case BoundAs.Kept:
                     if (FrameOf(partition, one.Node!.Index).Variables.TryGetValue(variable.Id, out var source)) w.Attach(new Dictionary<int, Source> { [variable.Id] = source }, Of(one.Row));
                     break;
+                case BoundAs.Held:
+                    if (HeldFor(partition, one.Node!.Index).TryGetValue(variable.Id, out var held)) w.Attach(new Dictionary<int, Source> { [variable.Id] = held }, Of(one.Row));
+                    break;
+                case BoundAs.Marked: w.Define(variable.Id, IsWhole(one.Row) ? Whole(one.Row) with { Type = variable.Type } : new(variable.Type, [Of(one.Row)])); break;
                 case BoundAs.Value: w.DefineLater(variable.Id, (Expr)divided.Parts[one.Node!.Index]); break;
+                case BoundAs.Taken: w.DefineLater(variable.Id, new ValueOf(variable.Type, (Expr)divided.Parts[one.Node!.Index])); break;
                 case BoundAs.Inner:
                     var optional = w.Evaluate((Expr)divided.Parts[one.Node!.Index]);
                     w.Define(variable.Id, optional.Part(1, variable.Type, optional.Leaves.Count - 1));
@@ -75,7 +176,11 @@ sealed partial class Divider
         Leaf Of(Mark mark)
         {
             if (known.TryGetValue(mark, out var leaf)) return leaf;
+            if (mark.Of == Marks.Literal) return w.Int(mark.Role);
+            if (whole.TryGetValue(mark, out var value)) return value.Only;
             var one = told.Reckoned[mark];
+            if (one.As is Reckoned.Under or Reckoned.State) return Whole(mark).Only;
+            if (one.As == Reckoned.Same) return Of(one.A);
             return known[mark] = one.As switch
             {
                 Reckoned.Leaf => w.Evaluate((Expr)divided.Parts[one.Node!.Index]).Leaves[one.Number],
@@ -86,21 +191,47 @@ sealed partial class Divider
                 Reckoned.Stored => NumberOf(partition, one.Column) is var column ? w.ColumnAt(column, Of(one.A), recorder.StoredAs(column)) : default,
                 Reckoned.Choice => w.If(Of(one.A), Of(one.B), Of(one.C)),
                 Reckoned.Number => w.Int(one.Number),
+                Reckoned.Nought => w.Constant(((PrimitiveType)((Expr)divided.Parts[one.Node!.Index]).Type).Kind, "0"),
                 Reckoned.WideNumber => w.Constant(Primitive.I64, one.Number.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 Reckoned.Not => w.Not(Of(one.A)),
                 Reckoned.Wide => w.As(Primitive.I64, Of(one.A)),
                 Reckoned.Narrow => w.As(Primitive.I32, Of(one.A)),
                 Reckoned.Rows => w.RowCount(NumberOf(partition, one.Column)),
                 Reckoned.Here => w.Here,
+                Reckoned.Met => handed[one.Number].Leaves[0],
                 Reckoned.Operation => w.Op((BinaryKind)one.Number, Of(one.A), Of(one.B)),
                 Reckoned.Word => w.As(Primitive.I32, WordsOf(w, WantedBy(StepAt(one), 0))[one.Number]),
                 Reckoned.Bucket => w.BucketIn(NumberOf(partition, one.Column), WordsOf(w, WantedBy(StepAt(one), one.Number)), Of(one.A)),
                 Reckoned.OwnBucket => w.Bucket(WordsOf(w, KeysOf(StepAt(one), one.Number)), Of(one.A)),
                 Reckoned.HasKey => w.HasKey(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A), WordsOf(w, WantedBy(StepAt(one), 0))),
                 Reckoned.RowOf => w.RowOf(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A)),
+                Reckoned.IsRow => IsRow(w, Of(one.A)),
+                Reckoned.IsSampled => w.IsSampled(Of(one.A)),
+                Reckoned.Entry => Entry(w, Of(one.A), one.Number, Of(one.B)),
+                Reckoned.NumberOfState => Whole(one.A) is var state ? new States(layouts, state.Type).NumberOf(w, state) : default,
                 _ => throw new NotSupportedException(one.As.ToString()),
             };
         }
+
+        // The same for what has several leaves.
+        Value Whole(Mark mark)
+        {
+            if (whole.TryGetValue(mark, out var value)) return value;
+            if (!told.Reckoned.TryGetValue(mark, out var one)) return new(new PrimitiveType(Of(mark).Kind), [Of(mark)]);
+            if (one.As == Reckoned.Same) return Whole(one.A);
+            if (one.As is not (Reckoned.Under or Reckoned.State)) return new(new PrimitiveType(Of(mark).Kind), [Of(mark)]);
+            var node = (Expr)divided.Parts[one.Node!.Index];
+            return whole[mark] = one.As == Reckoned.State ? new States(layouts, node.Type).ValueOf(w, Of(one.A)) : one.Number == 0 ? w.Evaluate(node) : w.Assume([.. told.Supposed[mark].Select(Suppose)], node);
+        }
+
+        bool IsWhole(Mark mark) => whole.ContainsKey(mark) || (told.Reckoned.TryGetValue(mark, out var one) && (one.As is Reckoned.Under or Reckoned.State || (one.As == Reckoned.Same && IsWhole(one.A))));
+
+        (int, Value) Suppose(Supposed one)
+        {
+            var variable = (Local)divided.Parts[one.Variable.Index];
+            return (variable.Id, IsWhole(one.Is) ? Whole(one.Is) : new(variable.Type, [Of(one.Is)]));
+        }
+
         // The value of a node, or what is kept for a column of a table.
         Value ValueOf(Happens one)
         {

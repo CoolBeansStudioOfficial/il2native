@@ -351,10 +351,13 @@ static class CudaLibrary
                                                 // Where only a few rows wait at a time, and not more and more, that is plain much sooner. And if at this pace less than four such times are left, nothing
                                                 // is worth stopping for. Rows may have been done again, so some may be left although as many as there are were done.
                                                 before_ = atomicExchange(counted(15u) + 1, now_ + 1u);
-                                                var while_ = (ulong*)counted(15u) + 2;
+                                                var while_ = (ulong*)counted(15u) + 1;
                                                 is_slow = now_ < (uint)(window_of() / 1000ul) && now_ <= before_ + before_ / 4u && *while_ != 0ul && *while_ < clock() + while_of() / 4ul;
                                                 if (*while_ < clock()) {
-                                                    var half = done_ - counted(15u)[4];
+                                                    // Whoever looks may come several whiles late, so the rows count by the time that has passed.
+                                                    var since_ = (ulong*)counted(15u) + 3;
+                                                    var half = (uint)min((ulong)(done_ - counted(15u)[4]) * (while_of() / 2ul) / max(clock() - *since_, 1ul), 0x7ffffffful);
+                                                    *since_ = clock();
                                                     var rows_ = {{(isRing ? "all_ * 256u" : "(uint)at(4u)")}};
                                                     is_slow = is_slow || (*while_ != 0ul && counted(15u)[5] != 0u && half < max(rows_ > done_ ? rows_ - done_ : 0u, rows_ / 16u) / 4u && half <= counted(15u)[5] / 2u * 3u);
                                                     counted(15u)[4] = done_;

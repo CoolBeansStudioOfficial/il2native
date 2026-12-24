@@ -69,7 +69,7 @@ sealed partial class Divider
 
     /// <summary>Adds a kernel of such a repeat.</summary>
     /// <param name="body">The name of its body.</param>
-    KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, IReadOnlyList<int> writes, bool isLink)
+    KernelReads AddSpread(PlanDivision.Step step, Command command, PlanDivision.Does task, Label body, int rows, IReadOnlyList<int> writes, KernelForm form)
     {
         var (growing, first, isRead) = (GrowingIn(step), step.Grows[0], task.Node is FactOf or Scan);
         int Known(string fact) => named[Spread.BitsOf(NumberOf(step, fact))];
@@ -96,7 +96,7 @@ sealed partial class Divider
         {
             var (rule, wait) = (divided.RuleOf(task.Of), WaitAt(task.Of));
             var frame = FrameFor(rule);
-            if (isLink)
+            if (form == KernelForm.Link)
             {
                 var (reads, counts) = card.AddLinks(LinkOf(rule, wait, frame, growing, (w, isKnown) => Walk(w, rule, isKnown ? wait : null, !isKnown))!);
                 return new(reads, counts.With([frame.Rows]));
@@ -150,7 +150,7 @@ sealed partial class Divider
 
             case Spread.Push:
                 var passed = step.Arguments[command.At].Count(a => a.As == Parameter.PushLinks && a.Value.Is == Giving.Kernel);
-                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed) : cpu.AddPush(Facts());
+                return isGpu ? card.AddPush(Facts(), named[Spread.ChangedIn(first)], passed, form == KernelForm.SpreadInRounds) : cpu.AddPush(Facts());
 
             case Spread.Counts:
                 return Counted([.. step.Rules.Skip(IndexOf((Rule)task.Node)).Take(Spread.MostCounted).Select(r =>
@@ -206,7 +206,7 @@ sealed partial class Divider
         // Whether a rule's row gives something. It may take what it waits for as known, or leave out all that is still open.
         Leaf Walk(KernelWriter w, Rule rule, Wait? known, bool onlyFinished)
         {
-            var (from, steps) = StepsOf(rule.Rows, growing)!.Value;
+            var (from, steps) = StepsOf(rule.Rows, growing);
             var open = OpenVariables(steps, growing);
             if (known?.Read is { } read) w.Suppose(read);
             var holds = from is Scan scan && growing.ContainsKey(scan.Table) && known is not { Read: null } && !onlyFinished ? w.Bit(Known(scan.Table), w.Here) : w.Bool(true);
@@ -242,41 +242,6 @@ sealed partial class Divider
 
     /// <summary>The columns that say which group each row is in, for facts whose places are those of groups.</summary>
     readonly Dictionary<string, int> grouped = [];
-
-    /// <summary>Adds a kernel of a repeat whose rules hand a fact on along the same links both ways. See <see cref="Rules.Uniting"/>.</summary>
-    /// <param name="part">Which of the parts that earlier rules made it goes over, if it does that.</param>
-    KernelReads AddUnited(PlanDivision.Step step, int what, int rows, IReadOnlyList<int> writes, IReadOnlyList<int> changes, int part)
-    {
-        var (number, fact) = (step.Grows[0], (FactTable)divided.Declared[divided.Grown[step.Grows[0]]]);
-        KernelReads Compute(Action<KernelWriter> kernel) => isGpu ? card.Add(kernel, writes, rows) : cpu.Add(kernel, writes);
-        switch (what)
-        {
-            case Unite.From or Unite.To:
-                var there = HandingOf(step.There!, fact.Name);
-
-                // A link that does not count has no ends.
-                var type = new OptionalType((what == Unite.From ? there.From : there.To).Type);
-                var end = there.Conditions.Aggregate((Expr)new Some(type, what == Unite.From ? there.From : there.To), (all, condition) => new Choose(type, condition, all, new None(type)));
-                return Compute(w =>
-                {
-                    w.Bind(new Dictionary<int, Source> { [there.Link.Id] = new(there.Link.Type, []) });
-                    w.Store(writes, w.Evaluate(end));
-                });
-            case Unite.Start:
-                return Compute(w =>
-                {
-                    w.Store(writes[0], w.Int(0));
-                    if (writes.Count > 1) w.Store(writes[1], Beginning(w, fact.Combine));
-                });
-            case Unite.Earlier:
-                var (isThere, places) = ReducedOf(fact);
-                var sources = SourcesOf(fact, produced[fact.Name][part].Columns);
-                void Give(KernelWriter w) => Reduce(w, isThere, places, w.ColumnAt(grouped[fact.Name], w.Read(sources[0]).Only), [.. sources.Skip(1).Select(w.Read)]);
-                return isGpu ? card.AddStage(Give, [], rows, changes, isShared: true) : cpu.Add(Give, changes, isUpdate: true);
-            case Unite.HasAny: return Compute(w => w.Store(writes[0], w.ColumnAt(ReducedOf(fact).IsThere, w.Column(grouped[fact.Name]))));
-            default: return Compute(w => w.Store(writes, Read(w, ReducedOf(fact).Values[0], w.ColumnAt(grouped[fact.Name], w.Column(named[Unite.IndexOf(number)])))));
-        }
-    }
 
     /// <summary>Adds the commands of such a repeat, and remembers what it leaves.</summary>
     void TakeUnited(PlanDivision.Step step)

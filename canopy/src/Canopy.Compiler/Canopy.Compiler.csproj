@@ -8,12 +8,14 @@
     <NoWarn>$(NoWarn);RS1041;RS2008</NoWarn>
     <!-- Its own rules run inside the C# compiler, on one core. -->
     <CanopyCards>false</CanopyCards>
+    <!-- Dividing rules has more to write than a pipeline is given unless a project says more. -->
+    <CanopyMostKernelSize>24000000</CanopyMostKernelSize>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Canopy/Canopy.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" PrivateAssets="all" />
     <InternalsVisibleTo Include="Canopy.Tests" />
-    <CompilerVisibleProperty Include="CanopyCards" />
+    <CompilerVisibleProperty Include="CanopyCards;CanopyMostKernelSize" />
   </ItemGroup>
 
   <!-- What its rules read of its frames, so that no compiler has to read them again. -->

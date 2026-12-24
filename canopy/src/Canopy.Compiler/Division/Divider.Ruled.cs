@@ -30,6 +30,8 @@ sealed partial class Divider
         label.As == Parameter.TableRows && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var table) ? table.Rows
         : label.As == Parameter.TableIndex && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var indexed) && indexed.Index >= 0 ? indexed.Index
         : label.As == Parameter.TableColumn && layouts.Tables.TryGetValue(divided.Tables[label.Of], out var held) ? held.Columns[(label.Part - 1) / 64][(label.Part - 1) % 64]
+        : label.As == Parameter.TableNew ? news[divided.Tables[label.Of]].New
+        : label.As == Parameter.TableChanged ? news[divided.Tables[label.Of]].Changed
         : divided[partition, label] is { } other ? NumberOf(partition, other) : label.As switch
     {
         Parameter.One => One,
@@ -42,8 +44,12 @@ sealed partial class Divider
         Parameter.RuleRounds => rules[costs[label.Of]].Rounds,
         Parameter.PartRows => PartOf(label).Rows,
         Parameter.PartColumn => PartOf(label).Columns[ColumnsOf(Fact(divided.Tables[label.Of / 1024]), part => part).ToList().IndexOf(label.Part)],
+        Parameter.AtHandColumn => NumberOf(partition, new(Parameter.PartColumn, label.Of * 1024 + atHand, label.Part)),
         _ => named[label],
     };
+
+    /// <summary>For commands that are there once for each of those that have made a fact: which one the kernel is for.</summary>
+    int atHand;
 
     /// <summary>What one of those that make a fact has made.</summary>
     (int Rows, IReadOnlyList<int> Columns) PartOf(Label label) => produced[divided.Tables[label.Of / 1024]][label.Of % 1024];
@@ -286,19 +292,24 @@ sealed partial class Divider
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
             List<int> handed = [.. divided.Handed[(partition, kernel.Label)].Select(l => NumberOf(partition, l))];
             var told = divided.Tells.GetValueOrDefault((partition, kernel.Label));
+            atHand = part;
             IReadOnlyList<Leaf> Give(KernelWriter w) => told is null ? Do(w, tasks, handed) : Tell(w, partition, told);
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
             var writes = Writes(command);
             List<int> changes = [.. step.Arguments[command.At].Where(a => a.As is Parameter.ProduceChanges or Parameter.UpdateChanges).Select(a => NumberOf(partition, a.Value.Label))];
             var rows = step.Arguments[command.At].Where(a => a.Value.Is == Giving.Count).Select(a => NumberOf(partition, a.Value.Label)).FirstOrDefault(-1);
             if (rows < 0) rows = produced[TableOf(step.Arguments[command.At].First(a => a.Value.Is == Giving.Earlier)).Name][part].Rows;
-            void Store(KernelWriter w) => w.StoreAt(writes, Give(w), w.Current);
+            void Store(KernelWriter w)
+            {
+                // What says itself where it stores something gives nothing.
+                if (Give(w) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
+            }
+
             var (columns, counts) = (KernelForm)kernel.Number switch
             {
                 _ when tasks is [{ Do: Task.Solve }] => Climb(),
-                _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, kernel.Number == (int)KernelForm.Link),
-                _ when tasks is [{ Do: Task.Unite }] => AddUnited(step, tasks[0].Number, rows, writes, changes, part),
-                _ when tasks is [{ Do: Task.Fold }] => AddFold(partition, divided!.Folds[(partition, now)], (Solved)tasks[0].Node, tasks[0].Number, rows, Stored(), Changes(Parameter.UpdateChanges)),
+                _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, (KernelForm)kernel.Number),
+                KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
                 KernelForm.Each when isGpu => card.Add(Store, writes, rows),
                 KernelForm.Each => cpu.Add(Store, writes),
@@ -310,7 +321,7 @@ sealed partial class Divider
                 KernelForm.Pieces => card.Add(w =>
                 {
                     Give(w);
-                    var pieces = PiecesOf(layouts, (WriteBytes)tasks[^1].Node);
+                    var pieces = divided.Pieces[tasks[^1].Of];
                     for (var i = 0; i < pieces.Count; i++)
                     {
                         var leaves = LeavesOf(w, pieces[i]);
@@ -346,13 +357,13 @@ sealed partial class Divider
             KernelReads Climb()
             {
                 var (_, tree, at, number) = tasks[0];
-                return Solve((Relation)tree, at, number, command.Do, rows, writes, Changes(Parameter.UpdateChanges), command.Do == CommandKind.Count ? named[new(Parameter.CountNumbers, kernel.Label.Of, 0)] : -1);
+                return Solve((Relation)tree, partition, told!, at, number, command.Do, rows, writes, Changes(Parameter.UpdateChanges), command.Do == CommandKind.Count ? named[new(Parameter.CountNumbers, kernel.Label.Of, 0)] : -1);
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
-                (Solved)tasks[0].Node, divided.Along[tasks[0].Of], !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
+                (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
                 [.. step.Results.Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Number && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
-                HeldFor(partition, tasks[0].Of), Changes(Parameter.AlongChanges), isMeasure);
+                Changes(Parameter.AlongChanges), isMeasure);
 
             // The first kernel finds where the rows of each begin, and not only how many there are.
             KernelReads EmplaceAtOnce()

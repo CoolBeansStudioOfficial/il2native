@@ -12,7 +12,11 @@ namespace Canopy.Compiler;
 /// The most kernels that a pipeline may have for one back end, over its solved and unsolved forms, and the most characters they may be
 /// together. A project sets others as CanopyMostKernels and CanopyMostKernelSize.
 /// </summary>
-readonly record struct Budget(int Kernels, long Size)
+/// <param name="IsShown">
+/// Whether what each pipeline came to is printed in the build output, which a project asks for as CanopyReport. Otherwise it is only
+/// information, which an editor shows.
+/// </param>
+readonly record struct Budget(int Kernels, long Size, bool IsShown = false)
 {
     public static Budget Usual => new(4096, 16_000_000);
 }
@@ -32,7 +36,8 @@ public sealed class CanopyGenerator : IIncrementalGenerator
 
     static Budget BudgetOf(AnalyzerConfigOptions options) => new(
         options.TryGetValue("build_property.CanopyMostKernels", out var kernels) && int.TryParse(kernels, out var most) ? most : Budget.Usual.Kernels,
-        options.TryGetValue("build_property.CanopyMostKernelSize", out var size) && long.TryParse(size, out var largest) ? largest : Budget.Usual.Size);
+        options.TryGetValue("build_property.CanopyMostKernelSize", out var size) && long.TryParse(size, out var largest) ? largest : Budget.Usual.Size,
+        options.TryGetValue("build_property.CanopyReport", out var shown) && shown == "true");
 
     static void Generate(SourceProductionContext output, Compilation compilation, bool isMerged, bool hasCards, Budget budget)
     {

@@ -76,7 +76,7 @@ public static class PipelineRun
         if (started is not null) return started;
         // Looking at every table needs the form that has all of them.
         var chosen = Chosen(device, options!, program, solution, columns!);
-        return Finish(input, device, options!, scalar, output, columns!, chosen, device.Run(chosen, columns!, options!), start);
+        return Finish(input, device, options!, scalar, program, output, columns!, chosen, device.Run(chosen, columns!, options!), start);
     }
 
     /// <summary>The same without blocking.</summary>
@@ -87,7 +87,7 @@ public static class PipelineRun
         var started = Start(input, device, ref options, scalar, program, output, out var columns, out var start);
         if (started is not null) return started;
         var chosen = Chosen(device, options!, program, solution, columns!);
-        return Finish(input, device, options!, scalar, output, columns!, chosen, await device.RunAsync(chosen, columns!, options!), start);
+        return Finish(input, device, options!, scalar, program, output, columns!, chosen, await device.RunAsync(chosen, columns!, options!), start);
     }
 
     /// <summary>Scalar's whole run, or the columns that a device is given.</summary>
@@ -112,12 +112,14 @@ public static class PipelineRun
     }
 
     static RunResult<O> Finish<O>(
-        Input input, Device device, RunOptions options, Action<ScalarRun> scalar, Func<Results, O> output, InputColumns columns, ParallelProgram chosen,
+        Input input, Device device, RunOptions options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<Results, O> output, InputColumns columns, ParallelProgram chosen,
         DeviceResult result, long start) where O : class
     {
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options)
             {
+                // A run that did not finish counted nothing that is left to count.
+                FindCosts = costs => [.. costs.Select(c => c.Rows < 0 ? c with { Rows = 0 } : c)],
                 Measurement = Measured(result.Status, device, columns, default, result.Memory),
                 Preparation = result.Preparation,
                 Submissions = result.Submissions,
@@ -139,6 +141,7 @@ public static class PipelineRun
             Preparation = result.Preparation,
             Reasons = reasons,
             Computation = result.Computation,
+            FindCosts = costs => Counted(costs, program, columns, options),
             FindOperations = () => Limits.Of(device.ScheduleOf(chosen), device.Backend),
         };
     }
@@ -150,6 +153,16 @@ public static class PipelineRun
         RunStatus.NeedsMoreRoom => new(device.Name, Estimates.SizeOf(input), null, memory),
         _ => null,
     };
+
+    // Section 6 of CANOPY.md: rows of every rule. A solved program does not count what it has solved away or does at once, so whoever
+    // reads such a report has the rules run unsolved, and pays for that only then. Devices agree, so the processors' counts are those
+    // of any device, and they hold whatever the rules make one by one, also where a browser's card could not be waited for.
+    static IReadOnlyList<RuleCost> Counted(IReadOnlyList<RuleCost> costs, Func<ParallelProgram> program, InputColumns input, RunOptions options)
+    {
+        if (costs.All(c => c.Rows >= 0)) return costs;
+        var rules = Device.Cores.Run(program(), input, options with { Unsolved = true, TimeRules = false, Memory = null }).Costs.ToLookup(c => c.Rule);
+        return [.. costs.Select(c => c.Rows >= 0 ? c : c with { Rows = rules[c.Rule].Sum(r => r.Rows), Memory = rules[c.Rule].Sum(r => r.Memory) })];
+    }
 
     // Scalar runs the rules as written. How wide their rows are and how many states they have is said by their division.
     static List<RuleCost> Completed(IReadOnlyList<RuleCost> costs, Schedule schedule)
