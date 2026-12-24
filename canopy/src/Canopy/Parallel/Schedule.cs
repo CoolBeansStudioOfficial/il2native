@@ -168,6 +168,14 @@ public sealed record Fold(int Kernel, int Rows, int[] Reads, int[] Counts, int G
 /// <param name="Scale">How many entries each row has.</param>
 public sealed record FoldResult(int Rows, int[] Columns, int Counted, int Flags, int Scale);
 
+/// <summary>
+/// Joins rows by a key and gives each pair of what both sides say, but not the key. A pair that several keys lead to may be there once or
+/// more often, in any order.
+/// </summary>
+/// <param name="FromWords">The words of the keys of one side.</param>
+/// <param name="From">What its rows say, which is the first of a pair.</param>
+public sealed record Compose(int[] FromWords, int From, int FromRows, int[] ToWords, int To, int ToRows, int Made, int[] Writes) : Command;
+
 // Commands of the CPU back end's own division.
 
 /// <summary>Runs a merged kernel: a whole chain of steps over rows, which makes any number of rows from each.</summary>

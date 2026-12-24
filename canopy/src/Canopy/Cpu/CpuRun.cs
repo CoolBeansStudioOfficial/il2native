@@ -312,6 +312,7 @@ class CpuRun
             case Chain chain: Execute(chain); break;
             case Gather gather: Execute(gather); break;
             case Lookup lookup: Execute(lookup); break;
+            case Compose compose: Execute(compose); break;
             case Settle settle: Execute(settle); break;
             case Merge merge:
                 if (!columns.Grown.TryGetValue(merge.Fact, out var table)) columns.Grown.Add(merge.Fact, table = new Grown(merge, columns, counts, workers, arrays, Replace));
@@ -866,17 +867,25 @@ class CpuRun
     void Execute(Along along)
     {
         var rows = counts[along.Rows];
+        var parts = workers.PartsOf(rows);
+        var starts = new long[parts][];
+        starts[0] = new long[along.States[0].Length + along.Totals];
+        if (along.Measure >= 0 && parts > 1) Measure(along, rows, starts);
+        var made = new CpuRows[parts];
+        var kernel = program.Cpu[along.Kernel];
         foreach (var result in along.Results.Where(r => r.Every >= 0))
         {
             counts[result.Rows] = counts[result.Every];
             foreach (var column in result.Columns) New(column, counts[result.Every]);
         }
 
-        var parts = workers.PartsOf(rows);
-        var kernel = program.Cpu[along.Kernel];
-        var made = along.Measure >= 0 && parts > 1 ? MadeInTurn(along, rows) : new CpuRows[parts];
-        if (along.Measure < 0 || parts == 1)
-            workers.For(rows, (part, from, to) => Run(kernel, from, to, made[part] = NewResults(along, rows, parts, new long[along.States[0].Length + along.Totals])));
+        workers.For(rows, (part, from, to) => Run(kernel, from, to, made[part] = new("")
+        {
+            Carried = starts[part] ?? [],
+            IsShared = parts > 1,
+            Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, arrays.RoomFor(kernel, i, rows) / parts) : null!)],
+            Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
+        }));
         for (var i = 0; i < along.Results.Length; i++)
         {
             var (result, at) = (along.Results[i], i);
@@ -900,69 +909,55 @@ class CpuRun
         }
     }
 
-    /// <summary>Room for what one of several parts of the rows makes.</summary>
-    CpuRows NewResults(Along along, int rows, int parts, long[] carried) => new("")
-    {
-        Carried = carried,
-        IsShared = parts > 1,
-        Results = [.. along.Results.Select((r, i) => r.Bytes < 0 && r.Every < 0 ? new CpuRows(Kinds(r.Columns), arrays, arrays.RoomFor(program.Cpu[along.Kernel], i, rows) / parts) : null!)],
-        Written = [.. along.Results.Select(r => r.Bytes < 0 ? null! : new CpuBytes())],
-    };
-
-    /// <summary>How many rows are about as many as a core's own cache holds with what they make.</summary>
-    const int Near = 1 << 14;
+    protected string Kinds(int[] of) => string.Concat(of.Select(c => schedule.Columns[c]));
 
     /// <summary>
-    /// Runs the general form on several cores. A few rows at a time are solved for every state that could reach them. States soon lead to
-    /// the same one, and from then on there is only one to follow. Once it is known what was carried to these rows, they are gone over
-    /// again while they are near.
+    /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to
+    /// the same one, and from then on there is only one to follow.
     /// </summary>
-    CpuRows[] MadeInTurn(Along along, int rows)
+    void Measure(Along along, int rows, long[][] starts)
     {
-        const int Turns = 16;
-        var (kernel, measure, size) = (program.Cpu[along.Kernel], program.Cpu[along.Measure], along.States[0].Length);
-        var few = Math.Max(Math.Min(Near, rows / (workers.Count * Turns)), Math.Min(workers.Grain, rows / workers.Count + 1));
-        var made = new CpuRows[Workers.TurnsOf(rows, few)];
-        workers.InTurn(rows, few, new long[size + along.Totals], Measured, (before, own) =>
+        var kernel = program.Cpu[along.Measure];
+        var size = along.States[0].Length;
+        var maps = new long[starts.Length][][];
+        workers.For(rows, (part, from, to) =>
         {
-            var which = own.Length == 1 ? 0 : Array.FindIndex(along.States, s => s.AsSpan().SequenceEqual(before.AsSpan(0, size)));
-            long[] after = [.. own[which]];
-            for (var t = size; t < after.Length; t++) after[t] = unchecked(after[t] + before[t]);
-            return after;
-        }, (from, to, before, _) => kernel(columns, from, to, made[from / few] = NewResults(along, rows, made.Length, [.. before])));
-        return made;
-
-        // What each state that could reach some rows becomes, and what each total grows by.
-        long[][] Measured(int from, int to)
-        {
-            // Nothing comes before the first rows.
-            long[][] all = [.. (from == 0 ? [new long[size]] : along.States).Select(s => (long[])[.. s, .. new long[along.Totals]])];
-            for (var step = 16; from < to; step *= 2)
+            // The first part begins with the start itself, and nothing follows the last.
+            if (part == starts.Length - 1) return;
+            var all = part == 0 ? [starts[0].ToArray()] : along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToArray();
+            for (var step = 256; from < to; step *= 2)
             {
-                if (all.All(a => a.AsSpan(0, size).SequenceEqual(all[0].AsSpan(0, size))))
+                var end = Math.Min(to, from + step);
+                var isOne = all.All(a => a.AsSpan(0, size).SequenceEqual(all[0].AsSpan(0, size)));
+                if (isOne)
                 {
                     // Everything that differs from here on is how much there was before.
-                    long[] one = [.. all[0].Take(size), .. new long[along.Totals]];
-                    measure(columns, from, to, new("") { Carried = one });
+                    var one = (long[])[.. all[0].Take(size), .. new long[along.Totals]];
+                    kernel(columns, from, to, new("") { Carried = one });
                     foreach (var carried in all)
                     {
                         one.AsSpan(0, size).CopyTo(carried);
-                        for (var t = size; t < carried.Length; t++) carried[t] = unchecked(carried[t] + one[t]);
+                        for (var t = size; t < one.Length; t++) carried[t] = unchecked(carried[t] + one[t]);
                     }
 
                     break;
                 }
 
-                var end = (int)Math.Min(to, (long)from + step);
-                foreach (var carried in all) measure(columns, from, end, new("") { Carried = carried });
+                foreach (var carried in all) kernel(columns, from, end, new("") { Carried = carried });
                 from = end;
             }
 
-            return all;
+            maps[part] = all;
+        });
+        for (var part = 1; part < starts.Length; part++)
+        {
+            var before = starts[part - 1];
+            var which = part == 1 ? 0 : Array.FindIndex(along.States, s => s.AsSpan().SequenceEqual(before.AsSpan(0, size)));
+            starts[part] = [.. maps[part - 1][which]];
+            if (part > 1)
+                for (var t = size; t < before.Length; t++) starts[part][t] = unchecked(starts[part][t] + before[t]);
         }
     }
-
-    protected string Kinds(int[] of) => string.Concat(of.Select(c => schedule.Columns[c]));
 
     /// <summary>Puts rows into the lists of rows with the same hash. Rows that are in one already stay there.</summary>
     void Execute(Chain chain)
@@ -1035,23 +1030,149 @@ class CpuRun
         void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)total << shift, 4)), workers, arrays);
     }
 
+    void Execute(Compose compose)
+    {
+        // Every key gets a number: its own place, or that of the first row that has it among all rows of the other side.
+        var (fromRows, toRows) = (counts[compose.FromRows], counts[compose.ToRows]);
+        var (index, places, shift) = IndexOf(compose.ToWords, toRows, null);
+        var (fromKeys, toKeys) = (Narrow(fromRows), Narrow(toRows));
+        int[][] fromWords = [.. compose.FromWords.Select(columns.Narrow)], toWords = [.. compose.ToWords.Select(columns.Narrow)];
+        var (starts, members) = (Array.Empty<int>(), Array.Empty<int>());
+        if (shift > 0)
+        {
+            starts = Narrow(places + 1);
+            var listed = new ByWords(index, null, toWords);
+            members = Lists.Make(listed, toRows, places, starts, total => Narrow(Rows((long)total << shift, 4)), workers, arrays);
+        }
+
+        Number(fromKeys, fromWords, fromRows);
+        Number(toKeys, toWords, toRows);
+        if (shift > 0)
+        {
+            Return(starts);
+            Return(members);
+        }
+
+        var (from, to) = (columns.Narrow(compose.From), columns.Narrow(compose.To));
+        var keys = Math.Max(shift > 0 ? toRows : places, 1);
+        var (lastStarts, first, last) = (Narrow(keys + 1), Range(from, fromRows), Range(to, toRows));
+        var lists = new List<int[]> { fromKeys, toKeys, lastStarts };
+
+        // How many rows meet says how often pairs come again. If hardly any do, a bit for each pair that there could be is not worth it.
+        var ends = Lists.Make(new ByColumn(toKeys, to), toRows, keys, lastStarts, Listed, workers, arrays);
+        var meeting = new long[workers.PartsOf(fromRows)];
+        workers.For(fromRows, (part, begin, end) =>
+        {
+            var sum = 0L;
+            for (var i = begin; i < end; i++)
+                if (fromKeys[i] is >= 0 and var key) sum += lastStarts[key + 1] - lastStarts[key];
+            meeting[part] = sum;
+        });
+        const int Empty = 16;
+        var possible = ((double)first.Most - first.Least + 1) * ((double)last.Most - last.Least + 1);
+        if (possible > (double)Empty * meeting.Sum() || possible / (last.Most - last.Least + 1) > Array.MaxLength / 2 || last.Most - last.Least > int.MaxValue / 2)
+        {
+            var parts = new CpuRows[workers.PartsOf(fromRows)];
+            workers.For(fromRows, (part, begin, end) =>
+            {
+                var made = parts[part] = new("nn", arrays) { IsSet = true };
+                var (one, other, count) = (made.Narrow(0), made.Narrow(1), 0);
+                for (var i = begin; i < end; i++)
+                {
+                    if (fromKeys[i] < 0) continue;
+                    for (var j = lastStarts[fromKeys[i]]; j < lastStarts[fromKeys[i] + 1]; j++)
+                    {
+                        if (count == made.Size)
+                        {
+                            made.Grow();
+                            (one, other, count) = (made.Narrow(0), made.Narrow(1), made.Count);
+                        }
+
+                        (one[count], other[count++]) = (from[i], ends[j]);
+                    }
+                }
+
+                made.Count = count;
+            });
+            Collect(parts, compose.Made, compose.Writes);
+        }
+        else
+        {
+            workers.For(toRows, (_, begin, end) =>
+            {
+                for (var i = begin; i < Math.Min(end, lastStarts[keys]); i++) ends[i] = (int)((uint)ends[i] - last.Least);
+            });
+            var numbers = Narrow(fromRows);
+            workers.For(fromRows, (_, begin, end) =>
+            {
+                for (var i = begin; i < end; i++) numbers[i] = fromKeys[i] < 0 ? -1 : (int)((uint)from[i] - first.Least);
+            });
+            var firsts = (int)(first.Most - first.Least) + 1;
+            var firstStarts = Narrow(firsts + 1);
+            lists.AddRange([numbers, firstStarts]);
+            var middles = Lists.Make(new ByColumn(numbers, fromKeys), fromRows, firsts, firstStarts, Listed, workers, arrays);
+            var all = new Composition(firstStarts, middles, lastStarts, ends, firsts, keys, (int)(last.Most - last.Least) + 1, workers);
+            Collect(all.All(room => new("nn", arrays, room), first.Least, last.Least), compose.Made, compose.Writes);
+        }
+
+        foreach (var list in lists) Return(list);
+
+        int[] Listed(int total)
+        {
+            var list = Narrow(total);
+            lists.Add(list);
+            return list;
+        }
+
+        (uint Least, uint Most) Range(int[] numbers, int rows)
+        {
+            if (rows == 0) return (0, 0);
+            var ranges = new (uint Least, uint Most)[workers.PartsOf(rows)];
+            workers.For(rows, (part, begin, end) => ranges[part] = Sorting.RangeOf(numbers.AsSpan(begin, end - begin)));
+            return (ranges.Min(r => r.Least), ranges.Max(r => r.Most));
+        }
+
+        void Number(int[] numbers, int[][] words, int rows) => workers.For(rows, (_, begin, end) =>
+        {
+            Span<int> key = stackalloc int[words.Length];
+            for (var i = begin; i < end; i++)
+            {
+                for (var w = 0; w < words.Length; w++) key[w] = words[w][i];
+                var place = key.Length switch { 1 => index.Place(key[0]), 2 => index.Place(key[0], key[1]), _ => index.Place(key) };
+                numbers[i] = shift == 0 ? place : -1;
+                for (var at = shift == 0 ? 0 : starts[place]; shift > 0 && at < starts[place + 1]; at++)
+                {
+                    if (!members.AsSpan(at << shift, key.Length).SequenceEqual(key)) continue;
+                    numbers[i] = at;
+                    break;
+                }
+            }
+        });
+    }
+
     /// <summary>Chooses how rows are found by their keys.</summary>
     /// <returns>How many places there are to look in, even if one is always empty, and how many numbers there are for each row, as a power of two.</returns>
     protected (KeyIndex Index, int Places, int Shift) IndexOf(Lookup lookup)
     {
+        var found = IndexOf(lookup.Words, counts[lookup.Rows], lookup.Left < 0 ? null : columns.Narrow(lookup.Left));
+        columns.Indexes[lookup.Start] = found.Index;
+        return found;
+    }
+
+    (KeyIndex Index, int Places, int Shift) IndexOf(int[] keys, int rows, int[]? left)
+    {
         const int Apart = 4;
-        var (rows, left) = (counts[lookup.Rows], lookup.Left < 0 ? null : columns.Narrow(lookup.Left));
-        if (lookup.Words.Length > 2) return Hashed();
-        var one = RangeOf(columns.Narrow(lookup.Words[0]));
-        var two = lookup.Words.Length > 1 ? RangeOf(columns.Narrow(lookup.Words[1])) : (0, 0);
+        if (keys.Length > 2) return Hashed();
+        var one = RangeOf(columns.Narrow(keys[0]));
+        var two = keys.Length > 1 ? RangeOf(columns.Narrow(keys[1])) : (0, 0);
         var numbers = one.Most < one.Least ? 0 : (one.Most - one.Least + 1L) * (two.Most - two.Least + 1L);
         if (numbers > Math.Min((long)Apart * rows, Array.MaxLength - 2)) return Hashed();
-        return (columns.Indexes[lookup.Start] = new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 0), (int)numbers + 1, 0);
+        return (new(one.Least, two.Least, two.Most - two.Least + 1, (int)numbers, 0), (int)numbers + 1, 0);
 
         (KeyIndex, int, int) Hashed()
         {
-            var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(lookup.Words.Length));
-            return (columns.Indexes[lookup.Start] = new(0, 0, 0, places, shift), places, shift);
+            var (places, shift) = (Math.Max(rows, 1), KeyIndex.ShiftFor(keys.Length));
+            return (new(0, 0, 0, places, shift), places, shift);
         }
 
         (uint Least, uint Most) RangeOf(int[] words)
@@ -1548,15 +1669,12 @@ class CpuRun
         var amounts = columns.Wide(running.Amount);
         var before = NewWide(running.Before, rows);
         var isFar = 2L * sizeof(long) * rows > Sorting.LastCache;
-        if (workers.PartsOf(rows) == 1)
-        {
-            Moving.RunningTotal(amounts.AsSpan(0, rows), before, 0, isFar);
-            return;
-        }
 
-        workers.InTurn(
-            rows, Near, 0L, (from, to) => Moving.Total(amounts.AsSpan(from, to - from)), (total, own) => unchecked(total + own),
-            (from, to, total, _) => Moving.RunningTotal(amounts.AsSpan(from, to - from), before.AsSpan(from), total, isFar));
+        // One core need not add them up first.
+        var places = new long[workers.PartsOf(rows)];
+        if (places.Length > 1) workers.For(rows, (part, from, to) => places[part] = Moving.Total(amounts.AsSpan(from, to - from)));
+        Workers.Accumulate(places);
+        workers.For(rows, (part, from, to) => Moving.RunningTotal(amounts.AsSpan(from, to - from), before.AsSpan(from), places[part], isFar));
     }
 
     void Execute(Take take)
