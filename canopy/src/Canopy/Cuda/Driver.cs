@@ -32,8 +32,8 @@ static unsafe partial class Driver
 
     public const int NoMemory = 2, SmCount = 16;
 
-    /// <summary>What <see cref="LoopNode"/> begins with, and that its body runs for as long as the condition holds.</summary>
-    public const int Conditional = 13, While = 1;
+    /// <summary>What <see cref="LoopNode"/> begins with, and that its body runs once if the condition holds, or for as long as it does.</summary>
+    public const int Conditional = 13, If = 0, While = 1;
 
     [LibraryImport(Name, EntryPoint = "cuInit")]
     public static partial int Init(uint flags);

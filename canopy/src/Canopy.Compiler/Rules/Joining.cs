@@ -80,6 +80,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The keys of a join that use what the join in front of it has just found.</summary>
 [Fact(Combine.Union)] public readonly partial record struct LateKeys(Ref<WalkStep> Join, int Key);
 
+/// <summary>That one of those keys uses something else too. Then the join in front cannot look for rows by it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasMixedKey(Ref<WalkStep> Join);
+
 /// <summary>A key of a join that could look for rows before the join in front of it does.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsEarlyKey(Ref<WalkStep> Join, int Key);
 
@@ -233,9 +236,18 @@ public static class Joining
         from pair in pairs join use in uses on pair.Far equals use.Join where !pair.Far.LateKeys.Contains(use.Key) select new IsEarlyKey(pair.Far, use.Key);
 
     [Rule]
+    static Facts<HasMixedKey> Mixed(Table<NextJoin> pairs, Table<KeyUse> uses) =>
+        from pair in pairs
+        join use in uses on pair.Far equals use.Join
+        where pair.Far.LateKeys.Contains(use.Key)
+        from walk in use.Variable.VariableHome
+        where pair.Near.Other is { } other && !IsWithin(walk, other)
+        select new HasMixedKey(pair.Far);
+
+    [Rule]
     static Facts<CanTurn> Turning(Table<NextJoin> pairs, Table<IsEarlyKey> early) =>
         from pair in pairs
-        where pair.Near.Needs > 0 && !pair.Near.HasBetween
+        where pair.Near.Needs > 0 && !pair.Near.HasBetween && !pair.Far.HasMixedKey
         join key in early on pair.Far equals key.Join
         from late in pair.Far.LateKeys
         select new CanTurn(pair.Near, pair.Far);

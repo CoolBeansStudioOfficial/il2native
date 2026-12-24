@@ -881,6 +881,16 @@ sealed class PtxWriter
         if (IsConstant(a)) a = Moved(a, kind);
         if (IsConstant(b) && kind is 'f' or 'd') b = Moved(b, kind);
         b = Operand(b);
+        if (operation == "*" && kind is 'i' or 'u' && !IsConstant(b))
+        {
+            // The driver takes the lowest bits of a product of 32 bits for zeros if it knows that some bits of both numbers are ones, as they are
+            // after an "or" (seen with 617.42). It does not do that where the product has 64 bits, and the lower half is the same.
+            var whole = Long();
+            Line($"mul.wide.u32 {whole}, {a}, {b}");
+            Line($"cvt.u32.u64 {result}, {whole}");
+            return new(type, [result]);
+        }
+
         var name = Name(kind);
         var isFraction = kind is 'f' or 'd';
         Line(operation switch

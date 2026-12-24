@@ -13,7 +13,25 @@ sealed partial class CudaKernels
     /// <summary>Whether there are few enough facts for an entry of the queue to say which it is of.</summary>
     static bool IsWithoutRounds(IReadOnlyList<Spreading> facts) => facts.Count(f => f.Uses.Count > 0) <= CudaLibrary.MostSpread;
 
-    KernelReads AddSpread(IReadOnlyList<Spreading> given)
+    public override bool HasShortcuts(IReadOnlyList<Spreading> given) => IsWithoutRounds(given);
+
+    public override KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link)
+    {
+        Begin();
+        IReadOnlyList<Leaf> leaves = [];
+        var writer = Written(w => leaves = link(w));
+        Finish("", $$"""
+            void each(uint row) {
+                var i = (int)row;
+            {{Lines(writer)}}    store_link(row, (uint)({{leaves[0].Text}}), (uint)({{leaves[1].Text}}), {{leaves[2].Text}}, {{leaves[3].Text}}, {{leaves[4].Text}});
+            }
+
+            """.Insert(0, CudaShortcuts.StoreLink) + CudaLibrary.RowsOf("at(0u)", before: Find));
+        return ReadsOf([writer]);
+    }
+
+    /// <param name="passing">How many lists of links shortcuts can be found from.</param>
+    KernelReads AddSpread(IReadOnlyList<Spreading> given, int passing)
     {
         var facts = given.Where(f => f.Uses.Count > 0).ToList();
         List<Spreading> all = [.. facts, .. given.Except(facts)];
@@ -22,7 +40,7 @@ sealed partial class CudaKernels
         var bodies = new StringBuilder("void spread(uint part, uint row, uint first) {\n    var left = first;\n");
         for (var i = 0; i < facts.Count; i++)
         {
-            degrees.Append($"    if (part == {i}u) {{ return 0u");
+            degrees.Append($"    if (part == {i}u) {{ return {(passing > 0 ? $"shortcuts_of({i}u, row)" : "0u")}");
             bodies.Append($"    if (part == {i}u) {{\n");
             foreach (var use in facts[i].Uses)
             {
@@ -49,7 +67,8 @@ sealed partial class CudaKernels
             }
 
             degrees.Append("; }\n");
-            bodies.Append("        return;\n    }\n");
+            var word = facts[i].Words < 0 ? "0u" : $"{(facts[i].IsSmallest ? "" : "~")}read(&c{facts[i].Words}[row])";
+            bodies.Append(passing > 0 ? $"        go_far({i}u, row, left, {word});\n        return;\n    }}\n" : "        return;\n    }\n");
         }
 
         degrees.Append("    return 0u;\n}\n");
@@ -130,8 +149,11 @@ sealed partial class CudaKernels
 
             """));
         if (isRing) shares += "if (phase != 0u) { for (uint i = 0u; i < 8u; i++) { if ((bits >> i & 1u) != 0u) { if (!is_due(part, share * 256u + lane * 8u + i)) { bits = bits & ~(1u << i); } } } }\n";
-        Finish("", $"{marks}{degrees}{bodies}{(isRing ? $"{began}{keys}{due}" : "")}" + CudaLibrary.Queue(
-            string.Join(" + ", facts.Select(f => $"((uint){CountAt(f.Rows)} + 255u) / 256u")), $"var part = none;\nuint bits = 0u;\n{shares}{CudaLibrary.ListBits}", hasFences, Find, isRing, stop: Spreading.LinksOf(given).Count > 0 ? 5 : -1));
+        var isStopped = passing > 0 || Spreading.LinksOf(given).Count > 0;
+        var shortcuts = passing > 0 ? CudaShortcuts.Along(8 + passing, string.Concat(facts.Select((f, i) =>
+            $"    if (to - (uint)state[arg({11 + passing + i}u)] < (uint){CountAt(f.Rows)}) {{ mark{f.Known}(to - (uint)state[arg({11 + passing + i}u)]{(f.Words < 0 ? "" : f.IsSmallest ? ", word" : ", ~word")}); return; }}\n"))) : "";
+        Finish("", $"{marks}{shortcuts}{degrees}{bodies}{(isRing ? $"{began}{keys}{due}" : "")}" + CudaLibrary.Queue(
+            string.Join(" + ", facts.Select(f => $"((uint){CountAt(f.Rows)} + 255u) / 256u")), $"var part = none;\nuint bits = 0u;\n{shares}{CudaLibrary.ListBits}", hasFences, passing > 0 ? $"{Find} find_shortcuts();" : Find, isRing, stop: isStopped ? 5 : -1, chains: passing == 0 ? "" : CudaShortcuts.HasChains(facts.Count, string.Concat(facts.Select((f, i) => $"if (part == {i}u) {{ rows = (uint){CountAt(f.Rows)}; }}\n")))));
         return new(reads, looked);
     }
 }

@@ -64,7 +64,6 @@ static class Limits
             WriteBytes => Proven(
                 "read each piece and write each byte once",
                 "a total of the sizes, and then one search among all pieces for each 1,024 bytes. Each word is looked for only among the pieces between, which takes no more steps than there are words and pieces, up to a constant"),
-            GroupTotal when on == Backend.WebGpu => Proven(EachRow, "a total, combined up a tree"),
             PickBest or GroupTotal => Proven(EachRow, "one pass over the groups that were found already. Only what a group has of several cores' rows is put together in the end"),
             Divide or RunningTotal => Proven(EachRow, "a total, combined up a tree"),
             Gather { Words: not null } => Proven(
@@ -109,13 +108,15 @@ static class Limits
                 + "Several cores begin such a sort with the highest bits, write whole lines past the caches, and then each sorts what fits in its own. Few rows are compared instead, which is faster for them. "
                 + "Counted in steps that is a constant number for each row, which is the least. How often rows must go to memory and back is not known",
                 "Farhadi, Hajiaghayi, Larsen and Shi, arXiv 1811.01313, for what is not known. Liu, Arman and Loguinov, IEEE BigData 2025, for lines past the caches, which was the fastest they measured. Here it is faster on several cores only"),
+            Cuda.Grouping grouping => Of(grouping.Sort, on),
             Sort when on == Backend.Cuda => Proven(
-                EachRow, "nothing more if rows are in order. Otherwise the words become one number with no more bits than the values need, and a pass for each 8 of those bits puts them in order. One launch does all of it, and one block alone if it has room for the rows",
-                "Adinets and Merrill, arXiv 2206.01784, for the passes"),
-            Sort => Proven(EachRow, "a pass for each digit in which the words differ. Few rows are merged instead, which is faster for them"),
+                EachRow, "nothing more if rows are in order. Otherwise the words become one number with no more bits than the values need, and a pass for each 8 of those bits puts them in order. One launch does all of it, and one block alone if it has room for the rows. Where many rows are only sorted to group them, and a sample shows few groups, a hash table finds those and only they are sorted",
+                "Adinets and Merrill, arXiv 2206.01784, for the passes. Wu, Koutsoukos and Alonso, arXiv 2312.00720, for the table"),
+            Sort => Proven(EachRow, "a pass for each digit in which the words differ, of 8 bits if threads of a subgroup can work together and otherwise of 4. If a sample shows that it helps, all rows are looked at before: nothing more is done if they are in order, and otherwise the words become one number with no more bits than the values need. Few rows are merged instead, which is faster for them"),
             Push { Spreads: { } nearest } when on == Backend.Cuda && nearest.Any(s => s.Words >= 0) => BestKnown(
-                "go on with each row once, when its value is final", "near values first, up to a limit that rises when nothing else is left, and without rounds",
-                "Wang, Fussell and Lin, PPoPP 2021, where it was the fastest on graphics cards. " + FewerRounds),
+                "go on with each row once, when its value is final",
+                "near values first, up to a limit that rises when nothing else is left, and without rounds. If only long chains are left, values go along whole chains at once, over doubling distances",
+                "Wang, Fussell and Lin, PPoPP 2021. Queues for threads, warps and the whole card together are faster, 1.9 to 2.7 times on average, by the card: Hu and others, arXiv 2602.10080. " + FewerRounds),
             Push { Spreads: { } spreads } when spreads.Any(s => s.Words >= 0) => on != Backend.Cpu
                 ? BestKnown(
                     "go on with each row once, when its value is final", "every row whose value got better goes on in the next round, whether it is final or not",

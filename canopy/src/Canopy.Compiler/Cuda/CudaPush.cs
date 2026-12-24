@@ -47,10 +47,10 @@ sealed partial class CudaKernels
     /// finds, and then its lanes share out evenly what waits for all of them. Where only one row waits for what a thread just found, the thread goes on with that one at once, so a chain
     /// does not need a round for each of its steps.
     /// </summary>
-    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed)
+    public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing)
     {
         Begin();
-        if (IsWithoutRounds(given)) return AddSpread(given);
+        if (IsWithoutRounds(given)) return AddSpread(given, passing);
         var facts = given.Where(f => f.Uses.Count > 0).ToList();
         List<Spreading> all = [.. facts, .. given.Except(facts)];
         var (reads, looked) = (new SortedSet<int>(), new SortedSet<int>(given.Select(f => f.Rows)));
