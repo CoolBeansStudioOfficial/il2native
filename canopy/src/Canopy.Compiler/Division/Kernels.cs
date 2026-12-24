@@ -106,12 +106,13 @@ sealed class Kernels
         // The library's functions, by the names that the rules have for them.
         void AddLibrary(Ref<Divided> whole)
         {
-            var parts = WebGpu.WgslLibrary.Parts;
-            var (places, own) = (input.LibraryText.Reserve(parts.Count), input.Filler.Reserve(parts.Count));
-            for (var i = 0; i < parts.Count; i++)
+            var functions = WebGpu.WgslLibrary.Functions;
+            var (places, own) = (input.LibraryText.Reserve(functions.Count), input.Filler.Reserve(functions.Count));
+            var numbers = functions.Index().ToDictionary(f => f.Item.Part, f => f.Index);
+            foreach (var (i, function) in functions.Index())
             {
-                Put(whole, i, new(Role.Library) { Texts = [parts[i].Text, parts[i].Shared] }, own[i]);
-                input.LibraryText[places[i]] = new(parts[i].Part, own[i], input.LibraryNeed.AddRange([.. parts[i].Needs.Select(n => new LibraryNeed(places[n]))]));
+                Put(whole, i, new(Role.Library) { Texts = [function.Text, function.Shared] }, own[i]);
+                input.LibraryText[places[i]] = new(function.Part, own[i], input.LibraryNeed.AddRange([.. function.Needs.Select(n => new LibraryNeed(places[numbers[n]]))]));
             }
         }
 
