@@ -116,7 +116,7 @@ public enum Reckoned
     // What only kernels of repeats whose facts spread have. See SpreadBodies.cs.
 
     /// <summary>That something holds, and whether the column, one bit for each row, has that of the row that is the first operand.</summary>
-    True, Bit,
+    True, False, Bit,
 
     /// <summary>The first operand as a number that is not less than zero, such a number itself, and a word that orders the value of the node. The number says which.</summary>
     Unsigned, Word32, Order,
@@ -261,7 +261,25 @@ public enum Happening
 
     /// <summary>The row is counted if the first mark holds, for the part with the number.</summary>
     Count,
+
+    /// <summary>
+    /// All that follows is done for each member of a set that is a list: the column has which row is after each, the first mark is its first, the
+    /// second whether it is unknown and the third how many rows there are then. The row is the node's member mark.
+    /// </summary>
+    AlongSet,
+
+    /// <summary>The next part of the rule is for the list that begins with the first mark.</summary>
+    FollowFrom,
 }
+
+/// <summary>How many of the members of an unknown set are enough for a step, which is gone over in a rule that gives only so many.</summary>
+[Fact(Combine.Only)] public readonly partial record struct CutSet(Ref<Node> Members, int Most);
+
+/// <summary>A task that asks for the members of a set, what gives the set, its variable and the fact whose members they are.</summary>
+[Fact(Combine.Any)] public readonly partial record struct SetAt(Ref<BodyTask> Of, Ref<Node> Set, Ref<Node> Member, Ref<Declared> Fact);
+
+/// <summary>For a part of a rule that begins with rows of a step: which of them is after each, where they are no run.</summary>
+[Fact(Combine.Only)] public readonly partial record struct Walks(Ref<Partition> In, Label Body, Label Next);
 
 /// <summary>Something that happens in a body.</summary>
 /// <param name="Number">For some, the number of the side.</param>
@@ -313,13 +331,22 @@ public enum Happening
     Reads = [
         typeof(AtOnceBody),
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Seek), typeof(SideStep),
-        typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact), typeof(IsLookedFor), typeof(StillGrows), typeof(FactRead)])]
+        typeof(IsSearched), typeof(IsSharedSide), typeof(IsInForeign), typeof(SameSide), typeof(UnitedRepeat), typeof(GrownFact), typeof(IsLookedFor), typeof(StillGrows), typeof(FactRead),
+        typeof(GrownOf), typeof(CutAt), typeof(SetSource)])]
 public static class Arrivals
 {
     internal static bool HasCome(Task task) => task is Task.Enter or Task.At;
 
     /// <summary>Whether a task goes over other rows, one after another. What gives members does, and gives each with the row that it is for.</summary>
     internal static bool GoesOnRows(Task task) => task is Task.GoOver or Task.GiveMembers;
+
+    [Rule]
+    static Facts<CutSet> Cut(Table<Node> nodes, Table<CutAt> cuts) =>
+        from members in nodes.Rows
+        where members.Kind == NodeKind.Members
+        from member in members.Third
+        join cut in cuts.Rows on new { Rule = members.Owner.Root, Member = member } equals new { cut.Rule, cut.Member }
+        select new CutSet(members, cut.Most);
 
     [Rule]
     static Facts<NextCame> Next(Table<Doing> all, Table<Doing> others) =>
@@ -415,7 +442,7 @@ public static class Untelling
         Task.Bind or Task.Solve or Task.Carry or Task.Fold or Task.BindNew or Task.DefineMember or Task.RequireNew or Task.GiveIsNegative or Task.GiveSide or Task.GiveKeys or Task.GiveReference => true,
         Task.Run or Task.Define => IsPlainStep(one.Node.Kind) || LooksForRows(one.Node.Kind),
         Task.PutIn => true,
-        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || (one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || one.Node.Kind == NodeKind.FactOf)),
+        Task.GoOver or Task.GiveMembers or Task.StoreRange or Task.Enter or Task.At or Task.HandOn => one.Node.Kind == NodeKind.Join || one.Node.Kind == NodeKind.Members || (one.Number >= 0 && (one.Node.Kind == NodeKind.Expand || one.Node.Kind == NodeKind.FactOf)),
         Task.GiveFact or Task.GiveVariable or Task.GiveValue or Task.GiveWords or Task.GiveAmount or Task.GiveBytes or Task.GiveStart or Task.GiveTotals or Task.GiveToPlace => true,
         Task.GiveWordsOfKeys or Task.Unite or Task.Spread => true,
         Task.GiveWordsOfFact or Task.GiveDepth or Task.GiveIsTooDeep or Task.GiveIsAtDepth or Task.GiveNextPlace or Task.GiveFinalPlace or Task.GiveInOrder => true,
@@ -467,7 +494,7 @@ public static class NestingOfBodies
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
-        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow)])]
+        typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet)])]
 public static class BodyTelling
 {
     // The order of what is said for one step.
@@ -554,7 +581,7 @@ public static class BodyTelling
     [Rule]
     static Facts<Happens> GoesOver(Table<BodyTask> all) =>
         from one in all.Rows
-        where Arrivals.GoesOnRows(one.Do) && one.Node.Kind != NodeKind.Join && !one.Node.IsChainJoin
+        where Arrivals.GoesOnRows(one.Do) && one.Node.Kind != NodeKind.Join && !one.Node.IsChainJoin && !one.Node.IsListSet
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Over, 0, Nowhere(), Of(one.Node, Marks.Start), Of(one.Node, Marks.Count), Of(one.Node, Marks.Member), null, null, Nowhere());
 
     [Rule]
@@ -761,6 +788,141 @@ public static class BodyTelling
         select new Reckoning(
             one.In, one.Body, Of(one.Node, Marks.Test), Reckoned.Operation, (int)(one.Node.Operator == 1 ? BinaryKind.LessOrEqual : BinaryKind.Greater), Nowhere(), Nowhere(), null,
             Of(one.Node, Marks.Count), Of(one.Node, Marks.Count + Marks.OfSide), Marks.Kernel());
+
+    // The members of a set. Where the set is finished, or is a list as it still grows, its fact says, and so does what its value is: where the
+    // members are and how many there are, or which is the first. A set with a limit may be unknown, and then every row is a member.
+
+    const int SetFirst = 600, SetCount = 601, SetUnknown = 602, SetZero = 603, SetRows = 604, SetCutAt = 605, SetAll = 606, SetHeld = 607, SetChosen = 608;
+
+    static bool AsksForSet(Task task) => Arrivals.GoesOnRows(task) || Arrivals.HasCome(task) || task is Task.StoreRange or Task.HandOn;
+
+    static bool GivesSetMember(Task task) => Arrivals.GoesOnRows(task) || Arrivals.HasCome(task);
+
+    static bool AsksForRange(Task task) => Arrivals.GoesOnRows(task) || task is Task.StoreRange or Task.HandOn;
+
+    /// <summary>Whether every row may be a member: the member is a row, and the set has a limit.</summary>
+    static bool HasEveryRow(Ref<SetAt> one) => one.Fact.Limit > 0 && one.Member.Type is { } type && type.Form == TypeForm.Ref;
+
+    [Rule]
+    static Facts<SetAt> Sets(Table<BodyTask> all, Table<SetSource> found) =>
+        from one in all.Rows
+        where AsksForSet(one.Do) && one.Node.Kind == NodeKind.Members
+        from set in one.Node.Second
+        from member in one.Node.Third
+        join source in found on set equals source.Node
+        from fact in source.Is.Declared
+        select new SetAt(one, set, member, fact);
+
+    [Rule]
+    static Facts<Reckoning> ValuesOfSet(Table<SetAt> all) =>
+        from one in all.Rows
+        from slot in one.Of.In.Slots.Part(0, 2).Rows
+        select new Reckoning(one.Of.In, one.Of.Body, Of(one.Of.Node, SetFirst + slot.Number), Reckoned.Leaf, slot.Number, Nowhere(), Nowhere(), one.Set, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> NoneOfSet(Table<SetAt> all) =>
+        from one in all.Rows
+        select new Reckoning(one.Of.In, one.Of.Body, Of(one.Of.Node, SetZero), Reckoned.Number, 0, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> IsUnknownSet(Table<SetAt> all) =>
+        from one in all.Rows
+        select new Reckoning(
+            one.Of.In, one.Of.Body, Of(one.Of.Node, SetUnknown), one.Fact.Limit == 0 ? Reckoned.False : Reckoned.Operation, one.Fact.Limit == 0 ? 0 : (int)BinaryKind.Less, Nowhere(), Nowhere(), null,
+            Of(one.Of.Node, SetCount), Of(one.Of.Node, SetZero), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> RowsOfAnySet(Table<SetAt> all) =>
+        from one in all.Rows
+        where HasEveryRow(one)
+        from type in one.Member.Type
+        from table in type.Declared
+        select new Reckoning(
+            one.Of.In, one.Of.Body, Of(one.Of.Node, SetRows), Reckoned.Rows, 0, new Label(Parameter.TableRows, table.Number, 0), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> CutOfSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where HasEveryRow(one)
+        from most in one.Of.Node.CutSet
+        select new Reckoning(one.Of.In, one.Of.Body, Of(one.Of.Node, SetCutAt), Reckoned.Number, most, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    /// <summary>How many rows are gone over if the set is unknown.</summary>
+    [Rule]
+    static Facts<Reckoning> EveryRow(Table<SetAt> all) =>
+        from one in all.Rows
+        let isCut = HasEveryRow(one) && one.Of.Node.CutSet is not null
+        select new Reckoning(
+            one.Of.In, one.Of.Body, Of(one.Of.Node, SetAll), isCut ? Reckoned.Operation : Reckoned.Same, isCut ? (int)BinaryKind.Min : 0, Nowhere(), Nowhere(), null,
+            Of(one.Of.Node, HasEveryRow(one) ? SetRows : SetZero), isCut ? Of(one.Of.Node, SetCutAt) : Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> RangeOfSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where AsksForRange(one.Of.Do) && !one.Of.Node.IsListSet
+        from slot in one.Of.In.Slots.Part(0, 2).Rows
+        let isLimited = one.Fact.Limit > 0
+        select new Reckoning(
+            one.Of.In, one.Of.Body, Of(one.Of.Node, slot.Number == 0 ? StartRole(one.Of) : CountRole(one.Of)), isLimited ? Reckoned.Choice : Reckoned.Same, 0, Nowhere(), Nowhere(), null,
+            Of(one.Of.Node, isLimited ? SetUnknown : SetFirst + slot.Number), Of(one.Of.Node, slot.Number == 0 ? SetZero : SetAll), Of(one.Of.Node, SetFirst + slot.Number));
+
+    static Label MemberColumn(Ref<Declared> fact) => new(Parameter.TableColumn, fact.Number, Labels.PartOf(fact.Keys, 0));
+
+    [Rule]
+    static Facts<Reckoning> HeldOfSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where GivesSetMember(one.Of.Do) && one.Fact.Limit > 0
+        from slot in one.Of.In.Slots.Part(0, 2).Rows
+        select new Reckoning(
+            one.Of.In, one.Of.Body, Of(one.Of.Node, slot.Number == 0 ? SetHeld : SetChosen), slot.Number == 0 ? Reckoned.ColumnOrNothing : Reckoned.Choice, 0, slot.Number == 0 ? MemberColumn(one.Fact) : Nowhere(), Nowhere(), null,
+            Of(one.Of.Node, slot.Number == 0 ? Marks.Member : SetUnknown), Of(one.Of.Node, Marks.Member), Of(one.Of.Node, SetHeld));
+
+    [Rule]
+    static Facts<Binding> BindsFromSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where GivesSetMember(one.Of.Do)
+        let isLimited = one.Fact.Limit > 0
+        select new Binding(
+            one.Of.In, one.Of.Body, new Moment(one.Of.Place, one.Of.Part, Binds), one.Member, isLimited ? BoundAs.Marked : BoundAs.Read, null, Of(one.Of.Node, isLimited ? SetChosen : Marks.Member),
+            isLimited ? Nowhere() : MemberColumn(one.Fact));
+
+    [Rule]
+    static Facts<Happens> GoesAlongSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Of.Do) && one.Of.Node.IsListSet
+        select new Happens(
+            one.Of.In, one.Of.Body, new Moment(one.Of.Place, one.Of.Part, Opens), Happening.AlongSet, 0, new Label(Parameter.TableNext, one.Fact.Number, 0), Of(one.Of.Node, SetFirst), Of(one.Of.Node, SetUnknown), Of(one.Of.Node, SetAll), null, null,
+            Nowhere());
+
+    [Rule]
+    static Facts<Happens> HandsOnSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where one.Of.Do == Task.HandOn && one.Of.Node.IsListSet && one.Fact.Limit == 0
+        select new Happens(one.Of.In, one.Of.Body, new Moment(one.Of.Place, one.Of.Part, Tests), Happening.FollowFrom, 0, Nowhere(), Of(one.Of.Node, SetFirst), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    // Where a part of a rule begins with rows that are no run, and so it walks from one to the next.
+
+    [Rule]
+    static Facts<Walks> WalksSet(Table<SetAt> all) =>
+        from one in all.Rows
+        where one.Of.Do == Task.Enter && one.Of.Node.IsListSet
+        select new Walks(one.Of.In, one.Of.Body, new Label(Parameter.TableNext, one.Fact.Number, 0));
+
+    [Rule]
+    static Facts<Walks> WalksChain(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where one.Do == Task.Enter && one.Node.Kind == NodeKind.Join
+        join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
+        where Arrivals.IsChain(side)
+        from place in side.BucketsAt
+        select new Walks(one.In, one.Body, new Label(Parameter.ChainNext, place, 0));
+
+    [Rule]
+    static Facts<Walks> WalksReferences(Table<BodyTask> all, Table<FactRead> reads) =>
+        from one in all.Rows
+        where one.Do == Task.Enter && one.Node.IsChainJoin
+        join read in reads.Rows on one.Node equals read.Read
+        select new Walks(one.In, one.Body, ListAt(read.Lists, Parameter.ChainNext, 0));
 
     // What a body gives.
 
@@ -1438,7 +1600,7 @@ public static class BodyTelling
     [Rule]
     static Facts<Happens> HandsOn(Table<BodyTask> all) =>
         from one in all.Rows
-        where one.Do == Task.HandOn && one.Node.Kind != NodeKind.Join && !one.Node.IsChainJoin
+        where one.Do == Task.HandOn && one.Node.Kind != NodeKind.Join && !one.Node.IsChainJoin && !one.Node.IsListSet
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Go, 0, Nowhere(), Of(one.Node, Marks.Start), Of(one.Node, Marks.Count), Marks.Kernel(), null, null, Nowhere());
 
     [Rule]
