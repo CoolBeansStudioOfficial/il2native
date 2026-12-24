@@ -38,6 +38,7 @@ sealed partial class Divider
         Parameter.Never => never,
         Parameter.RowNumber => RowNumber,
         Parameter.TableNesting => layouts.Tables[divided.Tables[label.Of]].Nesting,
+        Parameter.TableNext => layouts.Tables[divided.Tables[label.Of]].Next,
         Parameter.TableRows => layouts.Tables[divided.Tables[label.Of]].Rows,
         Parameter.Total => named.TryGetValue(label, out var total) ? total : named[label] = Count(),
         Parameter.RuleRows => rules[costs[label.Of]].Rows,

@@ -482,5 +482,5 @@ public static class Routing
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SideStep), typeof(HeldFor),
         typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(CutAt), typeof(Finishing), typeof(CountedPart), typeof(FlowPart), typeof(FlowShape), typeof(FlowTasks), typeof(FactRead), typeof(ReferenceList),
         typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(SameSide), typeof(IsQuickAlong), typeof(WaitsOn),
-        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadVariant)])]
+        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(IsUntold), typeof(Walks), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadVariant)])]
 public static partial class RuleDividing;

@@ -61,6 +61,8 @@ sealed partial class Divider
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
                 case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], one.Number)) : [Of(one.A)]); break;
                 case Happening.Go: w.Go(Of(one.A), Of(one.B)); break;
+                case Happening.AlongSet: known[new(one.A.Of, Marks.Member)] = w.AlongSet(NumberOf(partition, one.Column), Of(one.A), Of(one.B), Of(one.C)); break;
+                case Happening.FollowFrom: w.Follow(Of(one.A)); break;
                 case Happening.Follow: w.Follow(w.FirstOf(NumberOf(partition, one.Column), one.Node is { } looked ? WordsOf(w, WantedBy(divided.Parts[looked.Index], one.Number)) : [Of(one.A)])); break;
                 case Happening.Insert: PutIn(w, (Emit)divided.Parts[one.Node!.Index], one.Node.Index); break;
                 case Happening.Search:
@@ -216,6 +218,7 @@ sealed partial class Divider
                 Reckoned.IsRow => IsRow(w, Of(one.A)),
                 Reckoned.IsSampled => w.IsSampled(Of(one.A)),
                 Reckoned.True => w.Bool(true),
+                Reckoned.False => w.Bool(false),
                 Reckoned.Bit => w.Bit(NumberOf(partition, one.Column), Of(one.A)),
                 Reckoned.Unsigned => w.As(Primitive.U32, Of(one.A)),
                 Reckoned.Word32 => w.Constant(Primitive.U32, ((uint)one.Number).ToString(System.Globalization.CultureInfo.InvariantCulture)),

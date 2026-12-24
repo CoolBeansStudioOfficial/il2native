@@ -159,9 +159,9 @@ sealed partial class Divider
         FlowStage StageOf(PlanDivision.FlowUse use)
         {
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, use.Body)]];
-            var before = tasks.Where(t => t.Do == Task.Enter).Select(t => GoesOf(partition, t.Node, t.Of, t.Number)).FirstOrDefault();
+            var next = divided.Walks.TryGetValue((partition, use.Body), out var walked) ? NumberOf(partition, walked) : -1;
             var told = divided.Tells.GetValueOrDefault((partition, use.Body));
-            return new((w, members) => _ = told is null ? run(w, tasks, [], members) : Tell(w, partition, told, -1, [.. members.Select(m => new Value(new PrimitiveType(Primitive.I32), [m]))]), before is { Range: null } ? before.Next : -1);
+            return new((w, members) => _ = told is null ? run(w, tasks, [], members) : Tell(w, partition, told, -1, [.. members.Select(m => new Value(new PrimitiveType(Primitive.I32), [m]))]), next);
         }
 
         (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, bool isBetter, IReadOnlyList<Value> values) => (

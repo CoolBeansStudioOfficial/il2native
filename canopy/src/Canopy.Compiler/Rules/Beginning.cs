@@ -33,6 +33,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The relation that all rows of a rule begin with: that of its first sides alone.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsFirst(Ref<Node> Relation);
 
+/// <summary>The fact that has the members of the set that a node gives: the node that names it, which a choice or a name takes from.</summary>
+[Fact(Combine.Only)] public readonly partial record struct SetSource(Ref<Node> Node, Ref<Node> Is);
+
+/// <summary>A step that goes over the members of a set that is a list, as the set still grows. In a finished table they are next to each other.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsListSet(Ref<Node> Members);
+
 /// <summary>The relation that gives each of its rows a variable.</summary>
 [Fact(Combine.Only)] public readonly partial record struct GivenBy(Ref<Node> Variable, Ref<Node> Relation);
 
@@ -94,7 +100,7 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(
     Reads = [typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name)],
-    Rules = [typeof(Depending), typeof(Leafing), typeof(Descending), typeof(SettlingRows), typeof(NamingSets), typeof(Coming)])]
+    Rules = [typeof(Depending), typeof(Leafing), typeof(Descending), typeof(SettlingRows), typeof(NamingSets), typeof(SourcingSets), typeof(Coming)])]
 public static class Beginning
 {
     // What grows.
@@ -339,6 +345,39 @@ static class Descending
     [Rule]
     static Facts<IsFirst> OfInputs(Table<Node> nodes) =>
         from node in nodes.Rows where node.IsFirst && Shaping.IsStep(node.Kind) && !node.IsKnownBefore from input in node.First select new IsFirst(input);
+}
+
+[Repeat(BoundedBy = "how deep expressions are nested and variables follow each other")]
+static class SourcingSets
+{
+    [Rule] static Facts<SetSource> Itself(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.FactOf select new SetSource(node, node);
+
+    // A variable stands for what it is defined as, a choice between sets of one fact for either, and a value that is there for what is inside of it.
+
+    [Rule]
+    static Facts<SetSource> ByNames(Table<Node> nodes, Table<SetSource> found) =>
+        from given in nodes.Rows
+        where given.Kind is NodeKind.Let or NodeKind.Present
+        from variable in given.Kind == NodeKind.Let ? given.Second : given.Third
+        from set in Computing.NamedBy(given)
+        join source in found on set equals source.Node
+        select new SetSource(variable, source.Is);
+
+    [Rule]
+    static Facts<SetSource> ByParts(Table<Inside> parts, Table<SetSource> found) =>
+        from part in parts.Rows
+        where (part.Of.Kind == NodeKind.Choose && part.Role == 1) || (part.Of.Kind is NodeKind.Some or NodeKind.ValueOf && part.Role == 0)
+        join source in found on part.Part equals source.Node
+        select new SetSource(part.Of, source.Is);
+
+    [Rule]
+    static Facts<IsListSet> Lists(Table<Node> nodes, Table<SetSource> found) =>
+        from members in nodes.Rows
+        where members.Kind == NodeKind.Members
+        from set in members.Second
+        join source in found on set equals source.Node
+        where source.Is.GrownOf is not null
+        select new IsListSet(members);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]

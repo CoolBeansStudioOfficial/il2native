@@ -93,6 +93,9 @@ sealed class PlanDivision
     /// <summary>What bodies do for which there are rules.</summary>
     public IReadOnlyDictionary<(int Partition, Label Body), Told> Tells { get; } = new Dictionary<(int, Label), Told>();
 
+    /// <summary>For the parts that walk from one row to the next: which column says which is next.</summary>
+    public IReadOnlyDictionary<(int Partition, Label Body), Label> Walks { get; } = new Dictionary<(int, Label), Label>();
+
     public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
 
     /// <summary>The facts that are finished after a step, with the numbers of their tables.</summary>
@@ -379,6 +382,7 @@ sealed class PlanDivision
         Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Concat(output.Happens.Select(h => (h.In.Index, h.Body))).Distinct().Where(b => !untold.Contains(b)).ToDictionary(
             b => b, b => new Told(about.GetValueOrDefault(b, -1), reckoned[b].ToDictionary(k => k.Is), supposed[b].ToLookup(s => s.Of), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
+        Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         shared = output.SameSide.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));

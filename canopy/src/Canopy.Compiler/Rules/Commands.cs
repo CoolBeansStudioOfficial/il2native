@@ -99,7 +99,7 @@ public enum Parameter
     TableNew, TableChanged,
 
     /// <summary>For facts that state a nesting: how deep each is nested.</summary>
-    TableNesting,
+    TableNesting, TableNext,
 
     /// <summary>For sets with a limit: how many are unknown, and the columns of their keys.</summary>
     TableUnknownRows, TableUnknown,
