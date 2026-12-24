@@ -68,76 +68,13 @@ sealed partial class Divider
     /// <summary>What says which facts of a growing table are new.</summary>
     readonly Dictionary<string, (int New, int Changed)> news = [];
 
-    /// <summary>Goes over the rows that refer to the one that a new fact is about.</summary>
-    Goes RowsFor(int partition, FactOf read, int number)
-    {
-        var (reference, leaf, _) = divided!.Reads[number];
-        var all = FrameOf(partition, leaf).Variables;
-        if (named.TryGetValue(new(Parameter.ChainHeads, Times.BeforeNodes(8, reference, 0), 0), out var heads))
-        {
-            var (word, next) = (named[new(Parameter.ChainWords, Times.BeforeNodes(8, reference, 0), 1)], named[new(Parameter.ChainNext, Times.BeforeNodes(8, reference, 0), 0)]);
-            return new(null, w => w.Along(heads, next, [NewRow(w, read, number)]), (w, at) =>
-            {
-                w.Require(w.Op(BinaryKind.Equal, w.ColumnAt(word, at), NewRow(w, read, number)));
-                w.Attach(all, at);
-            }, (w, at) => w.Attach(all, at), w => w.FirstOf(heads, [NewRow(w, read, number)]), next);
-        }
-
-        var place = Times.AfterNodes(0, reference, 1);
-        var (start, members) = (named[new(Parameter.GatherStart, place, 0)], named[new(Parameter.GatherMembers, place, 0)]);
-        void Attach(KernelWriter w, Leaf row) => w.Attach(all, w.ColumnAt(members, row));
-        return new(w => BucketOf(w, start, NewRow(w, read, number)), null, Attach, Attach);
-    }
-
-    /// <summary>The row that an expression refers to. A reference that is missing may be anything here, because the rule itself will drop its row.</summary>
-    Leaf ReferenceOf(KernelWriter w, int partition, Expr reference, int number)
-    {
-        var (rule, leaf) = divided!.References[number];
-        DefineFor(w, reference, rule.Rows, FrameOf(partition, leaf).Variables.Keys);
-        return w.Evaluate(reference).Only;
-    }
-
     /// <summary>A kernel that counts the rows of several parts that something is true of.</summary>
-    KernelReads CountParts(int partition, Label body, int numbers, int rows, Func<KernelWriter, IReadOnlyList<PlanDivision.Does>, IReadOnlyList<int>, IReadOnlyList<Leaf>> run)
+    KernelReads CountParts(int partition, Label body, int numbers, int rows)
     {
         var parts = divided!.Counted[(partition, body.Of)].Select((part, i) =>
             (NumberOf(partition, part.Rows), (Action<KernelWriter>)(w => w.CountRow(
-                (divided.Tells.GetValueOrDefault((partition, part.Body)) is { } told ? Tell(w, partition, told) : run(w, [.. divided.Bodies[(partition, part.Body)]], [.. divided.Handed[(partition, part.Body)].Select(l => NumberOf(partition, l))]))[0],
+                Tell(w, partition, divided.Tells[(partition, part.Body)])[0],
                 numbers, i)))).ToList();
         return isGpu ? card.AddCount(parts, numbers, rows) : cpu.AddSweep(parts, [numbers], isCount: true);
-    }
-
-    Leaf IsNegative(KernelWriter w, Expr amount, int number, int row)
-    {
-        var there = new Dictionary<int, Source>();
-        if (row >= 0) there.Add(((Local)divided!.Parts[row]).Id, new(((Local)divided.Parts[row]).Type, []));
-        w.Bind(there);
-        DefineFor(w, amount, divided!.RuleOf(number).Rows, there.Keys);
-        return w.Op(BinaryKind.Less, w.Evaluate(amount).Only, w.Constant(((PrimitiveType)amount.Type).Kind, "0"));
-    }
-
-    /// <summary>The variables of the row that is new, or that a new fact is about.</summary>
-    void BindNew(KernelWriter w, object read, int number)
-    {
-        if (read is Scan scan)
-        {
-            w.Bind(new Dictionary<int, Source> { [scan.Row.Id] = new(scan.Row.Type, isAtOnce ? [] : [news[scan.Table].New]) });
-            return;
-        }
-
-        var row = (Local)((FactOf)read).Row;
-        w.Attach(new Dictionary<int, Source> { [row.Id] = new(row.Type, []) }, NewRow(w, (FactOf)read, number));
-    }
-
-    /// <summary>The row that something new is about: a fact, or a set's member if the set is only gone through.</summary>
-    /// <param name="number">The number of the node that reads it.</param>
-    Leaf NewRow(KernelWriter w, FactOf read, int number) =>
-        isAtOnce ? w.Column(layouts.Tables[read.Fact].Columns[0][0]) : divided!.Reads[number].IsOnlyGoneThrough ? w.ColumnAt(layouts.Tables[read.Fact].Columns[0][0], w.Column(news[read.Fact].New)) : w.Column(news[read.Fact].Changed);
-
-    void DefineMember(KernelWriter w, Members members)
-    {
-        var set = ((FactOf)members.Set).Fact;
-        var member = new Source(members.Member.Type, layouts.Tables[set].Columns[((FactTable)layouts.Tables[set].Table).Keys]);
-        w.Define(members.Member.Id, isAtOnce ? w.Read(member) : w.ReadAt(member, w.Column(news[set].New)));
     }
 }

@@ -40,6 +40,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Something by which rows are put in an order, or into groups, or of which a total is the best: a key of the node.</summary>
 [Fact(Combine.Any)] public readonly partial record struct OrderKey(Ref<Node> By, int Place, Ref<Node> Value, bool IsDescending);
 
+/// <summary>How many of the first keys of an order can matter.</summary>
+[Fact(Combine.Min)] public readonly partial record struct KeysThatMatter(Ref<Node> By, int Count);
+
 [Fact(Combine.Sum)] public readonly partial record struct WordsOfOrder(Ref<Node> By, long Number);
 
 /// <summary>An expression whose value is wanted for all rows of a relation, as columns.</summary>
@@ -65,7 +68,7 @@ public readonly record struct Columns(Located As, Label First);
 
 [Stage(Reads = [
     typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(TableColumn), typeof(Slot), typeof(Digits),
-    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign), typeof(IsStored)])]
+    typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(Has), typeof(NeededAfter), typeof(UsesVariable), typeof(IsPlain), typeof(InputRows), typeof(IsMerging), typeof(IsSorted), typeof(RisesAlong), typeof(Keeps), typeof(Seek), typeof(IsKnownBefore), typeof(IsInForeign), typeof(IsStored)])]
 public static class Arranging
 {
     // The numbers of the commands for one node.
@@ -206,9 +209,23 @@ public static class Arranging
 
     // Orders. The words of the keys are stored, and sorting them gives an index of the rows.
 
+    // Sorting is stable. So a key that no two rows share ends an order, and if it rises with the rows that are sorted it says nothing that
+    // their order does not. The first key is kept all the same, so that there is something to sort by.
+    [Rule]
+    static Facts<KeysThatMatter> EndedByRows(Table<Inside> parts) =>
+        from part in parts.Rows
+        where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind)
+        from input in part.Of.InputRows
+        from value in part.Part.First
+        where input.RisesAlong.Contains(value)
+        select new KeysThatMatter(part.Of, part.Place == 0 || part.Part.Operator == 1 ? part.Place + 1 : part.Place);
+
     [Rule]
     static Facts<OrderKey> OfOrders(Table<Inside> parts) =>
-        from part in parts.Rows where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null from value in part.Part.First select new OrderKey(part.Of, part.Place, value, part.Part.Operator == 1);
+        from part in parts.Rows
+        where part.Part.Kind == NodeKind.SortKey && IsPutInOrder(part.Of.Kind) && part.Of.InputRows is not null && part.Place < (part.Of.KeysThatMatter ?? 1000000)
+        from value in part.Part.First
+        select new OrderKey(part.Of, part.Place, value, part.Part.Operator == 1);
 
     [Rule] static Facts<OrderKey> OfGroups(Table<Inside> parts) => from part in parts.Rows where part.Role == 2 && part.Of.IsSorted select new OrderKey(part.Of, part.Place, part.Part, false);
 

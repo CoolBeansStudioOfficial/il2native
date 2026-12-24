@@ -260,10 +260,6 @@ sealed partial class Divider
         return (expanded, owner, row);
     }
 
-    /// <summary>The rows an index names, with only the variables that are needed.</summary>
-    static HashSet<int> VariablesOf(IEnumerable<object?> parts) =>
-        [.. parts.Where(p => p is not null).SelectMany(p => Nodes.All(p!)).OfType<Local>().Select(l => l.Id)];
-
     // Rules.
 
     void Run(Rule step)

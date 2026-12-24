@@ -93,6 +93,12 @@ sealed class PlanDivision
     /// <summary>What bodies do for which there are rules.</summary>
     public IReadOnlyDictionary<(int Partition, Label Body), Told> Tells { get; } = new Dictionary<(int, Label), Told>();
 
+    /// <summary>For a step that is a repeat: the closure that it is.</summary>
+    public IReadOnlyDictionary<(int Partition, int Step), Closure> Closures { get; } = new Dictionary<(int, int), Closure>();
+
+    /// <summary>For the parts that walk from one row to the next: which column says which is next.</summary>
+    public IReadOnlyDictionary<(int Partition, Label Body), Label> Walks { get; } = new Dictionary<(int, Label), Label>();
+
     public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
 
     /// <summary>The facts that are finished after a step, with the numbers of their tables.</summary>
@@ -115,8 +121,6 @@ sealed class PlanDivision
     /// <summary>What solutions find of their rows, by the numbers of the partition and of the solution.</summary>
     public ILookup<(int Partition, int Solution), (Local Variable, HeldFor At)> Held { get; } = Array.Empty<(Local, HeldFor)>().ToLookup(_ => default((int, int)));
 
-    /// <summary>The totals of a group that are needed, and the place of each.</summary>
-    public ILookup<int, (Total Total, int Place)> Totals { get; } = Array.Empty<(Total, int)>().ToLookup(_ => 0);
 
     /// <summary>What a graphics card makes of a solution.</summary>
     /// <param name="Solution">The number of its node.</param>
@@ -129,8 +133,6 @@ sealed class PlanDivision
     /// <summary>The partitions in which a solution has more states than a graphics card has room for.</summary>
     public IReadOnlySet<int> TooManyStates { get; } = new HashSet<int>();
 
-    /// <summary>For the members of a set with a limit that a rule only puts into another: how many of them are enough. By the rule.</summary>
-    public ILookup<object, (int Member, int Most)> Cuts { get; } = Array.Empty<(object, int, int)>().ToLookup(c => c.Item1, c => (c.Item2, c.Item3));
 
     public IReadOnlyDictionary<(int Partition, int Step), Folded> Folds { get; } = new Dictionary<(int, int), Folded>();
 
@@ -148,8 +150,6 @@ sealed class PlanDivision
     /// <summary>The facts that repeats make, as the numbers of their tables.</summary>
     public IReadOnlyList<int> Grown { get; } = [];
 
-    /// <summary>For each read of a growing fact that some rule begins with: the expression whose lists find rows for it, the relation that decides of which row it is, and whether it is a set that is read only to go through it.</summary>
-    public IReadOnlyDictionary<int, (int Lists, int Leaf, bool IsOnlyGoneThrough)> Reads { get; } = new Dictionary<int, (int, int, bool)>();
 
     /// <summary>What is handed to bodies that are not about rules.</summary>
     public ILookup<(int Partition, Label Body), Label> Handed { get; } = Array.Empty<Label>().ToLookup(_ => default((int, Label)));
@@ -164,8 +164,6 @@ sealed class PlanDivision
 
     public int RuleNodeOf(int number) => ruleNodes[ruleNodes.BinarySearch(number) is var at && at < 0 ? ~at : at];
 
-    /// <summary>For each of these expressions: the rule that it is in, and the relation that decides it.</summary>
-    public IReadOnlyDictionary<int, (Rule Rule, int Leaf)> References { get; } = new Dictionary<int, (Rule, int)>();
 
     /// <summary>The places for the pieces of each output that writes bytes, by the number of its node.</summary>
     public IReadOnlyDictionary<int, IReadOnlyList<Divider.Slot>> Pieces { get; } = new Dictionary<int, IReadOnlyList<Divider.Slot>>();
@@ -354,8 +352,6 @@ sealed class PlanDivision
         SpreadUses = output.SpreadUse.OrderBy(u => (u.Rule, u.Read.Index)).ToLookup(u => (u.In.Index, u.Step), u => (Fact: u.Fact.Index, Read: u.Read.Index, u.Start, u.Members, u.Target, u.IsOnlyWait));
         SpreadVariants = output.SpreadVariant.ToDictionary(v => (v.In.Index, v.Step), v => v.Form);
         Grown = [.. repeats.SelectMany(r => r.Repeat.Grows).Select(name => tables.TableOf(name).Index)];
-        Reads = output.FactRead.ToDictionary(r => r.Read.Index, r => (r.Lists.Index, r.Leaf.Index, r.IsOnlyGoneThrough));
-        References = output.ReferenceList.ToDictionary(r => r.Reference.Index, r => ((Rule)flat.Owners[r.Rule.Index], r.Leaf.Index));
         var width = output.PieceWidth.ToDictionary(w => (rowsOfPieces[w.Of.Index].Output, rowsOfPieces[w.Of.Index].Number), w => w.Width);
         var pieceAt = output.PieceAt.ToDictionary(a => (rowsOfPieces[a.Of.Index].Output, rowsOfPieces[a.Of.Index].Number), a => a.At);
         Pieces = writtenPieces.ToDictionary(w => w.Key, w => Divider.PiecesOf(w.Value, number => pieceAt[(w.Key, number)], number => width[(w.Key, number)]));
@@ -364,7 +360,6 @@ sealed class PlanDivision
         Handed = output.HandedTo.ToLookup(h => (h.In.Index, h.Body), h => h.Is);
         Counted = output.CountedPart.ToLookup(c => (c.In.Index, c.Body.Of), c => (c.Body, c.Rows));
         foreach (var (number, name) in Tables.Index()) numbers.Add(name, number);
-        var untold = output.IsUntold.Select(u => (u.In.Index, u.Body)).ToHashSet();
         var reckoned = output.Reckoning.ToLookup(k => (k.In.Index, k.Body));
         var supposed = output.Supposed.ToLookup(s => (s.In.Index, s.Body));
         var about = output.Doing.Where(d => d.Do is Rules.Task.Solve or Rules.Task.Carry or Rules.Task.Fold).ToDictionary(d => (d.In.Index, d.Body), d => d.Node.Index);
@@ -376,9 +371,11 @@ sealed class PlanDivision
             for (var i = 0; i < table.Columns.Count; i++) fields.Add(columns[i].Index, table.Columns[i].Type);
         }
 
-        Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Concat(output.Happens.Select(h => (h.In.Index, h.Body))).Distinct().Where(b => !untold.Contains(b)).ToDictionary(
+        Tells = output.Doing.Select(d => (d.In.Index, d.Body)).Concat(output.Happens.Select(h => (h.In.Index, h.Body))).Distinct().ToDictionary(
             b => b, b => new Told(about.GetValueOrDefault(b, -1), reckoned[b].ToDictionary(k => k.Is), supposed[b].ToLookup(s => s.Of), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
+        Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
+        Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         shared = output.SameSide.ToDictionary(s => (s.User.Index, s.Number), s => (s.First.Index, s.FirstNumber));
         Finished = output.Finishing.ToLookup(f => (f.In.Index, f.Last), f => ((FactTable)tables.Tables[f.Fact.Index], f.Fact.Index, f));
@@ -386,7 +383,6 @@ sealed class PlanDivision
         foreach (var name in output.NamedAs) common.Add(name.Name, name.Is);
         Kept = output.Keeps.ToLookup(k => k.Relation.Index, k => ((Local)Parts[k.Variable.Index], k.As));
         Held = output.HeldFor.ToLookup(k => (k.In.Index, k.Solution.Index), k => ((Local)Parts[k.Variable.Index], k));
-        Totals = output.NeededTotal.ToLookup(t => t.Group.Index, t => ((Total)Parts[t.Total.Index], t.Place));
         var steps = output.SideStep.ToLookup(s => (s.User.Index, s.Number), s => s.Step.Index);
         Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]]));
         var searched = output.SideRows.Where(s => s.IsSearched).ToLookup(s => s.Rule.Index, s => ((Scan)Parts[s.From.Index]).Table);
@@ -398,7 +394,6 @@ sealed class PlanDivision
         var into = output.FoldedInto.ToLookup(r => r.Of.Index);
         Folds = output.Folding.Index().ToDictionary(f => (f.Item.In.Index, f.Item.Step), f => new Folded(f.Item.Solved.Index, folds.Contains(f.Index), [.. folded[f.Index].OrderBy(r => r.Number)], into[f.Index].ToDictionary(r => r.Number)));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
-        Cuts = output.CutAt.ToLookup(c => Parts[c.Rule.Index], c => (((Local)Parts[c.Member.Index]).Id, c.Most));
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
         var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
         var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
