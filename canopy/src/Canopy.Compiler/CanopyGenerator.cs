@@ -103,10 +103,14 @@ public sealed class CanopyGenerator : IIncrementalGenerator
         }
 
         // Rules use the properties that were just written, so they are read with them in place.
-        var program = ProgramReader.Read(compilation.AddSyntaxTrees(trees), cancel);
+        var whole = compilation.AddSyntaxTrees(trees);
+        var program = ProgramReader.Read(whole, cancel);
         SharedReading.Keep(compilation, [.. program.Problems]);
+        // What is refused is not copied: the copies would only say the same again.
+        var (exact, rules) = ExactRules.Write(whole, program.Problems.Any(p => p.Severity == DiagnosticSeverity.Error) ? [] : [.. program.Rules.Select(r => r.Symbol)], cancel);
+        files.AddRange(exact.Select(f => (f.Name, SourceText.From(f.Code, Encoding.UTF8))));
         return new(
-            files, Declared.Of(program, isMerged, hasCards, budget), program.Missing,
+            files, Declared.Of(program, isMerged, hasCards, budget, rules), program.Missing,
             new([.. program.Pipelines.Select(p => p.Symbol.Locations.FirstOrDefault())]));
     }
 
