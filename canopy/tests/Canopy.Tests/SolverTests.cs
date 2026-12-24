@@ -147,7 +147,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
     }
 
     /// <summary>Whether a condition is tested for each of some rows although it uses nothing of them. Then it could be tested once, before them.</summary>
-    /// <param name="grows">What grows in the repeat that it is in. What reads that stays behind rows that do not grow, so that those are found once.</param>
+    /// <param name="grows">What grows in the repeat that it is in. What reads that stays behind rows that can be found once, before all rounds.</param>
     static bool CouldBeEarlier(Filter filter, Seq<string>? grows)
     {
         bool Reads(object part) => grows is not null && Nodes.All(part).Any(n => ((n as FactOf)?.Fact ?? (n as Scan)?.Table) is { } read && grows.Contains(read));
@@ -167,7 +167,7 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
             };
             if (before is null || used.Overlaps(given)) return false;
             var over = rows switch { Expand expand => expand.Range, Members members => members.Set, Join join => join.Right, _ => (object?)null };
-            if (over is not null) return !isLate || Reads(over);
+            if (over is not null) return !isLate || Reads(rows);
             rows = before;
         }
     }
