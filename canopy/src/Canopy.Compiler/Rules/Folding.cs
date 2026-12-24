@@ -44,6 +44,9 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Sum)] public readonly partial record struct CountedIn(Ref<Folding> Folding, long Number);
 
+/// <summary>That a graphics card has no room for the maps of some solution of a partition.</summary>
+[Fact(Combine.Any)] public readonly partial record struct HasTooManyStates(Ref<Partition> In);
+
 /// <summary>How many results before one are counted.</summary>
 [Fact(Combine.Sum)] public readonly partial record struct CountedBefore(Ref<FoldedResult> Result, long Number);
 
@@ -177,6 +180,10 @@ public static class FoldDividing
         from rows in one.Rule.Root.First
         from table in rows.Kind == NodeKind.Scan ? rows.Declared : rows.First is { } owner ? owner.Declared : null
         select new Folding(one.In, one.Step, one.Rule.Root, table);
+
+    [Rule]
+    static Facts<HasTooManyStates> TooMany(Table<Folding> all) =>
+        from one in all.Rows where !Fold.Fits(one.In.Target, one.Solved.StatesOf ?? 1, Wide(one), (int)one.CountedIn) select new HasTooManyStates(one.In);
 
     static bool IsOver(Ref<Folding> one) => one.Solved.First is { } rows && rows.Kind == NodeKind.Expand;
 
