@@ -174,7 +174,7 @@ sealed partial class Divider
         Add(step);
         foreach (var result in step.Results)
         {
-            int Of(int field, int place) => named[new(Parameter.AlongResults, result.At.At, Labels.InRecord(result.Number, field, place))];
+            int Of(int field, int place) => named[new(Parameter.AlongResults, result.At.At, Labels.InRecord(result.Item, field, place))];
             var made = solved.Results[result.Number];
             Keep(
                 made, result.Goes, Of(1, 0), result.Goes == Landing.Bytes ? Of(3, 0) : RowNumber,
@@ -367,7 +367,7 @@ sealed partial class Divider
 
             KernelReads Along(bool isMeasure) => AddAlong(
                 (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
-                [.. step.Results.Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Number && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
+                [.. step.Results.Where(r => r.At == command.At).OrderBy(r => r.Item).Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Item && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 Changes(Parameter.AlongChanges), isMeasure);
 
             // The first kernel finds where the rows of each begin, and not only how many there are.

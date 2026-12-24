@@ -1,4 +1,4 @@
-using Canopy.Compiler.Division;
+﻿using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -443,7 +443,7 @@ public static class ResultTelling
         join step in steps.Rows on result.Result equals step.Node
         let isQuick = one.Of.Solved.QuickIn.Contains(one.Of.In)
         select new ToldResult(
-            one.Of.In, one.Body, 1, PartOf(step), result.Number, result.Result, result.Goes, !isQuick, false, isQuick, new Label(Parameter.AlongResults, one.Of.At.At, Labels.InRecord(result.Number, 2, 0)), SolvedMarks.Nowhere(), -1);
+            one.Of.In, one.Body, 1, PartOf(step), result.Item, result.Result, result.Goes, !isQuick, false, isQuick, new Label(Parameter.AlongResults, one.Of.At.At, Labels.InRecord(result.Item, 2, 0)), SolvedMarks.Nowhere(), -1);
 
     // On cards. What goes to places has a kernel of its own. Others are stored for every row, or where a total says.
 
