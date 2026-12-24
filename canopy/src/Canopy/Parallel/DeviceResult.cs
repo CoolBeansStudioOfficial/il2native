@@ -123,6 +123,7 @@ public static class PipelineRun
                 Measurement = Measured(result.Status, device, columns, default, result.Memory),
                 Preparation = result.Preparation,
                 Submissions = result.Submissions,
+                Computation = result.Computation,
             };
         var store = new Store(run =>
         {
