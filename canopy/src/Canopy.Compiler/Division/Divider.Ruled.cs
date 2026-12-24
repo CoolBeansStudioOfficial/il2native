@@ -552,7 +552,11 @@ sealed partial class Divider
         // Rows in their final places may refer to each other, so all of those tables come first.
         foreach (var (fact, number, _) in all.Where(f => f.How.Way == FinishingWay.AsItIs)) Place(fact, number);
         if (divided.After(partition, now) is { } made) Add(made);
-        foreach (var (fact, number, _) in all) Place(fact, number);
+        foreach (var (fact, number, _) in all)
+        {
+            Place(fact, number);
+            TakeClosed(fact);
+        }
 
         void Place(FactTable fact, int number)
         {

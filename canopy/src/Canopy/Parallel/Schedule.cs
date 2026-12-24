@@ -371,8 +371,9 @@ public sealed record Mark(int Kernel, int Rows, int[] Reads, int[] Counts, int[]
 /// <param name="TaskWords">How many words each of them has.</param>
 /// <param name="Made">Where to put how many rows each of some rules has made.</param>
 /// <param name="Closure">
-/// If the only fact has two numbers and all that rules do is go on from the second one along links: where that fact has its start and its place, the columns of
-/// starts and places that were found before, how many links there are, and where they begin and lead. Otherwise nothing.
+/// If the only fact has two numbers and all that rules do is go on from one of them along links: which column stays the same and is the start, and which is the place, the
+/// columns of starts and places that were found before, how many links there are, where they begin and lead, and what to change in starts and places for their order as numbers
+/// without a sign. Then where all facts go if they are found as bits: how many, and their columns. They are in order, and there are none in the table then. Otherwise nothing.
 /// </param>
 public sealed record Flow(int Kernel, int[] Reads, int[] Counts, int[] Given, int Control, int Tasks, int TaskWords, FlowTable[] Facts, int[] Made, int[] Closure) : Command;
 

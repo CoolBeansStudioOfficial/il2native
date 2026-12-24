@@ -91,7 +91,9 @@ static class Levels
         Gather c => ([c.Rows, c.Places], []),
         Lookup c => ([c.Rows], []),
         Unpack c => ([c.Words], [c.Kept]),
-        Flow c => ([.. c.Given, .. c.Counts, .. c.Closure.Length > 0 ? new[] { c.Closure[4] } : [], .. c.Facts.Select(f => f.Candidates), .. c.Facts.Select(f => f.Places).Where(p => p >= 0)], [.. c.Facts.Select(f => f.Rows), .. c.Made]),
+        Flow c => (
+            [.. c.Given, .. c.Counts, .. c.Closure.Length > 0 ? new[] { c.Closure[4] } : [], .. c.Facts.Select(f => f.Candidates), .. c.Facts.Select(f => f.Places).Where(p => p >= 0)],
+            [.. c.Facts.Select(f => f.Rows), .. c.Made, .. c.Closure.Length > 0 ? new[] { c.Closure[9] } : []]),
         Advance c => ([.. c.Given, .. c.Counts, .. c.Facts.Select(f => f.Places).Where(p => p >= 0)], [.. c.Facts.Select(f => f.Rows), .. c.Made]),
         Loop or Unsupported => ([], []),
         WriteBytes c => ([c.Rows], [c.Size]),

@@ -1,18 +1,18 @@
 namespace Canopy.Cuda;
 
 /// <summary>
-/// The commands for closures, whose facts say which places can be reached from which starts: for each place a row of bits, one for each start. A
-/// place can be reached from where those before it can. So once strong groups are one place each, and places are gone through in the order of their
-/// links, each row is computed once, and a link costs one operation for 32 starts at a time (Purdom, "A transitive closure algorithm", BIT 1970; Warren, "A
-/// modification of Warshall's algorithm", CACM 1975, for the rows of bits). Facts one by one cost a look into a table for each way to find one.
+/// The commands for closures, whose facts say from which starts places can be reached: a row of bits for each value of the first column, one bit for each of the
+/// second. What a place can be reached from is what those before it can, and where it leads is where those after it do. So once strong groups are one node each, and
+/// nodes are gone through in the order of their links, each row is computed once, and a link costs one operation for 32 facts at a time. Facts one by one cost a
+/// look into a table for each way to find one, and must be put in order at the end. These come in order.
 /// </summary>
 static class CudaClosing
 {
     /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
-    const uint MostWork = 1u << 26;
+    const uint MostWork = 1u << 27;
 
-    /// <summary>From how many links that lead to a place on each place before it puts in its own bits. Otherwise one warp collects them.</summary>
-    const uint Many = 32;
+    /// <summary>From how many links on that a node needs each other node puts in its own bits. Otherwise one block collects them.</summary>
+    const uint Many = 64;
 
     /// <summary>Rows, values, a table of twice as many places. Puts in each value once.</summary>
     public static readonly string Enter = CudaLibrary.ForEach("""
@@ -55,44 +55,62 @@ static class CudaClosing
     /// <summary>Rows, places, what each place has, result.</summary>
     public static readonly string Through = CudaLibrary.ForEach("words(3u)[row] = words(2u)[words(1u)[row]];");
 
+    /// <summary>Rows, the values of numbers, what to change in them for their order, result.</summary>
+    public static readonly string Turned = CudaLibrary.ForEach("words(3u)[row] = words(1u)[row] ^ arg(2u);");
+
+    /// <summary>Rows, their order, values, results: the values in order, and the place of each in that.</summary>
+    public static readonly string Ordered = CudaLibrary.ForEach("""
+        var from = words(1u)[row];
+        words(3u)[row] = words(2u)[from];
+        words(4u)[from] = row;
+        """);
+
+    /// <summary>Rows, what each has a number of, results of these, where the rows begin in that, how much to add. A place in one list for some of them.</summary>
+    public static readonly string PutBehind = CudaLibrary.ForEach("words(2u)[(uint)at(3u) + row] = words(1u)[row] + (uint)at(4u);");
+
+    /// <summary>Rows, how much to add, result.</summary>
+    public static readonly string Count = CudaLibrary.ForEach("words(2u)[row] = (uint)at(1u) + row;");
+
     /// <summary>
-    /// Free bytes, groups, starts, places, links, what was found before. Then results: words for each group, words of all groups, groups, what was found before, places times
-    /// warps that a row of bits takes, and whether bits are used. All are 0 if it would take too much memory or work.
+    /// The most bytes that a run may use, nodes, bits, links, how many rows of bits give facts, how many bits are there at first. Then results: words for each node, words of
+    /// all nodes, nodes, bits that are there, links, rows times warps that one takes, and whether bits are used. All are 0 if it would take too much memory or work.
     /// </summary>
     public static readonly string Plan = """
         kernel(256) {
             if (is_idle() || block + tid != 0u) { return; }
             var words_ = (at(2u) + 31ul) / 32ul;
             var all_ = words_ * at(1u);
-            var is_used = all_ != 0ul && all_ * 4ul <= at(0u) / 4ul && words_ * (at(1u) + at(4u)) <= WORK;
+            var is_used = all_ != 0ul && all_ * 4ul <= at(0u) / 8ul && words_ * (at(1u) + at(3u)) <= WORK;
             state[arg(6u)] = words_;
             state[arg(7u)] = is_used ? all_ : 0ul;
             state[arg(8u)] = is_used ? at(1u) : 0ul;
             state[arg(9u)] = is_used ? at(5u) : 0ul;
-            state[arg(10u)] = is_used ? at(3u) * ((words_ + 31ul) / 32ul) : 0ul;
-            state[arg(11u)] = is_used ? 1ul : 0ul;
+            state[arg(10u)] = is_used ? at(3u) : 0ul;
+            state[arg(11u)] = is_used ? at(4u) * ((words_ + 31ul) / 32ul) : 0ul;
+            state[arg(12u)] = is_used ? 1ul : 0ul;
         }
         """.Replace("WORK", $"{MostWork}ul");
 
-    /// <summary>What was found before, the start of each, the group of the place of each, words for each group, bits.</summary>
+    /// <summary>Bits that are there at first, the node of each and which one it is, words for each node, bits.</summary>
     public static readonly string Begin = CudaLibrary.ForEach("""
-        var start = words(1u)[row];
-        atomicOr(&words(4u)[words(2u)[row] * (uint)at(3u) + start / 32u], 1u << (start & 31u));
+        var bit = words(2u)[row];
+        atomicOr(&words(4u)[words(1u)[row] * (uint)at(3u) + bit / 32u], 1u << (bit & 31u));
         """);
 
-    /// <summary>Groups, where the links into each begin, a queue, two counters. Groups that nothing leads to are ready.</summary>
+    /// <summary>Nodes, where the links that each needs begin, a queue, two counters. Nodes that need nothing are ready.</summary>
     public static readonly string Ready = CudaLibrary.ForEach("""
         if (words(1u)[row] == words(1u)[row + 1u]) { words(2u)[atomicAdd(&words(3u)[1], 1u)] = row; }
         """);
 
     /// <summary>
-    /// Groups, words for each, where the links out of each begin and where they lead, the same for those into each, how many of these are done, the queue, two counters, bits.
-    /// Each warp takes the next place of the queue and waits until a group is there. There are as many as groups, and all get in, because nothing leads in a circle.
+    /// Nodes, words for each, where the links begin of those that need each and where they lead, the same for those that each needs, how many of these are done, the queue, two
+    /// counters, bits. Each block takes the next place of the queue and waits until a node is there. There are as many as nodes, and all get in, because nothing needs itself.
     /// </summary>
     public static readonly string Close = $$"""
+        shared uint told_[2];
         kernel(256) {
             if (is_idle()) { return; }
-            var groups = (uint)at(0u);
+            var nodes = (uint)at(0u);
             var each_ = (uint)at(1u);
             var out_start = words(2u);
             var out_to = words(3u);
@@ -103,69 +121,76 @@ static class CudaClosing
             var counters = words(8u);
             var bits = words(9u);
             while (true) {
-                uint turn = 0u;
-                if (lane == 0u) { turn = atomicAdd(&counters[0], 1u); }
-                turn = shuffle(turn, 0u);
-                if (turn >= groups) { break; }
-                uint group = none;
-                while (true) {
-                    if (lane == 0u) { group = acquire(&queue[turn]); }
-                    group = shuffle(group, 0u);
-                    if (group != none) { break; }
-                    pause(128u);
+                if (tid == 0u) {
+                    var turn = atomicAdd(&counters[0], 1u);
+                    uint next = none;
+                    while (turn < nodes) {
+                        next = acquire(&queue[turn]);
+                        if (next != none) { break; }
+                        pause(64u);
+                    }
+                    told_[0] = next;
                 }
+                sync();
+                var node = told_[0];
+                if (node == none) { break; }
                 fence();
-                var own_ = bits + group * each_;
-                var begin = in_start[group];
-                var count = in_start[group + 1u] - begin;
+                var own_ = bits + node * each_;
+                var begin = in_start[node];
+                var count = in_start[node + 1u] - begin;
                 if (count <= {{Many}}u && count != 0u) {
-                    for (uint w = lane; w < each_; w += 32u) {
+                    for (uint w = tid; w < each_; w += 256u) {
                         var all_ = own_[w];
                         for (uint i = 0u; i < count; i++) { all_ = all_ | read(bits + in_from[begin + i] * each_ + w); }
                         write(own_ + w, all_);
                     }
                 }
                 fence();
+                sync();
 
-                // Every lane has written its words before one says so. There is no group without words.
-                if (any(each_ == 0u)) { return; }
-
-                // Whoever is the last before another group says that it is ready.
-                var end = out_start[group + 1u];
-                for (uint from = out_start[group]; from < end; from += 32u) {
-                    var other = from + lane < end ? out_to[from + lane] : none;
-                    var waits = other != none ? in_start[other + 1u] - in_start[other] : 0u;
-                    var many = ballot(waits > {{Many}}u);
-                    while (many != 0u) {
-                        var to = shuffle(other, ctz(many));
-                        many = many & (many - 1u);
-                        for (uint w = lane; w < each_; w += 32u) {
-                            var some = read(own_ + w);
-                            if (some != 0u) { atomicOr(bits + to * each_ + w, some); }
+                // Whoever is the last that a node needs says that it is ready.
+                var end = out_start[node + 1u];
+                for (uint from = out_start[node]; from < end; from += 256u) {
+                    var other = from + tid < end ? out_to[from + tid] : none;
+                    var needs = other != none ? in_start[other + 1u] - in_start[other] : 0u;
+                    for (uint group = 0u; group < 8u; group++) {
+                        var many = warp == group ? ballot(needs > {{Many}}u) : 0u;
+                        if (tid == group * 32u) { told_[1] = many; }
+                        sync();
+                        many = told_[1];
+                        sync();
+                        while (many != 0u) {
+                            var to = out_to[from + group * 32u + ctz(many)];
+                            many = many & (many - 1u);
+                            for (uint w = tid; w < each_; w += 256u) {
+                                var some = read(own_ + w);
+                                if (some != 0u) { atomicOr(bits + to * each_ + w, some); }
+                            }
                         }
                     }
                     fence();
-                    if (any(each_ == 0u)) { return; }
+                    sync();
                     if (other != none) {
-                        if (atomicAddOrdered(&gone[other], 1u) + 1u == waits) { release(&queue[atomicAdd(&counters[1], 1u)], other); }
+                        if (atomicAddOrdered(&gone[other], 1u) + 1u == needs) { release(&queue[atomicAdd(&counters[1], 1u)], other); }
                     }
                 }
+                sync();
             }
         }
         """;
 
-    /// <summary>Places times warps, warps for each, words for each group, the group of each place, bits, result. How many starts each warp finds.</summary>
-    public static readonly string Count = CudaLibrary.ForEach("""
-        var each_ = (uint)at(2u);
+    /// <summary>Rows times warps, words for each node, the node of each row, bits, result. How many facts each warp gives.</summary>
+    public static readonly string CountBits = CudaLibrary.ForEach("""
+        var each_ = (uint)at(1u);
         var warps = (each_ + 31u) / 32u;
-        var from = words(3u)[row / warps] * each_;
+        var from = words(2u)[row / warps] * each_;
         var word = row % warps * 32u;
         uint number = 0u;
-        for (uint w = word; w < min(word + 32u, each_); w++) { number += popc(words(4u)[from + w]); }
-        words(5u)[row] = number;
+        for (uint w = word; w < min(word + 32u, each_); w++) { number += popc(words(3u)[from + w]); }
+        words(4u)[row] = number;
         """);
 
-    /// <summary>Places times warps, words for each group, the group of each place, bits, where the facts of each warp begin, the values of starts, those of places, results: starts and places.</summary>
+    /// <summary>Rows times warps, words for each node, the node of each row, bits, where the facts of each warp begin, the values of rows, those of bits, results: both columns.</summary>
     public static readonly string Give = """
         kernel(256) {
             var rows = (uint)at(0u);
@@ -173,23 +198,23 @@ static class CudaClosing
             var each_ = (uint)at(1u);
             var warps = (each_ + 31u) / 32u;
             var bits = words(3u);
-            var starts = words(5u);
-            var from_to = words(7u);
-            var to_to = words(8u);
+            var values = words(6u);
+            var first_to = words(7u);
+            var second_to = words(8u);
             while (true) {
                 var share = next_share((ulong)rows / 4ul + 1ul) * 4ul;
                 if (share >= (ulong)rows) { break; }
                 for (uint row = (uint)share; row < min((uint)share + 4u, rows); row++) {
-                    var place = row / warps;
+                    var item = row / warps;
                     var word = row % warps * 32u + lane;
                     uint some = 0u;
-                    if (word < each_) { some = bits[words(2u)[place] * each_ + word]; }
+                    if (word < each_) { some = bits[words(2u)[item] * each_ + word]; }
                     var number = (uint)popc(some);
                     var at_ = words(4u)[row] + warp_sum(number) - number;
-                    var to = words(6u)[place];
+                    var first = words(5u)[item];
                     while (some != 0u) {
-                        from_to[at_] = starts[word * 32u + ctz(some)];
-                        to_to[at_] = to;
+                        first_to[at_] = first;
+                        second_to[at_] = values[word * 32u + ctz(some)];
                         at_ += 1u;
                         some = some & (some - 1u);
                     }
@@ -198,5 +223,5 @@ static class CudaClosing
         }
         """;
 
-    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Plan, Begin, Ready, Close, Count, Give];
+    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give];
 }

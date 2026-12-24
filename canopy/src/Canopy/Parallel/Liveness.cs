@@ -78,7 +78,7 @@ sealed class Liveness
         Unpack c => [c.Index],
         Count c => [c.Numbers],
         Loop c => c.Body.SelectMany(WrittenBy),
-        Flow c => [c.Control, .. c.Facts.SelectMany(f => f.All)],
+        Flow c => [c.Control, .. c.Facts.SelectMany(f => f.All), .. c.Closure.Length > 0 ? c.Closure[10..] : []],
         Advance c => c.Facts.SelectMany(f => f.All),
         WriteBytes c => [c.Output],
         Carry c => c.To,
