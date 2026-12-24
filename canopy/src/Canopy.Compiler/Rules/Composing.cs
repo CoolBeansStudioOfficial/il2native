@@ -23,7 +23,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct IsGivenOn(Ref<Node> User);
 
 [Stage(Reads = [
-    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(SameSide), typeof(UsesVariable),
+    typeof(Partition), typeof(DividedRule), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(UsesVariable),
     typeof(Has), typeof(HasOneWord), typeof(OwnerIn)])]
 public static class Pairing
 {
@@ -67,8 +67,6 @@ public static class Pairing
     [Rule]
     static Facts<IsPaired> Paired(Table<DividedRule> rules, Table<OwnerIn> owners) =>
         from one in rules.Rows where one.IsComposed join owner in owners.Rows on new { one.In, one.Step, one.Rule } equals new { owner.In, owner.Step, owner.Rule } select new IsPaired(owner);
-
-    [Rule] static Facts<IsGivenOn> Given(Table<SameSide> same) => from one in same.Rows select new IsGivenOn(one.First);
 }
 
 /// <summary>What stores what a side of a composed join says.</summary>

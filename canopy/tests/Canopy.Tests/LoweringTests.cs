@@ -1,7 +1,9 @@
+using System.Text.RegularExpressions;
 using Canopy.Compiler.Cpu;
 using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
+using Canopy.Compiler.WebGpu;
 using Source = Canopy.Compiler.Division.Source;
 
 namespace CanopyTests;
@@ -32,11 +34,25 @@ public class LoweringTests
     [Fact]
     public void Every_frame_can_be_read()
     {
-        foreach (var kernel in Enum.GetValues<Role>().Where(r => r is > Role.None and < Role.Body))
+        var kernels = Enum.GetValues<Role>().Where(r => r is > Role.None and < Role.Body).ToList();
+        foreach (var target in Enum.GetValues<Target>())
         {
-            Assert.All(Enumerable.Range(0, Frames.Variants), variant => Assert.NotEmpty(Frames.Cuda(kernel, variant)));
-            Assert.All(Enumerable.Range(0, 2), variant => Assert.NotEmpty(Frames.WebGpu(kernel, variant)));
-            Assert.NotEmpty(Frames.Cpu(kernel, 2));
+            List<FrameKey> all = [.. Enumerable.Range(0, target == Target.WebGpu ? 2 : target == Target.Cuda ? 16 : 1).SelectMany(which => kernels, (which, kernel) => new FrameKey(target, kernel, target == Target.Cpu ? 2 : which))];
+            Frames.Read(all);
+            Assert.All(all, key => Assert.NotEmpty(Frames.Of(key)));
+        }
+    }
+
+    /// <summary>What a function of the library does not say it calls would be missing in a kernel.</summary>
+    [Fact]
+    public void Functions_of_the_library_say_what_they_call()
+    {
+        var names = WgslLibrary.Functions.ToDictionary(f => f.Part, f => Regex.Match(f.Text, @"\b(?:fn|struct) (\w+)").Groups[1].Value);
+        foreach (var function in WgslLibrary.Functions)
+        {
+            Assert.Equal(function.Part.ToString(), names[function.Part].Replace("_", ""), ignoreCase: true);
+            Assert.Equal(names.Where(n => n.Key != function.Part && Regex.IsMatch(function.Text, $@"\b{n.Value}\b")).Select(n => n.Key), function.Needs.Order());
+            Assert.DoesNotContain("heap[", function.Shared.Replace("atomicLoad(&heap[", ""));
         }
     }
 

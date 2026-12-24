@@ -11,17 +11,14 @@ namespace Canopy.Compiler.Division;
 sealed partial class Divider
 {
     /// <summary>Whether every solved step has maps small enough for this device.</summary>
-    bool CanFold() => plan.Contents.Stages.SelectMany(s => s.Steps).OfType<Solved>().All(solved =>
-        card.ShapeOf(StatesOf(solved, layouts), [.. solved.Parts.OfType<CarriedTotal>().Select(_ => true), .. solved.Results.Where(r => IsCounted(solved, r)).Select(_ => false)]) is not null);
+    bool CanFold() => PlanDivision.StepsOf(plan).Where(s => s.Step is Solved).All(s =>
+        card.ShapeOf(StatesOf((Solved)s.Step, layouts), [
+            .. ((Solved)s.Step).Parts.OfType<CarriedTotal>().Select(_ => true),
+            .. divided.Folds.TryGetValue((divided.PartitionOf(plan, target), 2 * s.Number + 1), out var folded) ? folded.Results.Where(r => r.IsCounted).Select(_ => false) : []]) is not null);
 
     /// <summary>How many values all that is carried can have together.</summary>
     public static int StatesOf(Solved solved, Layouts layouts) =>
         solved.Parts.OfType<CarriedState>().Aggregate(1, (all, s) => Math.Min(all * new States(layouts, s.Before.Type).Count, 1 << 16));
-
-    /// <summary>Whether how many facts a rule gives can be one of the totals. It cannot if that depends on another total.</summary>
-    bool IsCounted(Solved solved, Result result) =>
-        !(result.Output is Emit emit && Fact(emit.Fact) is var fact && IsDirect(fact) && uses.IsDecidedByRow(fact))
-        && !result.Condition.Equals(Solving.General.True) && !Solving.General.DependsOnTotal(solved.Parts, result.Condition);
 
     /// <summary>Adds the commands of a fold, and remembers where its results are.</summary>
     void Take(PlanDivision.Step step, Solved solved, PlanDivision.Folded folded)

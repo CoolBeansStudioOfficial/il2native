@@ -344,7 +344,7 @@ sealed partial class Divider
             }
 
             KernelReads Along(bool isMeasure) => AddAlong(
-                (Solved)tasks[0].Node, divided.GuardOf(tasks[0].Of),
+                (Solved)tasks[0].Node, divided.Along[tasks[0].Of], !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)),
                 [.. step.Results.Select(r => (r.Goes, (IReadOnlyList<int>)[.. step.Arguments[command.At].Where(a => a.As == Parameter.AlongResults && a.Item == r.Number && a.Field == 2 && a.Place > 0).Select(a => named[NameOf(a)])]))],
                 HeldFor(partition, tasks[0].Of), Changes(Parameter.AlongChanges), isMeasure);
 
