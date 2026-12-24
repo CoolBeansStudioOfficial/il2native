@@ -11,17 +11,45 @@ namespace Canopy.Compiler.Division;
 sealed class PlanDivision
 {
     /// <summary>What was made for one step.</summary>
+    /// <param name="Partition">The number of the partition.</param>
     /// <param name="Arguments">Those of each command, in the order of its record, by the time of the command.</param>
-    /// <param name="Bodies">What each body does, one after another, by its label.</param>
-    /// <param name="Relations">The nodes that are named by their numbers.</param>
-    public sealed record Step(IReadOnlyList<Command> Commands, ILookup<Time, Argument> Arguments, ILookup<Label, (Task Do, object Node, int Number)> Bodies, MadeFacts? Made, IReadOnlyList<string> Tables);
+    /// <param name="Searched">The tables in which something is found by the row that it is about.</param>
+    public sealed record Step(int Partition, IReadOnlyList<Command> Commands, ILookup<Time, Argument> Arguments, IReadOnlyList<MadeFacts> Made, IReadOnlyList<string> Searched);
+
+    /// <summary>One thing that a body does, with the node that it is about.</summary>
+    /// <param name="Of">The number of the node.</param>
+    /// <param name="Number">As for <see cref="Doing"/>.</param>
+    public readonly record struct Does(Task Do, object Node, int Of, int Number);
+
+    /// <summary>The rows that a step looks for.</summary>
+    /// <param name="From">The number of the relation that they begin with.</param>
+    /// <param name="Steps">The numbers of what is done with a row that was found.</param>
+    public sealed record Sought(int From, bool IsSearched, IReadOnlyList<int> Steps);
 
     readonly Dictionary<(int Partition, int Step), Step> steps = [];
     readonly Dictionary<Pipeline, Dictionary<Target, int>> partitions = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>What was made for a step of a plan, or null if that is not divided by rules.</summary>
-    public Step? this[Pipeline plan, Target target, int step] => 
+    public Step? this[Pipeline plan, Target target, int step] =>
         partitions.TryGetValue(plan, out var all) && all.TryGetValue(target, out var partition) ? steps.GetValueOrDefault((partition, step)) : null;
+
+    /// <summary>What each body of a partition does, one after another.</summary>
+    public ILookup<(int Partition, Label Body), Does> Bodies { get; } = Array.Empty<Does>().ToLookup(_ => default((int, Label)));
+
+    /// <summary>What a name in a partition stands for.</summary>
+    public IReadOnlyDictionary<(int Partition, Label Name), Label> Names { get; } = new Dictionary<(int, Label), Label>();
+
+    /// <summary>The variables of rows that are stored.</summary>
+    public ILookup<(int Partition, int Relation), (Local Variable, KeptAt At)> Kept { get; } = Array.Empty<(Local, KeptAt)>().ToLookup(_ => default((int, int)));
+
+    /// <summary>What a step looks for, by its number and which of its rows it is.</summary>
+    public IReadOnlyDictionary<(int User, int Number), Sought> Sides { get; } = new Dictionary<(int, int), Sought>();
+
+    /// <summary>The nodes of the rules that were divided, by their numbers.</summary>
+    public IReadOnlyList<object> Parts { get; } = [];
+
+    /// <summary>The names of the tables, by their numbers.</summary>
+    public IReadOnlyList<string> Tables { get; } = [];
 
     /// <summary>The steps of a plan, by their numbers.</summary>
     public static IEnumerable<(int Number, PlanStep Step)> StepsOf(Pipeline plan) => plan.Contents.Stages.SelectMany(s => s.Steps).Index();
@@ -43,6 +71,7 @@ sealed class PlanDivision
         var tables = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tableOf[name], name => typeOf.GetValueOrDefault(name));
         var flat = new Flat(tables, (input.Node, input.Inside, input.Together, input.Owner), [([.. divided.Select(d => d.Rule)], false)], [], null, out var owners);
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 64).Select(i => new Slot(i))]);
+        var rules = new Dictionary<(int Partition, int Step), int>();
         for (var i = 0; i < plans.Count; i++)
         {
             partitions.Add(plans[i].Plan, []);
@@ -50,7 +79,11 @@ sealed class PlanDivision
             {
                 var place = input.Partition.Add(new(target, isMerged, plans[i].IsSolved, slots));
                 partitions[plans[i].Plan].Add(target, place.Index);
-                foreach (var (rule, number) in divided.Index().Where(d => d.Item.Plan == i).Select(d => (d.Index, d.Item.Number))) input.DividedRule.Add(new(place, 2 * number + 1, owners[rule]));
+                foreach (var (rule, number) in divided.Index().Where(d => d.Item.Plan == i).Select(d => (d.Index, d.Item.Number))) 
+                {
+                    input.DividedRule.Add(new(place, 2 * number + 1, owners[rule]));
+                    rules.Add((place.Index, 2 * number + 1), owners[rule].Index);
+                }
             }
         }
 
@@ -63,21 +96,22 @@ sealed class PlanDivision
 
         var result = RuleDividing.Run(input, Device.SingleCore);
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
-        var commands = output.Command.ToLookup(c => (c.In.Index, c.At.Step));
+        (Parts, Tables) = (flat.Parts, [.. tables.Tables.Select(t => t.Name)]);
+        Bodies = output.Doing.ToLookup(d => (d.In.Index, d.Body), d => new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number));
+        Names = output.AlsoCalled.ToDictionary(n => (n.In.Index, n.Name), n => n.Is);
+        Kept = output.KeptAt.ToLookup(k => (k.In.Index, k.Relation.Index), k => ((Local)Parts[k.Variable.Index], k));
+        var steps = output.SideStep.ToLookup(s => (s.User.Index, s.Number), s => s.Step.Index);
+        Sides = output.SideRows.ToDictionary(s => (s.User.Index, s.Number), s => new Sought(s.From.Index, s.IsSearched, [.. steps[(s.User.Index, s.Number)]]));
+        var searched = output.SideRows.Where(s => s.IsSearched).ToLookup(s => s.Rule.Index, s => ((Scan)Parts[s.From.Index]).Table);
         var arguments = output.Argument.ToLookup(a => (a.In.Index, a.At.Step));
-        var bodies = output.Doing.ToLookup(d => d.In.Index);
-        var made = output.MadeFacts.ToDictionary(m => (m.In.Index, m.Step));
-        foreach (var step in commands)
-        {
-            steps.Add((step.Key.Index, (step.Key.Step - 1) / 2), new(
-                [.. step], arguments[step.Key].ToLookup(a => a.At), bodies[step.Key.Index].ToLookup(d => d.Body, d => (d.Do, flat.Parts[d.Node.Index], d.Node.Index)),
-                made.TryGetValue(step.Key, out var facts) ? facts : null, [.. tables.Tables.Select(t => t.Name)]));
-        }
+        var made = output.MadeFacts.ToLookup(m => (m.In.Index, m.At.Step));
+        foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
+            this.steps.Add((step.Key.Index, (step.Key.Step - 1) / 2), new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. searched[rules[step.Key]].Distinct()]));
     }
 
     static Stored StoredAs(char kind) => kind switch { 'w' => Stored.Wide, 's' => Stored.Small, 'b' => Stored.Text, _ => Stored.Narrow };
 
     /// <summary>Whether there are rules for everything that a step needs.</summary>
     static bool CanDivide(Pipeline plan, PlanStep step, bool isSolved, bool isMerged) =>
-        isMerged && step is RunRule { Rule: { Output: Emit } rule } && Nodes.All(rule.Rows).OfType<Relation>().All(r => r is Scan or Unit or Filter or Let or Present or Plan.Expand);
+        isMerged && step is RunRule { Rule: { Output: Emit } rule } && Nodes.All(rule.Rows).OfType<Relation>().All(r => r is Scan or Unit or Filter or Let or Present or Plan.Expand or Members or Join or Exists or Fewer);
 }

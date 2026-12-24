@@ -304,7 +304,7 @@ sealed partial class Divider
                 return;
             }
 
-            var part = divided?[plan, target, (now - 1) / 2] is { } made ? Take(made, fact) : Emitted(step, emit);
+            var part = divided?[plan, target, (now - 1) / 2] is { } made ? Take(made, step, fact) : Emitted(step, emit);
             produced[emit.Fact].Add(part);
             rules.Add((step.Name, part.Rows, RowNumber, One));
             return;

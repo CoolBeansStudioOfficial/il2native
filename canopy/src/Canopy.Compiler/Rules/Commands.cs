@@ -97,6 +97,9 @@ public enum Parameter
     /// <summary>For sets with a limit: how many are unknown, and the columns of their keys.</summary>
     TableUnknownRows, TableUnknown,
 
+    /// <summary>The count of the rows of a relation that are stored. The number is that of its node, and not of a table.</summary>
+    RelationRows,
+
     /// <summary>For facts that have a place for each row that they could be about: whether it has one, and the value or the word that orders it.</summary>
     PlaceIsThere, PlaceValue,
 }
@@ -118,6 +121,11 @@ static class Labels
 
     public static Label RowNumber() => new(Parameter.RowNumber, 0, 0);
 
+    /// <summary>The count of the rows of a relation that something can go over.</summary>
+    public static Label RowsOf(Ref<Node> relation) =>
+        relation.Kind == NodeKind.Unit ? One()
+        : relation.Kind == NodeKind.Scan && relation.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : new(Parameter.RelationRows, relation.Number, 0);
+
     /// <summary>The place in a list of a part of one of several things, such as a variable of some rows and one of the columns that its type needs.</summary>
     public static int PartOf(int number, int leaf) => number * 64 + leaf + 1;
 }
@@ -134,7 +142,7 @@ public readonly record struct Time(int Step, int At, int Inside);
 static class Times
 {
     /// <summary>No node of a plan has as many commands.</summary>
-    const int Most = 1024;
+    const int Most = 2048;
 
     /// <summary>The place of one of the commands for a node of the plan.</summary>
     /// <param name="node">The number of the node.</param>
