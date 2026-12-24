@@ -769,7 +769,7 @@ public static class BodyTelling
         from one in all.Rows
         where one.Do == Task.StoreRange
         from slot in one.In.Slots.Part(0, 2).Rows
-        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests + slot.Number), Happening.Give, 0, Nowhere(), Of(one.Node, Marks.Start + slot.Number), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests + slot.Number), Happening.Give, 0, Nowhere(), Of(one.Node, StartRole(one) + slot.Number), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
     [Rule]
     static Facts<Happens> GivesFact(Table<BodyTask> all, Table<Inside> parts) =>
