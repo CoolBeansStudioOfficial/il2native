@@ -70,10 +70,33 @@ public static class PipelineRun
         Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<ParallelProgram>? solution,
         Func<Results, O> output) where O : class
     {
+        var started = Start(input, device, ref options, scalar, program, output, out var columns, out var start);
+        if (started is not null) return started;
+        // Looking at every table needs the form that has all of them.
+        var chosen = Chosen(device, options!, program, solution, columns!);
+        return Finish(input, device, options!, scalar, output, columns!, chosen, device.Run(chosen, columns!, options!), start);
+    }
+
+    /// <summary>The same without blocking.</summary>
+    public static async ValueTask<RunResult<O>> ExecuteAsync<O>(
+        Input input, Device device, RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<ParallelProgram>? solution,
+        Func<Results, O> output) where O : class
+    {
+        var started = Start(input, device, ref options, scalar, program, output, out var columns, out var start);
+        if (started is not null) return started;
+        var chosen = Chosen(device, options!, program, solution, columns!);
+        return Finish(input, device, options!, scalar, output, columns!, chosen, await device.RunAsync(chosen, columns!, options!), start);
+    }
+
+    /// <summary>Scalar's whole run, or the columns that a device is given.</summary>
+    static RunResult<O>? Start<O>(
+        Input input, Device device, ref RunOptions? options, Action<ScalarRun> scalar, Func<ParallelProgram> program, Func<Results, O> output, out InputColumns? columns, out long start) where O : class
+    {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(device);
         options ??= new();
-        var start = Stopwatch.GetTimestamp();
+        start = Stopwatch.GetTimestamp();
+        columns = null;
         if (device.IsScalar)
         {
             var plain = ScalarRun.Execute(input, options, scalar, output);
@@ -82,10 +105,14 @@ public static class PipelineRun
             return plain;
         }
 
-        var columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
-        // Looking at every table needs the form that has all of them.
-        var chosen = Chosen(device, options, program, solution, columns);
-        var result = device.Run(chosen, columns, options);
+        columns = input.ToColumns(device == Device.SingleCore ? 1 : Environment.ProcessorCount);
+        return null;
+    }
+
+    static RunResult<O> Finish<O>(
+        Input input, Device device, RunOptions options, Action<ScalarRun> scalar, Func<Results, O> output, InputColumns columns, ParallelProgram chosen,
+        DeviceResult result, long start) where O : class
+    {
         if (result.Status != RunStatus.Done)
             return new(result.Status, null, result.Problem, result.Memory, result.Costs, null, options) { Preparation = result.Preparation };
         var store = new Store(run =>
@@ -122,11 +149,24 @@ public static class PipelineRun
 
     public static TimeSpan Prepare(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
     {
+        var chosen = Prepared(device, options, program, solution);
+        return chosen is null ? default : device.Prepare(chosen);
+    }
+
+    /// <summary>The same without blocking.</summary>
+    public static ValueTask<TimeSpan> PrepareAsync(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
+    {
+        var chosen = Prepared(device, options, program, solution);
+        return chosen is null ? default : device.PrepareAsync(chosen);
+    }
+
+    /// <summary>What a run with these options would be given, whatever its input, or nothing for scalar.</summary>
+    static ParallelProgram? Prepared(Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution)
+    {
         ArgumentNullException.ThrowIfNull(device);
         options ??= new();
-        if (device.IsScalar) return default;
-        var chosen = !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) ? solved : program();
-        return device.Prepare(chosen);
+        if (device.IsScalar) return null;
+        return !options.Capture && !options.Unsolved && device.RunsSolutions && solution?.Invoke() is { } solved && device.Has(solved) ? solved : program();
     }
 
     public static Estimate Estimate<O>(Input input, Device device, RunOptions? options, Func<ParallelProgram> program, Func<ParallelProgram>? solution, IEnumerable<RunResult<O>>? past) where O : class

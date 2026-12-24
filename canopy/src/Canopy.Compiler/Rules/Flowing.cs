@@ -71,9 +71,12 @@ public static class Flowing
 
     [Rule] static Facts<UsesIn> CountReads(Table<BeginsAt> reads) => from read in reads where !Beginning.IsAll(read.Read) select new UsesIn(read.Read.Owner.In, 1);
 
+    /// <summary>The most facts that a repeat without rounds may have, and how often rules may read them. In each step, a thread looks for work for each fact, and there is room for a task for each use.</summary>
+    const int MostFacts = 48, MostUses = 200;
+
     static bool Flows(Ref<DividedRepeat> repeat) =>
         repeat.In.Target != Target.Cpu && repeat.In.IsSolved && !repeat.Rules.NeedsLoop && (repeat.In.Target == Target.Cuda || (!repeat.Rules.AsksForMembers && !repeat.Rules.HasBetterValues))
-        && repeat.Grows.Count <= CudaFlow.MostFacts && repeat.Rules.UsesIn <= CudaFlow.MostUses;
+        && repeat.Grows.Count <= MostFacts && repeat.Rules.UsesIn <= MostUses;
 
     [Rule] static Facts<RoundRepeat> InRounds(Table<DividedRepeat> repeats) => from repeat in repeats.Rows where !Flows(repeat) select new RoundRepeat(repeat.In, repeat.Step, repeat.Rules, repeat.Grows);
 
