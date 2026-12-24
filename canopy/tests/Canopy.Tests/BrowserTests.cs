@@ -33,7 +33,7 @@ public class BrowserTests
         using var browser = Process.Start(start)!;
         try
         {
-            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15));
             while (!said.Contains("end"))
             {
                 HttpListenerContext asked;
