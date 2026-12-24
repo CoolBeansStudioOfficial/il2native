@@ -126,7 +126,7 @@ static class CudaLibrary
     /// function <c>began(row)</c> is told of every row whose work begins, and what happens to a row after that must find it again.
     ///
     /// What is done early may have to be done again, so rows that are far from done wait. <c>is_far(key)</c> says which: those
-    /// whose key is not below a limit that all warps share. When nothing else is left, one warp raises the limit, and then all of
+    /// whose key is not below a limit that all warps share. The kernel marks such a row and then says so with <c>stays_far(key)</c>. When next to nothing else is left, one warp raises the limit, and then all of
     /// them go through the shares again for rows that are due, in the next <c>phase</c>. How far the limit goes depends on how much there
     /// was to do before (delta-stepping without rounds, as in Wang, Fussell and Lin, "A Fast Work-Efficient SSSP Algorithm for
     /// GPUs", PPoPP 2021). Until many rows are found again, which they count in <c>agains</c>, there is no limit. <c>key_of(row)</c> gives the key of a row in the queue.
@@ -182,10 +182,10 @@ static class CudaLibrary
             {{(isRing ? """
             bool is_far(uint key) {
                 var limit = *counted(6u);
-                if (limit == 0u || key < limit || key == none) { return false; }
-                atomicMax(counted(7u), ~key);
-                return true;
+                return limit != 0u && key >= limit && key != none;
             }
+            // Said after a row was marked. The limit may rise at any time, and whoever goes through the shares then sees the mark, or this is still there after that.
+            void stays_far(uint key) { atomicMax(counted(7u), ~key); }
             void end_phase(uint phase, uint all_) {
                 var least = ~read(counted(7u));
                 if (least == none) {
@@ -317,6 +317,12 @@ static class CudaLibrary
                                 var mask = ballot(row != none);
                                 if (mask == 0u) {
                                     var is_done = lane == 0u && read(counted(3u)) == 0u - all_;
+                                    {{(isRing ? """
+                                    if (lane == 0u && !is_done && *counted(6u) != 0u) {
+                                        // So few rows are left that nearly all warps wait for them. The next phase begins beside them, if there is one.
+                                        is_done = read(counted(3u)) + all_ <= blocks / 2u && read(counted(7u)) != 0u;
+                                    }
+                                    """ : "")}}
                                     {{(isRing ? """
                                     if (is_done) {
                                         // Whoever ends the phase finds that all is over, or begins the next one.

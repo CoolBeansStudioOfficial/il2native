@@ -500,7 +500,11 @@ static class CudaFrames
                 §if awaited§
                 §if valued§
                 if (part == §fact§u) {
-                    if (is_far(KEY)) { return false; }
+                    var own = KEY;
+                    if (is_far(own)) {
+                        stays_far(own);
+                        return false;
+                    }
                     atomicAndOrdered(&§other§[word], ~bit);
                     return (atomicOrOrdered(&§next§[word], bit) & bit) == 0u;
                 }
@@ -555,6 +559,7 @@ static class CudaFrames
                 if (had) { atomicAdd(&agains[warp], 1u); }
                 if (is_far(§unless least§~§end§value)) {
                     atomicOrOrdered(&§other§[word], bit);
+                    stays_far(§unless least§~§end§value);
                     return;
                 }
                 if ((atomicOrOrdered(&§next§[word], bit) & bit) == 0u) { found((§fact§u << 28) | row); }
