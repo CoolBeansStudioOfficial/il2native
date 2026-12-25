@@ -4,6 +4,7 @@ using Canopy;
 using Canopy.Cuda;
 using Canopy.Examples;
 using Canopy.Examples.Calls;
+using Canopy.Examples.Coverage;
 using Canopy.WebGpu;
 using CanopyTests;
 
