@@ -129,7 +129,7 @@ sealed partial class Divider
             else first.Add((FrameOf(partition, use.First().Read.Index).Rows, stages));
         }
 
-        closing = cuda is not null && divided!.Closures.ContainsKey((step.Partition, now))
+        closing = divided!.Closures.ContainsKey((step.Partition, now))
             ? Closing(step, (FactTable)all.Single().Layout.Table, all.Single().Candidates.Columns)
             : [];
 
