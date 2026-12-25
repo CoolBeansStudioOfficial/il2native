@@ -36,20 +36,16 @@ static class KernelMaking
 
     // Each group of rows is folded from every state on its own; then what each group begins with is carried across the groups, from the first
     // state on; then each group goes over its rows again, with what it begins with, and makes the results.
-    static (Role Pass, Role Body) PassOf(int place) => place switch
-    {
-        0 => (Role.Folding, Role.Fold),
-        1 => (Role.Carrying, Role.Start),
-        2 => (Role.Finishing, Role.Fold),
-        _ => (Role.Finishing, Role.Body),
-    };
+    static Role PassAt(int place) => place switch { 0 => Role.Folding, 1 => Role.Carrying, _ => Role.Finishing };
+
+    static Role BodyAt(int place) => place switch { 1 => Role.Start, 3 => Role.Body, _ => Role.Fold };
 
     [Rule]
     static Facts<FoldPass> Passes(Table<Partition> partitions) =>
         from partition in partitions.Rows
         where partition.Target == Target.WebGpu
         from slot in partition.Slots.Part(0, 4).Rows
-        select new FoldPass(partition, slot.Number, PassOf(slot.Number).Pass, PassOf(slot.Number).Body);
+        select new FoldPass(partition, slot.Number, PassAt(slot.Number), BodyAt(slot.Number));
 }
 
 [Stage(Reads = [typeof(Partition)], Rules = [typeof(KernelMaking)])]
