@@ -121,6 +121,12 @@ static class Say
     /// <summary>Takes one from what a row has, and gives what it had.</summary>
     public static SaidLine TakeOne(Label column, int row) => Do(Happening.TakeOne, 0, column, row, Here, Itself);
 
+    /// <summary>Puts a number where another one is that a column that others change too has at a row, if it is still that.</summary>
+    public static SaidLine Swap(Label column, int row, int expected, int value) => Do(Happening.Swap, 0, column, row, expected, value);
+
+    /// <summary>Takes one too, and what each thread that did wrote before is seen by those that do it after.</summary>
+    public static SaidLine TakeOrdered(Label column, int row) => Do(Happening.TakeOrdered, 0, column, row, Here, Itself);
+
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     public static SaidLine Vary(int value) => Do(Happening.Vary, 0, Nowhere(), value, Here, Itself);
 
