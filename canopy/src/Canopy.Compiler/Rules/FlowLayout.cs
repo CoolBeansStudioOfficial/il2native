@@ -101,7 +101,7 @@ public static class FlowLayout
         select new FlowKnown(fact, Labels.PartOf(column.Column, column.Leaf), column.As == Stored.Wide);
 
     [Rule]
-    static Facts<FlowKnown> Depths(Table<FlowFactOf> facts) =>
+    static Facts<FlowKnown> DepthColumns(Table<FlowFactOf> facts) =>
         from fact in facts.Rows where fact.Fact.Fact.Nesting > 0 select new FlowKnown(fact, FlowTables.DepthAt, false);
 
     [Rule]
@@ -159,7 +159,11 @@ public static class FlowLayout
 
     static int FirstWord(Ref<FlowFactOf> fact, FlowForm form) => IsByColumns(form) ? 1 : 1 + WordsKnown(fact);
 
-    static int OtherWords(Ref<FlowFactOf> fact, FlowForm form, long held, long words) => IsByColumns(form) ? WordsKnown(fact) - (int)words : (int)(held - words);
+    // How deep a row is nested is after its columns, and says nothing about whether two are the same.
+    static int Depths(Ref<FlowFactOf> fact) => fact.Fact.Fact.Nesting > 0 ? 1 : 0;
+
+    static int OtherWords(Ref<FlowFactOf> fact, FlowForm form, long held, long words) =>
+        IsByColumns(form) ? WordsKnown(fact) - Depths(fact) - (int)words : (int)(held - words);
 
     static bool IsTaken(Ref<FlowFactOf> fact, bool isBetter) => isBetter && fact.FlowUsesOf > 0;
 
@@ -170,7 +174,7 @@ public static class FlowLayout
         select new FlowRecord(
             shape.In, shape.Step, shape.Item, IsForCuda(shape.In) ? (int)fact.NarrowKnown : 1 + WordsKnown(fact), WordsKnown(fact), shape.Form == FlowForm.Hashed ? (int)shape.Words : 0,
             FirstWord(fact, shape.Form), (int)shape.Words, OtherWords(fact, shape.Form, shape.Held, shape.Words),
-            IsByColumns(shape.Form) && fact.NarrowKnown + fact.WideKnown > 1, shape.IsSet && Repeating.AboutRowsOf(fact.Fact.Fact) is not null, IsTaken(fact, shape.IsBetter),
+            IsByColumns(shape.Form) && fact.NarrowKnown + fact.WideKnown - Depths(fact) > 1, shape.IsSet && Repeating.AboutRowsOf(fact.Fact.Fact) is not null, IsTaken(fact, shape.IsBetter),
             fact.FlowUsesOf > 0 && !IsTaken(fact, shape.IsBetter), fact.Fact.Fact.Nesting > 0);
 
     static int Part(Ref<FlowRecord> record, int which) => which == 0 ? record.First : which == 1 ? record.Count : record.Others;
