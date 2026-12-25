@@ -125,6 +125,11 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 var values = gather.Value < 0 ? null : Columns.Narrow(gather.Value);
                 var kept = NewNarrow(gather.Members, members.Length);
                 all.Apply(members.Length, i => kept[i] = values is null ? members[i] : values[members[i]]);
+                for (var c = 0; c < (gather.From?.Length ?? 0); c++)
+                {
+                    var (given, to) = (Columns.Narrow(gather.From![c]), NewNarrow(gather.To![c], members.Length));
+                    all.Apply(members.Length, i => to[i] = given[members[i]]);
+                }
                 break;
             }
 

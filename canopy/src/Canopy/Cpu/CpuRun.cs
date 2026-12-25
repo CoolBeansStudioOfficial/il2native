@@ -1151,7 +1151,18 @@ class CpuRun
         var (rows, places) = (counts[gather.Rows], Math.Max(counts[gather.Places], 1));
         var (keys, starts) = (columns.Narrow(gather.Key), NewNarrow(gather.Start, places + 1));
         var values = gather.Value < 0 ? null : columns.Narrow(gather.Value);
-        Lists.Make(new ByColumn(keys, values), rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
+        if (gather.From is not { Length: > 0 } from)
+        {
+            Lists.Make(new ByColumn(keys, values), rows, places, starts, total => NewNarrow(gather.Members, total), workers, arrays);
+            return;
+        }
+
+        int[][] placed = new int[from.Length][];
+        Lists.Make(new ByColumnCarrying(keys, values, [.. from.Select(columns.Narrow)], placed), rows, places, starts, total =>
+        {
+            for (var c = 0; c < placed.Length; c++) placed[c] = NewNarrow(gather.To![c], total);
+            return NewNarrow(gather.Members, total);
+        }, workers, arrays);
     }
 
     void Execute(Lookup lookup)

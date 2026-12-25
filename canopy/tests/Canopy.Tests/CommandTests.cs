@@ -287,6 +287,33 @@ public partial class CommandTests
             }
     }
 
+    /// <summary>Columns are put where their rows are listed. Only processors are asked to do that.</summary>
+    [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
+    public void Lists_with_columns(int size)
+    {
+        var random = new Random(size);
+        foreach (var word in Keys(random, size))
+            foreach (var places in (int[])[1, Math.Max(size / 3, 2), Math.Max(3 * size, 2)])
+            {
+                var bench = new Bench();
+                var keys = word.Select(k => random.Next(20) == 0 ? -1 : k).ToArray();
+                int[][] carried = [Numbers(random, size, 0, 1 << 20), Numbers(random, size, -5, 5)];
+                var (rows, table) = bench.Input(keys, carried[0], carried[1], keys.Select(k => (uint)k < (uint)places ? 1 : 0).ToArray());
+                var (count, _) = bench.Input(new int[places]);
+                var total = bench.Count();
+                int start = bench.Column(), members = bench.Column(), one = bench.Column(), two = bench.Column(), index = bench.Column();
+                var expected = Enumerable.Range(0, size).Where(i => (uint)keys[i] < (uint)places).OrderBy(i => keys[i]).ThenBy(i => i).ToArray();
+                bench.Output(total, members, one, two);
+                bench.Check(
+                    [
+                        new Gather(table[0], Schedule.RowNumber, rows, count, start, members, null, [table[1], table[2]], [one, two]),
+                        new Keep(table[3], rows, total, index),
+                    ],
+                    [[expected, expected.Select(i => carried[0][i]).ToArray(), expected.Select(i => carried[1][i]).ToArray()]],
+                    devices: [.. Devices.References, new CpuDevice(new(1, Grain: 5000)), new CpuDevice(new(4, Grain: 5000))]);
+            }
+    }
+
     /// <summary>Rows by keys that are places, also where most rows have one key, and where some keys are no places.</summary>
     [Theory, MemberData(nameof(Sizes)), InlineData(1_000_000)]
     public void Lists(int size)
