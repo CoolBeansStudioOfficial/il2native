@@ -222,6 +222,9 @@ public enum Happening
     /// <summary>What a column has as soon as there is something, or after some time. And what it had before one was taken from it.</summary>
     Await, TakeOne,
 
+    /// <summary>A number is put where another one is if that is still there, and one is taken in order with what was written. Only cards do these.</summary>
+    Swap, TakeOrdered,
+
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     Vary, Set, Look,
 
@@ -258,6 +261,9 @@ public enum Happening
     /// If the first mark holds, the row that is the second one gets its bit in the column, or a value: that of the node or of the field, if it is better than what it has.
     /// </summary>
     SetBit, SetWord,
+
+    /// <summary>For searches from many starts: the search of a parameter begins with a row and its word. The row is the second mark, the parameter the third.</summary>
+    Start,
 
     /// <summary>The row is counted if the first mark holds, for the part with the number.</summary>
     Count,

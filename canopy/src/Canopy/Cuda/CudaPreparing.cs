@@ -157,11 +157,11 @@ static class CudaPreparing
     /// <param name="nodes">Where the state has the address of the list of kernels that can be left out.</param>
     /// <param name="slots">Which numbers of the state belong to a column, two to each.</param>
     /// <param name="end">Where the numbers of the state end that commands work with.</param>
-    public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end)
+    public static IEnumerable<uint[]> Compile(IReadOnlyList<uint> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
     {
         var all = steps.Chunk(6).Where(s => (Step)s[0] != Step.End).ToList();
         for (var first = 0; first == 0 || first < all.Count; first += MostSteps)
-            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes, slots, end);
+            yield return Compile(all.GetRange(first, Math.Min(MostSteps, all.Count - first)), first + MostSteps < all.Count ? [] : launches, nodes, slots, end, carriesOutFew);
     }
 
     /// <summary>Says in a script where the lists are, which is known when all are written.</summary>
@@ -191,7 +191,7 @@ static class CudaPreparing
         (script[end - NextFromEnd], script[end - NextNodeFromEnd]) = ((uint)(next - at), (uint)node);
     }
 
-    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end)
+    static uint[] Compile(List<uint[]> steps, IReadOnlyList<Launch> launches, int nodes, Range slots, int end, bool carriesOutFew)
     {
         foreach (var step in steps)
             if ((Step)step[0] == Step.Divide && BitOperations.IsPow2(step[3]))
@@ -258,7 +258,7 @@ static class CudaPreparing
                 body.AddRange(launch.Numbers.Select(n => places_.GetValueOrDefault((uint)n)));
             }
 
-            isFew = few.Count is > 0 and <= MostInFew && start + body.Count + InLaunch * launches.Count + few.Count + Ending <= MostWords;
+            isFew = carriesOutFew && few.Count is > 0 and <= MostInFew && start + body.Count + InLaunch * launches.Count + few.Count + Ending <= MostWords;
             if (!isFew)
             {
                 body.RemoveRange(arguments[0] - start, body.Count - (arguments[0] - start));

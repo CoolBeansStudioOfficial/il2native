@@ -58,11 +58,14 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
 
     public override string Name => name;
 
-    /// <summary>
-    /// For how many nanoseconds a kernel goes on that ends only when nothing is left to do. Then another one goes on. An operating system that shows something
-    /// with the card stops a kernel that takes two seconds, and does not show anything until it ends.
-    /// </summary>
-    internal ulong LongestKernel { get; set; } = 200_000_000;
+    /// <summary>From how many rows on it goes which way. Set them before a run.</summary>
+    internal CudaBounds Bounds { get; set; } = CudaBounds.Usual;
+
+    internal ulong LongestKernel
+    {
+        get => Bounds.LongestKernel;
+        set => Bounds = Bounds with { LongestKernel = value };
+    }
 
     internal override bool RunsSolutions => true;
 
@@ -101,6 +104,11 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
         }
     }
 
+    /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
+    internal int Submissions { get; private set; }
+
+    internal int Waits { get; private set; }
+
     /// <summary>For tests: called after a run is launched, before its end is waited for.</summary>
     internal Action? AfterSubmit { get; set; }
 
@@ -121,10 +129,11 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                     opened = Stopwatch.GetElapsedTime(start);
                 }
                 session.Preparing = default;
-                (session.Attempts, session.MostBytes) = (0, MostBytes);
-                var result = session.Run(program, input, options, LongestKernel, AfterSubmit);
+                session.MostBytes = MostBytes;
+                var result = session.Run(program, input, options, Bounds, AfterSubmit);
                 ready[program] = true;
-                return result with { Preparation = opened + session.Preparing, Submissions = session.Attempts };
+                (Submissions, Waits) = (session.Submissions, session.Waits);
+                return result with { Preparation = opened + session.Preparing };
             }
             catch (DeviceLostException lost)
             {

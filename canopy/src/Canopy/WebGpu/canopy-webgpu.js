@@ -132,6 +132,22 @@ export function timestamps(id, handle, count) {
     objects.set(handle, device.createQuerySet({ type: 'timestamp', count }));
 }
 
+// What to wait for until the card has done all that the queue has been given so far.
+export function mark(id) {
+    const state = devices.get(id);
+    state.marks ??= new Map();
+    const number = state.marked = (state.marked ?? 0) + 1;
+    state.marks.set(number, state.device.queue.onSubmittedWorkDone().then(() => "", problem => String(problem?.message ?? problem)));
+    return number;
+}
+
+export async function reached(id, number) {
+    const state = devices.get(id);
+    const problem = await state.marks.get(number);
+    state.marks.delete(number);
+    return problem;
+}
+
 export function submit(id, view) {
     const state = devices.get(id);
     const { device, objects } = state;

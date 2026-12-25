@@ -8,7 +8,7 @@ using Canopy.Scalar;
 namespace Canopy.Cpu;
 
 /// <summary>One run of a schedule on the processor. Each command finishes before the next begins.</summary>
-class CpuRun
+partial class CpuRun
 {
     readonly ParallelProgram program;
     readonly Schedule schedule;
@@ -109,7 +109,8 @@ class CpuRun
         public int Start = -1, Left;
     }
 
-    Grouped? grouped;
+    /// <summary>By the order that they are instead of. The sorts of several tables may all come before what wants their groups.</summary>
+    readonly Dictionary<int, Grouped> grouped = [];
 
     bool AreNone(int[] rows)
     {
@@ -300,20 +301,20 @@ class CpuRun
             case Sort sort:
                 if (!ByTable(sort)) Execute(sort);
                 break;
-            case Divide divide when grouped is { } found && divide.Order == found.Order:
+            case Divide divide when grouped.TryGetValue(divide.Order, out var found):
                 (found.Start, counts[divide.Groups]) = (divide.Start, found.Firsts.Length);
                 break;
             case Divide divide: Execute(divide); break;
-            case Pick pick when grouped is { } found && pick.Order == found.Order && pick.Start == found.Start:
+            case Pick pick when grouped.TryGetValue(pick.Order, out var found) && pick.Start == found.Start:
                 if (pick.Last) Best(pick.Row, [], true, found);
                 else found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
                 Used(found);
                 break;
-            case PickBest best when grouped is { } found && best.Order == found.Order && best.Start == found.Start:
+            case PickBest best when grouped.TryGetValue(best.Order, out var found) && best.Start == found.Start:
                 Best(best.Row, [.. best.Words.Select(columns.Narrow)], best.Last, found);
                 Used(found);
                 break;
-            case GroupTotal total when grouped is { } found && total.Order == found.Order && total.Start == found.Start:
+            case GroupTotal total when grouped.TryGetValue(total.Order, out var found) && total.Start == found.Start:
                 Total(total, found);
                 Used(found);
                 break;
@@ -356,7 +357,7 @@ class CpuRun
                 break;
             case Prefer prefer when counts[prefer.Improving] == 0:
                 Grown[] growing = [.. prefer.Facts.Select(f => (Grown)columns.Grown[f])];
-                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers, few: 1024)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
+                var next = (columns.Choice ??= new(growing.Length, (f, place) => growing[f].ValueAt(place), prefer.IsLargest, isOrdered: true, workers, few: workers.Bounds.PreferredFew)).Choose([.. growing.Select(g => g.New.Select(place => BestFirst.Entry(place, g.ValueAt(place))).ToArray())]);
                 for (var i = 0; i < growing.Length; i++) growing[i].GoOnWith(next[i]);
                 break;
             case Prefer: break;
@@ -422,13 +423,19 @@ class CpuRun
     /// </summary>
     void Execute(Push push)
     {
+        if (push.Searches >= 0)
+        {
+            Search(push);
+            return;
+        }
+
         if (push.Spreads.Any(s => s.Words >= 0))
         {
             Improve(push);
             return;
         }
 
-        const int Share = 256, Turn = 1 << 14;
+        var (Share, Turn) = (workers.Bounds.PushShare, workers.Bounds.PushTurn);
         var kernel = program.Cpu[push.Kernel];
         var frontier = columns.Frontier;
         for (var all = frontier.Sum(f => (long)f.Count); all > 0; all = frontier.Sum(f => (long)f.Count))
@@ -478,7 +485,7 @@ class CpuRun
     /// </summary>
     void Improve(Push push)
     {
-        const int Share = 64;
+        var Share = workers.Bounds.ImproveShare;
         var kernel = program.Cpu[push.Kernel];
         var facts = push.Spreads;
         int[][] words = [.. facts.Select(f => f.Words < 0 ? [] : columns.Narrow(f.Words))];
@@ -506,7 +513,7 @@ class CpuRun
         }
 
         // Where a value only gets worse along a link, several cores need no rounds: whatever one does before its turn, it does again at most.
-        if (isOrdered && workers.Count > 1 && BestTogether.Of(words, [.. facts.Select(f => counts[f.Rows])], isLargest, [.. facts.Select((_, f) => Joined(f).ToList())], workers.Count) is { } together)
+        if (isOrdered && workers.Count > 1 && BestTogether.Of(words, [.. facts.Select(f => counts[f.Rows])], isLargest, [.. facts.Select((_, f) => Joined(f).ToList())], workers) is { } together)
         {
             counts[push.Rounds]++;
             workers.Each(workers.Count, i =>
@@ -525,7 +532,7 @@ class CpuRun
             return;
         }
 
-        var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, isOrdered, workers);
+        var choice = new BestFirst(facts.Length, (f, row) => words[f].Length == 0 ? 0 : (uint)words[f][row], isLargest, isOrdered, workers, workers.Bounds.BestFew);
         while (true)
         {
             var next = choice.Choose([.. facts.Select((_, f) => Joined(f))]);
@@ -563,13 +570,13 @@ class CpuRun
             for (var i = 0; i < before.Length; i++) before[i] = found[i].Found[fact].Count;
             var joined = GC.AllocateUninitializedArray<long>((int)Workers.Accumulate(before));
             var parts = found;
-            workers.In(joined.Length > Share * Share).Each(parts.Length, i => parts[i].Found[fact].CopyTo(joined, (int)before[i]));
+            workers.In(joined.Length > (long)Share * Share).Each(parts.Length, i => parts[i].Found[fact].CopyTo(joined, (int)before[i]));
             return joined;
         }
     }
 
     /// <summary>From how many places on several cores are faster than one that goes in order.</summary>
-    const int ManyInOrder = 1 << 5;
+    int ManyInOrder => workers.Bounds.OrderedFacts;
 
     /// <summary>
     /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
@@ -578,36 +585,13 @@ class CpuRun
     /// <returns>What is left for them.</returns>
     List<long>[] ImproveInOrder(Push push, int[][] words, bool isLargest, IReadOnlyList<CpuSpread> first)
     {
-        var most = workers.Count == 1 ? int.MaxValue : ManyInOrder;
-        var kernel = program.Cpu[push.Kernel];
-        var waiting = new RadixHeap(isLargest);
         List<long>[] found = [.. words.Select(_ => new List<long>())];
+        var waiting = new MonotoneQueue(isLargest, words, workers.Count == 1 ? int.MaxValue : ManyInOrder);
         foreach (var part in first)
             for (var f = 0; f < words.Length; f++)
                 foreach (var entry in part.Found[f]) waiting.Add(f, entry);
-        var (best, next) = (new List<(int Fact, long Entry)>(), new int[256]);
-        while (waiting.Count <= most && waiting.Take(best).Count > 0)
-        {
-            var count = 0;
-            if (2 * best.Count > next.Length) next = new int[4 * best.Count];
-            foreach (var (fact, entry) in best)
-            {
-                // A row may have got a better value since, which waits for itself.
-                var row = BestFirst.PlaceOf(entry);
-                if (words[fact].Length > 0 && (uint)words[fact][row] != (uint)entry) continue;
-                (next[count++], next[count++]) = (fact, row);
-            }
-
-            if (count == 0) continue;
-            counts[push.Rounds]++;
-            kernel(columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Given = new(next, 0, count), Found = found } });
-            for (var f = 0; f < found.Length; f++)
-            {
-                foreach (var entry in found[f]) waiting.Add(f, entry);
-                found[f].Clear();
-            }
-        }
-
+        program.Cpu[push.Kernel](columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Queue = waiting } });
+        counts[push.Rounds] += waiting.Turns;
         foreach (var (fact, entry) in waiting.Rest) found[fact].Add(entry);
         return found;
     }
@@ -628,14 +612,42 @@ class CpuRun
     void Execute(Produce produce)
     {
         var rows = counts[produce.Rows];
+        if (produce.Into >= 0)
+        {
+            Claim(produce, rows);
+            return;
+        }
+
         var parts = new CpuRows[workers.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        workers.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet }));
+        workers.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, LookTwice = workers.Bounds.LookTwiceRows }));
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
         Collect(parts, produce.Made, produce.Writes);
+    }
+
+    /// <summary>Makes rows that are facts, which their table takes as they come.</summary>
+    void Claim(Produce produce, int rows)
+    {
+        var table = (Grown)columns.Grown[produce.Into];
+        // Here the kernel does what a merge does with candidates too. Where a row made many of them the last time, fewer rows are worth another core.
+        var kernel = program.Cpu[produce.Kernel];
+        var shares = workers with { Grain = Math.Max(1, workers.Grain / table.FanOf(kernel)) };
+        var parts = shares.PartsOf(rows);
+        table.BeginClaims(program.Cpu[produce.Words], parts);
+        var made = new long[parts];
+        shares.For(rows, (part, from, to) =>
+        {
+            if (from == to) return;
+            var claimer = table.ClaimerOf(part);
+            var into = new CpuRows(claimer);
+            kernel(columns, from, to, into);
+            made[part] = claimer.End(into);
+        });
+        table.Learn(kernel, rows, made.Sum());
+        counts[produce.Made] = (int)Math.Min(made.Sum(), int.MaxValue);
     }
 
     /// <summary>Puts the rows that several cores made one after another.</summary>
@@ -661,7 +673,7 @@ class CpuRun
             }
         }
 
-        if (made < 1 << 14)
+        if (made < workers.Bounds.CopiedByCoresRows)
             for (var part = 0; part < parts.Length; part++) Copy(part);
         else
             workers.Each(parts.Length, Copy);
@@ -761,7 +773,7 @@ class CpuRun
         if (!isLeft)
         {
             // Cores that climb the same long chain would all do the same work.
-            var furthest = climb.Left < 0 ? 1 << 10 : FurthestOf(rows);
+            var furthest = climb.Left < 0 ? workers.Bounds.ClimbFurthest : FurthestOf(rows);
             workers.For(rows, (_, from, to) =>
             {
                 var result = new CpuRows("") { Furthest = furthest };
@@ -797,7 +809,7 @@ class CpuRun
     /// <summary>
     /// How far one core may climb. Even if all climb that far on the same rows, they do little more than each row once.
     /// </summary>
-    int FurthestOf(int rows) => Math.Max(1 << 10, rows / (4 * workers.Count));
+    int FurthestOf(int rows) => Math.Max(workers.Bounds.ClimbFurthest, rows / (4 * workers.Count));
 
     /// <summary>
     /// Which way to go over rows once to see children before their parents, or zero if there is no such way.
@@ -1358,7 +1370,7 @@ class CpuRun
         var flags = columns.Narrow(keep.Flags);
 
         // Few rows may have room for all of them. Then they need not be counted first.
-        const int Few = 1 << 20;
+        var Few = workers.Bounds.ExpandUncountedRows;
         if (rows <= Few && workers.PartsOf(rows) == 1)
         {
             counts[keep.Kept] = Compacting.Keep(flags, 0, rows, NewNarrow(keep.Index, rows), 0, rows);
@@ -1440,7 +1452,7 @@ class CpuRun
         }
 
         // Cores wait for each other several times, so one alone is as fast until there are far more rows than are worth a core elsewhere.
-        var workers = this.workers.In(rows / this.workers.Grain >= Sorting.GrainsForCores);
+        var workers = this.workers.In(rows / this.workers.Grain >= this.workers.Bounds.SortGrainsForCores);
         int[][] words = [.. sort.Words.Select(columns.Narrow)];
         var parts = workers.PartsOf(rows);
         var ranges = new (uint Least, uint Most)[parts * words.Length];
@@ -1500,7 +1512,7 @@ class CpuRun
             else if (below > 0)
             {
                 var before = isFirst ? null : order.AsSpan(0, rows).ToArray();
-                if (rows < Sorting.FewRows) MemoryMarshal.Cast<long, ulong>(keys.AsSpan(0, rows)).Sort();
+                if (rows < workers.Bounds.SortFewRows) MemoryMarshal.Cast<long, ulong>(keys.AsSpan(0, rows)).Sort();
                 else keys = Pass(keys, null, rows, rowBits, size, workers);
                 workers.For(rows, (_, begin, stop) =>
                 {
@@ -1538,12 +1550,12 @@ class CpuRun
         var shifts = Sorting.Shifts(from, size, most);
         if (parts == 1 && rowsOf is null)
         {
-            Sorting.SortNear(keys.AsSpan(0, rows), target.AsSpan(0, rows), shifts, new int[(shifts.Length - 1) << most]);
+            Sorting.SortNear(keys.AsSpan(0, rows), target.AsSpan(0, rows), shifts, new int[(shifts.Length - 1) << most], workers.Bounds.SortFewRows);
             return Kept(isTarget: shifts.Length % 2 == 0);
         }
 
         var (source, targetRows) = (rowsOf, rowsOf is null ? null : Narrow(rows));
-        if (rowsOf is not null && rows >= Sorting.ManyRows && PassFromTop(keys, rowsOf, target, targetRows!, rows, size, workers))
+        if (rowsOf is not null && rows >= workers.Bounds.SortFromTopRows && PassFromTop(keys, rowsOf, target, targetRows!, rows, size, workers))
         {
             Return(target);
             Return(targetRows!);
@@ -1614,7 +1626,7 @@ class CpuRun
             for (var digit = Digits * group / groups; digit < Digits * (group + 1) / groups; digit++)
             {
                 var (first, count) = (starts[digit], starts[digit + 1] - starts[digit]);
-                Sorting.SortNear(target.AsSpan(first, count), keys.AsSpan(first, count), shifts, own);
+                Sorting.SortNear(target.AsSpan(first, count), keys.AsSpan(first, count), shifts, own, workers.Bounds.SortFewRows);
             }
         });
         return true;
@@ -1663,7 +1675,7 @@ class CpuRun
                 Span<long> from = other.AsSpan(first, count), to = keys.AsSpan(first, count);
                 Span<int> rowsFrom = otherRows.AsSpan(first, count), rowsTo = rowsOf.AsSpan(first, count);
                 for (var i = 0; i < from.Length; i++) from[i] = from[i] << numberBits | (long)i;
-                Sorting.SortNear(from, to, shifts, own);
+                Sorting.SortNear(from, to, shifts, own, workers.Bounds.SortFewRows);
                 var sorted = shifts.Length % 2 == 0 ? to : from;
                 for (var i = 0; i < sorted.Length; i++)
                 {
@@ -1696,12 +1708,11 @@ class CpuRun
     bool ByTable(Sort sort)
     {
         Forget();
-        if (grouped is { } left) Return(left.Ids);
-        grouped = null;
+        if (grouped.Remove(sort.Order, out var left)) Return(left.Ids);
         if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort, lasts: true);
         var rows = counts[sort.Rows];
-        if (found is not var (_, parts) || rows < Hashing.LeastRows) return false;
-        var workers = this.workers.In(rows / this.workers.Grain >= Sorting.GrainsForCores);
+        if (found is not var (_, parts) || rows < this.workers.Bounds.GroupByTableRows) return false;
+        var workers = this.workers.In(rows / this.workers.Grain >= this.workers.Bounds.SortGrainsForCores);
         var ids = Narrow(rows);
         if (Hashing.Group([.. sort.Words.Select(columns.Narrow)], rows, ids, workers) is not { } firsts)
         {
@@ -1709,7 +1720,7 @@ class CpuRun
             return false;
         }
 
-        grouped = new(sort.Order, sort.Rows, ids, firsts) { Left = parts.Count };
+        grouped[sort.Order] = new(sort.Order, sort.Rows, ids, firsts) { Left = parts.Count };
         return true;
     }
 
@@ -1717,7 +1728,7 @@ class CpuRun
     {
         if (--found.Left > 0) return;
         Return(found.Ids);
-        grouped = null;
+        grouped.Remove(found.Order);
     }
 
     /// <summary>Each core has totals of its own where there are few groups, and otherwise all add to the same ones.</summary>
@@ -1755,7 +1766,7 @@ class CpuRun
     }
 
     /// <summary>The fewest rows for which what each group has is found by several cores.</summary>
-    const int LeastShared = 1 << 16;
+    int LeastShared => workers.Bounds.SharedRows;
 
     /// <summary>The best row of each group that a table found, by some words: with none of them, the first or the last row.</summary>
     void Best(int row, int[][] words, bool last, Grouped found)

@@ -54,15 +54,6 @@ static unsafe class Sorting
     /// <summary>Whether so many keys, and as many places to move them to, are more than the last cache holds.</summary>
     public static bool IsFar(int keys) => 2L * sizeof(long) * keys > LastCache;
 
-    /// <summary>The fewest rows for which passes are faster than comparing keys.</summary>
-    public const int FewRows = 64;
-
-    /// <summary>How many times the rows that are worth a core there must be before several sort.</summary>
-    public const int GrainsForCores = 32;
-
-    /// <summary>From how many rows on it is faster to begin with the highest digit if rows do not fit beside their keys.</summary>
-    public const int ManyRows = 1 << 17;
-
     /// <summary>The smallest and the largest of some words.</summary>
     public static (uint Least, uint Most) RangeOf(ReadOnlySpan<int> words)
     {
@@ -261,11 +252,12 @@ static unsafe class Sorting
     /// <summary>Sorts a few keys by some of their bits on one core. Whatever is below these must be in order already.</summary>
     /// <param name="shifts">Where each digit begins, and where the last one ends.</param>
     /// <param name="places">As many entries as all digits need, each as many as the longest.</param>
+    /// <param name="fewRows">Below how many the keys are compared.</param>
     /// <param name="other">Room for as many keys, where they are afterwards if the number of digits is odd.</param>
-    public static void SortNear(Span<long> keys, Span<long> other, ReadOnlySpan<int> shifts, Span<int> places)
+    public static void SortNear(Span<long> keys, Span<long> other, ReadOnlySpan<int> shifts, Span<int> places, int fewRows)
     {
         var digits = shifts.Length - 1;
-        if (keys.Length < FewRows)
+        if (keys.Length < fewRows)
         {
             MemoryMarshal.Cast<long, ulong>(keys).Sort();
             if (digits % 2 != 0) keys.CopyTo(other);

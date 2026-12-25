@@ -314,6 +314,7 @@ static class CpuCode
         Act.Reach => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Reach(") + Spread(line) + Write.Text(");\n"),
         Act.SpreadLower => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Lower(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
         Act.SpreadRaise => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Raise(") + Spread(line) + Write.Text(", c") + Of(line, 3) + Write.Text(", ") + Of(line, 2) + Write.Text(");\n"),
+        Act.Start => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") o.Spread.Start(") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(", (uint)") + Of(line, 3) + Write.Text(");\n"),
         Act.AddTo => Texts.Indent(depth) + Name(line) + Write.Text(".Add(") + Of(line, 0) + Write.Text(", ") + Of(line, 1) + Write.Text(");\n"),
         Act.CountRow => Texts.Indent(depth) + Write.Text("if (") + Of(line, 0) + Write.Text(") number++;\n"),
         Act.Grow => Texts.Indent(depth) + Write.Text("if (made") + ResultNumber(line) + Write.Text(" == ") + ResultName(line) + Write.Text(".Size) { ") + ResultName(line) + Write.Text(".Grow(); ")

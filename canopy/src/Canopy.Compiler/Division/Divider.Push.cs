@@ -37,8 +37,8 @@ sealed partial class Divider
             if (!named.TryGetValue(Spread.BitsOf(number), out var bits)) continue;
             var fact = (FactTable)divided.Declared[divided.Grown[number]];
             var columns = ColumnsFor(fact);
-            if (named.TryGetValue(Spread.RowsAsFacts(number), out var rows)) columns = [[rows], .. columns.Skip(1)];
-            layouts.Tables.Add(fact.Name, new(fact, KeyRows(fact), columns) { Bits = bits, Words = named.GetValueOrDefault(Spread.ValuesOf(number), -1) });
+            if (named.TryGetValue(Spread.RowsAsFacts(number), out var rows)) columns = [.. columns.Select((column, i) => i == fact.Keys - 1 ? [rows] : column)];
+            layouts.Tables.Add(fact.Name, new(fact, SpreadRows(fact), columns) { Bits = bits, Words = named.GetValueOrDefault(Spread.ValuesOf(number), -1) });
         }
     }
 
@@ -97,7 +97,7 @@ sealed partial class Divider
                 var fact = (FactTable)divided.Declared[divided.Grown[number]];
                 var next = Column(Spread.NewOf(number, isLater: false));
                 return new Spreading(
-                    KeyRows(fact), named[Spread.BitsOf(number)], next < 0 ? [] : [next, named[Spread.NewOf(number, isLater: true)]],
+                    SpreadRows(fact), named[Spread.BitsOf(number)], next < 0 ? [] : [next, named[Spread.NewOf(number, isLater: true)]],
                     [.. uses[number].Select(u => new Waiting(At(u.Start), At(u.Members), At(u.Target), u.Target.As != Parameter.Never ? null : w => Tell(w, partition, told, u.Read), u.IsOnlyWait))],
                     Column(Spread.ValuesOf(number)), fact.Combine == Combining.Min);
             })];
