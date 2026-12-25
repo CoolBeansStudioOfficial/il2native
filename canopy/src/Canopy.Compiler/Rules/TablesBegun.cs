@@ -41,13 +41,6 @@ static class FirstSearches
         select new BegunOrder(repeat.In, table, Order(side));
 
     [Rule]
-    static Facts<HasRuns> Runs(Table<AlsoCalled> names, Table<Declared> tables) =>
-        from one in names.Rows
-        where one.Name.As == Parameter.TableFirst
-        join table in tables.Rows on one.Name.Of equals table.Number
-        select new HasRuns(table, one.In);
-
-    [Rule]
     static Facts<BegunAt> Alone(Table<SideRows> sides, Table<DividedRule> rules) =>
         from side in sides.Rows
         where side.IsSearched
@@ -67,7 +60,7 @@ static class FirstSearches
 }
 
 [Stage(
-    Reads = [typeof(AlsoCalled), typeof(SideRows), typeof(DividedRule), typeof(RepeatStep), typeof(Node), typeof(Owner), typeof(Declared), typeof(Partition)],
+    Reads = [typeof(HasRuns), typeof(SideRows), typeof(DividedRule), typeof(RepeatStep), typeof(Node), typeof(Owner), typeof(Declared), typeof(Partition)],
     Rules = [typeof(FirstSearches)])]
 public static class FindingBegun;
 
