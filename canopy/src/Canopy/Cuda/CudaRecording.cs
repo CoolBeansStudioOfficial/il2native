@@ -664,16 +664,7 @@ sealed class CudaRecording
                 // What is done for one fact needs nothing from the others.
                 var (fact, all, known) = (flow.Facts[i], rooms[i], Rows(flow.Facts[i].Rows));
                 var own = chain = CudaSession.ChainsAside + 1 + i;
-                var (copied, spares, made) = (NewCount(), Array.ConvertAll(fact.Columns, _ => NewSlot()), 0);
-                for (var c = 0; c < spares.Length; c++)
-                {
-                    (made, _) = (NewCount(), NewCount());
-                    Add(Step.GrowExactly, spares[c], Slot(fact.Columns[c]), all, SizeOf(fact.Columns[c]), made);
-                    larger.Add((Slot(fact.Columns[c]), spares[c]));
-                }
-
-                Add(Step.If, copied, known, made);
-                RunCopy(CudaCommands.Append, copied, nothing, fact.Columns.Zip(spares, (c, s) => new[] { Slot(c), s, SizeOf(c) }));
+                Lengthen([.. fact.Columns.Select(c => (c, SizeOf(c)))], all, known, nothing, larger);
                 Widen(fact.Ready, all, 0);
                 foreach (var first in fact.Firsts) Widen(first, places[i], -1);
                 if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);
@@ -776,8 +767,8 @@ sealed class CudaRecording
             void Widen(int column, int rows, int value)
             {
                 var (spare, size, before) = (NewSlot(), NewCount(), NewCount());
-                Add(Step.GrowExactly, spare, Slot(column), rows, 4, size);
-                Run(CudaGrowing.Widen, [size, Slot(column), spare, before, value]);
+                Add(Step.Lengthen, spare, Slot(column), rows, 4, size);
+                Run(CudaGrowing.Widen, [size, Slot(column), spare, before, value, spare + 1]);
                 larger.Add((Slot(column), spare));
             }
         });
@@ -1700,15 +1691,22 @@ sealed class CudaRecording
 
             case Chain linked:
             {
-                // Rows that are findable already stay so, unless there is no room for more.
+                // Rows that are findable already stay so, unless the lists get larger.
                 var (rows, done, left, renewed) = (Rows(linked.Rows), NewCount(), NewCount(), NewCount());
-                foreach (var column in linked.Words.Append(linked.Next)) Add(Step.Renew, Slot(column), rows, 4, NewCount(), done);
+                var longer = new List<(int To, int From)>();
+                Lengthen([.. linked.Words.Append(linked.Next).Select(c => (c, 4))], rows, done, NewCount(), longer);
 
-                // There are two lists for each row that the others have room for. So these get larger whenever the others do, and are empty when all rows are put in again.
+                // There are at least two lists for each row. A table of them that is too small gets twice as large or more, and is empty, and all rows are put in again.
                 Add(Step.Renew, Slot(linked.Heads), rows, 8, renewed, done);
                 Add(Step.Subtract, left, rows, done);
                 Run(CudaCommands.Fill, [renewed, Slot(linked.Heads), -1, 8]);
                 yield return default;
+                foreach (var (to, from) in longer)
+                {
+                    Add(Step.Adopt, to, from);
+                    freeSlots.Push(from);
+                }
+
                 Run(null, [left, done], linked.Kernel, rows: left);
                 yield return default;
                 Add(Step.Scale, done, rows, 1);
@@ -1808,8 +1806,8 @@ sealed class CudaRecording
         {
             if (column < 0) continue;
             var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
-            Add(Step.Grow, spare, Slot(column), Rows(merge.KeyRows), 4, size);
-            Run(CudaGrowing.Widen, [size, Slot(column), spare, size + 1, value]);
+            Add(Step.Lengthen, spare, Slot(column), Rows(merge.KeyRows), 4, size);
+            Run(CudaGrowing.Widen, [size, Slot(column), spare, size + 1, value, spare + 1]);
             made.Add((column, spare));
         }
 
@@ -1868,25 +1866,17 @@ sealed class CudaRecording
                 ], total: added);
         yield return default;
 
-        // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
-        var (before, after, copied) = (NewCount(), NewCount(), NewCount());
+        var (before, after) = (NewCount(), NewCount());
         Add(Step.Scale, before, known, 1);
         Add(Step.Add, after, known, added);
         List<(int Column, int Size)> grown = [.. merge.Known.Select(c => (c, SizeOf(c))), .. held.Append(merge.Next).Where(c => c >= 0).Select(c => (c, 4))];
-        var (spares, larger) = (grown.ConvertAll(_ => NewSlot()), 0);
-        for (var i = 0; i < grown.Count; i++)
-        {
-            (larger, _) = (NewCount(), NewCount());
-            Add(Step.Grow, spares[i], Slot(grown[i].Column), after, grown[i].Size, larger);
-        }
-
-        Add(Step.If, copied, before, larger);
-        RunCopy(CudaCommands.Append, copied, NewCount(), grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Size }));
+        var longer = new List<(int To, int From)>();
+        Lengthen(grown, after, before, NewCount(), longer);
         yield return default;
-        for (var i = 0; i < grown.Count; i++)
+        foreach (var (to, from) in longer)
         {
-            Add(Step.Adopt, Slot(grown[i].Column), spares[i]);
-            freeSlots.Push(spares[i]);
+            Add(Step.Adopt, to, from);
+            freeSlots.Push(from);
         }
 
         List<int[]> columns = [.. merge.From.Zip(merge.Known, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) })];
@@ -2102,6 +2092,26 @@ sealed class CudaRecording
     static int CountOf(int place) => place - CudaState.FirstCount;
 
     IEnumerable<int[]> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) });
+
+    /// <summary>
+    /// Gives columns room for exactly so many rows. One that cannot get longer where it is is copied to another place, and takes that once it is
+    /// there, which is what is added to <paramref name="longer"/>. Each has its own count of what is copied, which is nothing where it stayed.
+    /// </summary>
+    /// <param name="rows">Where the state has how many rows there is to be room for.</param>
+    /// <param name="known">Where it has how many rows there is something in.</param>
+    void Lengthen(IReadOnlyList<(int Column, int Size)> columns, int rows, int known, int nothing, List<(int To, int From)> longer)
+    {
+        foreach (var (column, size) in columns)
+        {
+            var spare = NewSlot();
+            var (made, _) = (NewCount(), NewCount());
+            var copied = NewCount();
+            Add(Step.Lengthen, spare, Slot(column), rows, size, made);
+            Add(Step.If, copied, known, spare + 1);
+            RunCopy(CudaCommands.Append, copied, nothing, [[Slot(column), spare, size]]);
+            longer.Add((Slot(column), spare));
+        }
+    }
 
     /// <summary>Copies rows of columns, each given as where it is, where it goes and the bytes of a row.</summary>
     /// <param name="second">The number of the script after the rows.</param>
