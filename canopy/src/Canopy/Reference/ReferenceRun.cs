@@ -235,6 +235,8 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 break;
             }
 
+            // The searches from many starts are one core's, which are not of its commands and not worth a second writing.
+            case Push { Searches: >= 0 } push: Search(push); break;
             case Push push: Execute(push); break;
             case WriteBytes write: Execute(write); break;
 

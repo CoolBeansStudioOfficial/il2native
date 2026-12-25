@@ -140,6 +140,15 @@ static class Spread
 
     public static Label RowsAsFacts(int fact) => Made(Parameter.ScatterResult, Itself, fact, 0);
 
+    // What the searches from many starts find, of the one fact that they are for: how many rows, and their parameters, rows and words.
+    public static Label FoundIn(int fact) => Made(Parameter.PushFound, Push, fact, 0);
+
+    public static Label ParametersOf(int fact) => Made(Parameter.PushParameters, Push, fact, 0);
+
+    public static Label FoundRowsOf(int fact) => Made(Parameter.PushRows, Push, fact, 0);
+
+    public static Label FoundWordsOf(int fact) => Made(Parameter.PushValues, Push, fact, 0);
+
     public static Label ValuesOf(int fact) => Made(Parameter.ScatterResult, Values, fact, 0);
 
     public static Label NewOf(int fact, bool isLater) => Made(Parameter.ScatterResult, isLater ? Later : New, fact, 0);
@@ -194,7 +203,7 @@ static class Spread
 [Stage(
     Reads = [
         typeof(SpreadRepeat), typeof(MadeEarlier), typeof(RuleIn), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
-        typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot), typeof(RowIs), typeof(IsPlain)],
+        typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot), typeof(RowIs), typeof(IsPlain), typeof(KnownSide), typeof(KeyAt), typeof(JoinWait)],
     Rules = [typeof(OpeningUp), typeof(HandingValuesOn), typeof(GoingBack)])]
 public static class WaitFinding
 {
@@ -205,6 +214,9 @@ public static class WaitFinding
 
     internal static bool HasValue(Ref<GrownFact> fact) => fact.Fact.Keys < fact.Fact.Columns.Count;
 
+    /// <summary>Whether a fact that spreads is searched for from many starts: then its first column is a parameter. See <see cref="HasParameter"/>.</summary>
+    internal static bool IsSearched(Ref<GrownFact> fact) => fact.Fact.Keys == 2;
+
     /// <summary>Whether a word orders the values of a fact and stands for a number that can be added to.</summary>
     internal static bool IsAdded(Ref<Node> node) => node.Type is { } type && type.Form == TypeForm.Primitive && type.Primitive is Primitive.I32 or Primitive.U32;
 
@@ -214,7 +226,7 @@ public static class WaitFinding
     static Facts<PlaceInRepeat> Places(Table<RuleIn> all, Table<SpreadRepeat> repeats) =>
         from one in all.Rows join repeat in repeats.Rows on one.Rule.In equals repeat.Rules select new PlaceInRepeat(one.Rule, one.Number);
 
-    [Rule] static Facts<SpreadsFrom> From(Table<GoesBack> all) => from one in all.Rows where !IsStep(one.Relation) select new SpreadsFrom(one.Rule, one.Relation);
+    [Rule] static Facts<SpreadsFrom> From(Table<GoesBack> all) => from one in all.Rows where !IsStep(one.Relation) && one.Relation.KnownSide is null select new SpreadsFrom(one.Rule, one.Relation);
 
     // Rows that are found by several steps are stored.
     [Rule] static Facts<IsStored> Stored(Table<SpreadsFrom> all) => from one in all.Rows where Shaping.IsStep(one.From.Kind) && !one.From.IsPlain select new IsStored(one.From);
@@ -227,6 +239,17 @@ public static class WaitFinding
         from output in node.Owner.Root.Second
         from gives in output.GrownOf
         select new WaitsOn(node.Owner, node, fact, gives);
+
+    [Rule]
+    static Facts<WaitsOn> ForJoins(Table<JoinWait> all) =>
+        from one in all.Rows
+        where IsSpread(one.Rule)
+        from fact in one.Scan.GrownOf
+        from output in one.Rule.Root.Second
+        from gives in output.GrownOf
+        select new WaitsOn(one.Rule, one.Scan, fact, gives);
+
+    [Rule] static Facts<MustWait> ByJoins(Table<JoinWait> all) => from one in all select new MustWait(one.Rule);
 
     [Rule] static Facts<WaitsIn> Number(Table<WaitsOn> all) => from one in all select new WaitsIn(one.Rule, 1);
 
@@ -268,11 +291,16 @@ public static class WaitFinding
 
     static bool IsOwnRow(Ref<Node> node) => node.First is { } row && row == OwnRowOf(node.Owner.SpreadsFrom);
 
+    /// <summary>Whether a wait is of the rows that a join is with, and not of those that go over the facts.</summary>
+    internal static bool IsJoined(Ref<WaitsOn> wait) => wait.Read.Kind == NodeKind.Scan && wait.Rule.JoinWait == wait.Read;
+
+    static bool WaitsForOwn(Ref<WaitsOn> wait) => wait.Read.Kind != NodeKind.Scan && !IsJoined(wait) ? IsOwnRow(wait.Read) : !IsJoined(wait) || wait.Read.KeyAt == OwnRowOf(wait.Rule.SpreadsFrom);
+
     [Rule]
     static Facts<Awaiting> Waits(Table<SpreadRepeat> repeats, Table<WaitsOn> waits) =>
         from repeat in repeats.Rows
         join wait in waits.Rows on repeat.Rules equals wait.Rule.In
-        select new Awaiting(repeat, wait, wait.Rule.WaitsIn == 1 && !HasValue(wait.Fact) && !HasValue(wait.Gives), wait.Read.Kind == NodeKind.Scan || IsOwnRow(wait.Read));
+        select new Awaiting(repeat, wait, wait.Rule.WaitsIn == 1 && !HasValue(wait.Fact) && !HasValue(wait.Gives) && !IsJoined(wait) && !IsSearched(wait.Gives), WaitsForOwn(wait));
 
     // What a kernel reads of its rows is laid out in the order in which they are visited, so that it is read one after another.
 
@@ -294,6 +322,8 @@ static class GoingBack
     [Rule] static Facts<GoesBack> Rows(Table<Owner> owners) => from rule in owners.Rows where WaitFinding.IsSpread(rule) from rows in rule.Root.First select new GoesBack(rule, rows);
 
     [Rule] static Facts<GoesBack> Inputs(Table<GoesBack> all) => from one in all.Rows where WaitFinding.IsStep(one.Relation) from input in one.Relation.First select new GoesBack(one.Rule, input);
+
+    [Rule] static Facts<GoesBack> Beside(Table<GoesBack> all) => from one in all.Rows from known in one.Relation.KnownSide select new GoesBack(one.Rule, known);
 }
 
 [Repeat(BoundedBy = "how deep rules are")]
@@ -361,7 +391,9 @@ public static class SpreadDividing
     static bool IsCpu(Ref<SpreadRepeat> repeat) => repeat.In.Target == Target.Cpu;
 
     /// <summary>The rows that could have a fact.</summary>
-    static Label RowsFor(Ref<GrownFact> fact) => fact.Fact.Columns.At(0) is { } key && key.Type.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : Labels.Never();
+    static Label RowsFor(Ref<GrownFact> fact) => fact.Fact.Columns.At(fact.Fact.Keys - 1) is { } key && key.Type.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : Labels.Never();
+
+    static Label ParameterRows(Ref<GrownFact> fact) => fact.Fact.Columns.At(0) is { } key && key.Type.Declared is { } table ? new(Parameter.TableRows, table.Number, 0) : Labels.Never();
 
     /// <summary>The rows that a rule goes over.</summary>
     internal static Label RowsOf(Ref<Owner> rule) => rule.SpreadsFrom is not { } from ? Labels.Never() : from.GrownOf is { } fact ? RowsFor(fact) : Labels.RowsOf(from);
@@ -381,7 +413,7 @@ public static class SpreadDividing
         Spread.Values => WaitFinding.HasValue(fact) ? CommandKind.Scatter : CommandKind.Unsupported,
         Spread.New or Spread.Later => fact.IsAwaited && !IsCpu(repeat) ? CommandKind.Scatter : CommandKind.Unsupported,
         Spread.Earlier => fact.HasEarlier ? CommandKind.Tally : CommandKind.Unsupported,
-        Spread.Unpack => CommandKind.Unpack,
+        Spread.Unpack => WaitFinding.IsSearched(fact) ? CommandKind.Unsupported : CommandKind.Unpack,
         Spread.Given => WaitFinding.HasValue(fact) ? CommandKind.Apply : CommandKind.Unsupported,
         _ => CommandKind.Unsupported,
     };
@@ -394,7 +426,10 @@ public static class SpreadDividing
         let kind = ForFact(repeat, fact, slot.Number)
         where kind != CommandKind.Unsupported
         select new SpreadCommand(
-            repeat, At(repeat, slot.Number, fact.Number, 0), slot.Number, fact.Number, kind, slot.Number == Spread.Given ? Spread.KeptOf(fact.Number) : RowsFor(fact), fact, null, null);
+            repeat, At(repeat, slot.Number, fact.Number, 0), slot.Number, fact.Number, kind, slot.Number == Spread.Given ? CountOfLeft(fact) : RowsFor(fact), fact, null, null);
+
+    /// <summary>How many rows the table has that is left of a fact.</summary>
+    static Label CountOfLeft(Ref<GrownFact> fact) => WaitFinding.IsSearched(fact) ? Spread.FoundIn(fact.Number) : Spread.KeptOf(fact.Number);
 
     static CommandKind ForWait(Ref<Awaiting> wait, int what) => what switch
     {
@@ -517,6 +552,9 @@ public static class SpreadDividing
     /// <summary>On a processor the best values are gone on with first, if none can lead to a better one.</summary>
     static bool HasPreference(Ref<SpreadRepeat> repeat) => IsCpu(repeat) && !repeat.Rules.HasNoPreference && repeat.Rules.PrefersLargest != repeat.Rules.PrefersSmallest;
 
+    /// <summary>The fact of a repeat that is searched for from many starts, which is then its only one.</summary>
+    static Ref<GrownFact>? SearchedFact(Ref<SpreadRepeat> repeat) => repeat.Grows.At(0) is { } fact && WaitFinding.IsSearched(fact) ? fact : null;
+
     static Handed WithoutKernel(Ref<SpreadCommand> one, int number) => one.Do switch
     {
         CommandKind.Quotient => number switch { 0 => Hand.Count(one.Rows), 1 => Hand.Number(32), 2 => Hand.NewCount(), _ => Hand.Nothing() },
@@ -543,6 +581,9 @@ public static class SpreadDividing
             Parameter.PushNews or Parameter.PushRounds => Hand.NewCount(),
             Parameter.PushTimes => Hand.Number(4),
             Parameter.PushImproving => HasPreference(one.In) ? Hand.Count(Preferring.Improving(one.Of)) : Hand.Number(-1),
+            Parameter.PushSearches => SearchedFact(one.In) is { } fact ? Hand.Count(ParameterRows(fact)) : Hand.Number(-1),
+            Parameter.PushFound => SearchedFact(one.In) is not null ? Hand.NewCount() : Hand.Number(-1),
+            Parameter.PushParameters or Parameter.PushRows or Parameter.PushValues => SearchedFact(one.In) is not null ? Hand.NewColumn(Stored.Narrow) : Hand.Number(-1),
             _ => Hand.Nothing(),
         },
         _ => Hand.Nothing(),
@@ -551,7 +592,7 @@ public static class SpreadDividing
     [Rule]
     static Facts<Argument> Single(Table<SpreadCommand> all) =>
         from one in all.Rows
-        from slot in one.In.In.Slots.Part(0, 12).Rows
+        from slot in one.In.In.Slots.Part(0, 17).Rows
         let value = HasKernel(one.Do) ? WithKernel(one, slot.Number) : WithoutKernel(one, slot.Number)
         where value.Is != Giving.Nothing
         select new Argument(one.In.In, one.At, (Parameter)(32 * (int)one.Do) + slot.Number, 0, 0, 0, value, one.Fact is { } fact ? fact.Fact : null);
@@ -714,7 +755,7 @@ public static class SpreadDividing
 
     [Rule]
     static Facts<MadeTable> Left(Table<SpreadRepeat> repeats) =>
-        from repeat in repeats.Rows from fact in repeat.Grows.Rows select new MadeTable(repeat.In, repeat.Step, fact, Spread.KeptOf(fact.Number), new Label(Parameter.Left, fact.Number, 0), true);
+        from repeat in repeats.Rows from fact in repeat.Grows.Rows select new MadeTable(repeat.In, repeat.Step, fact, CountOfLeft(fact), new Label(Parameter.Left, fact.Number, 0), true);
 
     [Rule]
     static Facts<AlsoCalled> LeftColumns(Table<SpreadRepeat> repeats, Table<TableColumn> columns) =>
@@ -722,5 +763,10 @@ public static class SpreadDividing
         from fact in repeat.Grows.Rows
         join column in columns.Rows on fact.Fact equals column.Table
         select new AlsoCalled(
-            repeat.In, new Label(Parameter.Left, fact.Number, Labels.PartOf(column.Column, column.Leaf)), column.Column == 0 ? Spread.IndexOf(fact.Number) : Spread.GivenValue(fact.Number, column.Leaf));
+            repeat.In, new Label(Parameter.Left, fact.Number, Labels.PartOf(column.Column, column.Leaf)), LeftColumn(fact, column.Column, column.Leaf));
+
+    static Label LeftColumn(Ref<GrownFact> fact, int column, int leaf) =>
+        column >= fact.Fact.Keys ? Spread.GivenValue(fact.Number, leaf)
+        : !WaitFinding.IsSearched(fact) ? Spread.IndexOf(fact.Number)
+        : column == 0 ? Spread.ParametersOf(fact.Number) : Spread.FoundRowsOf(fact.Number);
 }
