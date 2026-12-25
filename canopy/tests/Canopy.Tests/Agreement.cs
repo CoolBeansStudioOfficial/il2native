@@ -1,4 +1,5 @@
 using Canopy;
+using System.Linq.Expressions;
 using System.Reflection;
 using Canopy.Compiler.Plan;
 
@@ -72,17 +73,20 @@ static class Agreement
     {
         var (result, status, problem) = TryRun(pipeline, input, device);
         for (var i = 0; i < 8 && status == RunStatus.NeedsMoreRoom; i++)
-            (result, status, problem) = TryRun(pipeline, input, device, More(result));
+            (result, status, problem) = TryRun(pipeline, input, device, More(result, device));
         Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
         return result;
     }
 
     /// <summary>
     /// The allowance for the next run after one that needed more room. A card that only guessed too little takes what it lacked from
-    /// what it may have without being told, so nothing is said until that is not enough.
+    /// what it may have without being told, so nothing is said until that is not enough. A card that tests let see the heap through narrow windows
+    /// has less than it could, so one that cannot hold a run with those gets windows of twice the width, as often as it takes.
     /// </summary>
-    static long? More(object result)
+    static long? More(object result, Device device)
     {
+        if (device is Canopy.WebGpu.GpuDevice card && card.WindowBits < Canopy.WebGpu.GpuBounds.Usual(card.Vendor).WindowBits && true.Equals(result.GetType().GetProperty("IsBeyondDevice")!.GetValue(result)))
+            card.WindowBits++;
         var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;
         return needed < 64 << 20 ? null : 2 * needed;
     }
@@ -108,8 +112,7 @@ static class Agreement
         var plan = PlanText.Read<Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!);
         foreach (var table in plan.Contents.Tables)
         {
-            var (first, second) = (Captured(expected, pipeline.Assembly, table.Name), Captured(actual, pipeline.Assembly, table.Name));
-            Assert.True(first.SequenceEqual(second), $"{where}: {table.Name} differs.\nexpected: {string.Join(" ", first)}\nactual:   {string.Join(" ", second)}");
+            SameRows(Table(expected, pipeline.Assembly, table.Name), Table(actual, pipeline.Assembly, table.Name), where, table.Name);
         }
 
         var (left, right) = (Output(expected), Output(actual));
@@ -145,7 +148,7 @@ static class Agreement
         {
             result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
             status = result.GetType().GetProperty("Status")!.GetValue(result);
-            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = More(result) };
+            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = More(result, device) };
         }
         while (RunStatus.NeedsMoreRounds.Equals(status) || (RunStatus.NeedsMoreRoom.Equals(status) && more++ < 8));
 
@@ -160,23 +163,82 @@ static class Agreement
                 continue;
             }
 
-            foreach (var part in (string[])["", "Unknown"])
-            {
-                var (first, second) = (Rows(a, part), Rows(b, part));
-                Assert.True(first.SequenceEqual(second), $"{where}, solved: {property.Name} {part} differs.\nexpected: {string.Join(" ", first)}\nactual:   {string.Join(" ", second)}");
-            }
+            SameRows((System.Collections.IEnumerable)a, (System.Collections.IEnumerable)b, $"{where}, solved", property.Name);
+            SameRows(Unknown(a), Unknown(b), $"{where}, solved", $"{property.Name} Unknown");
         }
 
-        static List<Cells> Rows(object table, string part) =>
-            [.. ((System.Collections.IEnumerable)(part == "" ? table : table.GetType().GetProperty(part)!.GetValue(table)!)).Cast<object>().Select(Cell).Cast<Cells>()
-                .Select(c => part == "" ? c : new Cells(c.Items[..^1]))];
+        static IEnumerable<Cells> Unknown(object table) =>
+            ((System.Collections.IEnumerable)table.GetType().GetProperty("Unknown")!.GetValue(table)!).Cast<object>().Select(Cell).Cast<Cells>().Select(c => new Cells(c.Items[..^1]));
     }
 
-    static List<Cells> Captured(object result, Assembly assembly, string table)
+    /// <summary>
+    /// Requires the same rows in the same order. A random program can have millions, so they are looked at one after another, and only written out,
+    /// from a little before the first that differs, if one does.
+    /// </summary>
+    static void SameRows(System.Collections.IEnumerable expected, System.Collections.IEnumerable actual, string where, string name)
+    {
+        var (first, second) = (expected.Cast<object>(), actual.Cast<object>());
+        using var a = first.GetEnumerator();
+        using var b = second.GetEnumerator();
+        Func<object, object, bool>? alike = null;
+        for (var row = 0; ; row++)
+        {
+            var (hasExpected, hasActual) = (a.MoveNext(), b.MoveNext());
+            if (!hasExpected && !hasActual) return;
+            if (hasExpected && hasActual && ((alike ??= Alike(a.Current.GetType()))(a.Current, b.Current) || Equals(Cell(a.Current), Cell(b.Current)))) continue;
+            var from = Math.Max(0, row - 20);
+            Assert.Fail($"{where}: {name} differs in row {row} of {first.Count()} and {second.Count()}.\nfrom row {from}\nexpected: {Some(first)}\nactual:   {Some(second)}");
+
+            string Some(IEnumerable<object> rows) => string.Join(" ", rows.Skip(from).Take(200).Select(Cell));
+        }
+    }
+
+    /// <summary>
+    /// Whether two rows of a type have the same numbers, as <see cref="Cell"/> has them, but translated once and not found out for each row. References are
+    /// the same if they are to rows with the same number, although each run has tables of its own.
+    /// </summary>
+    static Func<object, object, bool> Alike(Type rows)
+    {
+        if (!rows.IsValueType) return Equals;
+        var (first, second) = (Expression.Parameter(typeof(object)), Expression.Parameter(typeof(object)));
+        return Expression.Lambda<Func<object, object, bool>>(Same(Expression.Convert(first, rows), Expression.Convert(second, rows)), first, second).Compile();
+
+        static Expression Same(Expression a, Expression b)
+        {
+            var type = a.Type;
+            if (type is { IsGenericType: true, Name: "Ref`1" or "Range`1" })
+            {
+                var none = Expression.Constant(null, type);
+                return Expression.Condition(
+                    Expression.OrElse(Expression.ReferenceEqual(a, none), Expression.ReferenceEqual(b, none)),
+                    Expression.ReferenceEqual(a, b),
+                    type.Name == "Ref`1" ? Of("Index") : Expression.AndAlso(Of("Start"), Of("Count")));
+            }
+
+            if (Nullable.GetUnderlyingType(type) is not null)
+                return Expression.Condition(
+                    Expression.AndAlso(Expression.Property(a, "HasValue"), Expression.Property(b, "HasValue")),
+                    Same(Expression.Property(a, "Value"), Expression.Property(b, "Value")),
+                    Expression.Equal(Expression.Property(a, "HasValue"), Expression.Property(b, "HasValue")));
+            if (type.IsPrimitive || type.IsEnum) return Expression.Call(a, type.GetMethod("Equals", [typeof(object)])!, Expression.Convert(b, typeof(object)));
+            return type.GetConstructors().MaxBy(c => c.GetParameters().Length)!.GetParameters()
+                .Aggregate((Expression)Expression.Constant(true), (all, p) => Expression.AndAlso(all, Same(Expression.Property(a, p.Name!), Expression.Property(b, p.Name!))));
+
+            Expression Of(string name)
+            {
+                var number = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
+                return Expression.Equal(Expression.Property(a, number), Expression.Property(b, number));
+            }
+        }
+    }
+
+    static List<Cells> Captured(object result, Assembly assembly, string table) =>
+        [.. Table(result, assembly, table).Cast<object>().Select(row => Cell(row) as Cells ?? new Cells([Cell(row)]))];
+
+    static System.Collections.IEnumerable Table(object result, Assembly assembly, string table)
     {
         var type = table == "byte" ? typeof(byte) : assembly.GetType(table) ?? throw new InvalidOperationException(table);
-        var rows = (System.Collections.IEnumerable)result.GetType().GetMethod("Table")!.MakeGenericMethod(type).Invoke(result, null)!;
-        return [.. rows.Cast<object>().Select(row => Cell(row) as Cells ?? new Cells([Cell(row)]))];
+        return (System.Collections.IEnumerable)result.GetType().GetMethod("Table")!.MakeGenericMethod(type).Invoke(result, null)!;
     }
 
     /// <summary>A scalar value as the plan runner holds it.</summary>

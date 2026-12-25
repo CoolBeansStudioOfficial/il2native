@@ -460,7 +460,12 @@ public partial class CommandTests
         ManyGroups((1 << 22) + 1, groups, alone, library => Devices.On(library).Where(d => d is not Canopy.WebGpu.GpuDevice), 1L << 30);
 
         // Some cards of WebGPU give no buffer of the size that so many rows need. Their table is used from far fewer rows on.
-        ManyGroups((1 << 19) + 1, groups, alone / 8, library => Devices.On(library).OfType<Canopy.WebGpu.GpuDevice>(), 1L << 27);
+        ManyGroups((1 << 19) + 1, groups, alone / 8, library =>
+        {
+            var cards = Devices.On(library).OfType<Canopy.WebGpu.GpuDevice>().ToList();
+            foreach (var card in cards) card.Bounds = card.Bounds with { HashRows = 1u << 17 };
+            return cards;
+        }, 1L << 27);
     }
 
     static void ManyGroups(int size, int groups, int alone, Func<Canopy.WebGpu.WebGpuLibrary?, IEnumerable<Device>> on, long memory)
@@ -502,7 +507,10 @@ public partial class CommandTests
         long[] ones = new long[size];
         Array.Fill(ones, 1);
         var (_, given) = bench.Input(ones);
-        Devices.WithOwn(library => bench.Check(
+        Devices.WithOwn(library =>
+        {
+            var devices = on(library).ToList();
+            bench.Check(
             [
                 new Sort([table[0], table[1]], rows, order), new Divide([table[0], table[1]], order, rows, count, start), new Pick(order, start, count, false, first),
                 new Take(first, count, [table[1]], [key]), new PickBest([table[2]], order, rows, start, count, false, least),
@@ -510,7 +518,12 @@ public partial class CommandTests
                 new PickBest([table[2]], order, rows, start, count, true, last),
             ],
             [[sorted.Select(g => firsts[g]).ToArray(), sorted.Select(g => low[firsts[g]]).ToArray(), sorted.Select(g => leasts[g]).ToArray(), sorted.Select(g => lasts[g]).ToArray(), sorted.Select(g => totals[g]).ToArray()]],
-            devices: on(library), memory: memory));
+            devices: devices, memory: memory);
+
+            // Far fewer groups than rows go by the table, and far more do not, on every card that has the table for so many rows.
+            foreach (var card in devices.OfType<Canopy.WebGpu.GpuDevice>().Where(c => c.Bounds.HashRows == 1u << 17 && alone == 0))
+                Assert.Equal(groups <= size / 8 ? size : 0, card.RowsByTable);
+        });
     }
 
     [Theory, MemberData(nameof(Sizes))]

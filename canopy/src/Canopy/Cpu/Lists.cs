@@ -361,8 +361,12 @@ static class Arranging
     /// <param name="values">Gets that word for each row, in the order of the members.</param>
     public static void Arrange(int[] starts, int places, int[] members, int stride, int words, int[] order, int[] values, Workers workers)
     {
-        workers.For(places, (_, begin, end) =>
+        // Cores share the work by the rows, not by the places: a few places may have very many rows each.
+        var total = starts[places];
+        var parts = workers.PartsOf(total);
+        workers.Each(parts, part =>
         {
+            var (begin, end) = (PlaceFrom(Workers.FirstOf(part, parts, total)), part + 1 == parts ? places : PlaceFrom(Workers.FirstOf(part + 1, parts, total)));
             var (firsts, at, held) = (Array.Empty<ulong>(), Array.Empty<int>(), Array.Empty<int>());
             for (var place = begin; place < end; place++)
             {
@@ -430,5 +434,19 @@ static class Arranging
                 return ((uint)held[count * stride + one]).CompareTo((uint)held[count * stride + other]);
             }
         });
+
+        // The first place whose rows begin there or later.
+        int PlaceFrom(int row)
+        {
+            var (low, high) = (0, places);
+            while (low < high)
+            {
+                var middle = (low + high) >>> 1;
+                if (starts[middle] < row) low = middle + 1;
+                else high = middle;
+            }
+
+            return low;
+        }
     }
 }

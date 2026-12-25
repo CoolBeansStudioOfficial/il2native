@@ -41,7 +41,7 @@ static class Devices
             {
                 card.FirstRounds = random.Next(1, 40);
                 card.DigitsFrom = random.Next(2) == 0 ? 0 : card.DigitsFrom;
-                card.WindowBits = random.Next(2) == 0 ? 18 : card.WindowBits;
+                card.WindowBits = random.Next(2) == 0 ? GpuBounds.NarrowWindow : card.WindowBits;
             }
 
             foreach (var card in (own ?? Cuda.Value).Devices.Cast<CudaDevice>()) card.LongestKernel = random.Next(3) == 0 ? 1_000_000UL : card.LongestKernel;
@@ -64,7 +64,7 @@ static class Devices
         {
             var random = new Random(31 * seed + i);
             var mode = random.Next(3);
-            string With<T>(T usual, T chosen) => mode == 0 ? "usual bounds" : string.Join(", ", typeof(T).GetProperties().Where(p => !Equals(p.GetValue(usual), p.GetValue(chosen))).Select(p => $"{p.Name} {p.GetValue(chosen)}"));
+            string With<T>(T usual, T chosen) => string.Join(", ", typeof(T).GetProperties().Where(p => !Equals(p.GetValue(usual), p.GetValue(chosen))).Select(p => $"{p.Name} {p.GetValue(chosen)}").DefaultIfEmpty("usual bounds"));
             switch (all[i])
             {
                 case CpuDevice:
@@ -74,7 +74,7 @@ static class Devices
                     told[all[i]] = $"grain {grain}, {With(CpuBounds.Usual, bounds)}";
                     break;
                 case GpuDevice card:
-                    var usual = card.Bounds;
+                    var usual = GpuBounds.Usual(card.Vendor);
                     if (mode != 0) card.Bounds = GpuBounds.Chosen(random, mode == 1, card.Vendor);
 
                     // A narrow window through which a kernel sees the heap also bounds how large the heap is, so the programs with

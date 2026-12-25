@@ -226,6 +226,9 @@ sealed class KernelWriter
     /// <summary>A column at another row.</summary>
     public Leaf ColumnAt(int column, Leaf row, Primitive kind = Primitive.I32) => Load(column, row, kind, mayBeMissing: false);
 
+    /// <summary>Which owner a row belongs to, where the column says where each owner's rows begin, and has one more entry than there are owners.</summary>
+    public Leaf OwnerAt(int column, Leaf row) => new(Add(QuantityKind.Load, Primitive.I32, 3, kept: KeptIn([column]), a: Of(row)), 0, Primitive.I32);
+
     /// <summary>A column at a row that may not exist. It then has no meaning.</summary>
     public Leaf ColumnAtOrNothing(int column, Leaf row) => Load(column, row, Primitive.I32, mayBeMissing: true);
 
@@ -338,6 +341,17 @@ sealed class KernelWriter
     {
         GoesOver = true;
         return Giving(Act.MeetCount, Primitive.I64, a: meeting.Of);
+    }
+
+    /// <summary>Gives a list that stays while the rows of an inner loop change another one.</summary>
+    public void MeetKeep(Leaf meeting, int side, int values, Leaf from, Leaf to) => Do(Act.MeetKeep, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+
+    /// <summary>The count of the lists that are kept and this one.</summary>
+    public Leaf MeetLook(Leaf meeting, int side, int values, Leaf from, Leaf to)
+    {
+        GoesOver = true;
+        var effect = Do(Act.MeetLook, Primitive.I64, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+        return new(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, Primitive.I64, 0, null, null, null, effect, null, null, null, null, null)), 0, Primitive.I64);
     }
 
     public Leaf MeetFrom(Leaf meeting, int side) => Giving(Act.MeetFrom, Primitive.I32, x: side, a: meeting.Of);

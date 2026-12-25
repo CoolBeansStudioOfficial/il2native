@@ -84,6 +84,7 @@ static class CpuCode
         Act.OverRows => Write.Text("for (var ") + Of(line, 0, target) + Write.Text(" = ") + Of(line, 1, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text(" < ") + Of(line, 2, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text("++)"),
         Act.OverCount => Write.Text("for (var ") + Of(line, 0, target) + Write.Text(" = 0; ") + Of(line, 0, target) + Write.Text(" < ") + Of(line, 1, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text("++) {"),
         Act.MeetSide => Of(line, 0, target) + Write.Text(".Side(") + Number(line.A) + Write.Text(", ") + Column(line.B) + Write.Text(", ") + Of(line, 1, target) + Write.Text(", ") + Of(line, 2, target) + Write.Text(");"),
+        Act.MeetKeep => Of(line, 0, target) + Write.Text(".Keep(") + Number(line.A) + Write.Text(", ") + Column(line.B) + Write.Text(", ") + Of(line, 1, target) + Write.Text(", ") + Of(line, 2, target) + Write.Text(");"),
         Act.OverMeet => Write.Text("while (") + Of(line, 0, target) + Write.Text(".Next())"),
         Act.Break => Write.Text("break;"),
         _ => Write.Text("continue;"),
@@ -115,6 +116,7 @@ static class CpuCode
         Act.MeetFrom => Of(line, 0) + Write.Text(".From(") + Number(line.A) + Write.Text(")"),
         Act.MeetTo => Of(line, 0) + Write.Text(".To(") + Number(line.A) + Write.Text(")"),
         Act.MeetCount => Of(line, 0) + Write.Text(".Count()"),
+        Act.MeetLook => Of(line, 0) + Write.Text(".Look(") + Number(line.A) + Write.Text(", ") + Column(line.B) + Write.Text(", ") + Of(line, 1) + Write.Text(", ") + Of(line, 2) + Write.Text(")"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
     };
