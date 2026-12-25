@@ -52,6 +52,30 @@ static class CpuFrames
                     }
 
                     §end§
+                    §if asks§
+                    while (i < to)
+                    {
+                        var block = i;
+                        var stop = global::System.Math.Min(block + 64, to);
+                        §for ahead§
+                        if (x§#starts§.IsFar(§starts§.Numbers, §members§))
+                        {
+                            for (i = block; i < stop; i++)
+                            {
+                                §lines§
+                            }
+                        }
+
+                        §end§
+                        for (i = block; i < stop; i++)
+                        {
+                            §lines body§
+                            §if stops§
+                            Next:;
+                            §end§
+                        }
+                    }
+                    §else§
                     for (; i < to; i++)
                     {
                         §lines body§
@@ -59,6 +83,7 @@ static class CpuFrames
                         Next:;
                         §end§
                     }
+                    §end§
                     §if prepares§
                     §after body§
                     §end§
@@ -150,10 +175,32 @@ static class CpuFrames
                     }
 
                     §end§
+                    §if asks§
+                    while (i < to)
+                    {
+                        var block = i;
+                        var stop = global::System.Math.Min(block + 64, to);
+                        §for ahead§
+                        if (x§#starts§.IsFar(§starts§.Numbers, §members§))
+                        {
+                            for (i = block; i < stop; i++)
+                            {
+                                §lines§
+                            }
+                        }
+
+                        §end§
+                        for (i = block; i < stop; i++)
+                        {
+                            §lines body§
+                        }
+                    }
+                    §else§
                     for (; i < to; i++)
                     {
                         §lines body§
                     }
+                    §end§
 
                     o.Count = made;
                     §if prepares§

@@ -18,6 +18,12 @@ public sealed record ParallelProgram(
 {
     /// <summary>What a solved program takes for granted of its input. Without it, the unsolved one runs.</summary>
     public IReadOnlyList<Tiled> Assumes { get; init; } = [];
+
+    /// <summary>
+    /// Whether the kernels for processors ask a lookup where its rows begin, so that it may find keys in one table instead of lists.
+    /// Kernels that read those places from the column, as an earlier compiler's do, need the lists.
+    /// </summary>
+    public bool KeyTables { get; init; }
 }
 
 /// <summary>Says that ranges cover a table exactly, each beginning where the one before it ended.</summary>
