@@ -1,3 +1,6 @@
+using Canopy;
+using Canopy.Compiler.Plan;
+using Canopy.Compiler.Solving;
 using Canopy.Cpu;
 
 namespace CanopyTests;
@@ -5,6 +8,31 @@ namespace CanopyTests;
 /// <summary>Lists that are put in order and then met, against what sets say they have in common.</summary>
 public class MeetingTests
 {
+    [Fact]
+    public void A_circle_meets_its_lists_on_processors_alone()
+    {
+        const string Source = """
+            [Table] public readonly partial record struct Link(int From, int To);
+            [Fact(Combine.Sum)] public readonly partial record struct Per(int A, long N);
+            static class Rules
+            {
+                [Rule]
+                static Facts<Per> Found(Table<Link> ab, Table<Link> bc, Table<Link> ac) =>
+                    from x in ab
+                    join y in bc on x.To equals y.From
+                    join z in ac on new { A = x.From, C = y.To } equals new { A = z.From, C = z.To }
+                    select new Per(x.From, 1);
+            }
+            [Stage(Reads = [typeof(Link)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(Link)], Stages = [typeof(S)], Outputs = [typeof(Per)])] public static partial class Triangles;
+            """;
+        var plan = PlanText.Read<Pipeline>((string)Build.Load(Source).GetType("Triangles")!.GetProperty("Plan")!.GetValue(null)!);
+        var solved = Solver.Solve(plan, out var forCards);
+        static int Met(Pipeline plan) => plan.Contents.Stages[0].Steps.OfType<RunRule>().SelectMany(r => Nodes.All(r.Rule)).OfType<Join>().Count(j => j.Meets);
+        Assert.Equal(1, Met(solved));
+        Assert.Equal(0, Met(forCards!));
+    }
+
     [Fact]
     public void Two_lists_are_counted_however_long_their_runs()
     {

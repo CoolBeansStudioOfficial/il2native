@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace Canopy.Cpu;
 
@@ -42,6 +43,7 @@ public sealed class Meeting(int sides)
     public long Count()
     {
         if (lists.Length == 2) return CountOfTwo();
+        if (lists.Length == 3) return CountOfThree();
         var count = 0L;
         while (Next())
         {
@@ -64,32 +66,93 @@ public sealed class Meeting(int sides)
         var (i, ends, j, secondEnds) = (one.From, one.End, other.From, other.End);
         var count = 0L;
         var block = Vector256<uint>.Count;
-        if (Vector256.IsHardwareAccelerated && ends - i < Longer * (long)(secondEnds - j) && secondEnds - j < Longer * (long)(ends - i))
-            while (i <= ends - block && j <= secondEnds - block)
-            {
-                var (last, secondLast) = (At(first, i + block - 1), At(second, j + block - 1));
-
-                // Rows with the last value may go on in the next block. Then these are counted one value after another.
-                if (last == secondLast && ((i + block < ends && At(first, i + block) == last) || (j + block < secondEnds && At(second, j + block) == last)))
-                {
-                    while (i < ends && j < secondEnds && (At(first, i) <= last || At(second, j) <= last)) count += Step(first, second, ref i, ref j, ends, secondEnds);
-                    continue;
-                }
-
-                var mine = Vector256.LoadUnsafe(ref MemoryMarshal.GetArrayDataReference(first), (nuint)i).AsUInt32();
-                var theirs = Vector256.LoadUnsafe(ref MemoryMarshal.GetArrayDataReference(second), (nuint)j).AsUInt32();
-                var next = Vector256.Create(1u, 2, 3, 4, 5, 6, 7, 0);
-                for (var turn = 0; turn < block; turn++)
-                {
-                    count += BitOperations.PopCount(Vector256.Equals(mine, theirs).ExtractMostSignificantBits());
-                    theirs = Vector256.Shuffle(theirs, next);
-                }
-
-                if (last <= secondLast) i += block;
-                if (secondLast <= last) j += block;
-            }
+        if (Avx2.IsSupported && ends - i < Longer * (long)(secondEnds - j) && secondEnds - j < Longer * (long)(ends - i))
+            count += Blocks(first, second, ref i, ref j, ends, secondEnds);
 
         while (i < ends && j < secondEnds) count += Step(first, second, ref i, ref j, ends, secondEnds);
+        return count;
+    }
+
+    /// <summary>
+    /// Counts the pairs while both lists have a block of rows left: each row of one block is compared with each of the other, by turning the
+    /// other one round its two halves and then with the halves exchanged, and the block with the lower last value is done with. Each row of a
+    /// pair that is equal takes one from a count.
+    /// </summary>
+    static long Blocks(int[] first, int[] second, ref int start, ref int secondStart, int ends, int secondEnds)
+    {
+        const int Block = 8, Round = 0x39;
+        var (i, j) = (start, secondStart);
+        var found = Vector256<int>.Zero;
+        var count = 0L;
+        ref var one = ref MemoryMarshal.GetArrayDataReference(first);
+        ref var other = ref MemoryMarshal.GetArrayDataReference(second);
+        while (i <= ends - Block && j <= secondEnds - Block)
+        {
+            var (last, secondLast) = (At(first, i + Block - 1), At(second, j + Block - 1));
+
+            // Rows with the last value may go on in the next block. Then these are counted one value after another.
+            if (last == secondLast && ((i + Block < ends && At(first, i + Block) == last) || (j + Block < secondEnds && At(second, j + Block) == last)))
+            {
+                while (i < ends && j < secondEnds && (At(first, i) <= last || At(second, j) <= last)) count += Step(first, second, ref i, ref j, ends, secondEnds);
+                continue;
+            }
+
+            var mine = Vector256.LoadUnsafe(ref one, (nuint)i);
+            var theirs = Vector256.LoadUnsafe(ref other, (nuint)j);
+            var exchanged = Avx2.Permute2x128(theirs, theirs, 1);
+            var here = Vector256.Equals(mine, theirs) + Vector256.Equals(mine, exchanged);
+            theirs = Avx2.Shuffle(theirs, Round);
+            exchanged = Avx2.Shuffle(exchanged, Round);
+            here += Vector256.Equals(mine, theirs) + Vector256.Equals(mine, exchanged);
+            theirs = Avx2.Shuffle(theirs, Round);
+            exchanged = Avx2.Shuffle(exchanged, Round);
+            here += Vector256.Equals(mine, theirs) + Vector256.Equals(mine, exchanged);
+            theirs = Avx2.Shuffle(theirs, Round);
+            exchanged = Avx2.Shuffle(exchanged, Round);
+            found += here + Vector256.Equals(mine, theirs) + Vector256.Equals(mine, exchanged);
+            if (last <= secondLast) i += Block;
+            if (secondLast <= last) j += Block;
+        }
+
+        (start, secondStart) = (i, j);
+        return count - Vector256.Sum(found);
+    }
+
+    long CountOfThree()
+    {
+        ref var one = ref lists[0];
+        ref var other = ref lists[1];
+        ref var third = ref lists[2];
+        var (first, second, last) = (one.Values, other.Values, third.Values);
+        var (i, j, k) = (one.From, other.From, third.From);
+        var (ends, secondEnds, lastEnds) = (one.End, other.End, third.End);
+        var count = 0L;
+        while (i < ends && j < secondEnds && k < lastEnds)
+        {
+            var (a, b, c) = (At(first, i), At(second, j), At(last, k));
+            var most = Math.Max(Math.Max(a, b), c);
+            if (a < most) i = Skip(first, i, ends, most);
+            else if (b < most) j = Skip(second, j, secondEnds, most);
+            else if (c < most) k = Skip(last, k, lastEnds, most);
+            else
+            {
+                var (from, secondFrom, lastFrom) = (i, j, k);
+                while (++i < ends && At(first, i) == most)
+                {
+                }
+
+                while (++j < secondEnds && At(second, j) == most)
+                {
+                }
+
+                while (++k < lastEnds && At(last, k) == most)
+                {
+                }
+
+                count += (long)(i - from) * (j - secondFrom) * (k - lastFrom);
+            }
+        }
+
         return count;
     }
 
