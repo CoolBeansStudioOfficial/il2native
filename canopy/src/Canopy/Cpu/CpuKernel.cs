@@ -413,13 +413,13 @@ public readonly struct KeyStarts(int[] starts, int[]? slots)
     public int[] Numbers => starts;
 
     /// <summary>
-    /// Where the rows of a place begin, which is the next number where they end. In a table a place is four times a slot, and twice whether the
-    /// key is in it, so that both are known without another look.
+    /// Where the rows of a place begin, which is the next number where they end. In a table a place is twice the row of its key, or -1, so that
+    /// the rows of a place are the row itself or none, and nothing is read to know which.
     /// </summary>
     public int this[int at]
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => slots is null ? starts[at] : (at >>> 2) + (at & (at >>> 1) & 1);
+        get => slots is null ? starts[at] : (at + 1) >> 1;
     }
 }
 
@@ -453,7 +453,8 @@ public readonly struct KeyIndex
 
     // Keys of one word of which no two rows have the same are found in one table of keys and rows, half of it empty: each is in the first
     // place from that of its hash on that had none when it came, and a row of -1 marks what is still empty. So a look reads one place of
-    // memory where lists read two, the start and the list.
+    // memory where lists read two, the start and the list. The rows of a table are then not read again: the rows of a place are the numbers
+    // of rows themselves.
     readonly int[]? slots;
 
     internal int[]? Slots => slots;
@@ -494,10 +495,10 @@ public readonly struct KeyIndex
         ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!));
         for (var slot = PlaceOf(CpuColumns.Hash(0, word)); ; slot = slot + 1 == places ? 0 : slot + 1)
         {
-            // A slot holds the key below and the row above, which is -1 where the slot is empty.
+            // A slot holds the key below and the row above, which is -1 where the slot is empty. Rows are below 2^29.
             var entry = Unsafe.Add(ref first, slot);
-            if (entry < 0) return 4 * slot;
-            if ((int)entry == word) return 4 * slot + 2;
+            if (entry < 0) return -1;
+            if ((int)entry == word) return (int)(entry >> 32) * 2;
         }
     }
     /// <summary>The shift for keys of so many words that are found by their hash.</summary>
@@ -590,7 +591,7 @@ public readonly struct KeyIndex
     ref int At(int[] members, int at) => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(members), (nint)(uint)at << shift);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Row(int[] members, int at) => Unsafe.Add(ref At(members, at), (1 << shift) - 1);
+    public int Row(int[] members, int at) => slots is null ? Unsafe.Add(ref At(members, at), (1 << shift) - 1) : at;
 
     /// <summary>Two numbers that are next to each other, read at once.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -601,7 +602,7 @@ public readonly struct KeyIndex
 
     /// <summary>Whether the row there has a key, if it is at the place of that key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word) => shift == 0 || At(members, at) == word;
+    public bool Has(int[] members, int at, int word) => shift == 0 || slots is not null || At(members, at) == word;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Has(int[] members, int at, int word, int second) => shift == 0 || Pair(ref At(members, at)) == Pair(word, second);
