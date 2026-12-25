@@ -35,7 +35,7 @@ public static class ReadingBodies
     [Rule]
     static Facts<BodyReads> OfLines(Table<KernelLine> lines) =>
         from line in lines.Rows
-        where Says(line) && line.Do is Act.Load or Act.HasBit or Act.Await or Act.TakeOne or Act.OverChain or Act.OverSet or Act.HasKey or Act.RowOf
+        where Says(line) && line.Do is Act.Load or Act.HasBit or Act.Await or Act.TakeOne or Act.TakeOrdered or Act.OverChain or Act.OverSet or Act.HasKey or Act.RowOf
         select new BodyReads(line.Area.Zone.Body, First(line));
 
     [Rule]

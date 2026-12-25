@@ -95,8 +95,21 @@ sealed class CudaRecording
 
         outputs.AddRange(schedule.Rules.Where(r => r.Bytes >= 0).Select(r => new CudaOutput(r.Bytes, Slot(r.Bytes), Rows(r.Rows))));
 
-        // The last preparation also notes when the last kernel ended.
+        // The last preparation also notes when the last kernel ended. After it the outputs go to the host, one after another, which
+        // needs no other wait than the one for the end.
         ReleaseFinished();
+        (PublishTo, PublishRoom) = (NewCount(), NewCount());
+        var before = NewCount();
+        foreach (var output in outputs)
+        {
+            // A division on the card rounds up.
+            var (words, after) = (NewCount(), NewCount());
+            Add(Step.Divide, words, Scaled(output.Rows, SizeOf(output.Column)), 8);
+            Run(CudaCommands.Publish, [words, Slot(output.Column), before, PublishTo, PublishRoom]);
+            Add(Step.Add, after, before, words);
+            before = after;
+        }
+
         Add(Step.Scale, NewCount(), Rows(Schedule.One), 1);
         Flush();
         TimesStart = TemporaryCounts + counts + CudaPreparing.Followed;
@@ -146,6 +159,11 @@ sealed class CudaRecording
     public int Longest { get; }
 
     public int Counters => counters;
+
+    /// <summary>Where the state has the address of the host's memory for the outputs, and how many words of 64 bits it has.</summary>
+    public int PublishTo { get; private set; }
+
+    public int PublishRoom { get; private set; }
 
     /// <summary>Where the state says how many bytes the host allows.</summary>
     public int Allowed { get; }
@@ -250,8 +268,13 @@ sealed class CudaRecording
         Wait(command, numbers, kernel, isAlone, rows < 0 ? new(Rows(Schedule.One), RuleOrNobody) : new(rows, RuleOrNobody, nodesLeftOut++, 256, total));
     }
 
-    void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1) =>
+    void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1)
+    {
+        if (command is not null) arguments.Check(command, numbers.Length);
         waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), isAlone, phases, chain, what with { Command = command, Numbers = NumbersFor(command, numbers) }));
+    }
+
+    readonly KernelArguments arguments = new();
 
     /// <summary>The numbers with which a preparation carries a command out. One of its kernels stands for two that copy.</summary>
     static int[] NumbersFor(string? command, int[] numbers) =>
@@ -1233,8 +1256,16 @@ sealed class CudaRecording
         Flush();
         Total(outs, rows, outStart, NewCount());
         Total(ins, rows, inStart, NewCount());
-        foreach (var slot in new[] { outTo, inFrom }) Place(slot, all);
-        Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom]);
+        var outFrom = NewSlot();
+        foreach (var slot in new[] { outFrom, outTo, inFrom }) Place(slot, all);
+        Run(CudaComponents.PlaceEndsFrom, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom, outFrom]);
+        Flush();
+
+        // From here on links are in the order of the rows that they lead out of. A block then holds links that follow each other,
+        // and what it learns goes through them without waiting for others. The list of those that are left is all of them again.
+        (from, to) = (outFrom, outTo);
+        Run(CudaComponents.Alone, [all, left]);
+        Flush();
 
         // If long chains are left, all rows of them learn at once whether they are in a circle. That is done again as long as it takes out many.
         var (isLong, isLonger, unknown, others) = (NewCount(), NewCount(), NewCount(), NewCount());
@@ -1290,7 +1321,7 @@ sealed class CudaRecording
         Add(Step.If, unknown, rows, isLonger);
         Run(CudaCommands.Fill, [unknown, marks, 0, 4]);
         Flush();
-        finished.AddRange([outs, ins, outStart, inStart, outTo, inFrom]);
+        finished.AddRange([outs, ins, outStart, inStart, inFrom]);
         ReleaseFinished();
         Place(next, all);
         Run(CudaComponents.Settle, [rows, marks, best, group]);
@@ -1345,7 +1376,7 @@ sealed class CudaRecording
         Run(CudaComponents.First, [rows, group, lowest, mates]);
         Flush();
         Run(CudaComponents.Name, [rows, group, lowest]);
-        finished.AddRange([learned, mates, left, next, changed, lowest]);
+        finished.AddRange([learned, mates, left, next, changed, lowest, outFrom, outTo]);
         Flush();
         rule = -1;
     }

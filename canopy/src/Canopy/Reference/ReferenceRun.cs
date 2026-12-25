@@ -181,6 +181,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             // Which facts are gone on with first never changes a result.
             case Prefer: break;
             case Collapse collapse: Execute(collapse); break;
+            case Produce { Into: >= 0 } produce: Claim(produce, Counts[produce.Rows]); break;
             case Produce produce:
             {
                 var made = Made(produce.Kernel, Counts[produce.Rows], _ => new(Kinds(produce.Writes)));
@@ -234,6 +235,8 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 break;
             }
 
+            // The searches from many starts are one core's, which are not of its commands and not worth a second writing.
+            case Push { Searches: >= 0 } push: Search(push); break;
             case Push push: Execute(push); break;
             case WriteBytes write: Execute(write); break;
 
@@ -736,9 +739,20 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     /// The table of a growing fact. Sorting puts candidates next to what is known of the same fact, and the first row of each group
     /// decides. What finds a fact later is the sorted order itself.
     /// </summary>
+    // Rows that a table takes as they are made wait here for the next merge, which looks at them like at all others.
+    protected override void Claim(Produce produce, int rows)
+    {
+        var made = Made(produce.Kernel, rows, _ => new(Kinds(produce.Writes)));
+        Collect(made, produce.Made, produce.Writes);
+        var columns = produce.Writes.Select(c => (Array)Columns[c]!.Clone()).ToArray();
+        ((ReferenceGrown)Columns.Grown[produce.Into]).Wait(columns, Counts[produce.Made], Program.Cpu[produce.Words]);
+    }
+
     sealed class ReferenceGrown(ReferenceRun run, Primitives all) : GrownTable
     {
-        Merge merge = null!;
+        Merge merge = null!, first = null!;
+        readonly List<(Array[] Columns, int Rows)> waiting = [];
+        CpuKernel wordsOfWaiting = null!;
         int[][] words = [];
         int[] index = [];
 
@@ -778,10 +792,61 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
             Columns[column] = longer;
         }
 
+        public void Wait(Array[] columns, int rows, CpuKernel words)
+        {
+            waiting.Add((columns, rows));
+            wordsOfWaiting = words;
+        }
+
+        /// <summary>Puts the rows that wait after the candidates of a merge, with their words.</summary>
+        /// <returns>How many candidates there are then.</returns>
+        int TakeWaiting(int candidates)
+        {
+            var rows = candidates + waiting.Sum(one => one.Rows);
+            var from = merge.From.Select((c, i) => Longest(c, waiting[0].Columns[i], i)).ToArray();
+            var words = merge.Words.Select(c => Array.IndexOf(merge.From, c) is >= 0 and var same ? (int[])from[same] : new int[rows]).ToArray();
+            var at = candidates;
+            for (var w = 0; w < words.Length; w++)
+                if (Array.IndexOf(merge.From, merge.Words[w]) < 0 && candidates > 0)
+                    Array.Copy(Columns.Narrow(merge.Words[w]), words[w], candidates);
+            foreach (var (block, more) in waiting)
+            {
+                var view = new CpuColumns(Columns.Length, Counts);
+                for (var i = 0; i < first.From.Length; i++) view[first.From[i]] = block[i];
+                var made = first.Words.Select(c => Array.IndexOf(first.From, c) is >= 0 and var same ? (int[])block[same] : new int[more]).ToArray();
+                for (var w = 0; w < made.Length; w++) view[first.Words[w]] = made[w];
+                if (more > 0 && first.Words.Any(c => Array.IndexOf(first.From, c) < 0)) wordsOfWaiting(view, 0, more, null!);
+                for (var w = 0; w < made.Length; w++) Array.Copy(made[w], 0, words[w], at, more);
+                at += more;
+            }
+
+            for (var i = 0; i < from.Length; i++) Columns[merge.From[i]] = from[i];
+            for (var w = 0; w < words.Length; w++) Columns[merge.Words[w]] = words[w];
+            waiting.Clear();
+            return rows;
+
+            // A column of the candidates, with what waits after them.
+            Array Longest(int column, Array like, int i)
+            {
+                Array longer = like is long[] ? new long[rows] : new int[rows];
+                if (candidates > 0) Array.Copy(Columns[column]!, longer, candidates);
+                var at = candidates;
+                foreach (var (block, more) in waiting)
+                {
+                    Array.Copy(block[i], 0, longer, at, more);
+                    at += more;
+                }
+
+                return longer;
+            }
+        }
+
         public void Add(Merge now)
         {
             merge = now;
+            first ??= now;
             var (candidates, before) = (Counts[merge.Rows], Counts[merge.KnownRows]);
+            if (waiting.Count > 0) candidates = TakeWaiting(candidates);
             int[][] given = [.. merge.Words.Select(Columns.Narrow)];
             var keys = merge.KeyRows >= 0 ? Columns.Narrow(merge.From[0]) : [];
             if (merge.Nesting > 0 && Columns.Narrow(merge.From[^1]) is var depths && all.Total(candidates, i => depths[i] > merge.Nesting ? 1 : 0) > 0)

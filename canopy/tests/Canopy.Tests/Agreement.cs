@@ -72,9 +72,19 @@ static class Agreement
     {
         var (result, status, problem) = TryRun(pipeline, input, device);
         for (var i = 0; i < 8 && status == RunStatus.NeedsMoreRoom; i++)
-            (result, status, problem) = TryRun(pipeline, input, device, (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!);
+            (result, status, problem) = TryRun(pipeline, input, device, More(result));
         Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
         return result;
+    }
+
+    /// <summary>
+    /// The allowance for the next run after one that needed more room. A card that only guessed too little takes what it lacked from
+    /// what it may have without being told, so nothing is said until that is not enough.
+    /// </summary>
+    static long? More(object result)
+    {
+        var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;
+        return needed < 64 << 20 ? null : 2 * needed;
     }
 
     /// <summary>Runs a pipeline with as many rounds as it needs, keeping every table.</summary>
@@ -135,7 +145,7 @@ static class Agreement
         {
             result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
             status = result.GetType().GetProperty("Status")!.GetValue(result);
-            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)! };
+            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = More(result) };
         }
         while (RunStatus.NeedsMoreRounds.Equals(status) || (RunStatus.NeedsMoreRoom.Equals(status) && more++ < 8));
 

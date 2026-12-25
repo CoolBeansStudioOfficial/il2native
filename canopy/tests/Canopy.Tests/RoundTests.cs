@@ -18,6 +18,7 @@ public class RoundTests
         [Table] public readonly partial record struct L(Ref<N> From, Ref<N> To);
         [Fact(Combine.Only)] public readonly partial record struct Down(Ref<N> N, Two Before, Two After);
         [Fact(Combine.Only)] public readonly partial record struct Up(Ref<N> N, Mood Before, Mood After);
+        [Fact(Combine.Only)] public readonly partial record struct Top(Ref<N> N, Mood Before, Mood After);
         [Fact(Combine.Only)] public readonly partial record struct End(Ref<N> N, Ref<N> Last, int Steps);
         [Fact(Combine.Any)] public readonly partial record struct Seen(Ref<N> N);
         [Fact(Combine.Only)] public readonly partial record struct Line(Ref<N> N, Mood Before, Mood After);
@@ -34,6 +35,8 @@ public class RoundTests
             [Rule] static Facts<Line> Lines(Table<N> ns) => from s in ns.SolveSequence(Mood.Calm, (N n, Mood s) => Next(n.X, s)) select new Line(s.Row, s.Before, s.After);
             [Rule] static Facts<Down> Downs(Table<N> ns) => from s in ns.SolveDown(n => n.Up, new Two(Mood.Calm, true), (n, s) => new Two(Next(n.X, s.First), n.X == 3 ? !s.Second : s.Second)) select new Down(s.Row, s.Before, s.After);
             [Rule] static Facts<Up> Ups(Table<N> ns) => from s in ns.SolveUp(n => n.Up, Mood.Calm, (a, b) => Join(a, b), (n, s) => Next(n.X, s)) select new Up(s.Row, s.Before, s.After);
+            // The most of the children, which may come in any order.
+            [Rule] static Facts<Top> Tops(Table<N> ns) => from s in ns.SolveUp(n => n.Up, Mood.Calm, (a, b) => a > b ? a : b, (n, s) => n.X == 3 ? Mood.Lost : n.X == 1 && s == Mood.Calm ? Mood.Busy : s) select new Top(s.Row, s.Before, s.After);
             [Rule] static Facts<End> Ends(Table<N> ns) => from s in ns.Follow(n => n.Up) select new End(s.Row, s.End, s.Steps);
         }
 
@@ -98,7 +101,7 @@ public class RoundTests
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Paths)])] static class PathStage;
         [Stage(Reads = [typeof(N), typeof(L)], Rules = [typeof(Copies)])] static class CopyStage;
 
-        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(TreeStage)], Outputs = [typeof(Line), typeof(Down), typeof(Up), typeof(End)])] public static partial class TreeRun;
+        [Pipeline(Inputs = [typeof(N)], Stages = [typeof(TreeStage)], Outputs = [typeof(Line), typeof(Down), typeof(Up), typeof(Top), typeof(End)])] public static partial class TreeRun;
         [Pipeline(Inputs = [typeof(N)], Stages = [typeof(VisitStage)], Outputs = [typeof(Seen)])] public static partial class VisitRun;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(PathStage)], Outputs = [typeof(Live), typeof(Depth), typeof(Sources)])] public static partial class PathRun;
         [Pipeline(Inputs = [typeof(N), typeof(L)], Stages = [typeof(CopyStage)], Outputs = [typeof(Copied)])] public static partial class CopyRun;
@@ -275,7 +278,8 @@ public class RoundTests
             while (statuses[^1] == RunStatus.NeedsMoreRounds);
 
             Assert.Equal(RunStatus.Done, statuses[^1]);
-            Assert.InRange(statuses.Count, 4, 6);
+            // Each run that had too few gets many times as many, from 4: the second or the third has enough.
+            Assert.InRange(statuses.Count, 2, 3);
             Agreement.Same(type, Agreement.Run(type, input, Device.Scalar), result, device.Name);
         }
     }
@@ -302,6 +306,8 @@ public class RoundTests
                     var input = new Passed.Input();
                     input.Begin.Add(new(last));
                     var result = Passed.Run(input, device);
+                    // Recorded with fewer rounds than were allowed before, a run that needs more ends so, and the next one has all of them.
+                    if (result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     while (mayAsk && result.Status == RunStatus.NeedsMoreRounds) result = Passed.Run(input, device);
                     return result.Output?.Here.Count == last + 1 ? result.Costs.Single(c => c.Rule.EndsWith("Pass")).Rows : -1;
                 }
@@ -317,7 +323,7 @@ public class RoundTests
         foreach (var device in Devices.Parallel) Assert.Equal(41L, Passed(device, 40, mayAsk: true));
     }
 
-    /// <summary>A card records as few rounds as the last run took. More than that is found out without asking, up to what was allowed before.</summary>
+    /// <summary>A card records as few rounds as the last run took. A run that needs more ends so, and the next has as many as were allowed before.</summary>
     [Fact]
     [Trait("Needs", "Cards")]
     public void Rounds_that_were_learned_are_no_limit()
@@ -1002,5 +1008,52 @@ public class RoundTests
         var inside = kernels.Where(l => l.Length - l.TrimStart().Length > around).ToList();
         Assert.NotEmpty(inside);
         Assert.DoesNotContain(inside, l => l.Contains(", true) {"));
+    }
+
+    /// <summary>
+    /// On a processor a table takes the facts of a round as a join makes them, many of them twice and some with a better value than the one
+    /// that another core has just put there, while the table gets many times as many places. Shortest ways found by joining ways with ways
+    /// show all of it.
+    /// </summary>
+    [Fact]
+    public void Ways_joined_with_ways_take_the_shortest()
+    {
+        var program = Build.Load("""
+            using Canopy;
+            [Table] public readonly partial record struct Place(int Number);
+            [Table] public readonly partial record struct Way(Ref<Place> From, Ref<Place> To, int Length);
+            [Fact(Combine.Min)] public readonly partial record struct Far(Ref<Place> From, Ref<Place> To, int Length);
+            [Repeat(BoundedBy = "the longest path")]
+            static class Going
+            {
+                [Rule] static Facts<Far> First(Table<Way> ways) => from way in ways select new Far(way.From, way.To, way.Length);
+                [Rule] static Facts<Far> Further(Table<Far> ones, Table<Far> others) => from one in ones join other in others on one.To equals other.From select new Far(one.From, other.To, Arithmetic.AddSaturating(one.Length, other.Length));
+            }
+            [Stage(Reads = [typeof(Place), typeof(Way)], Rules = [typeof(Going)])] public static class S;
+            [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(S)], Outputs = [typeof(Far)])] public static partial class All;
+            public static class Host
+            {
+                public static object Ways(int count)
+                {
+                    var input = new All.Input();
+                    var places = input.Place.Reserve(count);
+                    for (var i = 0; i < count; i++) input.Place[places[i]] = new(i);
+                    var random = new System.Random(3);
+                    for (var i = 0; i < 3 * count; i++) input.Way.Add(new(places[random.Next(count)], places[random.Next(count)], 1 + random.Next(100)));
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("All")!;
+        // A card writes all facts of a round before it sorts out what is known, which are as many as the third power of the places.
+        Take(300, Devices.Parallel.OfType<Canopy.Cpu.CpuDevice>());
+        Take(100, Devices.Parallel.Where(d => d is not Canopy.Cpu.CpuDevice));
+
+        void Take(int places, IEnumerable<Device> devices)
+        {
+            var input = program.GetType("Host")!.GetMethod("Ways")!.Invoke(null, [places])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in devices) Agreement.SameSolved(type, input, expected, device, device.Name);
+        }
     }
 }

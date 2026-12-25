@@ -63,6 +63,25 @@ sealed unsafe class CudaSession : IDisposable
     ulong epoch;
     long uses;
 
+    /// <summary>The host's memory for outputs.</summary>
+    void* published;
+    ulong publishedSize;
+
+    /// <summary>The fewest bytes that a run gets after one without room, if the host allows them.</summary>
+    const ulong AfterLack = 1 << 30;
+
+    /// <summary>How much of it a run has that lacked memory the last time and of whose answer nothing is known.</summary>
+    const ulong MostReadAtOnce = 1 << 28;
+
+    /// <summary>
+    /// The programs whose last runs had too little memory: how many bytes the latest of them knew to be needed, and how many
+    /// there were in a row.
+    /// </summary>
+    readonly Dictionary<ParallelProgram, (ulong Bytes, int Runs)> lacked = [];
+
+    /// <summary>How many bytes the answer of the last run that finished had.</summary>
+    readonly Dictionary<(ParallelProgram, bool), ulong> answered = [];
+
     /// <summary>Where translated kernels are kept, and what they were translated for.</summary>
     readonly string? folder;
     readonly string card = "";
@@ -70,7 +89,10 @@ sealed unsafe class CudaSession : IDisposable
     /// <summary>The bytes that the last attempt asked the card for, and how many attempts were given to it.</summary>
     public ulong Asked { get; private set; }
 
-    public int Attempts { get; set; }
+    /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
+    public int Submissions { get; private set; }
+
+    public int Waits { get; private set; }
 
     /// <summary>For tests: the sum of what the last run noted as times of rules.</summary>
     public ulong Noted { get; private set; }
@@ -109,8 +131,8 @@ sealed unsafe class CudaSession : IDisposable
         Check(Driver.DeviceGetAttribute(&major, Major, device));
         Check(Driver.GetVersion(&driver));
         card = $"{Marshal.PtrToStringUTF8((nint)called)} {major} {driver}\n";
-        IReadOnlyList<string> all = [.. CudaPreparing.All(leavesOut), .. CudaCommands.All];
-        (var translated, own) = Translate([.. all.AsParallel().AsOrdered().Select(PtxWriter.Write)]);
+        var all = CudaBuilt.Sources(leavesOut);
+        (var translated, own) = Translate(CudaBuilt.Read(leavesOut));
         foreach (var (text, kernel) in all.Zip(translated)) commands.Add(text, kernel);
     }
 
@@ -225,6 +247,29 @@ sealed unsafe class CudaSession : IDisposable
         return true;
     }
 
+    /// <summary>A run without room. If it needs more than the card has, it says so, and that another run would end the same way.</summary>
+    DeviceResult NoRoom(string what, ulong needed, IReadOnlyList<RuleCost> costs)
+    {
+        var advice = needed > mostRoom ? " This device cannot hold the run, and another run on it would not either." : "";
+        return new(RunStatus.NeedsMoreRoom, what + advice, (long)needed, costs) { IsBeyondDevice = needed > mostRoom };
+    }
+
+    /// <summary>Memory of the host that kernels can write, and that the host reads at once.</summary>
+    void ReserveOnHost(ulong bytes)
+    {
+        const ulong LittleRoom = 1 << 24;
+        const uint ReachableByAll = 1, OnTheCard = 2;
+        bytes = Aligned(Math.Max(bytes, 8));
+        if (publishedSize >= bytes && (publishedSize / 4 <= bytes || publishedSize <= LittleRoom)) return;
+        if (published != null) Check(Driver.FreeOnHost(published));
+        published = null;
+        publishedSize = 0;
+        void* made;
+        Check(Driver.AllocateOnHost(&made, (nuint)bytes, ReachableByAll | OnTheCard));
+        published = made;
+        publishedSize = bytes;
+    }
+
     static void Write<T>(ulong to, ReadOnlySpan<T> values) where T : unmanaged
     {
         if (values.Length == 0) return;
@@ -263,6 +308,8 @@ sealed unsafe class CudaSession : IDisposable
 
             // Nothing of that program is left, so its kernels go too, and what was learned of it.
             learned.Remove(key.Program);
+            lacked.Remove(key.Program);
+            foreach (var isCaptured in (bool[])[false, true]) answered.Remove((key.Program, isCaptured));
             if (!kernels.Remove(key.Program, out var gone)) continue;
             foreach (var module in gone.Modules) Check(Driver.ModuleUnload(module));
         }
@@ -416,15 +463,19 @@ sealed unsafe class CudaSession : IDisposable
             position++;
         }
 
+        (Submissions, Waits) = (0, 0);
         var allowed = Math.Min((ulong)(options.Memory ?? UsualRoom), mostRoom);
-        var room = Math.Min(allowed, Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
-        if (used > room) return new(RunStatus.NeedsMoreRoom, $"The input alone needs {used} bytes.", (long)used, []);
+        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
+        // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
+        var room = Math.Min(allowed, lacked.TryGetValue(program, out var lack)
+            ? lack.Runs > 1 ? allowed : Math.Max(4 * lack.Bytes, AfterLack)
+            : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
+        if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
         var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);
         Asked = room;
-        Attempts++;
         if (room > MostBytes) throw new DeviceLostException(DeviceLostException.NoMemory);
         Reserve(heap, room);
         Reserve(state, (ulong)(recording.PlacesStart + CudaPreparing.NumbersOfPlace * Math.Max(recording.MostPlaces + 1, CudaPreparing.PlacesAtOnce)) * 8);
@@ -435,6 +486,12 @@ sealed unsafe class CudaSession : IDisposable
             epoch = 1;
         }
 
+        // The outputs are all in the heap at the end, and take no more room in the host's memory than they do there, so as much as
+        // the tables have is always enough. That memory cannot be moved, and so keeps much from everyone: once a run has shown how
+        // large answers are, it is less, and after a run that lacked memory, which gets all there is, no more than so much.
+        var expected = answered.GetValueOrDefault((program, options.Capture));
+        var kept = expected > 0 ? Math.Max(2 * expected, LeastRoom) : lacked.ContainsKey(program) ? MostReadAtOnce : room;
+        ReserveOnHost(Math.Min(room, kept));
         Connect(prepared, program);
 
         // What a kernel reads that nobody wrote is often right by chance. So checked runs begin with something else each time.
@@ -449,6 +506,7 @@ sealed unsafe class CudaSession : IDisposable
         initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
         initial[recording.Longest] = longest;
         initial[recording.Allowed] = allowed;
+        (initial[recording.PublishTo], initial[recording.PublishRoom]) = ((ulong)published, publishedSize / 8);
         for (var t = 0; t < rows.Length; t++) initial[CudaRecording.Rows(schedule.Inputs[t].Rows)] = (ulong)rows[t];
         for (var i = 0; i < placed.Count; i++)
         {
@@ -486,6 +544,7 @@ sealed unsafe class CudaSession : IDisposable
             [
                 (heap.Address, heap.Size), (state.Address, state.Size), (counters.Address, counters.Size), (status.Address, status.Size),
                 (prepared.Script, (ulong)recording.Script.Length * 4), (prepared.Nodes, (ulong)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8),
+                ((ulong)published, publishedSize),
             ]);
         }
 
@@ -495,7 +554,9 @@ sealed unsafe class CudaSession : IDisposable
         try
         {
             Check(Driver.GraphLaunch(prepared.Run, 0));
+            Submissions++;
             launched?.Invoke();
+            Waits++;
             final = Read<ulong>(state.Address, initial.Length);
         }
         catch (DeviceLostException) when (checks?.Problem is not null)
@@ -515,23 +576,33 @@ sealed unsafe class CudaSession : IDisposable
         var computation = final[CudaState.Last] > final[CudaState.First] ? TimeSpan.FromMicroseconds((final[CudaState.Last] - final[CudaState.First]) / 1000.0) : default;
         if (final[CudaState.Failure] == CudaState.NoRoom)
         {
-            // The next run begins with what this one lacked, and more, because it stopped before it knew everything.
+            // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var needed = final[CudaState.Detail];
-            learned[program] = needed * 2.0 / Math.Max(used, 1);
+            lacked[program] = (needed, lacked.GetValueOrDefault(program).Runs + 1);
 
-            // Only a guess of the memory was too small, and not what the host allows. The attempt left nothing behind.
-            if (room < allowed) return Run(program, input, options, longest, launched);
-            return new(RunStatus.NeedsMoreRoom, $"The run needs at least {needed} bytes, and had {room}.", (long)needed, costs) { Computation = computation };
+            return NoRoom($"The run needs at least {needed} bytes, and had {room}.", needed, costs) with { Computation = computation };
         }
 
         if (final[CudaState.Failure] == CudaState.Broken) return new(RunStatus.Defect, recording.Promises[(int)final[CudaState.Detail]], most, costs) { Computation = computation };
         learned[program] = Math.Max(learned.GetValueOrDefault(program), most * 1.25 / Math.Max(used, 1));
+        lacked.Remove(program);
         var written = schedule.Rules.Where(r => r.Bytes >= 0).ToDictionary(r => r.Bytes);
-        var columns = recording.Outputs.ToDictionary(o => o.Column, o =>
+        var total = 0UL;
+        foreach (var o in recording.Outputs) total += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
+        answered[(program, options.Capture)] = total;
+        if (total > publishedSize)
+            return new(RunStatus.NeedsMoreRoom, $"The answer takes {total} bytes, more than was kept ready to read it back.", (long)Math.Max((ulong)most, total), costs) { Computation = computation };
+        var at = 0UL;
+        var columns = new Dictionary<int, Array>();
+        foreach (var o in recording.Outputs)
         {
-            var (from, count) = (final[o.Slot], (int)final[o.Rows]);
-            return written.ContainsKey(o.Column) ? Read<byte>(from, count) : schedule.Columns[o.Column] == 'w' ? Read<long>(from, count) : (Array)Read<int>(from, count);
-        });
+            var count = (int)final[o.Rows];
+            var from = (byte*)published + at;
+            columns[o.Column] = written.ContainsKey(o.Column) ? WebGpu.GpuSession.Copied<byte>(from, count)
+                : schedule.Columns[o.Column] == 'w' ? WebGpu.GpuSession.Copied<long>(from, count)
+                : WebGpu.GpuSession.Copied<int>(from, count);
+            at += (final[o.Rows] * (ulong)CudaRecording.SizeOf(schedule.Columns[o.Column]) + 7) / 8 * 8;
+        }
         return new(RunStatus.Done, null, most, costs)
         {
             Computation = computation,
@@ -574,6 +645,7 @@ sealed unsafe class CudaSession : IDisposable
 
         foreach (var module in kernels.Values.SelectMany(p => p.Modules).Concat(own)) Driver.ModuleUnload(module);
         foreach (var memory in (Memory[])[heap, state, counters, status]) Driver.Free(memory.Address);
+        if (published != null) Driver.FreeOnHost(published);
         checks?.Dispose();
         Driver.ContextDestroy(context);
     }

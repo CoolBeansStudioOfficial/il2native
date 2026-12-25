@@ -61,6 +61,9 @@ abstract class GpuApi : IDisposable
     /// <summary>Records what <see cref="GpuOp"/>s say and gives it to the queue, all at once.</summary>
     public abstract void Submit(ReadOnlySpan<nint> recorded);
 
+    /// <summary>What to wait with until the card has done all that the queue has been given so far.</summary>
+    public abstract Func<ValueTask> Mark();
+
     /// <summary>Waits for a buffer that was made to be read, and looks at its bytes, which are there only while looking.</summary>
     public abstract ValueTask<T> Read<T>(nint buffer, ulong size, Func<nint, T> look);
 

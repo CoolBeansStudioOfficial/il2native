@@ -54,7 +54,7 @@ public class ItselfTests
     /// <summary>
     /// The compiler as this Canopy builds it, but for one thing: its rules run on whatever device is chosen. That takes a while, so it is done once.
     /// </summary>
-    static readonly Lazy<(CSharpCompilation Project, ImmutableSortedDictionary<string, string> Files, System.Reflection.Assembly Compiler)> Next = new(() =>
+    internal static readonly Lazy<(CSharpCompilation Project, ImmutableSortedDictionary<string, string> Files, System.Reflection.Assembly Compiler)> Next = new(() =>
     {
         const string Chosen = """
             namespace Canopy.Compiler
