@@ -297,7 +297,7 @@ public static class Routing
         8 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } fact ? Hand.Grown(fact.Number) : Hand.Number(-1),
         9 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } grown ? Hand.KernelMade(Repeating.WordsAtFirst(grown)) : Hand.Number(-1),
         // Said by its name, and only where it holds, so that a command without it is as before.
-        10 => run.Do == CommandKind.Produce ? Hand.Flag(IsAdded(run)) : Hand.Nothing(),
+        10 => run.Do == CommandKind.Produce ? Hand.Number(Folds(run)) : Hand.Nothing(),
         _ => Hand.Nothing(),
     };
 
@@ -316,11 +316,17 @@ public static class Routing
         run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum && run.At.Inside == 0;
 
     /// <summary>
-    /// Whether the rows of a command are only added up: they say more of a total, so a core may add those with the same key as it makes them,
-    /// and keep only the sums (CANOPY.md 8.4, tables exist only when needed). Addition of whole numbers gives the same in any order.
+    /// What each core keeps of the rows of a command with the same key, as <see cref="Parallel.Produce"/> numbers it. Rows of a Sum fact say
+    /// no more than their total, and those of a Min or Max fact no more than the smallest or largest, so only that need be kept (CANOPY.md
+    /// 8.4, tables exist only when needed). Whole numbers give the same in any order.
     /// </summary>
-    static bool IsAdded(Ref<Running> run) =>
-        run.In.IsSolved && run.Makes == Purpose.Fact && run.At.Inside == 0 && run.For.Declared is { } fact && fact.Combine == Combining.Sum && fact.Nesting == 0 && fact.Limit == 0;
+    static int Folds(Ref<Running> run) =>
+        run.In.IsSolved && run.Makes == Purpose.Fact && run.At.Inside == 0 && run.For.Declared is { } fact && fact.Nesting == 0 && fact.Limit == 0
+            && fact.Columns.Count == fact.Keys + 1 && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Primitive
+            ? fact.Combine == Combining.Sum && (value.Type.Primitive == Primitive.I64 || value.Type.Primitive == Primitive.U64) ? 1
+                : value.Type.Primitive != Primitive.I32 && value.Type.Primitive != Primitive.I64 ? 0
+                : fact.Combine == Combining.Min ? 2 : fact.Combine == Combining.Max ? 3 : 0
+            : 0;
 
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>

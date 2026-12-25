@@ -89,27 +89,25 @@ public sealed class CpuRows
     internal bool IsSet { get; init; }
 
     /// <summary>
-    /// Whether rows with the same words in all columns but the last one are added up, the last one being the number to add. Where the rows
-    /// turn out to have different words, they are kept as they are from then on.
+    /// What is kept of rows with the same words in all columns but the last one, as <see cref="Parallel.Produce"/> numbers it, or zero. Where
+    /// the rows turn out to have different words, they are kept as they are from then on.
     /// </summary>
-    internal bool Adds { get; set; }
+    internal int Folds { get; set; }
 
-    /// <summary>The room for rows that are added up: what the second cache holds with room to spare.</summary>
-    internal const int AddingRoom = 4096;
+    /// <summary>The room for rows that are folded: what the second cache holds with room to spare.</summary>
+    internal const int FoldingRoom = 4096;
 
-    /// <summary>For rows that were to be added up and are not: how many there may be.</summary>
+    /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
     internal int Expected { private get; init; }
 
     /// <summary>Puts rows with the same words together, at the place of the first of them.</summary>
-    internal void AddUp()
+    internal void Fold()
     {
         if (Count < 2) return;
-        var sums = (long[])Columns[^1];
         if (IsAllOne())
         {
-            var total = 0L;
-            foreach (var number in sums.AsSpan(0, Count)) total = unchecked(total + number);
-            (sums[0], Count) = (total, 1);
+            for (var i = 1; i < Count; i++) Fold(0, i);
+            Count = 1;
             return;
         }
 
@@ -125,7 +123,7 @@ public sealed class CpuRows
             while (slots[at] >= 0 && !IsSameKey(slots[at], i)) at = (at + 1) & mask;
             if (slots[at] >= 0)
             {
-                sums[slots[at]] = unchecked(sums[slots[at]] + sums[i]);
+                Fold(slots[at], i);
                 continue;
             }
 
@@ -137,6 +135,22 @@ public sealed class CpuRows
 
         arrays?.Return(slots);
         Count = kept;
+    }
+
+    /// <summary>Takes the number of one row into that of another.</summary>
+    void Fold(int into, int row)
+    {
+        if (Columns[^1] is int[] narrow) narrow[into] = Folds == Parallel.Produce.Smallest ? Math.Min(narrow[into], narrow[row]) : Math.Max(narrow[into], narrow[row]);
+        else
+        {
+            var wide = (long[])Columns[^1];
+            wide[into] = Folds switch
+            {
+                Parallel.Produce.Summed => unchecked(wide[into] + wide[row]),
+                Parallel.Produce.Smallest => Math.Min(wide[into], wide[row]),
+                _ => Math.Max(wide[into], wide[row]),
+            };
+        }
     }
 
     bool IsAllOne()
@@ -215,15 +229,15 @@ public sealed class CpuRows
         }
 
         if (IsSet && Size >= nextLook) LeaveOut();
-        if (Adds)
+        if (Folds != 0)
         {
             // Rows of few keys stay in the room that there is. Where more than half of it stays full, adding up is not worth it.
-            AddUp();
-            Adds = Count <= Size / 2;
+            Fold();
+            if (Count > Size / 2) Folds = 0;
         }
 
         if (Count <= Size / 2 && Count <= Size - more) return;
-        var larger = Math.Max(Math.Max(checked(2 * Size), checked(Count + more)), Adds ? 0 : Expected);
+        var larger = Math.Max(Math.Max(checked(2 * Size), checked(Count + more)), Folds != 0 ? 0 : Expected);
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];

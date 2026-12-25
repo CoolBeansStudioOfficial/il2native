@@ -275,14 +275,18 @@ public class JoinTests
             [Fact(Combine.Sum)] public readonly partial record struct All(int Group, long Total);
             [Fact(Combine.Sum)] public readonly partial record struct ByFew(int Group, long Total);
             [Fact(Combine.Sum)] public readonly partial record struct ByOwn(int Group, long Total);
+            [Fact(Combine.Min)] public readonly partial record struct Least(int Group, int Value);
+            [Fact(Combine.Max)] public readonly partial record struct Most(int Group, long Value);
             static class Rules
             {
                 [Rule] static Facts<All> One(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new All(0, q.V);
                 [Rule] static Facts<ByFew> Some(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new ByFew(q.Few, q.V);
                 [Rule] static Facts<ByOwn> Each(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new ByOwn(p.Own, q.V);
+                [Rule] static Facts<Least> Low(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new Least(q.Few, q.V);
+                [Rule] static Facts<Most> High(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new Most(q.Few, q.V + 3_000_000_000L);
             }
             [Stage(Reads = [typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
-            [Pipeline(Inputs = [typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(All), typeof(ByFew), typeof(ByOwn)])] public static partial class Totals;
+            [Pipeline(Inputs = [typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(All), typeof(ByFew), typeof(ByOwn), typeof(Least), typeof(Most)])] public static partial class Totals;
             public static class Host
             {
                 public static object Fill(int size)
@@ -297,7 +301,7 @@ public class JoinTests
             """;
         var (compiled, errors) = Build.Compile(Source);
         Assert.Empty(errors);
-        Assert.Contains(compiled.SyntaxTrees, t => t.ToString().Contains("Adds: true"));
+        foreach (var kept in (string[])["Folds: 1", "Folds: 2", "Folds: 3"]) Assert.Contains(compiled.SyntaxTrees, t => t.ToString().Contains(kept));
         var assembly = Build.Load(Source);
         var pipeline = assembly.GetType("Totals")!;
         var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size])!;
