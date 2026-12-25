@@ -157,7 +157,9 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 /// <param name="Left">A column that is below zero for each row that is left out, or -1 if none is.</param>
 /// <param name="Start">Where the rows of each place begin, and after the last where they end.</param>
 /// <param name="Members">The rows, with the words of their keys or without.</param>
-public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members) : Command;
+/// <param name="Order">A column whose words the rows of each key are put in the order of, or null if they stay in their own.</param>
+/// <param name="Values">Gets that word for each row, in the order of the members, if there is such a column.</param>
+public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members, int? Order = null, int? Values = null) : Command;
 
 /// <summary>
 /// Finds a closure as rows of bits before the rounds that would otherwise find it, if the numbers of rows call for that. Then it writes what

@@ -140,6 +140,20 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 all.Apply(rows, i => keys[i] = left is not null && left[i] < 0 ? -1 : words.Length switch { 1 => index.Place(words[0][i]), 2 => index.Place(words[0][i], words[1][i]), _ => index.Place([.. words.Select(w => w[i])]) });
                 var (starts, members) = Lists(keys, rows, places);
                 Store(lookup.Start, -1, starts);
+                if (lookup.Order is { } ordering)
+                {
+                    // Each list is put in the order of its keys, and then of the column.
+                    var order = Columns.Narrow(ordering);
+                    for (var place = 0; place < places; place++)
+                    {
+                        var sorted = members.Skip(starts[place]).Take(starts[place + 1] - starts[place]).OrderBy(row => words.Select(word => (uint)word[row]).ToArray(), Comparer<uint[]>.Create((one, other) => one.AsSpan().SequenceCompareTo(other))).ThenBy(row => (uint)order[row]).ToArray();
+                        sorted.CopyTo(members, starts[place]);
+                    }
+
+                    var values = NewNarrow(lookup.Values!.Value, members.Length);
+                    all.Apply(members.Length, i => values[i] = order[members[i]]);
+                }
+
                 var kept = NewNarrow(lookup.Members, size * members.Length);
                 all.Apply(size * members.Length, i => kept[i] = i % size == size - 1 ? members[i / size] : i % size < words.Length ? words[i % size][members[i / size]] : 0);
                 break;

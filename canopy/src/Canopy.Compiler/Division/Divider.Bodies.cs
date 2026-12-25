@@ -17,6 +17,7 @@ sealed partial class Divider
         var given = new List<Leaf>();
         var next = 0;
         var (all, bound) = part < 0 ? (told.All, told.Bound) : ([.. told.All.Where(h => h.At.Place == part)], [.. told.Bound.Where(b => b.At.Place == part)]);
+        var lists = new List<Happens>();
         Run(0);
         for (; next < bound.Count; next++) Bind(bound[next]);
         return given;
@@ -59,6 +60,8 @@ sealed partial class Divider
             {
                 case Happening.Require: w.Require(Of(one.A)); break;
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
+                case Happening.MeetSide: lists.Add(one); break;
+                case Happening.Meet: Meet(one.Number); break;
                 case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], one.Number)) : [Of(one.A)]); break;
                 case Happening.Go: w.Go(Of(one.A), Of(one.B)); break;
                 case Happening.AlongSet: known[new(one.A.Of, Marks.Member)] = w.AlongSet(NumberOf(partition, one.Column), Of(one.A), Of(one.B), Of(one.C)); break;
@@ -152,6 +155,22 @@ sealed partial class Divider
             }
         }
 
+        // Meets the lists, and goes over the rows that each has with what all have.
+        void Meet(int count)
+        {
+            var meeting = w.NewMeeting(count);
+            var ordered = lists.OrderBy(l => l.Number).ToList();
+            lists.Clear();
+            var bounds = ordered.Select(l => (From: Of(l.A), To: Of(l.B))).ToList();
+            for (var i = 0; i < ordered.Count; i++) w.MeetSide(meeting, i, NumberOf(partition, ordered[i].Column), bounds[i].From, bounds[i].To);
+            w.OverMeet(meeting);
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var from = w.MeetFrom(meeting, i);
+                known[ordered[i].C] = w.Over(from, w.Op(BinaryKind.Subtract, w.MeetTo(meeting, i), from));
+            }
+        }
+
         static Value Each(Value value, Func<Leaf, Leaf> of) => new(value.Type, [.. value.Leaves.Select(of)], value.Set);
 
         void PutAll(Happens one, Value value, Leaf row)
@@ -215,6 +234,8 @@ sealed partial class Divider
                 Reckoned.Bucket => w.BucketIn(NumberOf(partition, one.Column), WordsOf(w, WantedBy(StepAt(one), one.Number)), Of(one.A)),
                 Reckoned.OwnBucket => w.Bucket(WordsOf(w, KeysOf(StepAt(one), one.Number)), Of(one.A)),
                 Reckoned.HasKey => w.HasKey(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A), WordsOf(w, WantedBy(StepAt(one), one.Number))),
+                Reckoned.KeyFirst or Reckoned.KeyAfter => w.KeyBound(
+                    NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A), Of(one.B), WordsOf(w, WantedBy(StepAt(one), 0)), one.As == Reckoned.KeyAfter),
                 Reckoned.RowOf => w.RowOf(NumberOf(partition, one.Column), NumberOf(partition, one.Other), Of(one.A)),
                 Reckoned.IsRow => IsRow(w, Of(one.A)),
                 Reckoned.IsSampled => w.IsSampled(Of(one.A)),
@@ -264,15 +285,18 @@ sealed partial class Divider
     /// <summary>The keys of the rows that a step looks for.</summary>
     static Seq<Expr> KeysOf(object step, int side) => step switch
     {
-        Join join => side == 0 ? join.RightKeys : join.LeftKeys,
+        Join join => side == 0 ? Early(join, join.RightKeys) : join.LeftKeys,
         Exists exists => exists.OtherKeys,
         _ => side == 0 ? ((Fewer)step).KeysOfOne : ((Fewer)step).KeysOfTwo,
     };
 
+    /// <summary>The keys that are there before the rows are looked for: all but the last one of a join that meets.</summary>
+    static Seq<Expr> Early(Join join, Seq<Expr> keys) => join.Meets ? keys.Take(keys.Count - 1).ToSeq() : keys;
+
     /// <summary>What they have to be.</summary>
     static Seq<Expr> WantedBy(object step, int side) => step switch
     {
-        Join join => side == 0 ? join.LeftKeys : join.RightKeys,
+        Join join => side == 0 ? Early(join, join.LeftKeys) : join.RightKeys,
         Exists exists => exists.Keys,
         _ => side == 0 ? ((Fewer)step).OneKeys : ((Fewer)step).TwoKeys,
     };

@@ -7,6 +7,28 @@ namespace Canopy.Compiler.Rules;
 // the first columns of a table of facts, rows are found by where those about each row begin, and among them by halves, because facts are kept
 // in the order of their columns. Otherwise the rows are put into buckets by their keys. Either is done once, before the step runs.
 
+// Joins that meet, see Join.Meets. Each of them, and the first, the near one, whose rows they meet, look for rows by the keys that are there
+// before, in buckets whose rows are in the order of what the last keys are equal to. Where the near join begins, all these lists are met.
+
+/// <summary>A join that meets, and the near one.</summary>
+[Fact(Combine.Only)] public readonly partial record struct MetWith(Ref<Node> Far, Ref<Node> Near);
+
+[Fact(Combine.Any)] public readonly partial record struct IsMeeting(Ref<Node> Near);
+
+/// <summary>Which of the lists of its near join a join that meets has. That of the near one is 0.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct MetPlace(Ref<Node> Far, long Number);
+
+/// <summary>How many lists are met where a near join begins.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct MetSides(Ref<Node> Near, long Number);
+
+[Fact(Combine.Min)] public readonly partial record struct FirstMet(Ref<Node> Near, int Number);
+
+/// <summary>Where the last key of a join that meets is.</summary>
+[Fact(Combine.Max)] public readonly partial record struct LastKey(Ref<Node> Join, int Place);
+
+/// <summary>What the rows that a join looks for are in the order of, where lists are met.</summary>
+[Fact(Combine.Only)] public readonly partial record struct MetOrder(Ref<Node> User, Ref<Node> Key);
+
 /// <summary>Rows that a step looks for.</summary>
 /// <param name="Number">Which of them, if the step looks for several.</param>
 [Fact(Combine.Any)] public readonly partial record struct Seek(Ref<Node> User, int Number, Ref<Node> Relation);
@@ -59,7 +81,8 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Place">The place of the first command for that. The next one is that after it.</param>
 /// <param name="From">What the route of the rows begins with, or the rows themselves if they are stored.</param>
 /// <param name="Words">How many words the keys have.</param>
-[Fact(Combine.Any)] public readonly partial record struct Bucketing(Ref<Partition> In, int Step, int Place, Ref<Seek> Side, Ref<Node> From, int Words, Ref<Owner> Rule);
+/// <param name="Ordered">1 if lists are met: the word that the rows are put in order by comes after those of the keys.</param>
+[Fact(Combine.Any)] public readonly partial record struct Bucketing(Ref<Partition> In, int Step, int Place, Ref<Seek> Side, Ref<Node> From, int Words, int Ordered, Ref<Owner> Rule);
 
 /// <summary>Buckets whose rows must be in order, because a join that looks in them makes pairs in order.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOrderedBucket(Ref<Partition> In, int Step, int Place);
@@ -85,7 +108,61 @@ public enum Finding
 /// <summary>What is still to be done with a row of them that was found.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SideStep(Ref<Node> User, int Number, Ref<Node> Step);
 
-[Stage(Reads = [
+[Stage(Reads = [typeof(Node), typeof(Inside)], Rules = [typeof(MetChains)])]
+public static class MetJoins
+{
+    /// <summary>Whether a step is a join that meets.</summary>
+    internal static bool Meets(Ref<Node> node) => node.Kind == NodeKind.Join && node.Operator == 1;
+
+    /// <summary>Whether lists are met for a join: it meets, or others meet it.</summary>
+    internal static bool IsOfMeet(Ref<Node> node) => Meets(node) || node.IsMeeting;
+
+    [Rule] static Facts<IsMeeting> Near(Table<MetWith> all) => from one in all select new IsMeeting(one.Near);
+
+    [Rule] static Facts<MetPlace> Itself(Table<MetWith> all) => from one in all select new MetPlace(one.Far, 1L);
+
+    [Rule]
+    static Facts<MetPlace> Before(Table<MetWith> all, Table<MetWith> others) =>
+        from one in all join other in others on one.Near equals other.Near where other.Far.Number < one.Far.Number select new MetPlace(one.Far, 1L);
+
+    [Rule] static Facts<FirstMet> First(Table<MetWith> all) => from one in all select new FirstMet(one.Near, one.Far.Number);
+
+    [Rule] static Facts<MetSides> Far(Table<MetWith> all) => from one in all select new MetSides(one.Near, 1L);
+
+    [Rule] static Facts<MetSides> OfNear(Table<MetWith> all) => from one in all where one.Far.Number == one.Near.FirstMet select new MetSides(one.Near, 1L);
+
+    [Rule] static Facts<LastKey> Last(Table<Inside> parts) => from part in parts.Rows where Meets(part.Of) && part.Role == 3 select new LastKey(part.Of, part.Place);
+
+    [Rule]
+    static Facts<MetOrder> OfFar(Table<MetWith> all, Table<Inside> parts) =>
+        from one in all
+        join part in parts.Rows on one.Far equals part.Of
+        where part.Role == 3 && part.Place == one.Far.LastKey
+        select new MetOrder(one.Far, part.Part);
+
+    // The key of the near join's rows is what those that meet it look for, which is the same for all of them.
+    [Rule]
+    static Facts<MetOrder> OfNearOne(Table<MetWith> all, Table<Inside> parts) =>
+        from one in all
+        where one.Far.Number == one.Near.FirstMet
+        join part in parts.Rows on one.Far equals part.Of
+        where part.Role == 2 && part.Place == one.Far.LastKey
+        select new MetOrder(one.Near, part.Part);
+}
+
+[Repeat(BoundedBy = "how many joins follow each other")]
+static class MetChains
+{
+    [Rule]
+    static Facts<MetWith> Near(Table<Node> nodes) =>
+        from far in nodes.Rows where MetJoins.Meets(far) from below in far.First where !MetJoins.Meets(below) select new MetWith(far, below);
+
+    [Rule]
+    static Facts<MetWith> Further(Table<Node> nodes) =>
+        from far in nodes.Rows where MetJoins.Meets(far) from below in far.First from near in below.MetWith select new MetWith(far, near);
+}
+
+[Stage(Reads = [typeof(MetWith), typeof(IsMeeting), typeof(LastKey),
     typeof(Partition), typeof(OwnerIn), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(TypeColumn), typeof(SideOfStep), typeof(Slot),
     typeof(RouteOf), typeof(RouteFrom), typeof(LastOver), typeof(LeavesOut), typeof(DividedRepeat), typeof(GrownFact), typeof(StillGrows), typeof(IsKnownBefore), typeof(IsInForeign), typeof(RunsInRounds), typeof(ComesFrom), typeof(ComesFromSecond), typeof(IsPaired), typeof(IsOrderedJoin)], Rules = [typeof(OfTables)])]
 public static class Meeting
@@ -103,7 +180,10 @@ public static class Meeting
 
     [Rule]
     static Facts<SideKey> Keys(Table<Seek> sides, Table<Inside> parts) =>
-        from side in sides.Rows join part in parts.Rows on new { Of = side.User, Role = RoleOfKeys(side) } equals new { part.Of, part.Role } select new SideKey(side, part.Place, part.Part);
+        from side in sides.Rows
+        join part in parts.Rows on new { Of = side.User, Role = RoleOfKeys(side) } equals new { part.Of, part.Role }
+        where part.Place != (side.User.LastKey ?? -1)
+        select new SideKey(side, part.Place, part.Part);
 
     [Rule] static Facts<KeysOfSide> CountKeys(Table<SideKey> keys) => from key in keys select new KeysOfSide(key.Side, 1);
 
@@ -136,7 +216,7 @@ public static class Meeting
     [Rule]
     static Facts<IsSearched> Searched(Table<Seek> sides) =>
         from side in sides.Rows
-        where side.KeysOfSide > 0 && side.FirstKeyed == side.KeysOfSide && (side.User.Kind != NodeKind.Exists || side.Relation.Kind == NodeKind.Scan)
+        where side.KeysOfSide > 0 && side.FirstKeyed == side.KeysOfSide && (side.User.Kind != NodeKind.Exists || side.Relation.Kind == NodeKind.Scan) && !MetJoins.IsOfMeet(side.User)
         from first in side.Relation.RouteFrom
         from table in first.Declared
         where side.KeysOfSide <= MostKeys(table)
@@ -157,14 +237,14 @@ public static class Meeting
     static Facts<FirstSameSide> FirstOfSame(Table<SideOfStep> all, Table<Seek> sides) =>
         from one in all.Rows
         join side in sides.Rows on new { one.User, one.Number } equals new { side.User, side.Number }
-        where side.Relation.IsOfTable
+        where side.Relation.IsOfTable && !MetJoins.IsOfMeet(side.User)
         select new FirstSameSide(one.Rows, MustHaveBuckets(side), one);
 
     [Rule]
     static Facts<SameSide> Same(Table<SideOfStep> all, Table<FirstSameSide> firsts, Table<Seek> sides) =>
         from one in all.Rows
         join side in sides.Rows on new { one.User, one.Number } equals new { side.User, side.Number }
-        where side.Relation.IsOfTable
+        where side.Relation.IsOfTable && !MetJoins.IsOfMeet(side.User)
         join first in firsts on new { one.Rows, ByBuckets = MustHaveBuckets(side) } equals new { first.Rows, first.ByBuckets }
         where first.Side != one
         select new SameSide(one.User, one.Number, first.Side.User, first.Side.Number);
@@ -220,7 +300,7 @@ public static class Meeting
         join side in sides.Rows on one.Rule equals side.User.Owner
         where !side.IsSearched && !side.IsSharedSide && (!one.Rule.In.RunsInRounds || side.User.IsInForeign) && !(one.IsPaired && one.Rule.Root.First == side.User && !side.User.IsGivenOn)
         from first in side.Relation.RouteFrom
-        select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, one.Rule);
+        select new Bucketing(one.In, one.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, MetJoins.IsOfMeet(side.User) ? 1 : 0, one.Rule);
 
     // In a repeat.
 
@@ -245,7 +325,7 @@ public static class Meeting
         where side.IsLookedFor && !side.IsSearched && !side.Relation.StillGrows
         from first in side.Relation.RouteFrom
         select new Bucketing(
-            repeat.In, repeat.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, side.User.Owner);
+            repeat.In, repeat.Step, Times.Of(side.User.Number, 2 * side.Number), side, IsStored(side) ? side.Relation : first, (int)side.WordsOfSide, 0, side.User.Owner);
 
     [Rule]
     static Facts<Running> Storing(Table<Bucketing> all) =>
@@ -261,7 +341,7 @@ public static class Meeting
     [Rule]
     static Facts<Argument> KeysWritten(Table<Bucketing> all) =>
         from one in all
-        from slot in one.In.Slots.Part(1, one.Words + (one.In.Target != Target.Cpu || LeavesSome(one) ? 1 : 0)).Rows
+        from slot in one.In.Slots.Part(1, one.Words + one.Ordered + (one.In.Target != Target.Cpu || LeavesSome(one) ? 1 : 0)).Rows
         select new Argument(one.In, new Time(one.Step, one.Place, 0), Parameter.ApplyWrites, 0, 0, slot.Number, Hand.NewColumn(Stored.Narrow), null);
 
     [Rule]
@@ -304,7 +384,7 @@ public static class Meeting
 
     static Handed LookedUp(Bucketing one, int number) => number switch
     {
-        0 => LeavesSome(one) ? Hand.Column(new Label(Parameter.ApplyWrites, one.Place, one.Words + 1)) : Hand.Column(Labels.RowNumber()),
+        0 => LeavesSome(one) ? Hand.Column(new Label(Parameter.ApplyWrites, one.Place, one.Words + one.Ordered + 1)) : Hand.Column(Labels.RowNumber()),
         2 => Hand.Count(Labels.RowsOf(one.From)),
         _ => Hand.NewColumn(Stored.Narrow),
     };
@@ -316,6 +396,15 @@ public static class Meeting
         from slot in one.In.Slots.Part(0, 5).Rows
         where slot.Number != 1
         select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.LookupLeft + slot.Number, 0, 0, 0, LookedUp(one, slot.Number), null);
+
+    [Rule]
+    static Facts<Argument> OrderedBy(Table<Bucketing> all) =>
+        from one in all
+        where one.In.Target == Target.Cpu && one.Ordered == 1
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Argument(
+            one.In, new Time(one.Step, one.Place + 1, 0), Parameter.LookupOrder + slot.Number, 0, 0, 0,
+            slot.Number == 0 ? Hand.Column(new Label(Parameter.ApplyWrites, one.Place, one.Words + 1)) : Hand.NewColumn(Stored.Narrow), null);
 
     [Rule]
     static Facts<Argument> WordsLookedUp(Table<Bucketing> all) =>

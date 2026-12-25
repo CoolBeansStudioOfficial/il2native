@@ -96,7 +96,7 @@ public static class Pairing
         from one in rules.Rows
         where one.In.Target == Target.Cpu && one.In.IsSolved && one.In.IsMerged && !one.GoesToPlaces
         from rows in one.Rule.Root.First
-        where !rows.HasSingleSide
+        where !rows.HasSingleSide && !MetJoins.Meets(rows)
         from output in one.Rule.Root.Second
         where !output.IsMixed
         from fact in output.Declared

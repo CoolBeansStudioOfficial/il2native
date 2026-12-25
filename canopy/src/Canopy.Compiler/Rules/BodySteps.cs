@@ -37,6 +37,9 @@ public static class Marks
     /// <summary>For each word of the keys: what a row has there, what is looked for, and whether they are the same.</summary>
     public const int Has = 32, Wanted = 33, IsSame = 34, OfWord = 3;
 
+    /// <summary>Where the rows of a key begin and end in a list that is met. The next one is the second.</summary>
+    public const int MetFirst = 500;
+
     /// <summary>
     /// What a mark is of that is not of a node: the kernel's row, the table that a body finishes, one of that table's columns, or nothing,
     /// as it is only a number, which is its role. All of them are here, so that no two are the same.
@@ -123,6 +126,14 @@ public enum Reckoned
 
     /// <summary>The row that waits for what is new.</summary>
     Member,
+
+    // Where lists are met.
+
+    /// <summary>
+    /// Where the rows of the key that the node looks for begin, or end, among those from the first operand to before the second. The column has
+    /// where buckets begin and the other the rows in them.
+    /// </summary>
+    KeyFirst, KeyAfter,
 }
 
 /// <summary>Something that a body computes.</summary>
@@ -221,6 +232,15 @@ public enum Happening
 
     /// <summary>What a column has as soon as there is something, or after some time. And what it had before one was taken from it.</summary>
     Await, TakeOne,
+
+    /// <summary>
+    /// A list to be met: the number says which, the column has the values of its rows, the first two marks where it begins and ends, and the third
+    /// is the row at a place in it from then on.
+    /// </summary>
+    MeetSide,
+
+    /// <summary>All that follows is done for each value that all lists have, of as many as the number says, and each row with it of each.</summary>
+    Meet,
 
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     Vary, Set, Look,
@@ -466,6 +486,7 @@ public static class NestingOfBodies
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
+        typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder),
         typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet)])]
 public static class BodyTelling
 {
@@ -559,7 +580,7 @@ public static class BodyTelling
     [Rule]
     static Facts<Happens> GoesOverJoined(Table<BodyTask> all) =>
         from one in all.Rows
-        where Arrivals.GoesOnRows(one.Do) && one.Node.Kind == NodeKind.Join && !one.Node.IsChainSide.Contains(Arrivals.TurnOf(one.Number))
+        where Arrivals.GoesOnRows(one.Do) && one.Node.Kind == NodeKind.Join && !one.Node.IsChainSide.Contains(Arrivals.TurnOf(one.Number)) && !MetJoins.IsOfMeet(one.Node)
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Over, 0, Nowhere(), Of(one.Node, StartRole(one)), Of(one.Node, CountRole(one)), Of(one.Node, Marks.Member), null, null, Nowhere());
 
     static bool HasMember(Ref<BodyTask> one) => Arrivals.GoesOnRows(one.Do) || Arrivals.HasCome(one.Do);
@@ -661,6 +682,58 @@ public static class BodyTelling
         join variable in kept.Rows on found.From equals variable.Relation
         select new Binding(one.In, one.Body, new Moment(one.Place, one.Part, Binds), variable.Variable, BoundAs.Kept, found.From, Found(side), Nowhere());
 
+    // Lists that are met. Each begins where the rows of its key do in its bucket, which are in the order of their values.
+
+    static Label ValuesOf(Ref<Partition> target, int place) => new(Parameter.LookupValues, place + 1, 0);
+
+    [Rule]
+    static Facts<Reckoning> BoundsOfMet(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && MetJoins.IsOfMeet(one.Node)
+        join side in sides.Rows on one.Node equals side.User
+        where side.Number == 0
+        from place in side.BucketsAt
+        from slot in one.In.Slots.Part(0, 2).Rows
+        select new Reckoning(
+            one.In, one.Body, Of(one.Node, Marks.MetFirst + slot.Number), slot.Number == 0 ? Reckoned.KeyFirst : Reckoned.KeyAfter, 0, StartOf(one.In, place), MembersOf(one.In, place), one.Node,
+            Of(one.Node, Marks.Start), Of(one.Node, Marks.End), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> NearList(Table<BodyTask> all, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.IsMeeting
+        join side in sides.Rows on one.Node equals side.User
+        where side.Number == 0
+        from place in side.BucketsAt
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, 1), Happening.MeetSide, 0, ValuesOf(one.In, place), Of(one.Node, Marks.MetFirst), Of(one.Node, Marks.MetFirst + 1), Of(one.Node, Marks.Member), one.Node, null,
+            Nowhere());
+
+    [Rule]
+    static Facts<Happens> FarLists(Table<BodyTask> all, Table<MetWith> met, Table<Seek> sides) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.IsMeeting
+        join other in met on one.Node equals other.Near
+        join side in sides.Rows on other.Far equals side.User
+        where side.Number == 0
+        from place in side.BucketsAt
+        select new Happens(
+            one.In, one.Body, new Moment(one.Place, one.Part, 1), Happening.MeetSide, (int)other.Far.MetPlace, ValuesOf(one.In, place), Of(other.Far, Marks.MetFirst), Of(other.Far, Marks.MetFirst + 1), Of(other.Far, Marks.Member), other.Far, null,
+            Nowhere());
+
+    [Rule]
+    static Facts<Happens> Meets(Table<BodyTask> all) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.IsMeeting
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Meet, (int)one.Node.MetSides, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> GivesOrder(Table<BodyTask> all) =>
+        from one in all.Rows
+        where one.Do == Task.GiveKeys && one.Number == 0
+        from order in one.Node.MetOrder
+        select new Happens(one.In, one.Body, new Moment(one.Place, 0, 1 << 20), Happening.GiveWords, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), order, null, Nowhere());
+
     // Rows of other keys may be in the same bucket. On the CPU the buckets have the words of keys too.
 
     static bool AsksForKey(Ref<BodyTask> one) => (Arrivals.GoesOnRows(one.Do) || one.Do == Task.Enter) && one.Node.Kind == NodeKind.Join;
@@ -668,7 +741,7 @@ public static class BodyTelling
     [Rule]
     static Facts<Reckoning> HasKeys(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
-        where AsksForKey(one) && one.In.Target == Target.Cpu
+        where AsksForKey(one) && one.In.Target == Target.Cpu && !MetJoins.IsOfMeet(one.Node)
         join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && !Arrivals.IsChain(side)
         from place in side.BucketsAt
@@ -677,7 +750,7 @@ public static class BodyTelling
     [Rule]
     static Facts<Happens> RequiresKey(Table<BodyTask> all, Table<Seek> sides) =>
         from one in all.Rows
-        where AsksForKey(one) && one.In.Target == Target.Cpu
+        where AsksForKey(one) && one.In.Target == Target.Cpu && !MetJoins.IsOfMeet(one.Node)
         join side in sides.Rows on new { User = one.Node, Number = Arrivals.TurnOf(one.Number) } equals new { side.User, side.Number }
         where !side.IsSearched && !Arrivals.IsChain(side)
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Tests), Happening.Require, 0, Nowhere(), Of(one.Node, Marks.Test), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());

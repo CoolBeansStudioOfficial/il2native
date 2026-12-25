@@ -95,7 +95,7 @@ public static class Lining
         piece == 0 ? act
         : IsHashed(act) ? (piece <= listed ? Act.Hash : piece == listed + 1 ? Act.NoHash : piece <= 2 * listed + 1 ? Act.Hashed : act == Act.Bucket ? Act.EndOfBucket : act == Act.OverChain ? Act.EndOfChain : Act.EndOfLine)
         : piece > listed ? (act == Act.ReturnAll && target == Target.Cuda ? Act.EndOfLine : Act.EndOfCall)
-        : act is Act.Has or Act.Place or Act.HasKey ? (piece == 1 && (act != Act.Has || target != Target.Cpu) ? Act.FirstWord : Act.NextWord)
+        : act is Act.Has or Act.Place or Act.HasKey or Act.FirstKey or Act.AfterKey ? (piece == 1 && (act != Act.Has || target != Target.Cpu) ? Act.FirstWord : Act.NextWord)
         : act == Act.ReturnAll && target == Target.Cuda ? Act.ReturnField
         : piece == 1 && (act == Act.ReturnAll || target != Target.Cpu) ? Act.FirstOperand : Act.NextOperand;
 
