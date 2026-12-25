@@ -87,7 +87,7 @@ static class KeepingAsItIs
 [Stage(
     Reads = [
         typeof(SpreadRepeat), typeof(SpreadCommand), typeof(Awaiting), typeof(WaitsOn), typeof(LinksFacts), typeof(SpreadsFrom), typeof(GoesBack), typeof(MustWait), typeof(WaitsIn), typeof(PlaceInRepeat), typeof(StaysOpen),
-        typeof(LaidColumn), typeof(HasOwnReads), typeof(PlacesColumns), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
+        typeof(LaidColumn), typeof(HasOwnReads), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
         typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot)],
     Rules = [typeof(FollowingChanges), typeof(KeepingAsItIs)])]
 public static class SpreadTelling
@@ -513,8 +513,7 @@ public static class SpreadTelling
         where !wait.IsLast && !wait.IsOwn
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
         select new Happens(
-            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 1,
-            wait.PlacesColumns ? Spread.PlacedOut(wait.Wait.Read.Number, column.Place, 0) : Spread.LaidOut(wait.Wait.Read.Number, column.Place, 0),
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 1, Spread.LaidOut(wait.Wait.Read.Number, column.Place, 0),
             OfSpread(TheMember), Marks.Kernel(), Marks.Kernel(), column.Column, null, Nowhere());
 
     // Marking what a rule gives: a bit for a fact that only says that something is so, and otherwise the word of its value.

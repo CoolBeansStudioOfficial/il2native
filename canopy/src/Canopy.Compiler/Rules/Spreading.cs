@@ -74,20 +74,6 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Any)] public readonly partial record struct HasOwnReads(Ref<Owner> Rule);
 
-/// <summary>A leaf of the column of a table that such a read is of.</summary>
-/// <param name="At">The number of the column in its table.</param>
-[Fact(Combine.Any)] public readonly partial record struct ColumnRead(Ref<Node> Node, Ref<Declared> Table, int At, int Leaf, Stored As);
-
-[Fact(Combine.Any)] public readonly partial record struct IsColumnOfTable(Ref<Node> Node);
-
-[Fact(Combine.Any)] public readonly partial record struct IsOddRead(Ref<Node> Node);
-
-/// <summary>A rule that reads of its rows what is no column of narrow numbers of a table, so that a kernel has to lay it out.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HasUnplaced(Ref<Owner> Rule);
-
-/// <summary>A wait whose columns of its rows are put where the lists are made, with no kernel of their own.</summary>
-[Fact(Combine.Any)] public readonly partial record struct PlacesColumns(Ref<Awaiting> Wait);
-
 /// <summary>For whoever records what kernels do: a column that is laid out for a rule, and its place among them.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LaidColumn(Ref<Owner> Rule, int Place, Ref<Node> Column);
 
@@ -172,9 +158,6 @@ static class Spread
     /// <summary>A column that is laid out in the order of the lists.</summary>
     /// <param name="column">Its place among those that are.</param>
     public static Label LaidOut(int read, int column, int leaf) => Made(Parameter.ApplyWrites, Laid, read, Labels.PartOf(column, leaf));
-
-    /// <summary>The same for one that the command that makes the lists puts there.</summary>
-    public static Label PlacedOut(int read, int column, int leaf) => Made(Parameter.GatherTo, Lists, read, Labels.PartOf(column, leaf));
 
     /// <summary>The rows of a rule for which lists are made: all of them, or none if the lists are not needed.</summary>
     public static Label NeededOf(int read) => Made(Parameter.EitherResult, Needed, read, 0);
@@ -420,37 +403,12 @@ public static class SpreadDividing
         _ => wait.IsOwn || wait.IsLast || !wait.Wait.Rule.HasOwnReads ? CommandKind.Unsupported : what == Spread.Waiting ? CommandKind.Count : CommandKind.Apply,
     };
 
-    // A processor puts a column of narrow numbers of a table where it makes the lists, in the same pass, if that is all that a rule reads of its rows.
-
-    [Rule]
-    static Facts<ColumnRead> Columns(Table<ReadsOwn> all, Table<TableColumn> columns) =>
-        from one in all.Rows
-        from table in one.Column.Declared
-        where !table.IsFact
-        join column in columns.Rows on table equals column.Table
-        where table.Columns.At(column.Column) is { } field && field.Name == one.Column.Name
-        select new ColumnRead(one.Column, table, column.Column, column.Leaf, column.As);
-
-    [Rule] static Facts<IsColumnOfTable> OfTables(Table<ColumnRead> all) => from one in all.Rows select new IsColumnOfTable(one.Node);
-
-    [Rule] static Facts<IsOddRead> Odd(Table<ColumnRead> all) => from one in all.Rows where one.As != Stored.Narrow select new IsOddRead(one.Node);
-
-    [Rule]
-    static Facts<HasUnplaced> Unplaced(Table<ReadsOwn> all) =>
-        from one in all.Rows where one.ReadsBefore < Spread.MostLaid && (!one.Column.IsColumnOfTable || one.Column.IsOddRead) select new HasUnplaced(one.Rule);
-
-    [Rule]
-    static Facts<PlacesColumns> Places(Table<Awaiting> waits) =>
-        from wait in waits.Rows
-        where IsCpu(wait.In) && !wait.IsOwn && !wait.IsLast && wait.Wait.Rule.HasOwnReads && !wait.Wait.Rule.HasUnplaced
-        select new PlacesColumns(wait);
-
     [Rule]
     static Facts<SpreadCommand> OfWaits(Table<Awaiting> waits) =>
         from wait in waits.Rows
         from slot in wait.In.In.Slots.Part(Spread.Keys, 4).Rows
         let kind = ForWait(wait, slot.Number)
-        where kind != CommandKind.Unsupported && !((slot.Number == Spread.Laid || slot.Number == Spread.Waiting) && wait.PlacesColumns)
+        where kind != CommandKind.Unsupported
         select new SpreadCommand(
             wait.In, At(wait.In, slot.Number, wait.Wait.Read.Number, 0), slot.Number, wait.Wait.Read.Number, kind,
             slot.Number == Spread.Laid ? Spread.HowManyWait(wait.Wait.Read.Number) : ListedRows(wait), null, wait, null);
@@ -620,39 +578,6 @@ public static class SpreadDividing
         from type in read.Column.Type
         join column in columns.Rows on type equals column.Type
         select new Argument(one.In.In, one.At, Parameter.ApplyWrites, 0, 0, Labels.PartOf((int)read.ReadsBefore, column.Leaf), Hand.NewColumn(column.As), null);
-
-    [Rule]
-    static Facts<Argument> PlacedLists(Table<SpreadCommand> all) =>
-        from one in all.Rows
-        where one.What == Spread.Lists
-        from wait in one.Wait
-        where wait.PlacesColumns
-        from slot in one.In.In.Slots.Part(0, 2).Rows
-        select new Argument(one.In.In, one.At, Parameter.GatherFrom + slot.Number, 0, 0, 0, Hand.LastList(), null);
-
-    [Rule]
-    static Facts<Argument> PlacedFrom(Table<SpreadCommand> all, Table<ReadsOwn> reads, Table<ColumnRead> columns) =>
-        from one in all.Rows
-        where one.What == Spread.Lists
-        from wait in one.Wait
-        where wait.PlacesColumns
-        join read in reads.Rows on wait.Wait.Rule equals read.Rule
-        where read.ReadsBefore < Spread.MostLaid
-        join column in columns.Rows on read.Column equals column.Node
-        select new Argument(
-            one.In.In, one.At, Parameter.GatherFrom, 0, 0, Labels.PartOf((int)read.ReadsBefore, column.Leaf),
-            Hand.Column(new Label(Parameter.TableColumn, column.Table.Number, Labels.PartOf(column.At, column.Leaf))), null);
-
-    [Rule]
-    static Facts<Argument> PlacedTo(Table<SpreadCommand> all, Table<ReadsOwn> reads, Table<ColumnRead> columns) =>
-        from one in all.Rows
-        where one.What == Spread.Lists
-        from wait in one.Wait
-        where wait.PlacesColumns
-        join read in reads.Rows on wait.Wait.Rule equals read.Rule
-        where read.ReadsBefore < Spread.MostLaid
-        join column in columns.Rows on read.Column equals column.Node
-        select new Argument(one.In.In, one.At, Parameter.GatherTo, 0, 0, Labels.PartOf((int)read.ReadsBefore, column.Leaf), Hand.NewColumn(Stored.Narrow), null);
 
     [Rule]
     static Facts<Argument> ValuesGiven(Table<SpreadCommand> all, Table<TableColumn> columns) =>

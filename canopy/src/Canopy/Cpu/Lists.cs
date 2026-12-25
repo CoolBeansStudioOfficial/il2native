@@ -48,38 +48,6 @@ readonly struct ByColumn(int[] lists, int[]? values) : IListed
     }
 }
 
-/// <summary>The same, with more columns of each row put where it is put.</summary>
-/// <param name="placed">The columns that get them, one for each of <paramref name="from"/>. They are made before the first row is kept.</param>
-readonly struct ByColumnCarrying(int[] lists, int[]? values, int[][] from, int[][] placed) : IListed
-{
-    public int Size => 1;
-
-    public int Carried => 2 + from.Length;
-
-    public int ListOf(int row) => lists[row];
-
-    public int ListOf(int[] carried, int at) => carried[at + 1];
-
-    public void Keep(int row, int[] to, int at)
-    {
-        to[at] = values is null ? row : values[row];
-        for (var c = 0; c < from.Length; c++) placed[c][at] = from[c][row];
-    }
-
-    public void Keep(int[] carried, int first, int[] to, int at)
-    {
-        to[at] = carried[first];
-        for (var c = 0; c < placed.Length; c++) placed[c][at] = carried[first + 2 + c];
-    }
-
-    public void Carry(int row, int[] to, int at)
-    {
-        to[at + 1] = lists[row];
-        to[at] = values is null ? row : values[row];
-        for (var c = 0; c < from.Length; c++) to[at + 2 + c] = from[c][row];
-    }
-}
-
 /// <summary>Rows that are found by one number, where each number has a list of its own.</summary>
 /// <param name="left">Below zero for each row that is left out, or null if none is.</param>
 readonly struct ByNumber(KeyIndex index, int[]? left, int[] words) : IListed
