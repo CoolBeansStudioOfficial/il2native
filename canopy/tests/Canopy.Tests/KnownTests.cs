@@ -228,6 +228,28 @@ public class KnownTests
             """;
     }
 
+    /// <summary>A solution that keeps no table of facts says nothing of those that the rules had.</summary>
+    [Fact]
+    public void A_solution_without_facts_claims_nothing()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct N(int Key);
+            [Fact(Combine.Any)] public readonly partial record struct Keyed(Ref<N> N, int Key);
+            [Stage(Reads = [typeof(N)])]
+            public static class Rules
+            {
+                [Rule] static Facts<Keyed> Keys(Table<N> ns) => from n in ns.Rows select new Keyed(n, n.Key);
+                [Rule] static Bytes Written(Table<Keyed> all) => (from one in all orderby one.N, one.Key select one).WriteBytes(one => Write.Unsigned((ulong)one.Key));
+            }
+            [Pipeline(Inputs = [typeof(N), typeof(byte)], Stages = [typeof(Rules)], Outputs = [])]
+            public static partial class P;
+            """);
+        var plan = PlanText.Read<Pipeline>((string)program.GetType("P")!.GetProperty("Plan")!.GetValue(null)!);
+        Assert.NotEmpty(plan.Contents.Knows);
+        var solved = Canopy.Compiler.Solving.Solver.Solve(plan);
+        Assert.Equal(solved.Contents.Tables.OfType<FactTable>().Any(), solved.Contents.Knows.Count > 0);
+    }
+
     [Fact]
     public void Every_claim_holds_and_every_device_gives_the_same()
     {
