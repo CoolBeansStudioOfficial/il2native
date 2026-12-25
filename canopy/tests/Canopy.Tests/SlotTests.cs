@@ -55,4 +55,35 @@ public class SlotTests
             }
         });
     }
+
+    /// <summary>A run that keeps every table gives hundreds of columns to the host, more than one preparation of a card has room for.</summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void Hundreds_of_tables_come_back()
+    {
+        const int Facts = 200;
+        var all = Enumerable.Range(0, Facts).ToList();
+        var assembly = Build.Load($$"""
+            [Table] public readonly partial record struct Node(int Kind);
+            {{string.Join("\n", all.Select(i => $"[Fact(Combine.Only)] public readonly partial record struct F{i}(Ref<Node> Node, int Kind);"))}}
+            [Stage(Reads = [typeof(Node)])] public static class S
+            {
+                {{string.Join("\n", all.Select(i => $"[Rule] static Facts<F{i}> Make{i}(Table<Node> all) => from node in all.Rows where node.Kind % {i + 2} == 0 select new F{i}(node, node.Kind + {i});"))}}
+            }
+            [Pipeline(Inputs = [typeof(Node)], Stages = [typeof(S)], Outputs = [{{string.Join(", ", all.Select(i => $"typeof(F{i})"))}}])] public static partial class P;
+            public static class Fill
+            {
+                public static P.Input Of()
+                {
+                    var input = new P.Input();
+                    for (var i = 0; i < 1000; i++) input.Node.Add(new(i));
+                    return input;
+                }
+            }
+            """);
+        var pipeline = assembly.GetType("P")!;
+        var input = assembly.GetType("Fill")!.GetMethod("Of")!.Invoke(null, null)!;
+        var expected = Agreement.Run(pipeline, input, Device.SingleCore);
+        foreach (var device in Devices.Parallel) Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), device.Name);
+    }
 }

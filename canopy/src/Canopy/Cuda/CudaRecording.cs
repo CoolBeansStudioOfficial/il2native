@@ -103,8 +103,11 @@ sealed class CudaRecording
         ReleaseFinished();
         (PublishTo, PublishRoom) = (NewCount(), NewCount());
         var before = NewCount();
-        foreach (var output in outputs)
+        foreach (var (i, output) in outputs.Index())
         {
+            // One preparation has room for so many kernels, and a run that keeps every table has hundreds of outputs.
+            if (i > 0 && i % OutputsAtOnce == 0) Flush();
+
             // A division on the card rounds up.
             var (words, after) = (NewCount(), NewCount());
             Add(Step.Divide, words, Scaled(output.Rows, SizeOf(output.Column)), 8);
@@ -121,6 +124,9 @@ sealed class CudaRecording
         foreach (var at in preparations) CudaPreparing.Complete(script, at, PlacesStart, TimesStart);
         script.AddRange(new uint[PtxWriter.NumbersGiven]);
     }
+
+    /// <summary>How many outputs one preparation gives to the host.</summary>
+    const int OutputsAtOnce = 32;
 
     /// <summary>How many places a list of rows with better values has, besides two for each row that there is room for.</summary>
     const int MoreInList = 1024;
