@@ -12,6 +12,9 @@ namespace Canopy.Compiler.Rules;
 /// <summary>The kernel that goes along the rows on the CPU, or the one that only finds what is carried on.</summary>
 [Fact(Combine.Any)] public readonly partial record struct AlongBody(Ref<GoingAlong> Of, bool IsMeasure, Label Body);
 
+/// <summary>The kernel that writes which class each row is of, for a table that is for classes.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ClassBody(Ref<GoingAlong> Of, Label Body);
+
 /// <summary>A kernel of a solution on a graphics card.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FoldBody(Ref<FoldCommand> Of, Label Body);
 
@@ -37,7 +40,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>Finds what the bodies are about.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(GoingAlong), typeof(FoldCommand), typeof(Folding),
-    typeof(FoldedResult), typeof(HasMaps), typeof(Slot), typeof(Carries), typeof(IsQuickAlong)])]
+    typeof(FoldedResult), typeof(HasMaps), typeof(Slot), typeof(Carries), typeof(IsQuickAlong), typeof(ClassedBy)])]
 public static class SolvedReading
 {
     static bool IsOnward(Ref<Node> node) => node.Kind == NodeKind.CarriedState && node.Operator == 0;
@@ -75,6 +78,13 @@ public static class SolvedReading
     [Rule] static Facts<AlongBody> Whole(Table<GoingAlong> all) => from one in all.Rows select new AlongBody(one, false, new Label(Parameter.AlongKernel, one.At.At, 0));
 
     [Rule] static Facts<AlongBody> Measured(Table<GoingAlong> all) => from one in all.Rows where one.Solved.Carries select new AlongBody(one, true, new Label(Parameter.AlongMeasure, one.At.At, 0));
+
+    [Rule]
+    static Facts<ClassBody> Classed(Table<GoingAlong> all, Table<ClassedBy> classed) =>
+        from one in all.Rows join by in classed on one.Solved equals by.Solved select new ClassBody(one, new Label(Parameter.AlongClassify, one.At.At, 0));
+
+    // Nothing is carried in it, so nothing of what is done with what is carried is there.
+    [Rule] static Facts<RowPart> Classifying(Table<ClassBody> all) => from one in all select new RowPart(one.Of.In, one.Body, 1, true, true, false, true, one.Of.Solved);
 
     [Rule] static Facts<FoldBody> Folds(Table<FoldCommand> all) => from one in all.Rows where FoldDividing.HasKernel(one.Do) select new FoldBody(one, FoldDividing.BodyOf(one));
 
@@ -334,7 +344,7 @@ public static class CarryTelling
     [Rule]
     static Facts<Reckoning> Becomes(Table<RowPart> all, Table<Inside> parts, Table<Inside> values) =>
         from one in all.Rows
-        where one.IsAlong || one.Part == 1
+        where (one.IsAlong && one.IsCarryingRow) || (!one.IsAlong && one.Part == 1)
         join part in parts.Rows on one.Solved equals part.Of
         where IsCarried(part.Part)
         join value in values.Rows on part.Part equals value.Of
@@ -390,6 +400,69 @@ public static class CarryTelling
         from slot in one.Of.Of.In.Slots.Part(1, 2).Rows
         select new Happens(
             one.Of.Of.In, one.Body, new Moment(slot.Number, SolvedMarks.Steps, 1 + part.Place), Happening.Give, 0, SolvedMarks.Nowhere(), SolvedMarks.Of(part.Part, SolvedMarks.After), Marks.Kernel(), Marks.Kernel(),
+            null, null, SolvedMarks.Nowhere());
+}
+
+/// <summary>
+/// What the kernel that finds the classes of rows does for a row: it says what each cut is, with the parameters of the functions that they are
+/// in given what the rows give them, and writes the number that has a bit for each.
+/// </summary>
+[Stage(Reads = [typeof(ClassBody), typeof(ClassedBy), typeof(Cut), typeof(CutsBefore), typeof(CutCount), typeof(GivenTo), typeof(Moves), typeof(Node)])]
+public static class ClassTelling
+{
+    // Marks of a cut, and of the solution the numbers that the first cuts make together.
+    const int Said = 40, Bit = 41, Sum = 1 << 18;
+
+    static Mark SumOf(Ref<Node> solved, int cuts) => cuts == 0 ? SolvedMarks.Number(0) : SolvedMarks.Of(solved, Sum + cuts);
+
+    [Rule]
+    static Facts<Binding> OwnRow(Table<ClassBody> all) =>
+        from one in all.Rows
+        from rows in one.Of.Solved.First
+        from row in rows.First
+        select new Binding(one.Of.In, one.Body, new Moment(1, 0, 0), row, BoundAs.Row, null, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
+
+    [Rule]
+    static Facts<Binding> Parameters(Table<ClassBody> all, Table<ClassedBy> classed, Table<GivenTo> given) =>
+        from one in all.Rows
+        join by in classed on one.Of.Solved equals by.Solved
+        join argument in given on by.State equals argument.State
+        where !argument.State.Moves.Contains(argument.Argument)
+        select new Binding(one.Of.In, one.Body, new Moment(1, SolvedMarks.Inside, 2), argument.Parameter, BoundAs.Value, argument.Argument, Marks.Kernel(), new Label(Parameter.RowNumber, 0, 0));
+
+    [Rule]
+    static Facts<Reckoning> Values(Table<ClassBody> all, Table<ClassedBy> classed, Table<Cut> cuts) =>
+        from one in all.Rows
+        join by in classed on one.Of.Solved equals by.Solved
+        join cut in cuts on by.State equals cut.State
+        select new Reckoning(
+            one.Of.In, one.Body, SolvedMarks.Of(cut.Node, Said), Reckoned.Under, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), cut.Node, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Reckoning> Bits(Table<ClassBody> all, Table<ClassedBy> classed, Table<Cut> cuts, Table<CutsBefore> before) =>
+        from one in all.Rows
+        join by in classed on one.Of.Solved equals by.Solved
+        join cut in cuts on by.State equals cut.State
+        join place in before on new { cut.State, cut.Node } equals new { place.State, place.Node }
+        select new Reckoning(
+            one.Of.In, one.Body, SolvedMarks.Of(cut.Node, Bit), Reckoned.Choice, 0, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), null, SolvedMarks.Of(cut.Node, Said),
+            SolvedMarks.Number(1 << (int)place.Number), SolvedMarks.Number(0));
+
+    [Rule]
+    static Facts<Reckoning> Sums(Table<ClassBody> all, Table<ClassedBy> classed, Table<CutsBefore> before) =>
+        from one in all.Rows
+        join by in classed on one.Of.Solved equals by.Solved
+        join place in before on by.State equals place.State
+        select new Reckoning(
+            one.Of.In, one.Body, SolvedMarks.Of(one.Of.Solved, Sum + (int)place.Number + 1), Reckoned.Operation, (int)BinaryKind.Add, SolvedMarks.Nowhere(), SolvedMarks.Nowhere(), null,
+            SumOf(one.Of.Solved, (int)place.Number), SolvedMarks.Of(place.Node, Bit), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> Writes(Table<ClassBody> all, Table<ClassedBy> classed) =>
+        from one in all.Rows
+        join by in classed on one.Of.Solved equals by.Solved
+        select new Happens(
+            one.Of.In, one.Body, new Moment(1, SolvedMarks.Steps, 0), Happening.Put, 0, new Label(Parameter.AlongClass, one.Of.At.At, 0), SumOf(one.Of.Solved, (int)by.State.CutCount), Marks.Kernel(), Marks.Kernel(),
             null, null, SolvedMarks.Nowhere());
 }
 

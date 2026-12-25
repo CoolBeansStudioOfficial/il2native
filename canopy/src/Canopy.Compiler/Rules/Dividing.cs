@@ -1,4 +1,4 @@
-using Canopy.Compiler.Division;
+﻿using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -237,6 +237,9 @@ public enum KernelForm
 
     /// <summary>The kernel by which facts spread, in rounds: there are too many for an entry of a queue to say which it is of.</summary>
     SpreadInRounds,
+
+    /// <summary>Rows write which class of them they are, for a table that is for classes.</summary>
+    Classify,
 }
 
 /// <summary>One thing that a body does for its row.</summary>

@@ -1,4 +1,4 @@
-using Canopy.Compiler.Plan;
+﻿using Canopy.Compiler.Plan;
 using Canopy.Compiler.Rules;
 using Expand = Canopy.Compiler.Plan.Expand;
 using Task = Canopy.Compiler.Rules.Task;
@@ -285,6 +285,8 @@ sealed partial class Divider
                 _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, (KernelForm)kernel.Number),
                 KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
+                // What it writes is all that it does.
+                KernelForm.Classify => cpu.AddAlong([], _ => [], (w, _) => Tell(w, partition, told!, 1), [], [named[new(Parameter.AlongClass, command.At.At, 0)]]),
                 KernelForm.Each when isGpu => card.Add(Store, writes, rows),
                 KernelForm.Each => cpu.Add(Store, writes),
                 KernelForm.Bytes => cpu.AddAlong([], _ => [], (w, _) =>

@@ -1,4 +1,4 @@
-using Canopy.Compiler.Division;
+﻿using Canopy.Compiler.Division;
 using Canopy.Compiler.Plan;
 
 namespace Canopy.Compiler.Rules;
@@ -76,7 +76,7 @@ public static class ByteWriting
     static Facts<Argument> NoTable(Table<WritingBytes> all) =>
         from one in all.Rows
         where IsAlong(one)
-        from slot in one.In.Slots.Part(0, 2).Rows
+        from slot in one.In.Slots.Part(0, 3).Rows
         select new Argument(one.In, First(one), Parameter.AlongClass + slot.Number, 0, 0, 0, Hand.Number(-1), null);
 
     /// <summary>The one result of a command that goes along rows: how many bytes, no columns, the bytes, and that not every row has a place.</summary>
