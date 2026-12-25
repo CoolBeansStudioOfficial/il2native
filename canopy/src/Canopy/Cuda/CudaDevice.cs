@@ -79,6 +79,9 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
     /// <summary>For tests: what the card has, as if it had no more.</summary>
     internal ulong MostBytes { get; set; } = ulong.MaxValue;
 
+    /// <summary>For tests: what the heap holds when a run begins.</summary>
+    internal HeapLeft Left { get; set; }
+
     /// <summary>For tests: called while the card's kernels are being prepared.</summary>
     internal Action? WhilePreparing { get; set; }
 
@@ -129,7 +132,7 @@ sealed class CudaDevice(int number, string name, bool isChecked, string? cache) 
                     opened = Stopwatch.GetElapsedTime(start);
                 }
                 session.Preparing = default;
-                session.MostBytes = MostBytes;
+                (session.MostBytes, session.Left) = (MostBytes, Left);
                 var result = session.Run(program, input, options, Bounds, AfterSubmit);
                 ready[program] = true;
                 (Submissions, Waits) = (session.Submissions, session.Waits);
