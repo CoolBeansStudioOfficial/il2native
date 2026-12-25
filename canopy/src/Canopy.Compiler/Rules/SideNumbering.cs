@@ -30,7 +30,7 @@ namespace Canopy.Compiler.Rules;
 /// <summary>A side that has a key that is no column of its table's rows.</summary>
 [Fact(Combine.Any)] public readonly partial record struct LacksColumn(Ref<SideSaid> Side);
 
-[Fact(Combine.Min)] public readonly partial record struct FirstAlike(int Plan, int Relation, Ref<NumberList> Keys, int Place);
+[Fact(Combine.Min)] public readonly partial record struct FirstWithKeys(int Plan, int Relation, Ref<NumberList> Keys, int Place);
 
 [Fact(Combine.Min)] public readonly partial record struct FirstBare(int Plan, int Relation, int Place);
 
@@ -75,11 +75,11 @@ static class SidesAlike
     static bool IsNamed(Ref<SideSaid> side) => side.IsMet && side.Table >= 0 && !side.LacksColumn;
 
     [Rule]
-    static Facts<FirstAlike> Alike(Table<KeysUpTo> all, Table<SideKeySaid> keys) =>
+    static Facts<FirstWithKeys> Alike(Table<KeysUpTo> all, Table<SideKeySaid> keys) =>
         from key in keys.Rows
         where key.IsLast && !key.Side.IsMet
         join one in all on new { key.Side, key.Place } equals new { one.Side, one.Place }
-        select new FirstAlike(key.Side.Plan, key.Side.Relation, one.List, key.Side.Place);
+        select new FirstWithKeys(key.Side.Plan, key.Side.Relation, one.List, key.Side.Place);
 
     [Rule] static Facts<FirstBare> Bare(Table<SideSaid> sides) => from side in sides.Rows where side.Keys == 0 && !side.IsMet select new FirstBare(side.Plan, side.Relation, side.Place);
 
@@ -91,7 +91,7 @@ static class SidesAlike
         select new FirstByColumns(key.Side.Plan, key.Side.Table, one.List, key.Side.Place);
 
     [Rule]
-    static Facts<NumberOfSide> ByKeys(Table<KeysUpTo> all, Table<SideKeySaid> keys, Table<FirstAlike> firsts) =>
+    static Facts<NumberOfSide> ByKeys(Table<KeysUpTo> all, Table<SideKeySaid> keys, Table<FirstWithKeys> firsts) =>
         from key in keys.Rows
         where key.IsLast && !key.Side.IsMet
         join one in all on new { key.Side, key.Place } equals new { one.Side, one.Place }
