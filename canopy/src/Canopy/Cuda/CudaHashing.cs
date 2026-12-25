@@ -56,7 +56,7 @@ static class CudaHashing
                 state[arg(1u)] = 0ul;
                 state[arg(2u)] = 0ul;
             }
-            if (rows < {{1u << LeastRows}}u) {
+            if (rows < (uint)arg(4u + arg(3u))) {
                 if (tid == 0u) { goes_on(false); }
                 return;
             }

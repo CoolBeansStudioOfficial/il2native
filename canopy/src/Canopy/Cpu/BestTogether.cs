@@ -19,7 +19,8 @@ namespace Canopy.Cpu;
 /// </remarks>
 sealed class BestTogether
 {
-    const int Chunk = 64, MostLevels = 1 << 20;
+    const int MostLevels = 1 << 20;
+    readonly int Chunk;
 
     readonly int[][] words;
     readonly uint[] firsts;
@@ -34,8 +35,9 @@ sealed class BestTogether
     int taken, joined, idle;
     volatile bool isOver;
 
-    BestTogether(int[][] words, uint[] firsts, bool isLargest, ulong[] beginning, int count)
+    BestTogether(int[][] words, uint[] firsts, bool isLargest, ulong[] beginning, int count, int chunk)
     {
+        Chunk = chunk;
         (this.words, this.firsts, this.beginning) = (words, firsts, beginning);
         flip = isLargest ? uint.MaxValue : 0;
         cores = new Core?[count];
@@ -49,7 +51,7 @@ sealed class BestTogether
     /// <summary>Gets everything ready, or null if there are too many places to number.</summary>
     /// <param name="rows">How many rows each fact has.</param>
     /// <param name="waiting">What to begin with, as <see cref="BestFirst.Entry"/> makes it.</param>
-    public static BestTogether? Of(int[][] words, int[] rows, bool isLargest, List<long>[] waiting, int count)
+    public static BestTogether? Of(int[][] words, int[] rows, bool isLargest, List<long>[] waiting, Workers workers)
     {
         var (firsts, total) = (new uint[rows.Length], 0L);
         for (var f = 0; f < rows.Length; total += rows[f++]) firsts[f] = (uint)Math.Min(total, uint.MaxValue);
@@ -60,7 +62,7 @@ sealed class BestTogether
         for (var f = 0; f < waiting.Length; f++)
             foreach (var entry in waiting[f]) beginning[at++] = (ulong)((uint)entry ^ flip) << 32 | (firsts[f] + (uint)BestFirst.PlaceOf(entry));
         Array.Sort(beginning);
-        return new(words, firsts, isLargest, beginning, count);
+        return new(words, firsts, isLargest, beginning, workers.Count, workers.Bounds.TogetherChunk);
     }
 
     /// <summary>What one core takes part with.</summary>
@@ -75,9 +77,9 @@ sealed class BestTogether
     /// <summary>Lets all others stop, because one of them cannot go on.</summary>
     public void Stop() => isOver = true;
 
-    sealed class List
+    sealed class List(int chunk)
     {
-        public ulong[] Entries = new ulong[Chunk];
+        public ulong[] Entries = new ulong[chunk];
         // Entries from Read to Count wait. They are taken in the order in which they came, which is about that of their keys.
         public int Count, Read;
         public List? Next;
@@ -89,7 +91,7 @@ sealed class BestTogether
         List?[] levels = new List?[1024];
         // The levels it is at, the best and the worst level that has anything, and the width of its levels.
         int first = int.MaxValue, last = -1, lowest = int.MaxValue, highest = -1, shift = all.shift;
-        List active = new(), free = null!;
+        List active = new(all.Chunk), free = null!;
 
         // Chunks of the level it is at that are full, for itself and for others.
         readonly Lock gate = new();
@@ -117,14 +119,14 @@ sealed class BestTogether
             var at = (int)level;
             if (at >= first && at <= last)
             {
-                if (active.Count == Chunk) Share();
+                if (active.Count == all.Chunk) Share();
                 active.Entries[active.Count++] = entry;
                 return;
             }
 
             if (at >= levels.Length) Array.Resize(ref levels, Math.Min(MostLevels, Math.Max(2 * levels.Length, at + 1)));
             var list = levels[at];
-            if (list is null || list.Count == Chunk)
+            if (list is null || list.Count == all.Chunk)
             {
                 var next = Fresh();
                 next.Next = list;
@@ -172,7 +174,7 @@ sealed class BestTogether
         List Fresh()
         {
             var list = free;
-            if (list is null) return new();
+            if (list is null) return new(all.Chunk);
             free = list.Next!;
             (list.Count, list.Read, list.Next) = (0, 0, null);
             return list;
@@ -282,7 +284,7 @@ sealed class BestTogether
                 // Levels after the best one too, until there is a chunk of them. All chunks but one are for whoever has nothing better.
                 var (list, end, count) = ((List?)null, (List?)null, 0);
                 first = lowest;
-                for (var level = lowest; level <= highest && count < Chunk * all.cores.Length; level++)
+                for (var level = lowest; level <= highest && count < all.Chunk * all.cores.Length; level++)
                 {
                     if (levels[level] is not { } chunks) continue;
                     levels[level] = null;
@@ -306,8 +308,8 @@ sealed class BestTogether
 
             while (Volatile.Read(ref all.taken) < all.beginning.Length)
             {
-                var from = Interlocked.Add(ref all.taken, Chunk) - Chunk;
-                for (var i = from; i < Math.Min(from + Chunk, all.beginning.Length); i++) Add(all.beginning[i]);
+                var from = Interlocked.Add(ref all.taken, all.Chunk) - all.Chunk;
+                for (var i = from; i < Math.Min(from + all.Chunk, all.beginning.Length); i++) Add(all.beginning[i]);
                 // What is of the levels it is at has gone into the chunk that it goes through, which must not be put aside.
                 if (active.Count > 0) return true;
                 if (lowest <= highest) return Refill();

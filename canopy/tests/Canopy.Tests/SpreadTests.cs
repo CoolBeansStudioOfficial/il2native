@@ -317,7 +317,7 @@ public class SpreadTests
             waiting.Add(Canopy.Cpu.BestFirst.Entry(row, (uint)words[row]));
         }
 
-        var core = Canopy.Cpu.BestTogether.Of([words], [Rows], false, [waiting], 1)!.Join(0);
+        var core = Canopy.Cpu.BestTogether.Of([words], [Rows], false, [waiting], new(1, int.MaxValue))!.Join(0);
         var taken = new bool[Rows];
         while (core.Take(out _, out var row)) taken[row] = true;
         Assert.Equal(Rows, taken.Count(t => t));

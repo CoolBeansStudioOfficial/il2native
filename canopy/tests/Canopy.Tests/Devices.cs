@@ -50,6 +50,49 @@ static class Devices
         return new CpuDevice(new(1 + random.Next(7), Grain: 1 + random.Next(random.Next(2) == 0 ? 8 : 5000)));
     }
 
+    /// <summary>
+    /// The devices for one random program: each with bounds of its own, from which on it goes another way, so that small tables go every
+    /// way. The seed chooses for each whether all are the usual ones, all the lowest, or each one at random. A program's tables are too small
+    /// for most of the usual ones.
+    /// </summary>
+    /// <returns>The devices, and what a failure on one says of it besides its name.</returns>
+    public static (IReadOnlyList<Device> All, Func<Device, string> Told) Chosen(WebGpuLibrary? library, int seed)
+    {
+        var told = new Dictionary<Device, string>();
+        var all = On(library).ToList();
+        for (var i = 0; i < all.Count; i++)
+        {
+            var random = new Random(31 * seed + i);
+            var mode = random.Next(3);
+            string With<T>(T usual, T chosen) => mode == 0 ? "usual bounds" : string.Join(", ", typeof(T).GetProperties().Where(p => !Equals(p.GetValue(usual), p.GetValue(chosen))).Select(p => $"{p.Name} {p.GetValue(chosen)}"));
+            switch (all[i])
+            {
+                case CpuDevice:
+                    var bounds = mode == 0 ? CpuBounds.Usual : CpuBounds.Chosen(random, mode == 1);
+                    var (cores, grain) = i == 0 ? (1, int.MaxValue) : (2 + random.Next(6), mode == 1 ? 1 : 1 + random.Next(random.Next(2) == 0 ? 8 : 5000));
+                    all[i] = new CpuDevice(new Workers(cores, grain) { Bounds = bounds });
+                    told[all[i]] = $"grain {grain}, {With(CpuBounds.Usual, bounds)}";
+                    break;
+                case GpuDevice card:
+                    var usual = card.Bounds;
+                    if (mode != 0) card.Bounds = GpuBounds.Chosen(random, mode == 1, card.Vendor);
+
+                    // A narrow window through which a kernel sees the heap also bounds how large the heap is, so the programs with
+                    // many rows keep the usual one.
+                    if (seed % 10 == 3) card.WindowBits = GpuBounds.Usual(card.Vendor).WindowBits;
+                    told[card] = With(usual, card.Bounds);
+                    break;
+                case CudaDevice card:
+                    var before = card.Bounds;
+                    card.Bounds = mode == 0 ? CudaBounds.Usual : CudaBounds.Chosen(random, mode == 1);
+                    told[card] = With(CudaBounds.Usual, card.Bounds);
+                    break;
+            }
+        }
+
+        return (all, device => $"{device.Name} ({told.GetValueOrDefault(device, "as it is")})");
+    }
+
     public static string LibraryPath { get; } = Find();
 
     static readonly Lazy<WebGpuLibrary> Library = new(Open);

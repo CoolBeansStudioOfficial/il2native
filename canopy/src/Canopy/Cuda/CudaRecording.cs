@@ -60,10 +60,13 @@ sealed class CudaRecording
     int slots;
     int rule = -1;
 
+    /// <summary>From how many rows on it goes which way.</summary>
+    readonly CudaBounds bounds;
+
     /// <param name="isLarge">Whether tables may be so large that rows are grouped by a hash table.</param>
-    public CudaRecording(Schedule schedule, bool capture, bool isLarge)
+    public CudaRecording(Schedule schedule, bool capture, bool isLarge, CudaBounds bounds)
     {
-        this.schedule = schedule;
+        (this.schedule, this.bounds) = (schedule, bounds);
         (Blocks, Longest, Allowed) = (NewCount(), NewCount(), NewCount());
         var levels = Levels.Of(isLarge ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
@@ -322,7 +325,7 @@ sealed class CudaRecording
     /// <param name="isApart">Whether the preparation before must not do this one too.</param>
     void Prepare(IReadOnlyList<Launch> launches, bool isApart = false)
     {
-        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts))
+        foreach (var part in CudaPreparing.Compile(preparation, launches, NodesAt, FirstSlot..TemporaryCounts, TemporaryCounts + counts, bounds.CarriesOutFew))
         {
             // One that follows another in the same round, or both in none, can be done by that. If it decides about a loop after it, that is for itself to say.
             var node = -1;
@@ -439,7 +442,7 @@ sealed class CudaRecording
         var (one, ways, twice, fewest) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
         var (allLinks, allBefore) = (links, before);
         (links, before) = (NewCount(), NewCount());
-        Add(Step.Scale, fewest, one, CudaClosing.FewestLinks);
+        Add(Step.Scale, fewest, one, bounds.CloseLinks);
         Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
         Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
         Add(Step.Scale, twice, links, 2);
@@ -449,7 +452,7 @@ sealed class CudaRecording
 
         // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
         var isChosen = NewCount();
-        Run(CudaClosing.Choose, [Allowed, placeCount, startCount, links, before, isChosen, isKeptFirst ? 1 : 0], isAlone: true);
+        Run(CudaClosing.Choose, [Allowed, placeCount, startCount, links, before, isChosen, isKeptFirst ? 1 : 0, bounds.CloseFacts], isAlone: true);
         Flush();
         (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
         int Chosen(int count)
@@ -1331,7 +1334,7 @@ sealed class CudaRecording
         // are, one block does all that is left.
         var (learned, changed, mates) = (NewSlot(), NewSlot(), NewSlot());
         var (isMany, few, busy, ends, vertices, many) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
-        Add(Step.IfMore, isMany, count, CudaComponents.Few, one);
+        Add(Step.IfMore, isMany, count, bounds.ComponentsFew, one);
         Add(Step.IfNot, few, count, isMany);
         Add(Step.If, busy, count, isMany);
         Add(Step.Scale, ends, isMany, 1);
@@ -1356,7 +1359,7 @@ sealed class CudaRecording
             Flush();
             Add(Step.Exchange, left, next, ends);
             Add(Step.If, busy, kept, ends, busy);
-            Add(Step.IfMore, many, busy, CudaComponents.Few, ends);
+            Add(Step.IfMore, many, busy, bounds.ComponentsFew, ends);
             Add(Step.If, many, many, busy);
             Add(Step.Break, many);
         });
@@ -1384,7 +1387,7 @@ sealed class CudaRecording
     {
         var (one, large, many) = (Rows(Schedule.One), NewCount(), NewCount());
         if (words.Count > CudaSorting.MostWords) Add(Step.Scale, large, one, 1);
-        else Add(Step.IfMore, large, rows, CudaSorting.RowsInBlock, one);
+        else Add(Step.IfMore, large, rows, bounds.SortBlockRows, one);
         Add(Step.If, many, rows, large);
         var (spare, keys, nextKeys, digits) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
         foreach (var slot in new[] { spare, keys, nextKeys }) Place(slot, many);
@@ -1975,7 +1978,7 @@ sealed class CudaRecording
         var (sort, divide) = (grouping.Sort, grouping.Divide);
         var (rows, words) = (Rows(sort.Rows), sort.Words);
         var (hashed, places, found, groups, sorted) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
-        Run(CudaHashing.Sample, [rows, hashed, places, words.Length, .. words.Select(Slot)], isAlone: true);
+        Run(CudaHashing.Sample, [rows, hashed, places, words.Length, .. words.Select(Slot), (int)Math.Min(bounds.HashRows, int.MaxValue)], isAlone: true);
         Flush();
         var (outer, later, results) = (nodes, preparation.ToList(), new List<(int To, int Column)>());
         nodes = [];

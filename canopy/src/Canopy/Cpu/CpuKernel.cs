@@ -88,9 +88,9 @@ public sealed class CpuRows
     internal bool IsSet { get; init; }
 
     /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
-    const int Many = 1 << 16;
+    int many = int.MaxValue, nextLook = int.MaxValue;
 
-    int nextLook = Many;
+    internal int LookTwice { init => many = nextLook = value; }
 
     /// <summary>
     /// Leaves out rows that are there already. Where few are, it takes longer until the next look, so that all looks together
@@ -121,7 +121,7 @@ public sealed class CpuRows
         }
 
         arrays?.Return(slots);
-        nextLook = kept > Size / 2 ? 8 * Size : Many;
+        nextLook = kept > Size / 2 ? 8 * Size : many;
         Count = kept;
 
         bool IsSame(int a, int b)

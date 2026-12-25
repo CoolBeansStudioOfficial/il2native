@@ -53,7 +53,7 @@ sealed unsafe class CudaSession : IDisposable
     readonly bool leavesOut;
     readonly Dictionary<string, (nint Function, int Threads)> commands = [];
     readonly Dictionary<ParallelProgram, (IReadOnlyList<(nint, int)> Kernels, IReadOnlyList<nint> Modules)> kernels = [];
-    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge), Prepared> programs = [];
+    readonly Dictionary<(ParallelProgram Program, bool Capture, bool IsLarge, CudaBounds Bounds), Prepared> programs = [];
 
     /// <summary>How many bytes a program took for each byte of its input.</summary>
     readonly Dictionary<ParallelProgram, double> learned = [];
@@ -285,17 +285,17 @@ sealed unsafe class CudaSession : IDisposable
     }
 
     /// <param name="isLarge">Whether there are so many rows that its graph has more ways to group them. Few would wait for the kernels of those.</param>
-    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge)
+    Prepared Prepare(ParallelProgram program, bool capture, bool isLarge, CudaBounds bounds)
     {
         uses++;
-        if (programs.TryGetValue((program, capture, isLarge), out var known))
+        if (programs.TryGetValue((program, capture, isLarge, bounds), out var known))
         {
             known.LastUse = uses;
             return known;
         }
 
         var started = Stopwatch.GetTimestamp();
-        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge);
+        var recording = new CudaRecording(program.CudaSchedule, capture, isLarge, bounds);
         var steps = CountOf(recording.Nodes);
         while (programs.Count > 0 && programs.Values.Sum(p => p.Steps) + steps > MostSteps)
         {
@@ -320,7 +320,7 @@ sealed unsafe class CudaSession : IDisposable
         Write<uint>(script, recording.Script);
         Check(Driver.Allocate(&nodes, (nuint)(recording.NodesLeftOut + 1) * Prepared.NumbersOfNode * 8));
         Preparing += Stopwatch.GetElapsedTime(started);
-        return programs[(program, capture, isLarge)] = new(recording, steps, script, nodes) { LastUse = uses };
+        return programs[(program, capture, isLarge, bounds)] = new(recording, steps, script, nodes) { LastUse = uses };
 
         static int CountOf(IReadOnlyList<CudaNode> nodes) => nodes.Sum(n => n is CudaLoop loop ? 1 + CountOf(loop.Body) : 1);
     }
@@ -430,8 +430,8 @@ sealed unsafe class CudaSession : IDisposable
 
     static ulong Aligned(ulong size) => (size + CudaState.Alignment - 1) / CudaState.Alignment * CudaState.Alignment;
 
-    /// <param name="longest">For how many nanoseconds a kernel goes on that works until nothing is left.</param>
-    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, ulong longest, Action? launched)
+    /// <param name="bounds">From how many rows on it goes which way.</param>
+    public DeviceResult Run(ParallelProgram program, InputColumns input, RunOptions options, CudaBounds bounds, Action? launched)
     {
         Check(Driver.ContextSetCurrent(context));
         var schedule = program.CudaSchedule;
@@ -471,7 +471,7 @@ sealed unsafe class CudaSession : IDisposable
             ? lack.Runs > 1 ? allowed : Math.Max(4 * lack.Bytes, AfterLack)
             : Math.Max((ulong)LeastRoom, (ulong)(used * learned.GetValueOrDefault(program, FirstGuess))));
         if (used > room) return NoRoom($"The input alone needs {used} bytes.", used, []);
-        var prepared = Prepare(program, options.Capture, rows.DefaultIfEmpty(0).Max() >> CudaHashing.LeastRows > 0);
+        var prepared = Prepare(program, options.Capture, (uint)rows.DefaultIfEmpty(0).Max() >= bounds.HashRows, bounds);
         var recording = prepared.Recording;
 
         var tiles = TilesFor(room);
@@ -504,7 +504,7 @@ sealed unsafe class CudaSession : IDisposable
         initial[CudaState.Timed] = options.TimeRules ? 1UL : 0;
         initial[CudaRecording.Rows(Schedule.One)] = 1;
         initial[recording.Blocks] = (ulong)(processors * ThreadsEach / 256);
-        initial[recording.Longest] = longest;
+        initial[recording.Longest] = bounds.LongestKernel;
         initial[recording.Allowed] = allowed;
         (initial[recording.PublishTo], initial[recording.PublishRoom]) = ((ulong)published, publishedSize / 8);
         for (var t = 0; t < rows.Length; t++) initial[CudaRecording.Rows(schedule.Inputs[t].Rows)] = (ulong)rows[t];

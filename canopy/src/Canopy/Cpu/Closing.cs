@@ -15,7 +15,7 @@ static class Closing
     /// most places to most, so it has about as many facts as there are starts times places, each of which takes far more than a bit. With fewer links the
     /// facts stay few.
     /// </summary>
-    public const int FewestLinks = 1 << 10, LinksForPlace = 2, FewestFacts = 1 << 16;
+    public const int LinksForPlace = 2;
 
     /// <summary>The most words that all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
     const long MostWork = 1L << 31;
@@ -137,11 +137,11 @@ static class Closing
     public static (int[] First, int[] Second)? Find(
         bool isKeptFirst, int[] kept, int[] moved, int before, int[] from, int[] to, int links, int keptSign, int movedSign, long memory, Workers workers, Arrays arrays)
     {
-        if (links < FewestLinks || before == 0 || HasManyPlaces(from, to, links, links / LinksForPlace)) return null;
+        if (links < workers.Bounds.CloseLinks || before == 0 || HasManyPlaces(from, to, links, links / LinksForPlace)) return null;
         var (starts, startNumbers) = Number([(kept, before)], keptSign, workers);
         var (places, numbers) = Number([(from, links), (to, links), (moved, before)], movedSign, workers);
         var (startCount, placeCount) = (starts.Length, places.Length);
-        if (links < (long)LinksForPlace * placeCount || (long)startCount * placeCount < FewestFacts) return null;
+        if (links < (long)LinksForPlace * placeCount || (long)startCount * placeCount < workers.Bounds.CloseFacts) return null;
 
         // Each start has a row of bits at least, if not one of its own then in the node of a place, so this is told before nodes are found.
         if (((long)(isKeptFirst ? placeCount : startCount) + 63) / 64 * (isKeptFirst ? startCount : 1) > Math.Min(MostWords, memory / 64)) return null;
@@ -202,7 +202,7 @@ static class Closing
             for (var i = 0; i < before; i++) bits[(long)groupOf[movedPlaces[i]] * words + startNumbers[0][i] / 64] |= 1UL << startNumbers[0][i];
 
         // A share of the words for each core. A line of memory belongs to one.
-        var shares = (int)Math.Min(workers.Count, Math.Max(1, (long)words * (nodes + edges) / (1 << 14)));
+        var shares = (int)Math.Min(workers.Count, Math.Max(1, (long)words * (nodes + edges) / workers.Bounds.CloseShare));
         shares = Math.Min(shares, (words + 7) / 8);
         workers.Each(shares, share =>
         {
