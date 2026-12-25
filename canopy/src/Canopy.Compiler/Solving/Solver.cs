@@ -1,4 +1,5 @@
 using Canopy.Compiler.Plan;
+using Canopy.Compiler.Reading;
 using Canopy.Compiler.Rules;
 
 namespace Canopy.Compiler.Solving;
@@ -343,14 +344,11 @@ sealed class Solver
         List<PlanStep> all = [.. solved.Select(s => s ?? together.Dequeue())];
         var made = all.SelectMany(s => s is Solved one ? one.Results.Select(r => r.Output) : RulesOf(s).Select(r => r.Output)).OfType<Emit>().Select(e => e.Fact).Distinct().ToList();
         var stage = new Stage(StageName, plan.Contents.Tables.Where(t => t is InputTable).Select(t => t.Name).ToSeq(), made.ToSeq(), all.ToSeq());
-        return plan with
+        var contents = plan.Contents with
         {
-            Assumes = assumed.ToSeq(),
-            Contents = plan.Contents with
-            {
-                Tables = plan.Contents.Tables.Where(t => t is InputTable || made.Contains(t.Name) || plan.Outputs.Contains(t.Name)).ToSeq(),
-                Stages = Seq.Of(stage),
-            },
+            Tables = plan.Contents.Tables.Where(t => t is InputTable || made.Contains(t.Name) || plan.Outputs.Contains(t.Name)).ToSeq(),
+            Stages = Seq.Of(stage),
         };
+        return plan with { Assumes = assumed.ToSeq(), Contents = Knowledge.Of(contents, assumed) };
     }
 }

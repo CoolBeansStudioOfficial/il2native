@@ -238,6 +238,7 @@ sealed class PlanDivision
         var repeated = repeats.Sum(r => r.Repeat.Rules.Count);
         List<Ref<Owner>> owners = [.. divided.Select((_, at) => places[at < ruled ? at : at + repeated])];
         var slots = input.Slot.AddRange([.. Enumerable.Range(0, 256).Select(i => new Slot(i))]);
+        input.OrdersPairs.Add(new(Target.Cuda));
         var rules = new Dictionary<(int Partition, int Step), int>();
         var grown = new List<Range<GrownFact>>();
         foreach (var (repeat, number) in repeats.Select((r, i) => (r.Repeat, i)))
@@ -334,7 +335,7 @@ sealed class PlanDivision
                 {
                     var use = uses.Of(fact.Name);
                     input.FactIn.Add(new(
-                        place, tables.TableOf(fact.Name), use.IsDirect, use.HasPlaces, use.IsOfOneRule, use.First, use.Last, use.GrownAt, use.IsGrownInOrder, use.Way, use.IsRead, use.HasTable));
+                        place, tables.TableOf(fact.Name), use.IsDirect, use.HasPlaces, use.IsOfOneRule, use.First, use.Last, use.GrownAt, use.IsGrownInOrder, use.Way, use.IsRead, use.HasTable, use.IsSortedByOne, use.IsOfPairs));
                 }
 
                 if (!divided.Any(d => d.Plan == i && d.Step is Solved)) continue;
@@ -345,7 +346,7 @@ sealed class PlanDivision
             }
         }
 
-        var layouts = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
+        var layouts = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty, Seq<Known>.Empty));
         // All that the plans have is asked for at once, each by the types that its plan knows.
         Columns = new();
         Columns.Learn(tables.Types.Keys.Select(layouts.KindOf).Concat(tables.Tables.SelectMany(t => Enumerable.Range(0, t.Columns.Count).Select(c => layouts.KindOf(t, c))))
