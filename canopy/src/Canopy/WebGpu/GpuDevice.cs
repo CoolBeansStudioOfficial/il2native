@@ -320,7 +320,7 @@ sealed partial class GpuSession : IDisposable
         WriteInputs(schedule, recording, input, initial);
         Write<uint>(state.Handle, 0, initial);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var passes = Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
+        var passes = await Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
         afterSubmit?.Invoke();
         Waits++;
         return await api.Read(answer.Handle, answerSize, answers =>
@@ -406,7 +406,7 @@ sealed partial class GpuSession : IDisposable
     }
 
     /// <summary>Submits everything at once, and returns which rule each timed pass belongs to.</summary>
-    List<int> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, bool isWanted)
+    async ValueTask<List<int>> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, bool isWanted)
     {
         var recording = prepared.Recording;
         var window = 4UL << windowBits;
@@ -423,30 +423,45 @@ sealed partial class GpuSession : IDisposable
         var isOpen = false;
         nint second = 0, pipeline = 0;
 
-        // With too many passes to time each, only the whole is timed, and with too many submissions nothing is.
-        var cuts = (uint)(recording.Steps.Count / dispatchesEach);
-        var isTimed = isWanted && times != 0 && cuts < MostPasses;
-        var isDivided = isTimed && Passes(recording.Steps) + cuts <= MostPasses;
-        var dispatched = 0;
+        // With too many passes to time each, only the whole is timed. Passes beyond those that can be timed are part of the last one.
+        var isTimed = isWanted && times != 0;
+        var isDivided = isTimed && Passes(recording.Steps) + (uint)(recording.Steps.Count / dispatchesEach) <= MostPasses;
+        var (size, dispatched) = (dispatchesEach, 0);
+        var ahead = new Queue<(Func<ValueTask> Done, long Since)>();
+        var done = 0L;
         foreach (var step in recording.Steps)
         {
             // What has been recorded goes to the card before it takes longer than the driver allows. The next pass goes on from
             // there, and only the last submission is waited for.
-            if (dispatched == dispatchesEach)
+            if (dispatched == size)
             {
                 Record(GpuOp.EndPass);
                 SubmitRecorded();
                 recorded.Clear();
                 (isOpen, dispatched) = (false, 0);
+
+                // One piece stays ahead on the card. What the one before it took says how long the next may be.
+                ahead.Enqueue((api.Mark(), System.Diagnostics.Stopwatch.GetTimestamp()));
+                if (ahead.Count > 1)
+                {
+                    var (reached, since) = ahead.Dequeue();
+                    await reached();
+                    var now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var took = System.Diagnostics.Stopwatch.GetElapsedTime(Math.Max(since, done), now).TotalSeconds;
+                    done = now;
+                    if (took < SecondsPerSubmission / 4) size = Math.Min(size, 1 << 29) * 2;
+                    else if (took > SecondsPerSubmission / 2) size = Math.Max(size / 2, 1);
+                }
             }
 
             dispatched++;
-            if (!isOpen || (isDivided && passes[^1] != step.Rule))
+            if (!isOpen || (isDivided && passes[^1] != step.Rule && passes.Count < MostPasses))
             {
                 if (isOpen) Record(GpuOp.EndPass);
-                Record(GpuOp.BeginPass, isTimed ? passes.Count * 2 : -1, times);
+                var isCounted = isTimed && passes.Count < MostPasses;
+                Record(GpuOp.BeginPass, isCounted ? passes.Count * 2 : -1, times);
                 isOpen = true;
-                passes.Add(isDivided ? step.Rule : -1);
+                if (passes.Count < MostPasses) passes.Add(isDivided ? step.Rule : -1);
                 (second, pipeline) = (0, 0);
             }
 
