@@ -663,7 +663,7 @@ public static class SpreadTelling
     static Facts<SpreadOf> FactsOf(Table<SpreadRepeat> repeats) => from repeat in repeats.Rows from fact in repeat.Grows.Rows select new SpreadOf(repeat, fact);
 
     [Rule]
-    static Facts<HasWaiters> Waited(Table<SpreadOf> facts, Table<Awaiting> waits) =>
+    static Facts<HasWaiters> WithWaiters(Table<SpreadOf> facts, Table<Awaiting> waits) =>
         from one in facts.Rows
         join wait in waits.Rows on one.In equals wait.In
         where wait.Wait.Fact == one.Fact
@@ -678,7 +678,7 @@ public static class SpreadTelling
 
     [Rule]
     static Facts<SpreadNumbered> Numbered(Table<SpreadOf> facts) =>
-        from one in facts
+        from one in facts.Rows
         select new SpreadNumbered(one.In.In, one.In.Step, one.Fact.Number, (int)one.SpreadFactsUpTo - 1, one.HasWaiters, one.Fact.Fact.Combine == Combining.Min);
 
     [Rule]
