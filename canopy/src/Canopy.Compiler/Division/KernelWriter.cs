@@ -188,6 +188,9 @@ sealed class KernelWriter
     /// <summary>For what waits for a fact: where the row is among all that wait.</summary>
     public Leaf Member => Only(QuantityKind.Member, Primitive.I32);
 
+    /// <summary>The row whose list the kernel around this goes through.</summary>
+    public Leaf Walked => Only(QuantityKind.Walked, Primitive.I32);
+
     /// <summary>Something that the kernel around this has a name for.</summary>
     public Leaf Named(string name, Primitive kind) => new(Add(QuantityKind.Named, kind, text: name), 0, kind);
 

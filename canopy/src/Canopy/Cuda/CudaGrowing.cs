@@ -24,7 +24,10 @@ static class CudaGrowing
     static string ForEach(string body, string helpers = "") => CudaLibrary.ForEach(body, Common + helpers);
 
     /// <summary>Rows, old column, new column, where the state says how many rows are old, value. A longer column whose new rows are all the same.</summary>
-    public static readonly string Widen = ForEach("words(2u)[row] = row < (uint)state[arg(3u)] ? words(1u)[row] : arg(4u);");
+    public static readonly string Widen = ForEach("""
+        if (row >= (uint)state[arg(3u)]) { words(2u)[row] = arg(4u); }
+        else if (state[arg(5u)] != 0ul) { words(2u)[row] = words(1u)[row]; }
+        """);
 
     /// <summary>Rows, slots, words. Finds a place for every row that is known. No two are equal.</summary>
     public static readonly string Rehash = ForEach("""
