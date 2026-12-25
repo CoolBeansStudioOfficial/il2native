@@ -92,6 +92,7 @@ sealed partial class Divider
         IReadOnlyList<Spreading> Facts()
         {
             var uses = divided.SpreadUses[(partition, command.At.Step)].ToLookup(u => u.Fact);
+            var numbered = divided.SpreadNumbers[(partition, command.At.Step)].ToDictionary(f => f.Fact);
             return [.. step.Grows.Select(number =>
             {
                 var fact = (FactTable)divided.Declared[divided.Grown[number]];
@@ -99,7 +100,7 @@ sealed partial class Divider
                 return new Spreading(
                     SpreadRows(fact), named[Spread.BitsOf(number)], next < 0 ? [] : [next, named[Spread.NewOf(number, isLater: true)]],
                     [.. uses[number].Select(u => new Waiting(At(u.Start), At(u.Members), At(u.Target), u.Target.As != Parameter.Never ? null : w => Tell(w, partition, told, u.Read), u.IsOnlyWait))],
-                    Column(Spread.ValuesOf(number)), fact.Combine == Combining.Min);
+                    Column(Spread.ValuesOf(number)), numbered[number].IsLeast, numbered[number].Number, numbered[number].IsAwaited);
             })];
         }
 

@@ -226,6 +226,9 @@ sealed class KernelWriter
     /// <summary>A column at another row.</summary>
     public Leaf ColumnAt(int column, Leaf row, Primitive kind = Primitive.I32) => Load(column, row, kind, mayBeMissing: false);
 
+    /// <summary>Which owner a row belongs to, where the column says where each owner's rows begin, and has one more entry than there are owners.</summary>
+    public Leaf OwnerAt(int column, Leaf row) => new(Add(QuantityKind.Load, Primitive.I32, 3, kept: KeptIn([column]), a: Of(row)), 0, Primitive.I32);
+
     /// <summary>A column at a row that may not exist. It then has no meaning.</summary>
     public Leaf ColumnAtOrNothing(int column, Leaf row) => Load(column, row, Primitive.I32, mayBeMissing: true);
 
@@ -423,6 +426,8 @@ sealed class KernelWriter
                 around.Calls.Add((node, function.Number));
                 break;
 
+            // There is one way to look, which the layout says: a set that still grows has its members only in slots, in no order, and a finished
+            // one has them sorted and no slots.
             case SetContains contains:
                 var name = SetOf(contains.Set)!;
                 var layout = Table(name);
@@ -475,7 +480,10 @@ sealed class KernelWriter
         });
     }
 
-    /// <summary>Where the facts of rows are, if there is a place for each row.</summary>
+    /// <summary>
+    /// Where the facts of rows are, if there is a place for each row. Nothing is chosen here: which columns the layout has says how a fact is
+    /// told to be there and read, and how the fact is combined says what its value's column holds.
+    /// </summary>
     Ref<FactPlace>? FactOf(TableLayout layout, FactTable fact)
     {
         if (layout.Words >= 0 || layout.Bits >= 0)
