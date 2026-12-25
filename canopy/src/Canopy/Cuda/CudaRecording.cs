@@ -268,8 +268,13 @@ sealed class CudaRecording
         Wait(command, numbers, kernel, isAlone, rows < 0 ? new(Rows(Schedule.One), RuleOrNobody) : new(rows, RuleOrNobody, nodesLeftOut++, 256, total));
     }
 
-    void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1) =>
+    void Wait(string? command, int[] numbers, int kernel, bool isAlone, Launch what, int phases = 1)
+    {
+        if (command is not null) arguments.Check(command, numbers.Length);
         waiting.Add((kernel, command, Write(numbers.Select(n => (uint)n)), isAlone, phases, chain, what with { Command = command, Numbers = NumbersFor(command, numbers) }));
+    }
+
+    readonly KernelArguments arguments = new();
 
     /// <summary>The numbers with which a preparation carries a command out. One of its kernels stands for two that copy.</summary>
     static int[] NumbersFor(string? command, int[] numbers) =>
@@ -1253,7 +1258,7 @@ sealed class CudaRecording
         Total(ins, rows, inStart, NewCount());
         var outFrom = NewSlot();
         foreach (var slot in new[] { outFrom, outTo, inFrom }) Place(slot, all);
-        Run(CudaComponents.PlaceEnds, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom, outFrom]);
+        Run(CudaComponents.PlaceEndsFrom, [all, left, from, to, outs, ins, outStart, inStart, outTo, inFrom, outFrom]);
         Flush();
 
         // From here on links are in the order of the rows that they lead out of. A block then holds links that follow each other,
