@@ -310,7 +310,7 @@ sealed partial class Divider
                 KernelForm.Update => cpu.AddUpdate(w => Give(w), changes),
                 KernelForm.Change => card.AddStage(w => Give(w), [], rows, changes),
                 KernelForm.SharedChange => card.AddStage(w => Give(w), [], rows, changes, isShared: true),
-                KernelForm.Count when told is not null => CountInto(w => Give(w)[0], rows, named[new(Parameter.CountNumbers, command.At.At, 0)]),
+                KernelForm.Count when told is not null => CountInto(w => Give(w)[0], rows, Own(Parameter.CountNumbers)),
                 KernelForm.Count => CountParts(partition, kernel.Label, named[new(Parameter.CountNumbers, kernel.Label.Of, 0)], rows),
                 KernelForm.Chain => card.AddChain(w => Give(w), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
                 KernelForm.Compact => card.AddCompact(w => Give(w), writes, rows),
