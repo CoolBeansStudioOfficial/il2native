@@ -93,14 +93,13 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
 
     static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows, fact.Next.Count > 0 ? fact.Next[0] : -1, fact.Next.Count > 1 ? fact.Next[1] : -1)
     {
-        Traits = If(fact.Uses.Count > 0, Traits.Awaited) | If(fact.IsSmallest, Traits.Least),
+        Traits = If(fact.IsAwaited, Traits.Awaited) | If(fact.IsSmallest, Traits.Least),
     };
 
     public override KernelReads AddPush(IReadOnlyList<Spreading> given, int changed, int passing, int variant, bool inRounds)
     {
-        // The facts that something waits for come first, so their numbers are those of parts.
-        List<Spreading> all = [.. given.Where(f => f.Uses.Count > 0), .. given.Where(f => f.Uses.Count == 0)];
-        var waited = all.Count(f => f.Uses.Count > 0);
+        List<Spreading> all = [.. given.OrderBy(f => f.Number)];
+        var waited = all.Count(f => f.IsAwaited);
         var writers = given.SelectMany(f => f.Uses).Where(u => u.Target < 0).ToDictionary(u => u, u => recorder.Record(u.Body!));
         var reads = kernels.Add(() => (inRounds ? new(Role.Push, changed) : new Fill(Role.Spread, waited, passing) { Variant = variant }) with
         {

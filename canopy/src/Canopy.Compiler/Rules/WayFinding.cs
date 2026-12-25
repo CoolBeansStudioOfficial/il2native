@@ -127,7 +127,7 @@ public enum Said { IsThere, IfAny, Value }
 [Stage(
     Reads = [
         typeof(RepeatStep), typeof(Partition), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot),
-        typeof(OneWordType), typeof(GrownOf), typeof(StillGrows), typeof(GivenBy)],
+        typeof(HasOneWord), typeof(GrownOf), typeof(StillGrows), typeof(GivenBy)],
     Rules = [typeof(BeingLate), typeof(AskingAll), typeof(PairingUp)])]
 public static class WayFinding
 {
@@ -136,11 +136,11 @@ public static class WayFinding
     static bool IsFlag(Ref<Declared> fact) => IsOnePerRow(fact) && fact.Combine == Combining.Any && fact.Columns.Count == fact.Keys;
 
     [Rule]
-    static Facts<SpreadsAsWord> Words(Table<GrownFact> facts, Table<OneWordType> types) =>
+    static Facts<SpreadsAsWord> Words(Table<GrownFact> facts) =>
         from fact in facts.Rows
         where IsOnePerRow(fact.Fact) && fact.Fact.Nesting == 0 && fact.Fact.Combine is Combining.Min or Combining.Max
         from value in fact.Fact.Columns.At(fact.Fact.Keys)
-        join type in types.Rows on value.Type equals type.Type
+        where value.Type.HasOneWord
         select new SpreadsAsWord(fact);
 
     [Rule] static Facts<KeyAt> OfFacts(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.FactOf && node.GrownOf is not null from row in node.First select new KeyAt(node, row);
@@ -222,11 +222,11 @@ public static class WayFinding
         fact.Columns.At(0) is { } first && first.Type.Form == TypeForm.Ref && fact.Columns.At(1) is { } second && second.Type.Form == TypeForm.Ref;
 
     [Rule]
-    static Facts<HasParameter> Parameters(Table<GrownFact> facts, Table<OneWordType> types) =>
+    static Facts<HasParameter> Parameters(Table<GrownFact> facts) =>
         from fact in facts.Rows
         where IsPairOfValues(fact.Fact) && !fact.In.HasNoParameter && fact.In.FactsIn == 1
         from value in fact.Fact.Columns.At(2)
-        join type in types.Rows on value.Type equals type.Type
+        where value.Type.HasOneWord
         select new HasParameter(fact);
 
     [Rule] static Facts<HasParameters> WithParameters(Table<HasParameter> all) => from one in all.Rows select new HasParameters(one.Fact.In);

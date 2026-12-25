@@ -20,7 +20,7 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
         {
             var layouts = new Layouts(contents);
             var states = new Divider.States(layouts, tree.Start.Type);
-            trees.Add((tree, states.Known(layouts)));
+            trees.Add((tree, states.Known()));
             foreach (var type in contents.Types) types.TryAdd(type.Name, type);
             foreach (var table in contents.Tables) tableOf.TryAdd(table.Name, table);
             foreach (var function in contents.Functions.Concat<RowFunction>(contents.Descriptions)) functions.TryAdd(function.Name, function);

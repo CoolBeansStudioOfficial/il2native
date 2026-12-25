@@ -88,6 +88,86 @@ public sealed class CpuRows
     /// <summary>Whether a row that is there twice counts once.</summary>
     internal bool IsSet { get; init; }
 
+    /// <summary>
+    /// What is kept of rows with the same words in all columns but the last one, as <see cref="Parallel.Produce"/> numbers it, or zero. Where
+    /// the rows turn out to have different words, they are kept as they are from then on.
+    /// </summary>
+    internal int Folds { get; set; }
+
+    /// <summary>The room for rows that are folded: what the second cache holds with room to spare.</summary>
+    internal const int FoldingRoom = 4096;
+
+    /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
+    internal int Expected { private get; init; }
+
+    /// <summary>Puts rows with the same words together, at the place of the first of them.</summary>
+    internal void Fold()
+    {
+        if (Count < 2) return;
+        if (IsAllOne())
+        {
+            for (var i = 1; i < Count; i++) Fold(0, i);
+            Count = 1;
+            return;
+        }
+
+        var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Count)) - 1;
+        var slots = arrays?.Rent<int>(mask + 1) ?? new int[mask + 1];
+        Array.Fill(slots, -1, 0, mask + 1);
+        var kept = 0;
+        for (var i = 0; i < Count; i++)
+        {
+            var hash = 0u;
+            for (var c = 0; c < Columns.Length - 1; c++) hash = Columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])Columns[c])[i]), (int)(((long[])Columns[c])[i] >> 32));
+            var at = (int)(hash ^ hash >> 15) & mask;
+            while (slots[at] >= 0 && !IsSameKey(slots[at], i)) at = (at + 1) & mask;
+            if (slots[at] >= 0)
+            {
+                Fold(slots[at], i);
+                continue;
+            }
+
+            slots[at] = kept;
+            if (kept != i)
+                foreach (var column in Columns) Array.Copy(column, i, column, kept, 1);
+            kept++;
+        }
+
+        arrays?.Return(slots);
+        Count = kept;
+    }
+
+    /// <summary>Takes the number of one row into that of another.</summary>
+    void Fold(int into, int row)
+    {
+        if (Columns[^1] is int[] narrow) narrow[into] = Folds == Parallel.Produce.Smallest ? Math.Min(narrow[into], narrow[row]) : Math.Max(narrow[into], narrow[row]);
+        else
+        {
+            var wide = (long[])Columns[^1];
+            wide[into] = Folds switch
+            {
+                Parallel.Produce.Summed => unchecked(wide[into] + wide[row]),
+                Parallel.Produce.Smallest => Math.Min(wide[into], wide[row]),
+                _ => Math.Max(wide[into], wide[row]),
+            };
+        }
+    }
+
+    bool IsAllOne()
+    {
+        for (var c = 0; c < Columns.Length - 1; c++)
+            if (Columns[c] is int[] narrow ? narrow.AsSpan(1, Count - 1).IndexOfAnyExcept(narrow[0]) >= 0 : ((long[])Columns[c]).AsSpan(1, Count - 1).IndexOfAnyExcept(((long[])Columns[c])[0]) >= 0)
+                return false;
+        return true;
+    }
+
+    bool IsSameKey(int one, int other)
+    {
+        for (var c = 0; c < Columns.Length - 1; c++)
+            if (Columns[c] is int[] narrow ? narrow[one] != narrow[other] : ((long[])Columns[c])[one] != ((long[])Columns[c])[other]) return false;
+        return true;
+    }
+
     /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
     int many = int.MaxValue, nextLook = int.MaxValue;
 
@@ -149,8 +229,15 @@ public sealed class CpuRows
         }
 
         if (IsSet && Size >= nextLook) LeaveOut();
+        if (Folds != 0)
+        {
+            // Rows of few keys stay in the room that there is. Where more than half of it stays full, adding up is not worth it.
+            Fold();
+            if (Count > Size / 2) Folds = 0;
+        }
+
         if (Count <= Size / 2 && Count <= Size - more) return;
-        var larger = Math.Max(checked(2 * Size), checked(Count + more));
+        var larger = Math.Max(Math.Max(checked(2 * Size), checked(Count + more)), Folds != 0 ? 0 : Expected);
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];
@@ -326,13 +413,13 @@ public readonly struct KeyStarts(int[] starts, int[]? slots)
     public int[] Numbers => starts;
 
     /// <summary>
-    /// Where the rows of a place begin, which is the next number where they end. In a table a place is four times a slot, and twice whether the
-    /// key is in it, so that both are known without another look.
+    /// Where the rows of a place begin, which is the next number where they end. In a table a place is twice the row of its key, or -1, so that
+    /// the rows of a place are the row itself or none, and nothing is read to know which.
     /// </summary>
     public int this[int at]
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => slots is null ? starts[at] : (at >>> 2) + (at & (at >>> 1) & 1);
+        get => slots is null ? starts[at] : (at + 1) >> 1;
     }
 }
 
@@ -343,6 +430,9 @@ public readonly struct KeyIndex
     // Four fields, so that the runtime keeps each in a register of its own in a kernel's loop.
     readonly uint least;
     readonly ulong second, shape;
+
+    /// <summary>Whether keys are found in one table of keys and rows.</summary>
+    public bool IsTable => slots is not null;
 
     /// <param name="least">The smallest first word of a key.</param>
     /// <param name="leastSecond">The smallest second one.</param>
@@ -366,7 +456,8 @@ public readonly struct KeyIndex
 
     // Keys of one word of which no two rows have the same are found in one table of keys and rows, half of it empty: each is in the first
     // place from that of its hash on that had none when it came, and a row of -1 marks what is still empty. So a look reads one place of
-    // memory where lists read two, the start and the list.
+    // memory where lists read two, the start and the list. The rows of a table are then not read again: the rows of a place are the numbers
+    // of rows themselves.
     readonly int[]? slots;
 
     internal int[]? Slots => slots;
@@ -407,10 +498,10 @@ public readonly struct KeyIndex
         ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots!));
         for (var slot = PlaceOf(CpuColumns.Hash(0, word)); ; slot = slot + 1 == places ? 0 : slot + 1)
         {
-            // A slot holds the key below and the row above, which is -1 where the slot is empty.
+            // A slot holds the key below and the row above, which is -1 where the slot is empty. Rows are below 2^29.
             var entry = Unsafe.Add(ref first, slot);
-            if (entry < 0) return 4 * slot;
-            if ((int)entry == word) return 4 * slot + 2;
+            if (entry < 0) return -1;
+            if ((int)entry == word) return (int)(entry >> 32) * 2;
         }
     }
     /// <summary>The shift for keys of so many words that are found by their hash.</summary>
@@ -503,7 +594,7 @@ public readonly struct KeyIndex
     ref int At(int[] members, int at) => ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(members), (nint)(uint)at << shift);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Row(int[] members, int at) => Unsafe.Add(ref At(members, at), (1 << shift) - 1);
+    public int Row(int[] members, int at) => slots is null ? Unsafe.Add(ref At(members, at), (1 << shift) - 1) : at;
 
     /// <summary>Two numbers that are next to each other, read at once.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -514,7 +605,7 @@ public readonly struct KeyIndex
 
     /// <summary>Whether the row there has a key, if it is at the place of that key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word) => shift == 0 || At(members, at) == word;
+    public bool Has(int[] members, int at, int word) => shift == 0 || slots is not null || At(members, at) == word;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Has(int[] members, int at, int word, int second) => shift == 0 || Pair(ref At(members, at)) == Pair(word, second);

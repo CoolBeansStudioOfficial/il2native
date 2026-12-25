@@ -13,7 +13,7 @@ sealed partial class Divider
         Take(step);
         var first = step.Grows[0];
         foreach (var (i, (owner, _, rule, _)) in step.Rules.Index())
-            rules.Add((rule.Name, IsSolved ? -1 : named[Spread.CountOf(first, i)], RowNumber, divided.WaitsOf[owner].Any() ? named[Spread.RoundsOf(first)] : One));
+            rules.Add((rule.Name, named.TryGetValue(Spread.CountOf(first, i), out var count) ? count : -1, RowNumber, divided.WaitsOf[owner].Any() ? named[Spread.RoundsOf(first)] : One));
         foreach (var number in step.Grows) layouts.Tables.Remove(divided.Tables[divided.Grown[number]]);
         Leave(step);
     }
@@ -92,6 +92,7 @@ sealed partial class Divider
         IReadOnlyList<Spreading> Facts()
         {
             var uses = divided.SpreadUses[(partition, command.At.Step)].ToLookup(u => u.Fact);
+            var numbered = divided.SpreadNumbers[(partition, command.At.Step)].ToDictionary(f => f.Fact);
             return [.. step.Grows.Select(number =>
             {
                 var fact = (FactTable)divided.Declared[divided.Grown[number]];
@@ -99,7 +100,7 @@ sealed partial class Divider
                 return new Spreading(
                     SpreadRows(fact), named[Spread.BitsOf(number)], next < 0 ? [] : [next, named[Spread.NewOf(number, isLater: true)]],
                     [.. uses[number].Select(u => new Waiting(At(u.Start), At(u.Members), At(u.Target), u.Target.As != Parameter.Never ? null : w => Tell(w, partition, told, u.Read), u.IsOnlyWait))],
-                    Column(Spread.ValuesOf(number)), fact.Combine == Combining.Min);
+                    Column(Spread.ValuesOf(number)), numbered[number].IsLeast, numbered[number].Number, numbered[number].IsAwaited);
             })];
         }
 
