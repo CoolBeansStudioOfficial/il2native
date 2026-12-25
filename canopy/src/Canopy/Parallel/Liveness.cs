@@ -45,7 +45,7 @@ sealed class Liveness
     {
         Apply c => c.Writes,
         Keep c => [c.Index],
-        Expand c => [c.Owner, c.Row],
+        Expand c => c.Places is { } places ? [places] : [c.Owner, c.Row],
         Sort c => [c.Order],
         Divide c => [c.Start],
         Pick c => [c.Row],
@@ -96,7 +96,7 @@ sealed class Liveness
     {
         Apply c => [.. c.Reads, .. c.Writes],
         Keep c => [c.Flags, c.Index],
-        Expand c => [c.Start, c.Count, c.Owner, c.Row],
+        Expand c => [c.Start, c.Count, .. WrittenBy(c)],
         Sort c => [.. c.Words, c.Order],
         Divide c => [.. c.Words, c.Order, c.Start],
         Pick c => [c.Order, c.Start, c.Row],
