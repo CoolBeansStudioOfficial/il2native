@@ -872,7 +872,6 @@ sealed class GpuRecording
     {
         rule = advance.Rule;
         Flush();
-        if (advance.Closure.Length > 0) Close(advance);
         var (one, facts, sources, stride) = (Rows(Schedule.One), advance.Facts, advance.Uses.Length, advance.RecordWords);
         var (before, first, rows) = (NewCounts(sources + 1), NewCounts(sources), NewCounts(sources));
 
@@ -902,74 +901,31 @@ sealed class GpuRecording
         Flush();
         Enlarge();
         Flush();
-        isInLoop = true;
-        var start = steps.Count;
-
-        // Every part of rules goes over what the one before it has found, which is counted first.
-        var (items, owner, member, nexts) = (NewCount(), 0, 0, 0);
-        Add(Step.Scale, items, before + sources, 1);
-        Add(Step.Break, items);
-        var records = new List<(int Count, int Slot)>();
-        for (var p = 0; p < advance.Parts.Length; p++)
+        // A closure's facts are made in lists until there are more than so many. Then they are found as rows of bits, which begin anew from what was there before the
+        // rounds. Where those do not fit, the rounds go on.
+        if (advance.Closure.Length == 0)
         {
-            var part = advance.Parts[p];
-            var (firsts, counted, next, record) = (0, 0, 0, 0);
-            if (part.GoesOn)
-            {
-                (firsts, counted, next) = (NewSlot(), NewSlot(), NewSlot());
-                Place(firsts, items);
-                Place(counted, items);
-                Place(next, items, p + 3);
-            }
-
-            if (part.HasFacts)
-            {
-                records.Add((items, record = NewSlot()));
-                Place(record, items, stride);
-            }
-
-            Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources], advance.Kernel + p);
-            if (p > 0) finished.AddRange([nexts, owner, member]);
-            if (!part.GoesOn) break;
-            var places = PlaceTotals(items);
-            foreach (var _ in Totals(counted, items, places)) Flush();
+            Rounds(null);
+        }
+        else
+        {
+            var (after, pending, stopped, over, resume) = (NewCount(), NewCount(), NewCount(), NewCount(), NewCount());
+            Add(Step.Scale, after, one, 0, bounds.CloseAfter);
             Flush();
-            finished.Add(counted);
-            var (found, total, shares) = (NewCount(), NewCount(), NewCount());
-            Add(Step.Read, found, places, items);
-            (owner, member) = (NewSlot(), NewSlot());
-            Place(owner, found);
-            Place(member, found);
-            Add(Step.Add, total, items, found);
-            Add(Step.Divide, shares, total, GpuCommands.StepsInShare);
-            Run(GpuCommands.Expand, shares, [shares, items, places, firsts, owner, member, total]);
-            if (part.HasLists) Run(GpuAdvancing.Walk, items, [items, places, firsts, next, p + 3, member]);
-            finished.AddRange([firsts, places]);
-            (items, nexts) = (found, next);
+            Rounds(items =>
+            {
+                Add(Step.Scale, pending, items, 1);
+                Add(Step.IfAtMost, items, logged, after, pending);
+                Add(Step.Scale, stopped, items, 1);
+            });
+            Add(Step.IfNot, over, pending, stopped);
+            var isUsed = Close(advance, over);
+            foreach (var count in known) Add(Step.IfNot, count, count, isUsed);
+            Add(Step.IfNot, resume, over, isUsed);
+            Flush();
+            Rounds(items => Add(Step.If, items, items, resume));
         }
 
-        Flush();
-
-        // Every record could need a place of its own, and at most half of the places are used.
-        var (all, most, renewed, again, claimed) = (NewCount(), NewCount(), NewCount(), NewCount(), NewSlot());
-        Add(Step.Scale, all, records[0].Count, 1);
-        foreach (var (count, _) in records.Skip(1)) Add(Step.Add, all, all, count);
-        Add(Step.Add, most, logged, all);
-        Add(Step.Renew, table, most, 2, renewed);
-        Add(Step.If, again, logged, renewed);
-        Place(claimed, all);
-        var lists = records.SelectMany(r => new[] { r.Count, r.Slot });
-        Run(GpuCommands.Fill, renewed, [renewed, table, -1]);
-        var own = advance.Kernel + advance.Parts.Length;
-        Run(null, again, [again, table, log], own + 2);
-        Run(null, all, [all, table, log, claimed, added, made, advance.Made.Length, wrong, .. lists], own + 1);
-        Settle(isFirst: false);
-        Flush();
-        Enlarge();
-        Run(null, all, [all, stride, claimed, placed, begins, writeFirst, log, records.Count, .. lists], own);
-        finished.AddRange([claimed, .. records.Select(r => r.Slot)]);
-        Flush();
-        Repeat(start, RoundsHere(), 1);
         finished.AddRange([added, placed, begins, log, table]);
         for (var i = 0; i < advance.Made.Length; i++) Add(Step.Hear, Rows(advance.Made[i]), made, i);
         for (var i = 0; i < facts.Length; i++)
@@ -991,6 +947,79 @@ sealed class GpuRecording
         finished.AddRange([wrong, made]);
         Flush();
         rule = -1;
+
+        void Rounds(Action<int>? stop)
+        {
+            isInLoop = true;
+            var start = steps.Count;
+
+            // Every part of rules goes over what the one before it has found, which is counted first.
+            var (items, owner, member, nexts) = (NewCount(), 0, 0, 0);
+            Add(Step.Scale, items, before + sources, 1);
+            stop?.Invoke(items);
+            Add(Step.Break, items);
+            var records = new List<(int Count, int Slot)>();
+            for (var p = 0; p < advance.Parts.Length; p++)
+            {
+                var part = advance.Parts[p];
+                var (firsts, counted, next, record) = (0, 0, 0, 0);
+                if (part.GoesOn)
+                {
+                    (firsts, counted, next) = (NewSlot(), NewSlot(), NewSlot());
+                    Place(firsts, items);
+                    Place(counted, items);
+                    Place(next, items, p + 3);
+                }
+
+                if (part.HasFacts)
+                {
+                    records.Add((items, record = NewSlot()));
+                    Place(record, items, stride);
+                }
+
+                Run(null, items, [items, firsts, counted, next, record, nexts, owner, member, before, first, rows, sources], advance.Kernel + p);
+                if (p > 0) finished.AddRange([nexts, owner, member]);
+                if (!part.GoesOn) break;
+                var places = PlaceTotals(items);
+                foreach (var _ in Totals(counted, items, places)) Flush();
+                Flush();
+                finished.Add(counted);
+                var (found, total, shares) = (NewCount(), NewCount(), NewCount());
+                Add(Step.Read, found, places, items);
+                (owner, member) = (NewSlot(), NewSlot());
+                Place(owner, found);
+                Place(member, found);
+                Add(Step.Add, total, items, found);
+                Add(Step.Divide, shares, total, GpuCommands.StepsInShare);
+                Run(GpuCommands.Expand, shares, [shares, items, places, firsts, owner, member, total]);
+                if (part.HasLists) Run(GpuAdvancing.Walk, items, [items, places, firsts, next, p + 3, member]);
+                finished.AddRange([firsts, places]);
+                (items, nexts) = (found, next);
+            }
+
+            Flush();
+
+            // Every record could need a place of its own, and at most half of the places are used.
+            var (all, most, renewed, again, claimed) = (NewCount(), NewCount(), NewCount(), NewCount(), NewSlot());
+            Add(Step.Scale, all, records[0].Count, 1);
+            foreach (var (count, _) in records.Skip(1)) Add(Step.Add, all, all, count);
+            Add(Step.Add, most, logged, all);
+            Add(Step.Renew, table, most, 2, renewed);
+            Add(Step.If, again, logged, renewed);
+            Place(claimed, all);
+            var lists = records.SelectMany(r => new[] { r.Count, r.Slot });
+            Run(GpuCommands.Fill, renewed, [renewed, table, -1]);
+            var own = advance.Kernel + advance.Parts.Length;
+            Run(null, again, [again, table, log], own + 2);
+            Run(null, all, [all, table, log, claimed, added, made, advance.Made.Length, wrong, .. lists], own + 1);
+            Settle(isFirst: false);
+            Flush();
+            Enlarge();
+            Run(null, all, [all, stride, claimed, placed, begins, writeFirst, log, records.Count, .. lists], own);
+            finished.AddRange([claimed, .. records.Select(r => r.Slot)]);
+            Flush();
+            Repeat(start, RoundsHere(), 1);
+        }
 
         int NewCounts(int count)
         {
@@ -1084,22 +1113,22 @@ sealed class GpuRecording
     }
 
     /// <summary>
-    /// Records a closure as rows of bits, if there is room for them and they do not cost too much, as <c>CudaRecording.Close</c> does it. Then what was found before
-    /// counts as nothing, so that the rounds find nothing.
+    /// Records a closure as rows of bits, if the rounds found too much to go on and there is room for the bits, as <c>CudaRecording.Close</c> does it.
     /// </summary>
-    void Close(Advance advance)
+    /// <param name="over">Not zero if the rounds stopped for it.</param>
+    /// <returns>Where the state says whether rows of bits were taken.</returns>
+    int Close(Advance advance, int over)
     {
         var closure = advance.Closure;
         var (isKeptFirst, allBefore, allLinks) = (closure[0] == 0, Rows(advance.Facts[0].Candidates), Rows(closure[4]));
         var (starts, ends, from, to) = (Slot(closure[2]), Slot(closure[3]), Slot(closure[5]), Slot(closure[6]));
-        var (one, zero, fewest) = (Rows(Schedule.One), NewCount(), NewCount());
+        var (one, zero) = (Rows(Schedule.One), NewCount());
         Add(Step.Subtract, zero, one, one);
 
-        // With few links the lists are done before rows of bits are set up, so nothing is numbered then.
+        // Unless the rounds stopped for it, everything here has no rows.
         var (links, before) = (NewCount(), NewCount());
-        Add(Step.Scale, fewest, one, 0, bounds.CloseLinks);
-        Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
-        Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
+        Add(Step.If, links, allLinks, over);
+        Add(Step.If, before, allBefore, over);
         var quarter = NewCount();
         Add(Step.Divide, quarter, links, Math.Max(bounds.CloseLinksForPlace, 1));
         var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
@@ -1108,7 +1137,7 @@ sealed class GpuRecording
         // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
         var (verdict, isChosen) = (NewSlot(), NewCount());
         Place(verdict, one);
-        Run(GpuClosing.Choose, one, [one, placeCount, startCount, links, before, Allowed, isKeptFirst ? 1 : 0, bounds.CloseFacts, verdict, bounds.CloseLinksForPlace]);
+        Run(GpuClosing.Choose, one, [one, placeCount, startCount, links, before, Allowed, isKeptFirst ? 1 : 0, verdict, bounds.CloseLinksForPlace]);
         Flush();
         Add(Step.Hear, isChosen, verdict, 0);
         (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
@@ -1255,8 +1284,8 @@ sealed class GpuRecording
         Run(GpuClosing.Give, parts, [parts, words, items, bits, begins, itemValues, bitValues, Slot(closure[10]), Slot(closure[11])]);
         Flush();
         finished.AddRange([ownNode, ownBit, outStart, inStart, outTo, inFrom, gone, queue, counter, stamps, counted, begins, bits, items, startValues, placeValues]);
-        Add(Step.IfNot, allBefore, allBefore, isUsed);
         Flush();
+        return isUsed;
 
         void Copy(int rows, int source, int target, int targetFrom, int add) => Run(GpuClosing.Copy, rows, [rows, source, zero, target, targetFrom, add]);
 

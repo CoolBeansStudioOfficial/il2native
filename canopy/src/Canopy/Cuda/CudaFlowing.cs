@@ -57,7 +57,9 @@ static class CudaFlowing
 
     /// <summary>
     /// Free bytes, the column of counters, whether to go on, how many tasks were put down, facts, and for each how many rows its table has room for, how many it has,
-    /// for how many it needs room next, how many bytes a row has in columns that are copied and in what is made again, and whether some of its rows are listed.
+    /// for how many it needs room next, how many bytes a row has in columns that are copied and in what is made again, and whether some of its rows are listed. Then
+    /// after how many rows of a fact the flow stops, for a closure whose rows of bits take over, and where to say whether it did. Tables of such a fact do not grow far
+    /// beyond that, so that few facts are found twice.
     /// </summary>
     /// <remarks>
     /// Tables become much larger while they are small, because nothing is as slow as ending. Large ones double, or take what is left if that is less.
@@ -70,6 +72,8 @@ static class CudaFlowing
         counts[{{Stop * Line}}u] = 0u;
         counts[{{PutDown * Line}}u] = 0u;
         counts[{{PickedUp * Line}}u] = 0u;
+        var cap = (ulong)arg(5u + 6u * arg(4u));
+        var is_over = 0ul;
         for (uint i = 0u; i < arg(4u); i++) {
             var made = &counts[{{LineOf(0, Made) * Line}}u + {{Each * Line}}u * i];
             var fact = 5u + 6u * i;
@@ -87,6 +91,8 @@ static class CudaFlowing
                 var needs = next * (copied + renewed) - room * renewed;
                 left = needs < left ? left - needs : 0ul;
             }
+            if (state[arg(2u)] != 0ul && (ulong)*made >= cap) { is_over = 1ul; }
+            next = min(next, max(room, 2ul * cap + 64ul));
             *made = min(*made, (uint)room);
             state[arg(fact + 1u)] = (ulong)*made;
             state[arg(fact + 2u)] = next;
@@ -100,6 +106,8 @@ static class CudaFlowing
                 each[{{Listed * Line}}u] = 0u;
             }
         }
+        if (is_over != 0ul) { state[arg(2u)] = 0ul; }
+        state[arg(6u + 6u * arg(4u))] = is_over;
         """);
 
     /// <summary>

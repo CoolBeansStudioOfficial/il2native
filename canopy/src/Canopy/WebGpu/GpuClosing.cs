@@ -8,12 +8,13 @@ namespace Canopy.WebGpu;
 static class GpuClosing
 {
     /// <summary>
-    /// The least links, links for each place, and starts times places for which rows of bits are taken. They are where rows of bits and lists crossed, or the smallest
-    /// graph measured if bits won there too, on random graphs on an RTX 4070 SUPER, 2026-12-25, lists and then bits: 8 links for each of 100 places, the least links and
-    /// pairs measured, 4.3 ms and 3.6; 2 links for each of 1,000 places, the fewest for each place measured, 10.5 and 6.8. Not measured: fewer than 800 links, fewer than 2
-    /// for each place, other shapes of graphs. Random programs vary all three.
+    /// How many facts the rounds of a closure may find before rows of bits are taken instead, which then begin anew, so that at most these are found twice. Rows of bits cost
+    /// about as much as lists of this many facts or less: on an RTX 4070 SUPER, 2026-12-25, they were faster already from 10,000 pairs, with 800 links (lists 4.3 ms, bits
+    /// 3.6). And the least links for each place: lists take one step for each fact that a link passes on, a row of bits one for each 32 starts whether they are there or not,
+    /// so with few links the rows are mostly empty words; with 2 for each of 1,000 places bits still won (10.5 ms and 6.8). Not measured: fewer than 2, other shapes of
+    /// graphs. Random programs vary both.
     /// </summary>
-    public const int FewestLinks = 800, LinksForPlace = 2, FewestFacts = 10_000;
+    public const int After = 10_000, LinksForPlace = 2;
 
     /// <summary>
     /// How many words all links together may cost: each is one operation, and a row of each node is as many words as there are 32 starts. Larger closures are often sparse,
@@ -126,7 +127,7 @@ static class GpuClosing
         """;
 
     /// <summary>
-    /// One, places, starts, links, what was found before, the most words that a run may use, whether the start is the column that is kept, the fewest facts, result, the least links for each place. The result is 1 if
+    /// One, places, starts, links, what was found before, the most words that a run may use, whether the start is the column that is kept, result, the least links for each place. The result is 1 if
     /// rows of bits are taken: the graph calls for them, and they take no more than an eighth of the memory and no more work than is allowed, whatever the groups are.
     /// </summary>
     public static readonly string Choose = Once("""
@@ -137,13 +138,11 @@ static class GpuClosing
         let words = (select(starts, places, is_first) + 31u) / 32u;
         let nodes = plus(places, select(0u, starts, is_first));
         let items = select(places, starts, is_first);
-        let fewest = script[7];
-        var is_used = script[9] == 0u || places <= links / max(script[9], 1u);
-        is_used = is_used && (fewest == 0u || (places > 0u && starts >= (fewest - 1u) / places + 1u));
+        var is_used = script[8] == 0u || places <= links / max(script[8], 1u);
         is_used = is_used && (nodes == 0u || words <= at(5u) / 8u / nodes);
         let work = plus(plus(nodes, links), plus(at(4u), items));
         is_used = is_used && words <= MOST_WORK / max(work, 1u);
-        heap[at(8u)] = select(0u, 1u, is_used);
+        heap[at(7u)] = select(0u, 1u, is_used);
         """.Replace("MOST_WORK", $"{MostWork}u"), Saturating);
 
     /// <summary>Rows, the first of the group of each, flags: whether a row is that first one.</summary>
