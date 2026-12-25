@@ -102,9 +102,9 @@ partial class CpuRun
     readonly Dictionary<Sort, (Divide Divide, List<Command> Parts)?> groupable = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>Groups that were found without sorting, and how many of the commands that want them are left.</summary>
-    sealed class Grouped(int order, int[] ids, int[] firsts)
+    sealed class Grouped(int order, int rows, int[] ids, int[] firsts)
     {
-        public readonly int Order = order;
+        public readonly int Order = order, Rows = rows;
         public readonly int[] Ids = ids, Firsts = firsts;
         public int Start = -1, Left;
     }
@@ -211,7 +211,7 @@ partial class CpuRun
     protected void Release(int column)
     {
         if (columns[column] is not { } array) return;
-        if (sorted?.Order == column) Forget();
+        if (sorted?.Order == column || sameWords == column) Forget();
         used -= SizeOf(array);
         columns[column] = null;
         if (!given.Contains(array)) arrays.Return(array);
@@ -305,11 +305,12 @@ partial class CpuRun
                 break;
             case Divide divide: Execute(divide); break;
             case Pick pick when grouped is { } found && pick.Order == found.Order && pick.Start == found.Start:
-                found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
+                if (pick.Last) Best(pick.Row, [], true, found);
+                else found.Firsts.CopyTo(NewNarrow(pick.Row, found.Firsts.Length), 0);
                 Used(found);
                 break;
             case PickBest best when grouped is { } found && best.Order == found.Order && best.Start == found.Start:
-                Best(best, found);
+                Best(best.Row, [.. best.Words.Select(columns.Narrow)], best.Last, found);
                 Used(found);
                 break;
             case GroupTotal total when grouped is { } found && total.Order == found.Order && total.Start == found.Start:
@@ -574,7 +575,7 @@ partial class CpuRun
     }
 
     /// <summary>From how many places on several cores are faster than one that goes in order.</summary>
-    const int ManyInOrder = 1 << 8;
+    const int ManyInOrder = 1 << 5;
 
     /// <summary>
     /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
@@ -1425,6 +1426,15 @@ partial class CpuRun
         }
 
         var rowBits = 32 - BitOperations.LeadingZeroCount((uint)(rows - 1));
+
+        // Words that are the same in every row leave the rows as they are.
+        if (bits.All(b => b == 0))
+        {
+            Number();
+            sameWords = sort.Order;
+            return;
+        }
+
         for (var (end, isFirst) = (words.Length, true); end > 0; isFirst = false)
         {
             var (first, size) = (end, 0);
@@ -1637,8 +1647,12 @@ partial class CpuRun
     /// <summary>What the last sort left, for as long as its order is needed.</summary>
     SortedKeys? sorted;
 
+    /// <summary>The order of the last sort whose words were the same in every row, so that all its rows are one group.</summary>
+    int sameWords = -1;
+
     void Forget()
     {
+        sameWords = -1;
         if (sorted is null) return;
         Return(sorted.Keys);
         sorted = null;
@@ -1653,7 +1667,7 @@ partial class CpuRun
         Forget();
         if (grouped is { } left) Return(left.Ids);
         grouped = null;
-        if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort);
+        if (!groupable.TryGetValue(sort, out var found)) groupable[sort] = found = Grouping.PartsOf(list, sort, lasts: true);
         var rows = counts[sort.Rows];
         if (found is not var (_, parts) || rows < Hashing.LeastRows) return false;
         var workers = this.workers.In(rows / this.workers.Grain >= Sorting.GrainsForCores);
@@ -1664,7 +1678,7 @@ partial class CpuRun
             return false;
         }
 
-        grouped = new(sort.Order, ids, firsts) { Left = parts.Count };
+        grouped = new(sort.Order, sort.Rows, ids, firsts) { Left = parts.Count };
         return true;
     }
 
@@ -1712,10 +1726,10 @@ partial class CpuRun
     /// <summary>The fewest rows for which what each group has is found by several cores.</summary>
     const int LeastShared = 1 << 16;
 
-    void Best(PickBest best, Grouped found)
+    /// <summary>The best row of each group that a table found, by some words: with none of them, the first or the last row.</summary>
+    void Best(int row, int[][] words, bool last, Grouped found)
     {
-        var (rows, groups) = (counts[best.Rows], found.Firsts.Length);
-        int[][] words = [.. best.Words.Select(columns.Narrow)];
+        var (rows, groups) = (counts[found.Rows], found.Firsts.Length);
         var ids = found.Ids;
         var parts = workers.Count == 1 || rows < LeastShared || (long)groups * workers.Count > rows / 4 ? 1 : workers.Count;
         var own = new int[parts][];
@@ -1728,7 +1742,7 @@ partial class CpuRun
                 if (chosen[ids[row]] is var before && (before < 0 || IsBetter(row, before)))
                     chosen[ids[row]] = row;
         });
-        var result = NewNarrow(best.Row, groups);
+        var result = NewNarrow(row, groups);
         own[0].CopyTo(result, 0);
         for (var p = 1; p < parts; p++)
             for (var g = 0; g < groups; g++)
@@ -1739,8 +1753,8 @@ partial class CpuRun
         {
             foreach (var word in words)
                 if (word[row] != word[than])
-                    return best.Last ? (uint)word[row] > (uint)word[than] : (uint)word[row] < (uint)word[than];
-            return best.Last ? row > than : row < than;
+                    return last ? (uint)word[row] > (uint)word[than] : (uint)word[row] < (uint)word[than];
+            return last ? row > than : row < than;
         }
     }
 
@@ -1764,6 +1778,14 @@ partial class CpuRun
     {
         var rows = counts[divide.Rows];
         var order = divide.Order < 0 ? null : columns.Narrow(divide.Order);
+        if (divide.Order >= 0 && divide.Order == sameWords && rows > 0)
+        {
+            counts[divide.Groups] = 1;
+            var one = NewNarrow(divide.Start, 2);
+            (one[0], one[1]) = (0, rows);
+            return;
+        }
+
         int[][] words = [.. divide.Words.Select(columns.Narrow)];
         var places = new long[workers.PartsOf(rows)];
         if (sorted is { } known && known.Order == divide.Order && known.ShiftFor(divide.Words) is var shift and >= 0)

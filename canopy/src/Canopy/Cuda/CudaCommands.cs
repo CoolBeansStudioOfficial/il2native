@@ -412,35 +412,34 @@ static class CudaCommands
         }
         """;
 
-    /// <summary>Rows, keys, places, counts.</summary>
-    public static readonly string CountKeys = OverKeys("if (key != none && lane == first) { atomicAdd(&words(3u)[key], popc(same)); }");
+    /// <summary>Rows, keys, places, counts. Counts how many rows each key has, one place further than the key.</summary>
+    /// <remarks>Lanes of a warp with the same key add once. The counts have one more entry than there are keys.</remarks>
+    public static readonly string CountKeys = OverKeys("if (key != none && lane == first) { atomicAdd(&words(3u)[key + 1u], popc(same)); }");
 
     /// <summary>
-    /// Rows, keys, places, counts, starts, values or 0, members, and where the state says that some key has several rows and that one has more
-    /// than <see cref="OrderKeys"/> orders, or 0 to say nothing. Rows take the first places that their key has left, so that they are mostly in order.
+    /// Rows, keys, places, counts, starts, values or 0, members. Before it, the starts are the totals of <see cref="CountKeys"/>'s counts, so that
+    /// each key's start stands one place further than the key. Rows add themselves there, which gives their place, and leaves where the key's
+    /// rows end. So afterwards the starts say where each key's rows begin. Each warp changes one number that is far away and not two.
     /// </summary>
     /// <remarks>
-    /// Nothing is written outside the members. A key of <see cref="CountKeys"/>'s count or more is left out by both, so <c>starts[key + 1]</c> is
-    /// there. Before lanes take their places, <c>left</c> is at least as many as they are and at most what the key has, so each place is at or after
-    /// <c>starts[key]</c> and before <c>starts[key + 1]</c>.
+    /// Rows take places from the first on, so that they are mostly in order. Nothing is written outside the members. A key of <c>places</c> or
+    /// more is left out here and in <see cref="CountKeys"/>, so <c>key + 1</c> is at most that. The places that the warps of one key get
+    /// begin at the key's start and are as many as the key has rows.
     /// </remarks>
     public static readonly string PlaceKeys = OverKeys("""
         uint left = 0u;
-        if (key != none && lane == first) {
-            left = atomicAdd(&words(3u)[key], 0u - popc(same));
-            if (arg(7u) != 0u && left > 1u) {
-                if (read(&state[arg(7u)]) == 0ul) { write(&state[arg(7u)], 1ul); }
-                if (left > LONGEST_ORDERED && read(&state[arg(8u)]) == 0ul) { write(&state[arg(8u)], 1ul); }
-            }
-        }
+        if (key != none && lane == first) { left = atomicAdd(&words(4u)[key + 1u], popc(same)); }
         left = shuffle(left, first);
-        if (key != none) { words(6u)[words(4u)[key + 1u] - left + before] = arg(5u) != 0u ? words(5u)[row] : row; }
-        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+        if (key != none) { words(6u)[left + before] = arg(5u) != 0u ? words(5u)[row] : row; }
+        """);
 
     /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order.</summary>
     const int LongestOrdered = 64;
 
-    /// <summary>Places, starts, members. Puts the members of each key in order, by insertion, which only looks where they are in order already.</summary>
+    /// <summary>
+    /// Places, starts, members, where the state says that some key has more rows than this puts in order. Puts the members of each key in
+    /// order, by insertion, which only looks where they are in order already.
+    /// </summary>
     /// <remarks>
     /// It goes over the places of keys, or over none, and the starts are one more. It reads and writes only from <c>from</c> to before <c>to</c>:
     /// <c>j</c> stays above <c>from</c> where <c>j - 1</c> is looked at, and at most <c>i</c>.
@@ -460,6 +459,8 @@ static class CudaCommands
                 }
                 if (j != i) { members[j] = value; }
             }
+        } else {
+            write(&state[arg(3u)], 1ul);
         }
         """);
 
