@@ -105,16 +105,16 @@ static class Components
         var apart = (long)links > (long)workers.Bounds.SampledLinks * rows ? Math.Max(links / Math.Max(2 * rows, 1), 2) : 1;
         if (workers.PartsOf(links) == 1)
         {
-            for (var i = 0; apart > 1 && i < links; i += apart) Join(i);
+            for (var i = 0; apart > 1 && i < links; i += apart) JoinAlone(i);
             if (apart > 1)
                 for (var i = 0; i < rows; i++) group[i] = group[group[i]];
-            for (var i = 0; i < links; i++) Join(i);
+            for (var i = 0; i < links; i++) JoinAlone(i);
 
             // Whatever a row knows comes before it, so in their order one look is enough.
             for (var i = 0; i < rows; i++) group[i] = group[group[i]];
             return;
 
-            void Join(int i)
+            void JoinAlone(int i)
             {
                 var (a, b) = (from[i], to[i]);
                 if ((uint)a >= (uint)rows || (uint)b >= (uint)rows || group[a] == group[b]) return;
