@@ -132,12 +132,12 @@ partial class CpuRun
         readonly int rows;
         readonly int[] bits;
         readonly int[]? values;
-        readonly bool isSmallest, isOrdered;
+        readonly bool isSmallest;
         readonly List<int> touched = [];
         readonly List<long> found = [], later = [];
-        readonly List<(int Fact, long Entry)> best = [];
         readonly CpuSpread spread;
         readonly CpuRows made;
+        readonly MonotoneQueue? queue;
         int[] next = new int[256];
 
         public Searching(CpuRun run, Push push, int rows)
@@ -154,9 +154,11 @@ partial class CpuRun
             }
 
             isSmallest = fact.IsSmallest;
-            isOrdered = push.Improving >= 0 && run.counts[push.Improving] == 0;
+            var isOrdered = push.Improving >= 0 && run.counts[push.Improving] == 0;
             own = run.columns.With(values is null ? [(fact.Known, bits)] : [(fact.Known, bits), (fact.Words, values)]);
-            spread = new CpuSpread { Left = int.MaxValue, Touched = touched, Found = values is null ? [] : [found] };
+            // With an order, what waits is taken straight from a queue, the best first.
+            queue = values is not null && isOrdered ? new MonotoneQueue(!isSmallest, [values]) : null;
+            spread = new CpuSpread { Left = int.MaxValue, Touched = touched, Queue = queue, Found = values is null || isOrdered ? [] : [found] };
             made = new CpuRows("") { Spread = spread };
         }
 
@@ -164,27 +166,11 @@ partial class CpuRun
         {
             touched.Clear();
             spread.Left = int.MaxValue;
+            queue?.Begin();
             Begin(spread, bits, values, isSmallest, rows, keys, words);
-            if (values is null) kernel(own, 0, 0, made);
-            else if (isOrdered) InOrder();
+            if (values is null || queue is not null) kernel(own, 0, 0, made);
             else InRounds();
             return Collect((int)(keys[0] >> 32), bits, values, isSmallest, touched);
-        }
-
-        /// <summary>Goes on with exactly the best that waits, so each row is gone on with once.</summary>
-        void InOrder()
-        {
-            var waiting = new MonotoneQueue(!isSmallest);
-            while (true)
-            {
-                foreach (var entry in found) waiting.Add(0, entry);
-                found.Clear();
-                if (waiting.Take(best).Count == 0) return;
-                if (2 * best.Count > next.Length) next = new int[4 * best.Count];
-                var count = 0;
-                foreach (var (_, entry) in best) count = Choose(entry, count);
-                if (count > 0) GoOn(count);
-            }
         }
 
         /// <summary>Goes on with all that is new, where a better value may still come of a worse one.</summary>

@@ -583,36 +583,13 @@ partial class CpuRun
     /// <returns>What is left for them.</returns>
     List<long>[] ImproveInOrder(Push push, int[][] words, bool isLargest, IReadOnlyList<CpuSpread> first)
     {
-        var most = workers.Count == 1 ? int.MaxValue : ManyInOrder;
-        var kernel = program.Cpu[push.Kernel];
-        var waiting = new MonotoneQueue(isLargest);
         List<long>[] found = [.. words.Select(_ => new List<long>())];
+        var waiting = new MonotoneQueue(isLargest, words, workers.Count == 1 ? int.MaxValue : ManyInOrder);
         foreach (var part in first)
             for (var f = 0; f < words.Length; f++)
                 foreach (var entry in part.Found[f]) waiting.Add(f, entry);
-        var (best, next) = (new List<(int Fact, long Entry)>(), new int[256]);
-        while (waiting.Count <= most && waiting.Take(best).Count > 0)
-        {
-            var count = 0;
-            if (2 * best.Count > next.Length) next = new int[4 * best.Count];
-            foreach (var (fact, entry) in best)
-            {
-                // A row may have got a better value since, which waits for itself.
-                var row = BestFirst.PlaceOf(entry);
-                if (words[fact].Length > 0 && (uint)words[fact][row] != (uint)entry) continue;
-                (next[count++], next[count++]) = (fact, row);
-            }
-
-            if (count == 0) continue;
-            counts[push.Rounds]++;
-            kernel(columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Given = new(next, 0, count), Found = found } });
-            for (var f = 0; f < found.Length; f++)
-            {
-                foreach (var entry in found[f]) waiting.Add(f, entry);
-                found[f].Clear();
-            }
-        }
-
+        program.Cpu[push.Kernel](columns, 0, 0, new("") { Spread = new() { Left = int.MaxValue, Queue = waiting } });
+        counts[push.Rounds] += waiting.Turns;
         foreach (var (fact, entry) in waiting.Rest) found[fact].Add(entry);
         return found;
     }

@@ -49,11 +49,15 @@ public sealed class CpuSpread
     /// <summary>For facts with values that several cores go on with at once: what this one still has to, the best first.</summary>
     internal BestTogether.Core? Order { get; init; }
 
+    /// <summary>For facts with values that one core goes on with in order: what waits.</summary>
+    internal MonotoneQueue? Queue { get; init; }
+
     int taken;
 
     /// <summary>Takes the next of what was given, or the fact that was found last.</summary>
     public bool Take(out int fact, out int row)
     {
+        if (Queue is not null) return Queue.Take(out fact, out row);
         if (Order is not null) return Order.Take(out fact, out row);
         if (Given.Array is { } given)
         {
@@ -131,6 +135,12 @@ public sealed class CpuSpread
     void Wait(int fact, int row, uint word)
     {
         if (fact < 0) return;
+        if (Queue is not null)
+        {
+            Queue.Add(fact, BestFirst.Entry(row, word));
+            return;
+        }
+
         if (Order is not null)
         {
             Order.Add(fact, row, word);

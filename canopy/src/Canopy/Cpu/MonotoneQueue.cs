@@ -11,7 +11,7 @@ namespace Canopy.Cpu;
 /// for the Shortest Path Problem", 1990).
 /// </summary>
 /// <param name="isLargest">Whether the largest word has the lowest rank.</param>
-sealed class MonotoneQueue(bool isLargest)
+sealed class MonotoneQueue(bool isLargest, int[][] words, int most = int.MaxValue)
 {
     /// <summary>How many ranks have a bucket of their own, a power of two.</summary>
     const int Window = 1 << 12;
@@ -29,6 +29,48 @@ sealed class MonotoneQueue(bool isLargest)
     int nearCount, farCount;
 
     public int Count => nearCount + farCount;
+
+    /// <summary>The entries of one rank that are being taken one by one, and how many of them have been.</summary>
+    readonly List<(int Fact, long Entry)> batch = [];
+
+    int taken;
+
+    /// <summary>Begins again from the lowest rank there is, when nothing waits any more.</summary>
+    public void Begin()
+    {
+        (current, divided, lowestFar, taken) = (0, 0, uint.MaxValue, 0);
+        batch.Clear();
+    }
+
+    /// <summary>How many times it has gone on to entries that waited.</summary>
+    public int Turns { get; private set; }
+
+    /// <summary>
+    /// Takes the next of the best entries. One whose place has a better value since it was added is left out, as that one waits
+    /// for itself. It gives nothing once more wait than it is for.
+    /// </summary>
+    public bool Take(out int fact, out int place)
+    {
+        while (true)
+        {
+            if (taken == batch.Count)
+            {
+                if (Count == 0 || Count > most)
+                {
+                    (fact, place) = (0, 0);
+                    return false;
+                }
+
+                Take(batch);
+                taken = 0;
+                Turns++;
+            }
+
+            var (of, entry) = batch[taken++];
+            (fact, place) = (of, BestFirst.PlaceOf(entry));
+            if (words[of].Length == 0 || (uint)words[of][place] == (uint)entry) return true;
+        }
+    }
 
     uint RankOf(long entry) => isLargest ? ~(uint)entry : (uint)entry;
 
@@ -58,10 +100,10 @@ sealed class MonotoneQueue(bool isLargest)
     void Place(int fact, long entry) => far[32 - BitOperations.LeadingZeroCount(RankOf(entry) ^ divided)].Add((fact, entry));
 
     /// <summary>Everything that is still there, in no order.</summary>
-    public IEnumerable<(int Fact, long Entry)> Rest => near.Where(b => b is not null).SelectMany(b => b!).Concat(far.SelectMany(b => b));
+    public IEnumerable<(int Fact, long Entry)> Rest => batch.Skip(taken).Concat(near.Where(b => b is not null).SelectMany(b => b!)).Concat(far.SelectMany(b => b));
 
-    /// <summary>All entries of the lowest rank there is, or none. They are valid until the next call.</summary>
-    public List<(int Fact, long Entry)> Take(List<(int Fact, long Entry)> result)
+    /// <summary>All entries of the lowest rank there is, or none.</summary>
+    List<(int Fact, long Entry)> Take(List<(int Fact, long Entry)> result)
     {
         result.Clear();
         var first = nearCount > 0 ? Next() : 0;
