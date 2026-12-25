@@ -37,6 +37,9 @@ sealed partial class Divider
         Apply(rows, [from, to], w => Tell(w, step.Partition, divided.Tells[(step.Partition, closure.Body)]));
         var (found, columns) = (Count(), new[] { Column(), Column() });
         closed[table.Name] = (found, columns);
+
+        // What rules say of it to the kernel of a flow is called by these.
+        foreach (var (number, i) in ((int[])[found, .. columns]).Index()) named[closure.Body with { As = Parameter.CloseClosure, Part = i + 1 }] = number;
         return [closure.Kept, 1 - closure.Kept, candidates[closure.Kept], candidates[1 - closure.Kept], rows.Rows, from, to, closure.IsKeptSigned ? 1 : 0, closure.IsMovedSigned ? 1 : 0, found, .. columns];
     }
 

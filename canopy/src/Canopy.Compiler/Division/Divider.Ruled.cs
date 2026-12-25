@@ -233,7 +233,6 @@ sealed partial class Divider
             }
             else
             {
-                if (command.Do is CommandKind.Flow or CommandKind.Advance) arguments[^1] = closing.ToList();
                 Command(command.Do, arguments);
             }
 
