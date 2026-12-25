@@ -1056,4 +1056,65 @@ public class RoundTests
             foreach (var device in devices) Agreement.SameSolved(type, input, expected, device, device.Name);
         }
     }
+
+    [Fact]
+    public void Lengths_of_what_has_parts_and_names_agree()
+    {
+        // In the kernels of all rules together, one of the lookups needs no list, while the list of another one is made once before the repeat.
+        var program = Build.Load("""
+            using Canopy;
+            [Table] public readonly partial record struct Node(int Parts);
+            [Table] public readonly partial record struct Part(Ref<Node> Of, Ref<Node> Child, int Number);
+            [Table] public readonly partial record struct Named(Ref<Node> Variable, Ref<Node> Value);
+            [Fact(Combine.Max)] public readonly partial record struct Numbered(Ref<Part> Part, int Number);
+            [Fact(Combine.Only)] public readonly partial record struct LengthOf(Ref<Node> Node, int Length);
+            [Fact(Combine.Only)] public readonly partial record struct LengthUpTo(Ref<Node> Node, int Number, int Length);
+            static class Numbering
+            {
+                [Rule] static Facts<Numbered> All(Table<Part> parts) => from part in parts.Rows select new Numbered(part, part.Number);
+            }
+            [Repeat(BoundedBy = "how deep nodes are inside each other")]
+            static class Measuring
+            {
+                [Rule] static Facts<LengthOf> Single(Table<Node> nodes) => from node in nodes.Rows where node.Parts == 0 select new LengthOf(node, 1);
+                [Rule] static Facts<LengthOf> ByName(Table<Named> names) => from name in names from length in name.Value.LengthOf select new LengthOf(name.Variable, length + 1);
+                [Rule] static Facts<LengthUpTo> First(Table<Part> parts) =>
+                    from part in parts.Rows from number in part.Numbered where number == 0 from length in part.Child.LengthOf select new LengthUpTo(part.Of, number, length + 1);
+                [Rule] static Facts<LengthUpTo> Next(Table<LengthUpTo> all, Table<Part> parts) =>
+                    from part in parts.Rows
+                    from number in part.Numbered
+                    join before in all on new { Node = part.Of, Number = number - 1 } equals new { before.Node, before.Number }
+                    from length in part.Child.LengthOf
+                    select new LengthUpTo(part.Of, number, before.Length + length);
+                [Rule] static Facts<LengthOf> Last(Table<LengthUpTo> all) => from one in all where one.Number == one.Node.Parts - 1 select new LengthOf(one.Node, one.Length);
+            }
+            [Stage(Reads = [typeof(Part)], Rules = [typeof(Numbering)])] public static class First;
+            [Stage(Reads = [typeof(Node), typeof(Part), typeof(Named), typeof(Numbered)], Rules = [typeof(Measuring)])] public static class S;
+            [Pipeline(Inputs = [typeof(Node), typeof(Part), typeof(Named)], Stages = [typeof(First), typeof(S)], Outputs = [typeof(LengthOf), typeof(LengthUpTo)])] public static partial class All;
+            public static class Host
+            {
+                // A third of the nodes have no parts, a third are made of earlier ones, and a third are names of earlier ones, which say -1 parts.
+                public static object Nodes()
+                {
+                    const int size = 300;
+                    var input = new All.Input();
+                    var nodes = input.Node.Reserve(size);
+                    var random = new System.Random(3);
+                    for (var i = 0; i < size; i++)
+                    {
+                        var parts = i < 3 || i % 3 != 1 ? 0 : 1 + random.Next(3);
+                        input.Node[nodes[i]] = new(i > 3 && i % 3 == 2 ? -1 : parts);
+                        for (var j = 0; j < parts; j++) input.Part.Add(new(nodes[i], nodes[random.Next(i)], j));
+                        if (i > 3 && i % 3 == 2) input.Named.Add(new(nodes[i], nodes[i - 1]));
+                    }
+
+                    return input;
+                }
+            }
+            """);
+        var type = program.GetType("All")!;
+        var input = program.GetType("Host")!.GetMethod("Nodes")!.Invoke(null, null)!;
+        var expected = Agreement.Run(type, input, Device.Scalar);
+        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+    }
 }
