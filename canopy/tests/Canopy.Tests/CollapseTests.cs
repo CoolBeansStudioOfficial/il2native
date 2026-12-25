@@ -104,4 +104,31 @@ public class CollapseTests
         Canopy.Cpu.Components.Find(from, to, Links, several, Rows, new(8, 1 << 10), new());
         Assert.Equal(one, several);
     }
+
+    // Where links are many, some of them are joined first, and rows that are in order of their lists need no lists to be made.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public void Joining_some_links_first_and_lists_of_rows_in_order_change_nothing(int cores)
+    {
+        const int Rows = 20_000;
+        var random = new Random(2);
+        foreach (var links in new[] { 0, 1, 100, 9_000, 200_000 })
+        {
+            var (from, to) = (new int[links], new int[links]);
+            for (var i = 0; i < links; i++) (from[i], to[i]) = (random.Next(Rows / (1 + i % 3)), random.Next(Rows));
+            var (all, some) = (new int[Rows], new int[Rows]);
+            var workers = new Canopy.Cpu.Workers(cores, 1 << 10);
+            Canopy.Cpu.Components.Unite(from, to, links, all, Rows, workers with { Bounds = new() { SampledLinks = int.MaxValue } });
+            Canopy.Cpu.Components.Unite(from, to, links, some, Rows, workers with { Bounds = new() { SampledLinks = 0 } });
+            Assert.Equal(all, some);
+
+            Array.Sort(from);
+            var (places, starts, sorted) = (Rows / 2, new int[Rows / 2 + 1], new int[Rows / 2 + 1]);
+            var expected = Canopy.Cpu.Lists.Make(new Canopy.Cpu.ByColumn(from, to), links, places, starts, n => new int[n], workers, new());
+            var members = Canopy.Cpu.Lists.MakeSorted(from, to, links, places, sorted, n => new int[n], workers);
+            Assert.Equal(starts, sorted);
+            Assert.Equal(expected, members);
+        }
+    }
 }

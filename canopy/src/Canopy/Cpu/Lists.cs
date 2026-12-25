@@ -214,6 +214,43 @@ static class Lists
     }
 
     /// <summary>
+    /// The same for rows that are in the order of their lists already, as the rows of many tables are: their lists are the rows one after another, so
+    /// only where each begins has to be found. Null if they are not in order, or some are in a list before the first. One look through the rows says so,
+    /// which stops at the first that is out of order.
+    /// </summary>
+    public static int[]? MakeSorted(int[] keys, int[]? values, int rows, int places, int[] starts, Func<int, int[]> makeMembers, Workers workers)
+    {
+        if (rows > 0 && keys[0] < 0) return null;
+        var isMixed = false;
+        workers.For(rows, (_, from, to) =>
+        {
+            for (var i = Math.Max(from, 1); i < to && !Volatile.Read(ref isMixed); i++)
+                if (keys[i - 1] > keys[i])
+                    Volatile.Write(ref isMixed, true);
+        });
+        if (isMixed) return null;
+
+        // The row at which the key rises says where the lists after that of the row before begin.
+        workers.For(rows, (_, from, to) =>
+        {
+            for (var (i, before) = (from, from == 0 ? -1 : keys[from - 1]); i < to; before = keys[i++])
+            {
+                if (keys[i] == before) continue;
+                for (var list = before + 1L; list <= Math.Min(keys[i], places); list++) starts[list] = i;
+            }
+        });
+        for (var list = (rows == 0 ? -1 : (long)keys[rows - 1]) + 1; list <= places; list++) starts[list] = rows;
+        var members = makeMembers(starts[places]);
+        workers.For(starts[places], (_, from, to) =>
+        {
+            if (values is not null) Array.Copy(values, from, members, from, to - from);
+            else
+                for (var i = from; i < to; i++) members[i] = i;
+        });
+        return members;
+    }
+
+    /// <summary>
     /// Whether the starts and the members are more than the last cache holds, so that even one core is faster if it first brings the rows
     /// together whose lists are near each other.
     /// </summary>
