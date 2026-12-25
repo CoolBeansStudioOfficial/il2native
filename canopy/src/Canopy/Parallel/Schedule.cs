@@ -99,7 +99,11 @@ public sealed record Apply(int Kernel, int Rows, int Scale, int[] Reads, int[] C
 public sealed record Keep(int Flags, int Rows, int Kept, int Index) : Command;
 
 /// <summary>Gives each row as many rows as its count says, numbered from its start.</summary>
-public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row) : Command;
+/// <param name="Places">
+/// Where the rows of each begin among those made, with their number after the last. With it the owners and the rows are not stored, so that
+/// they are -1: the one kernel that reads them finds them in this.
+/// </param>
+public sealed record Expand(int Start, int Count, int Rows, int Expanded, int Owner, int Row, int? Places = null) : Command;
 
 /// <summary>Puts rows in the order of their words, first to last, each unsigned. Equal rows stay in order.</summary>
 public sealed record Sort(int[] Words, int Rows, int Order) : Command;

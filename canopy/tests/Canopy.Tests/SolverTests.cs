@@ -344,8 +344,10 @@ public class SolverTests(Xunit.Abstractions.ITestOutputHelper log)
         // What was solved away is listed, with what took it in.
         Assert.Equal(3, solved.Costs.Count);
         Assert.All(solved.Costs, c => Assert.Equal((cost.Operation, TimeSpan.Zero), (c.Operation, c.Time)));
-        Assert.All(solved.Operations, o => Assert.Equal(Standing.Proven, o.Standing));
-        Assert.Contains(solved.Operations, o => o.Name == "Along");
+        // One core cannot do with less than a look at each row. The record is for several cores too, where states that stay apart leave most of them idle.
+        var along = Assert.Single(solved.Operations);
+        Assert.Equal(("Along", Standing.BestKnown), (along.Name, along.Standing));
+        Assert.NotNull(along.Source);
 
         var unsolved = Encoded.Run(input, Device.SingleCore, new() { Unsolved = true });
         Assert.Equal(3, unsolved.Costs.Count(c => !c.Rule.Contains(' ')));
