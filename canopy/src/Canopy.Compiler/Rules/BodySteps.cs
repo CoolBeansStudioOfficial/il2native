@@ -222,6 +222,9 @@ public enum Happening
     /// <summary>What a column has as soon as there is something, or after some time. And what it had before one was taken from it.</summary>
     Await, TakeOne,
 
+    /// <summary>A number is put where another one is if that is still there, and one is taken in order with what was written. Only cards do these.</summary>
+    Swap, TakeOrdered,
+
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     Vary, Set, Look,
 

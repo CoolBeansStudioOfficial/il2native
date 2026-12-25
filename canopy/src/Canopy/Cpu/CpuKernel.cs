@@ -57,6 +57,23 @@ public sealed class CpuRows
 
     internal Array[] Columns { get; }
 
+    /// <summary>Where rows go that are facts of a growing table, which takes them a batch at a time.</summary>
+    internal Grown.Claimer? Into { get; private init; }
+
+    /// <summary>Rows of a growing fact, which are written into what a claimer keeps.</summary>
+    internal CpuRows(Grown.Claimer into)
+    {
+        (Into, kinds, Columns) = (into, "", new Array[into.Columns]);
+        into.Begin(this);
+    }
+
+    /// <summary>Says where the next rows go, and for how many there is room there.</summary>
+    internal void GoOn(Array[] columns, int count, int size)
+    {
+        columns.CopyTo(Columns, 0);
+        (Count, Size) = (count, size);
+    }
+
     /// <summary>How many rows there are.</summary>
     public int Count { get; set; }
 
@@ -124,6 +141,12 @@ public sealed class CpuRows
     public void Grow(int made, int more = 0)
     {
         Count = made;
+        if (Into is { } claimer)
+        {
+            claimer.Take(this, more);
+            return;
+        }
+
         if (IsSet && Size >= nextLook) LeaveOut();
         if (Count <= Size / 2 && Count <= Size - more) return;
         var larger = Math.Max(checked(2 * Size), checked(Count + more));
@@ -262,6 +285,8 @@ public sealed class CpuColumns
         get => columns[column];
         set => columns[column] = value;
     }
+
+    internal int Length => columns.Length;
 
     /// <summary>How many rows a table has.</summary>
     public int Rows(int count) => counts[count];
