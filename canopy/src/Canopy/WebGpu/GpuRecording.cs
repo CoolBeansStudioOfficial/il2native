@@ -396,14 +396,25 @@ sealed class GpuRecording
 
     /// <summary>Room for what the workgroups of a kernel that does it all in one pass say, zero at first. It is free to use after a pause.</summary>
     /// <param name="words">How many words say a total.</param>
-    int Said(int rows, int words)
+    Saying Said(int rows, int words)
     {
-        var (said, count, blocks) = (NewSlot(), NewCount(), NewCount());
+        var (total, two, count, blocks) = (NewSlot(), NewCount(), NewCount(), NewCount());
         Add(Step.Divide, blocks, rows, GpuCommands.RowsAtOnce);
         Add(Step.Scale, count, blocks, words, words);
-        Place(said, count);
-        Run(GpuCommands.Fill, count, [count, said, 0]);
-        return said;
+        Add(Step.Scale, two, Rows(Schedule.One), 2);
+        Place(total, two);
+        Run(GpuCommands.Fill, two, [two, total, 0]);
+        return new(total, count);
+    }
+
+    /// <summary>A place for the total of all rows, in its second word, and where the state says how much workgroups say.</summary>
+    readonly record struct Saying(int Total, int Words);
+
+    /// <summary>Adds a kernel that does it all in one pass, after what its workgroups say has been cleared.</summary>
+    void RunAtOnce(Saying said, string command, int rows, int[] numbers, int least = 0)
+    {
+        Run(GpuCommands.ClearSaid, said.Words, [said.Words]);
+        Run(command, rows, numbers, group: GpuCommands.RowsAtOnce, least: least);
     }
 
     /// <summary>Writes the totals of a column of small numbers before each row into the places, one entry more than there are rows.</summary>
@@ -417,8 +428,8 @@ sealed class GpuRecording
 
         var said = Said(rows, 2);
         yield return default;
-        Run(GpuCommands.TotalsAtOnce, rows, [rows, source, said, places], group: GpuCommands.RowsAtOnce, least: 1);
-        finished.Add(said);
+        RunAtOnce(said, GpuCommands.TotalsAtOnce, rows, [rows, source, said.Total, places], least: 1);
+        finished.Add(said.Total);
     }
 
     /// <summary>A new place for those totals.</summary>
@@ -1313,10 +1324,10 @@ sealed class GpuRecording
                 var said = Said(Rows(keep.Rows), 2);
                 yield return default;
                 PlaceColumn(keep.Index, Rows(keep.Rows));
-                Run(GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said, Slot(keep.Index)], group: GpuCommands.RowsAtOnce);
+                RunAtOnce(said, GpuCommands.KeepAtOnce, Rows(keep.Rows), [Rows(keep.Rows), Slot(keep.Flags), said.Total, Slot(keep.Index)]);
                 yield return default;
-                finished.Add(said);
-                Add(Step.Read, Rows(keep.Kept), said, Rows(Schedule.One));
+                finished.Add(said.Total);
+                Add(Step.Read, Rows(keep.Kept), said.Total, Rows(Schedule.One));
                 break;
             }
 
@@ -1357,10 +1368,10 @@ sealed class GpuRecording
                     var said = Said(rows, 2);
                     yield return default;
                     PlaceColumn(divide.Start, rows, more: 1);
-                    Run(GpuCommands.StartsAtOnce, rows, [rows, flags, said, Slot(divide.Start)], group: GpuCommands.RowsAtOnce, least: 1);
+                    RunAtOnce(said, GpuCommands.StartsAtOnce, rows, [rows, flags, said.Total, Slot(divide.Start)], least: 1);
                     yield return default;
-                    finished.AddRange([flags, said]);
-                    Add(Step.Read, Rows(divide.Groups), said, Rows(Schedule.One));
+                    finished.AddRange([flags, said.Total]);
+                    Add(Step.Read, Rows(divide.Groups), said.Total, Rows(Schedule.One));
                     break;
                 }
 
@@ -1398,8 +1409,8 @@ sealed class GpuRecording
                 PlaceColumn(running.Before, Rows(running.Rows));
                 var said = Said(Rows(running.Rows), 4);
                 yield return default;
-                Run(GpuCommands.RunningAtOnce, Rows(running.Rows), [Rows(running.Rows), Slot(running.Amount), said, Slot(running.Before)], group: GpuCommands.RowsAtOnce);
-                finished.Add(said);
+                RunAtOnce(said, GpuCommands.RunningAtOnce, Rows(running.Rows), [Rows(running.Rows), Slot(running.Amount), said.Total, Slot(running.Before)]);
+                finished.Add(said.Total);
                 break;
             }
 
@@ -1489,9 +1500,9 @@ sealed class GpuRecording
                 var places = PlaceTotals(words);
                 var said = Said(words, 2);
                 yield return default;
-                Run(GpuCommands.BitTotalsAtOnce, words, [words, Slot(unpack.Bits), said, places], group: GpuCommands.RowsAtOnce, least: 1);
+                RunAtOnce(said, GpuCommands.BitTotalsAtOnce, words, [words, Slot(unpack.Bits), said.Total, places], least: 1);
                 yield return default;
-                finished.AddRange([said, places]);
+                finished.AddRange([said.Total, places]);
                 Add(Step.Read, Rows(unpack.Kept), places, words);
                 PlaceColumn(unpack.Index, Rows(unpack.Kept));
                 Run(GpuCommands.UnpackEach, words, [words, Slot(unpack.Bits), places, Slot(unpack.Index)]);

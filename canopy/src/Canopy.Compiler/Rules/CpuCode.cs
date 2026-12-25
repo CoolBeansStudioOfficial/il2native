@@ -22,6 +22,7 @@ static class CpuCode
     {
         // Arrays and sums are made before the first row.
         Filling.Lines => line.Do is Act.NewArray or Act.MeetNew ? Write.Nothing
+            : place.Spot.Outer == Role.Direct ? Direct(place, line, place.Spot.Depth + line.Depth)
             : place.Spot.Outer != Role.Ahead ? Code(line, place.Spot.Depth + line.Depth)
             : Asked(place, line, place.Spot.Depth + line.Depth),
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
@@ -40,6 +41,17 @@ static class CpuCode
         place.Of is not { } body || body.AheadEnd is not { } end || body.Lines.IndexOf(line) > body.Lines.IndexOf(end) ? Write.Nothing
         : line.Do == Act.Place ? Texts.Indent(depth) + Write.Text("x") + Number(line.A) + (place.Item == 0 ? Write.Text(".Ask(c") + Number(line.A) + Write.Text(".Numbers") : Write.Text(".AskMembers(c") + Number(line.A) + Write.Text(".Numbers, c") + Number(body.AheadMembers ?? 0))
             + Write.Text(", ")
+        : Code(line, depth);
+
+    /// <summary>
+    /// A line of a body where the first lookup is in a table: the rows of a place begin at half of it, rounded up, so that none are there or
+    /// one, which has the key and is the row. So neither starts nor rows are read.
+    /// </summary>
+    static Write Direct(Ref<Filled> place, Ref<Instruction> line, int depth) =>
+        place.Of is not { } body || body.FirstDoing is not { } first ? Code(line, depth)
+        : line.Do == Act.Load && line.B == 0 && line.A == first.A ? Let(line, depth) + Write.Text("(") + Of(line, 0) + Write.Text(" + 1) >> 1;\n")
+        : line.Do == Act.HasKey && line.A == first.A ? Let(line, depth) + Write.Text("true || x") + Number(line.A) + Write.Text(".Has(") + Column(line.B) + Write.Text(", ") + Of(line, 0)
+        : line.Do == Act.RowOf && line.A == first.A ? Let(line, depth) + Of(line, 0) + Write.Text(";\n")
         : Code(line, depth);
 
     static Write Code(Ref<Instruction> line, int depth) =>

@@ -252,7 +252,7 @@ sealed partial class GpuSession : IDisposable
     readonly List<nint> recorded = [];
 
     readonly Dictionary<(ParallelProgram, int), IReadOnlyList<nint>> kernels = [];
-    readonly Buffer heap = new(), state = new(), arguments = new(), result = new(), answer = new(), resolved = new();
+    readonly Buffer heap = new(), state = new(), arguments = new(), result = new(), answer = new(), resolved = new(), said = new();
 
     GpuSession(GpuApi api, int firstRounds, int mostBits)
     {
@@ -330,7 +330,11 @@ sealed partial class GpuSession : IDisposable
         var recording = prepared.Recording;
         Asked = (ulong)room * 4;
         if (Asked > MostBytes) throw new DeviceLostException(DeviceLostException.NoMemory);
-        Reserve(heap, (ulong)room * 4, Storage | CopySource | CopyTarget);
+        // A kernel may see the heap as entries of four words.
+        Reserve(heap, (ulong)(room + 3 & ~3L) * 4, Storage | CopySource | CopyTarget);
+
+        // Two or four words for each workgroup of a kernel that finds totals in one pass, and as many before them.
+        Reserve(said, ((heap.Size / 4 / GpuCommands.RowsAtOnce) + 2) * 16, Storage);
         Reserve(state, (ulong)initial.Length * 4, Storage | CopySource | CopyTarget);
         Reserve(arguments, (ulong)recording.Works * 12, Storage | Indirect);
         Reserve(result, (ulong)results * 4, Storage | CopySource);
@@ -440,6 +444,7 @@ sealed partial class GpuSession : IDisposable
         ]);
         var toArguments = api.Group(secondLayout, [(arguments.Handle, 0, arguments.Size)]);
         var toResult = api.Group(secondLayout, [(result.Handle, 0, result.Size)]);
+        var toSaid = api.Group(secondLayout, [(said.Handle, 0, said.Size)]);
         recorded.Clear();
         var passes = new List<int>();
         var isOpen = false;
@@ -492,7 +497,7 @@ sealed partial class GpuSession : IDisposable
             Record(GpuOp.First, first, (nint)((uint)step.Script * 4));
 
             // A kernel may not be able to write the arguments that say how much it does.
-            var other = step.Work < 0 ? toArguments : toResult;
+            var other = step.Work < 0 ? toArguments : GpuCommands.IsSaying(step.Command) ? toSaid : toResult;
             if (other != second) Record(GpuOp.Second, second = other);
             if (step.Work < 0) Record(GpuOp.Dispatch);
             else Record(GpuOp.Indirect, arguments.Handle, step.Work * 12);
@@ -511,6 +516,7 @@ sealed partial class GpuSession : IDisposable
         api.ReleaseGroup(first);
         api.ReleaseGroup(toArguments);
         api.ReleaseGroup(toResult);
+        api.ReleaseGroup(toSaid);
         return isTimed ? passes : [];
     }
 
@@ -531,7 +537,7 @@ sealed partial class GpuSession : IDisposable
 
     public void Dispose()
     {
-        foreach (var buffer in (Buffer[])[heap, state, arguments, result, answer, resolved, .. programs.Values.Select(p => p.Kernels).Select(k => k.Script)]) Free(buffer);
+        foreach (var buffer in (Buffer[])[heap, state, arguments, result, answer, resolved, said, .. programs.Values.Select(p => p.Kernels).Select(k => k.Script)]) Free(buffer);
         foreach (var pipeline in views.Values.SelectMany(v => v.Commands.Values).Concat(kernels.Values.SelectMany(k => k))) api.ReleasePipeline(pipeline);
         if (times != 0) api.ReleaseTimestamps(times);
         foreach (var view in views.Values)

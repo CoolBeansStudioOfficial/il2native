@@ -102,6 +102,9 @@ public enum Role
     /// What a kernel of the CPU asks the cache for before it works on some rows: where the rows of a lookup begin, and then where they are.
     /// </summary>
     Ahead,
+
+    /// <summary>What a row of a kernel of the CPU does where its first lookup is in a table of keys: the rows of a place are the place itself.</summary>
+    Direct,
 }
 
 /// <summary>
@@ -451,6 +454,17 @@ public static class Framing
         from members in body.AheadMembers
         from kernel in body.Whole
         select new Repeated(kernel, Role.Ahead, 0, body, 0, first.A, members, 0, 0);
+
+    // A key of one word that no two rows share may be in a table, which only a run knows. Then there is nothing to read of starts or rows.
+    [Rule]
+    static Facts<Repeated> Directly(Table<Filler> fillers) =>
+        from body in fillers.Rows
+        where body.AheadEnd is not null
+        from first in body.FirstDoing
+        from members in body.AheadMembers
+        from kernel in body.Whole
+        where kernel.Role == Role.Stream
+        select new Repeated(kernel, Role.Direct, 0, body, 0, first.A, members, 0, 0);
 
     [Rule]
     static Facts<Repeated> AsksMembers(Table<Filler> fillers) =>

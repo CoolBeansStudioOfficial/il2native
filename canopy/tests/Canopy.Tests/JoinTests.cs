@@ -301,7 +301,7 @@ public class JoinTests
             """;
         var (compiled, errors) = Build.Compile(Source);
         Assert.Empty(errors);
-        foreach (var kept in (string[])["Folds: 1", "Folds: 2", "Folds: 3"]) Assert.Contains(compiled.SyntaxTrees, t => t.ToString().Contains(kept));
+        foreach (var written in (string[])["Folds: 1", "Folds: 2", "Folds: 3", ".IsTable"]) Assert.Contains(compiled.SyntaxTrees, t => t.ToString().Contains(written));
         var assembly = Build.Load(Source);
         var pipeline = assembly.GetType("Totals")!;
         var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size])!;

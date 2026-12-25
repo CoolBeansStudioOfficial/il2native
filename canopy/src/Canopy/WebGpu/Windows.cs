@@ -21,7 +21,11 @@ static class Windows
     {
         if (windows == 1) return text;
         var isShared = text.Contains("heap: array<atomic<u32>>", StringComparison.Ordinal);
-        var element = isShared ? "atomic<u32>" : "u32";
+        var isFours = text.Contains("heap: array<vec4<u32>>", StringComparison.Ordinal);
+        var element = isShared ? "atomic<u32>" : isFours ? "vec4<u32>" : "u32";
+
+        // A window has as many words whatever its entries are.
+        if (isFours) bits -= 2;
         var declaration = $"@group(0) @binding(0) var<storage, read_write> heap: array<{element}>;";
         var body = text.Remove(text.IndexOf(declaration, StringComparison.Ordinal), declaration.Length);
         var all = new StringBuilder();
@@ -35,8 +39,10 @@ static class Windows
 
         for (var i = 0; i < windows; i++) all.Append($"@group(0) @binding({(i == 0 ? 0 : FirstBinding + i - 1)}) var<storage, read_write> heap{i}: array<{element}>;\n");
         var used = Rewritten(body);
-        Function("load", "", "u32", place => isShared ? $"return atomicLoad(&{place});" : $"return {place};");
-        Function("store", ", value: u32", "", place => isShared ? $"atomicStore(&{place}, value);" : $"{place} = value;");
+        var entry = isFours ? "vec4<u32>" : "u32";
+        Function("load", "", entry, place => isShared ? $"return atomicLoad(&{place});" : $"return {place};");
+        Function("store", $", value: {entry}", "", place => isShared ? $"atomicStore(&{place}, value);" : $"{place} = value;");
+        if (isFours) Function("part", ", which: u32, value: u32", "", place => $"{place}[which] = value;");
         if (isShared)
         {
             foreach (var change in Changes) Function(change, ", value: u32", "u32", place => $"return atomic{change}(&{place}, value);");
@@ -80,6 +86,23 @@ static class Windows
             }
 
             result.Append(text, at, next - at);
+
+            // A store into one word of an entry of four.
+            if (At(end) == '[')
+            {
+                var (after, open) = (end + 1, 1);
+                for (; open > 0; after++) open += text[after] switch { '[' => 1, ']' => -1, _ => 0 };
+                var assigned = after;
+                while (At(assigned) == ' ') assigned++;
+                if (At(assigned) == '=' && At(assigned + 1) != '=')
+                {
+                    var last = text.IndexOf(';', assigned);
+                    result.Append($"heap_part({place}, {text[(end + 1)..(after - 1)]}, {Rewritten(text[(assigned + 1)..last].Trim())})");
+                    at = last;
+                    continue;
+                }
+            }
+
             var stop = end;
             while (At(stop) == ' ') stop++;
             var equals = At(stop) is '=' ? stop : At(stop + 1) is '=' && At(stop) is '+' or '-' or '|' or '&' or '^' ? stop + 1 : -1;

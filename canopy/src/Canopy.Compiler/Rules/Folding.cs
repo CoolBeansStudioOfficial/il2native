@@ -40,6 +40,9 @@ static class CarriedMultiplying
         select new CarriedUpTo(one.Owner, one.Place + 1, Math.Min(one.Count * state.Number, int.MaxValue));
 }
 
+/// <summary>A field of a result of a fold whose columns the kernels write after all others.</summary>
+[Fact(Combine.Any)] public readonly partial record struct FoldLast(Ref<Partition> In, int Step, int Item, int Field);
+
 [Stage(Reads = [typeof(CarriedCount), typeof(SolutionStates), typeof(Node), typeof(Owner), typeof(Together)], Rules = [typeof(CarriedMultiplying)])]
 public static class StateCounting
 {
@@ -474,6 +477,11 @@ public static class FoldDividing
     [Rule] static Facts<StoredOf> PieceColumns(Table<FoldedResult> results) => from one in results.Rows where one.Goes == Landing.Bytes from slot in one.Of.In.Slots.Part(1, 4).Rows select new StoredOf(one, 2, slot.Number, Stored.Narrow);
 
     [Rule] static Facts<StoredOf> FlagColumns(Table<FoldedResult> results) => from one in results.Rows where !one.Of.HasMaps && one.HasFlags select new StoredOf(one, 4, 1, Stored.Narrow);
+
+    // What says which rows have a result is written after the columns of all results.
+    [Rule]
+    static Facts<FoldLast> Last(Table<StoredOf> all) =>
+        from one in all.Rows where one.Field == 4 && one.Result.Of.HasMaps select new FoldLast(one.Result.Of.In, AtAll(one.Result).Step, one.Result.Number, one.Field);
 
     static int PlaceIn(Ref<StoredOf> one) =>
         one.Result.Of.HasMaps ? one.Part : one.Field == 4 ? Fold.Flags(one.Result.Of.Solved.Number, false, one.Result.Number).Part : Fold.Column(one.Result.Of.Solved.Number, false, one.Result.Number, one.Part).Part;

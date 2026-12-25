@@ -190,6 +190,18 @@ static class CpuFrames
                         }
 
                         §end§
+                        §for direct§
+                        if (x§#starts§.IsTable)
+                        {
+                            for (i = block; i < stop; i++)
+                            {
+                                §lines§
+                            }
+
+                            continue;
+                        }
+
+                        §end§
                         for (i = block; i < stop; i++)
                         {
                             §lines body§
