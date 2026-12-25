@@ -431,6 +431,9 @@ public readonly struct KeyIndex
     readonly uint least;
     readonly ulong second, shape;
 
+    /// <summary>Whether keys are found in one table of keys and rows.</summary>
+    public bool IsTable => slots is not null;
+
     /// <param name="least">The smallest first word of a key.</param>
     /// <param name="leastSecond">The smallest second one.</param>
     /// <param name="seconds">How many numbers there are from that to the largest.</param>
