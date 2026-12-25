@@ -26,7 +26,8 @@ public abstract class RandomPrograms
                 {
                     var (size, isLarge) = SizeOf(seed, run, run * 4);
                     if (isLarge) size = Fitting(pipeline, run, size);
-                    var input = Input(pipeline, new Random(run), size);
+                    (size, var links) = Shaped(seed, run, size);
+                    var input = Input(pipeline, new Random(run), size, links: links);
                     var result = pipeline.GetMethod("Run")!.Invoke(null, [input, Device.Scalar, new RunOptions { Capture = true, Why = run % 2 == 0 && !isLarge }])!;
                     var status = result.GetType().GetProperty("Status")!.GetValue(result);
                     Assert.True(RunStatus.Done.Equals(status), $"seed {seed}: {result.GetType().GetProperty("Problem")!.GetValue(result)}");
@@ -39,7 +40,7 @@ public abstract class RandomPrograms
                         });
 
                     // The same rows added in another order, which no output may show, on devices set as the seed chooses.
-                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run));
+                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run), links);
                     foreach (var device in chosen.Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
                         On(failures, $"seed {seed}, run {run}, {size} rows, shuffled, {told(device)}", where => Agreement.SameSolved(pipeline, shuffled, result, device, where));
                 }
@@ -48,6 +49,14 @@ public abstract class RandomPrograms
             });
         }
     }
+
+    /// <summary>
+    /// One program in four has for one run few rows and many links between them, where what a repeat finds goes round and round, and a
+    /// back end may pass over all links rather than follow those of what is new. Another has a tree some levels deep, with more links
+    /// than rows.
+    /// </summary>
+    static (int Rows, int? Links) Shaped(int seed, int run, int rows) =>
+        run == 4 && seed % 4 == 1 ? (rows, 300) : run == 3 && seed % 4 == 3 ? (78, -98) : (rows, null);
 
     /// <summary>One program in ten has many rows for its last run, more than most bounds of a back end.</summary>
     static (int Rows, bool IsLarge) SizeOf(int seed, int run, int usual) =>
@@ -108,7 +117,8 @@ public abstract class RandomPrograms
                 {
                     var (size, isLarge) = SizeOf(seed, run, run == 5 ? 90 : run * 4);
                     if (isLarge) size = Fitting(pipeline, run, size);
-                    var input = Input(pipeline, new Random(run), size);
+                    (size, var links) = Shaped(seed, run, size);
+                    var input = Input(pipeline, new Random(run), size, links: links);
                     var expected = Agreement.Run(pipeline, input, Device.Scalar);
                     if (run is > 0 and < 5 && !isLarge) Agreement.Check(pipeline, expected, run);
                     foreach (var device in run == 5 || isLarge ? chosen : Devices.References.Concat(chosen))
@@ -118,7 +128,7 @@ public abstract class RandomPrograms
                             Agreement.SameSolved(pipeline, input, expected, device, where);
                         });
 
-                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run));
+                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run), links);
                     foreach (var device in chosen.Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
                         On(failures, $"seed {seed}, run {run}, {size} rows, shuffled, {told(device)}", where => Agreement.SameSolved(pipeline, shuffled, expected, device, where));
                 }
@@ -166,10 +176,10 @@ public abstract class RandomPrograms
 
     /// <summary>Fills the tables of <see cref="Writer.Tables"/>. The next node always comes later, so chains end.</summary>
     /// <param name="order">Where given, links are added in an order that it chooses.</param>
-    static object Input(Type pipeline, Random random, int size, Random? order = null)
+    static object Input(Type pipeline, Random random, int size, Random? order = null, int? links = null)
     {
         var input = Activator.CreateInstance(pipeline.GetNestedType("Input")!)!;
-        pipeline.Assembly.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, random, size, order]);
+        pipeline.Assembly.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, random, size, links ?? size * 3 / 2, order]);
         return input;
     }
 
@@ -186,7 +196,7 @@ public abstract class RandomPrograms
 
             public static class Fill
             {
-                public static void Tables(P.Input input, Random random, int size, Random? order)
+                public static void Tables(P.Input input, Random random, int size, int many, Random? order)
                 {
                     long[] edge = [0, 1, -1, int.MaxValue, int.MinValue, long.MaxValue, long.MinValue, 255, 256];
                     long Any() => random.Next(3) == 0 ? edge[random.Next(edge.Length)] : random.Next(-6, 7);
@@ -202,14 +212,23 @@ public abstract class RandomPrograms
                         input.N[nodes[i]] = new(next, x, y, color, pair, items, d, floats[((uint)(x * 31 + (int)y) + (uint)i) % floats.Length]);
                     }
 
-                    var links = new L[size * 3 / 2];
+                    var links = new L[Math.Abs(many)];
                     for (var i = 0; i < links.Length; i++)
                     {
-                        // Many rows are linked within small groups, so that what follows from them is not too much.
+                        // Many rows are linked within small groups, so that what follows from them is not too much. Fewer than none
+                        // stands for a tree: each row but the first is linked from one of the first quarter before it, and further
+                        // links go the same way.
                         var from = random.Next(size);
                         var to = size <= 1000 ? random.Next(size) : Math.Min(size - 1, from / 32 * 32 + random.Next(32));
+                        if (many < 0)
+                        {
+                            to = i + 1 < size ? i + 1 : 1 + random.Next(size - 1);
+                            from = random.Next(Math.Max(1, to / 4));
+                        }
+
                         links[i] = new(nodes[from], nodes[to], (int)Any());
                     }
+
                     order?.Shuffle(links);
                     foreach (var link in links) input.L.Add(link);
                 }
@@ -242,6 +261,7 @@ public abstract class RandomPrograms
             for (var i = 0; i < 8; i++) Rule(late);
             for (var i = 0; i < 2; i++) late.Add(Writing());
             if (further) Further();
+            if (Chance(3)) Flags();
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
 
             // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
@@ -403,6 +423,26 @@ public abstract class RandomPrograms
 
             list.Add($"[Rule] static Facts<{fact}> R{fact}(Table<N> ns, Table<M> ms, Table<L> ls) => {rule};");
             if (!isLate) finished.Add($"({property})");
+        }
+
+        /// <summary>
+        /// Flags that go from parts to what holds them, several of them side by side, and a repeat that reads them: on the rows of a tree
+        /// some levels deep, with more links than rows.
+        /// </summary>
+        void Flags()
+        {
+            var flags = new List<string>();
+            for (var i = 2 + random.Next(2); i > 0; i--)
+            {
+                var flag = Fact("Any", "Ref<N> N");
+                flags.Add(flag);
+                repeats.Add($"[Repeat(BoundedBy = \"the tree\")] static class {New("Up")} {{ [Rule] static Facts<{flag}> Leaves(Table<N> ns) => from n in ns.Rows where n.X == {flags.Count} select new {flag}(n); [Rule] static Facts<{flag}> Up(Table<L> ls) => from l in ls where l.To.{flag} select new {flag}(l.From); }}");
+                kept.Add($"typeof({flag})");
+            }
+
+            var of = Fact("Only", "Ref<N> N, int V");
+            repeats.Add($"[Repeat(BoundedBy = \"the tree\")] static class {New("Of")} {{ [Rule] static Facts<{of}> First(Table<N> ns) => from n in ns.Rows where n.{flags[0]} && !n.{flags[1]} select new {of}(n, 1); [Rule] static Facts<{of}> Up(Table<L> ls) => from l in ls from v in l.To.{of} where l.From.{flags[^1]} select new {of}(l.From, v); }}");
+            kept.Add($"typeof({of})");
         }
 
         void Repeat()
