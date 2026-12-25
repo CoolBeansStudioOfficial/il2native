@@ -37,6 +37,9 @@ sealed record GpuBounds
 
     public int CloseFacts { get; init; } = GpuClosing.FewestFacts;
 
+    /// <summary>The fewest links for each place for which a closure is found as rows of bits, or 0 for any.</summary>
+    public int CloseLinksForPlace { get; init; } = GpuClosing.LinksForPlace;
+
     /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>
     public int SlotsFrom { get; init; }
 
@@ -64,7 +67,7 @@ sealed record GpuBounds
             WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : NarrowWindow, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
             RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
             SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0,
-            CloseLinks = One(usual.CloseLinks, 0), CloseFacts = One(usual.CloseFacts, 0),
+            CloseLinks = One(usual.CloseLinks, 0), CloseFacts = One(usual.CloseFacts, 0), CloseLinksForPlace = One(usual.CloseLinksForPlace, 0),
         };
     }
 }

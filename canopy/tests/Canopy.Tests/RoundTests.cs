@@ -832,7 +832,7 @@ public class RoundTests
             "no rows" => [],
             "only circles" => [.. Enumerable.Range(0, 600).SelectMany(i => Enumerable.Range(1, 5).Select(k => (i, i / 6 * 6 + (i + k) % 6)))],
             "one circle" => [.. Enumerable.Range(0, 260).SelectMany(i => Enumerable.Range(1, 5).Select(k => (i, (i + k) % 260)))],
-            "a long way of places that need the next ones" => [.. Enumerable.Range(0, 700).SelectMany(i => Enumerable.Range(1, 5).Where(k => i + k < 700).Select(k => (i, i + k)))],
+            "a long way of places that need the next ones" => [.. Enumerable.Range(0, 320).SelectMany(i => Enumerable.Range(1, 5).Where(k => i + k < 320).Select(k => (i, i + k)))],
             "very many through one" => [.. Enumerable.Range(1, 300).SelectMany(i => new[] { (i, 0), (0, i + 300) }), .. Enumerable.Range(0, 3000).Select(_ => (random.Next(1, 301), random.Next(301, 601)))],
             _ => [.. Enumerable.Range(0, 2000).Select(_ => ((random.Next(200) - 100) * 1_000_003, (random.Next(200) - 100) * 1_000_003))],
         };

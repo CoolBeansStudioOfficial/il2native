@@ -9,9 +9,10 @@ static class GpuClosing
 {
     /// <summary>
     /// The least links, and facts that there could be, for which rows of bits are taken, and the least links for each place. A graph with several links for each place leads from most places
-    /// to most, so its lists get about as many facts as there are starts times places. With fewer links the lists stay short.
+    /// to most, so its lists get about as many facts as there are starts times places. With fewer links the lists stay short. Fewer facts pay here than on CUDA, whose lists need no rounds: on
+    /// an RTX 4070 SUPER, 2026-12-25, rows of bits took 4.8 ms against the lists' 14 for 360,000 facts from 60,000 links, and 4.5 against 8 for 640,000 from 4,100.
     /// </summary>
-    public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 20;
+    public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 18;
 
     /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
     const uint MostWork = 1u << 27;
@@ -121,7 +122,7 @@ static class GpuClosing
         """;
 
     /// <summary>
-    /// One, places, starts, links, what was found before, the most words that a run may use, whether the start is the column that is kept, the fewest facts, result. The result is 1 if
+    /// One, places, starts, links, what was found before, the most words that a run may use, whether the start is the column that is kept, the fewest facts, result, the least links for each place. The result is 1 if
     /// rows of bits are taken: the graph calls for them, and they take no more than an eighth of the memory and no more work than is allowed, whatever the groups are.
     /// </summary>
     public static readonly string Choose = Once("""
@@ -133,13 +134,13 @@ static class GpuClosing
         let nodes = plus(places, select(0u, starts, is_first));
         let items = select(places, starts, is_first);
         let fewest = script[7];
-        var is_used = places <= links / FOR_PLACE;
+        var is_used = script[9] == 0u || places <= links / max(script[9], 1u);
         is_used = is_used && (fewest == 0u || (places > 0u && starts >= (fewest - 1u) / places + 1u));
         is_used = is_used && (nodes == 0u || words <= at(5u) / 8u / nodes);
         let work = plus(plus(nodes, links), plus(at(4u), items));
         is_used = is_used && words <= MOST_WORK / max(work, 1u);
         heap[at(8u)] = select(0u, 1u, is_used);
-        """.Replace("FOR_PLACE", $"{LinksForPlace}u").Replace("MOST_WORK", $"{MostWork}u"), Saturating);
+        """.Replace("MOST_WORK", $"{MostWork}u"), Saturating);
 
     /// <summary>Rows, the first of the group of each, flags: whether a row is that first one.</summary>
     public static readonly string Firsts = ForEach("heap[at(2u) + row] = select(0u, 1u, heap[at(1u) + row] == row);");

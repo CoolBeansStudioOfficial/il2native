@@ -1075,14 +1075,14 @@ sealed class GpuRecording
         Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
         Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
         var quarter = NewCount();
-        Add(Step.Divide, quarter, links, GpuClosing.LinksForPlace);
+        Add(Step.Divide, quarter, links, Math.Max(bounds.CloseLinksForPlace, 1));
         var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
         var (placeCount, placeValues, placed) = Numbered(quarter, closure[8], (links, from), (links, to), (before, ends));
 
         // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
         var (verdict, isChosen) = (NewSlot(), NewCount());
         Place(verdict, one);
-        Run(GpuClosing.Choose, one, [one, placeCount, startCount, links, before, Allowed, isKeptFirst ? 1 : 0, bounds.CloseFacts, verdict]);
+        Run(GpuClosing.Choose, one, [one, placeCount, startCount, links, before, Allowed, isKeptFirst ? 1 : 0, bounds.CloseFacts, verdict, bounds.CloseLinksForPlace]);
         Flush();
         Add(Step.Hear, isChosen, verdict, 0);
         (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
