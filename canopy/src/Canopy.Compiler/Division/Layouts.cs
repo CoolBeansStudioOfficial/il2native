@@ -121,10 +121,15 @@ sealed class Layouts(Library contents, ColumnsKept? columns = null)
         type is OptionalType { Of: RefType } ? [Primitive.I32] : [.. Leaves(type).SelectMany(k => Enumerable.Repeat(Primitive.U32, IsWide(k) ? 2 : 1))];
 
     /// <summary>How a value is stored, as <see cref="ColumnChoosing"/> says: a letter for each column.</summary>
-    public string Storage(PlanType type) => columns!.Of(type);
+    public string Storage(PlanType type) => columns!.Of(KindOf(type));
 
     /// <summary>The same for a column of a table.</summary>
-    public string Storage(TableDeclaration table, int column) => columns!.Of(table, column);
+    public string Storage(TableDeclaration table, int column) => columns!.Of(KindOf(table, column));
+
+    public ColumnsKept.Kind KindOf(PlanType type) => new(Described(type).ToSeq(), false, false, false);
+
+    public ColumnsKept.Kind KindOf(TableDeclaration table, int column) => new(
+        Described(table.Columns[column].Type).ToSeq(), table is InputTable, table.Name == Reading.Model.Bytes.Name, table is FactTable { Combine: Combining.Sum } fact && column == fact.Keys);
 
     public static bool IsWide(Primitive kind) => kind is Primitive.I64 or Primitive.U64 or Primitive.F64;
 
@@ -144,40 +149,41 @@ sealed class Layouts(Library contents, ColumnsKept? columns = null)
         values is null ? kind is Primitive.Bool or Primitive.U8 : values.Values.All(v => byte.TryParse(v.Number, out _));
 }
 
-/// <summary>How all values and all columns of some tables are stored.</summary>
+/// <summary>
+/// How values and columns are stored, as rules say. It depends only on what their leaves are, so it is asked about those: plans may have types and
+/// tables of the same name that are not the same, and whatever is asked for that was not asked before is asked for then.
+/// </summary>
 sealed class ColumnsKept
 {
-    readonly Dictionary<PlanType, string> values = [];
-    readonly Dictionary<(string Table, int Column), string> columns = [];
+    /// <summary>All that says how something is stored.</summary>
+    public readonly record struct Kind(Seq<(Primitive Kind, bool FitsByte, bool IsOfReference, bool IsOfWhole)> Leaves, bool IsInput, bool IsText, bool IsTotal);
 
-    public string Of(PlanType type) => values[type];
+    readonly Dictionary<Kind, string> known = [];
 
-    public string Of(TableDeclaration table, int column) => columns[(table.Name, column)];
-
-    /// <summary>Has the rules say it.</summary>
-    public ColumnsKept(Layouts layouts, IEnumerable<TableDeclaration> tables, IEnumerable<PlanType> types)
+    public string Of(Kind kind)
     {
-        var input = new ColumnStoring.Input();
-        var asked = new List<Action<string>>();
-        var owners = new List<int>();
+        if (!known.ContainsKey(kind)) Learn([kind]);
+        return known[kind];
+    }
 
-        void Ask(PlanType type, bool isInput, bool isText, bool isTotal, Action<string> said)
+    /// <summary>Has the rules say it for several at once.</summary>
+    public void Learn(IEnumerable<Kind> kinds)
+    {
+        var asked = kinds.Where(k => !known.ContainsKey(k)).Distinct().ToList();
+        if (asked.Count == 0) return;
+        var input = new ColumnStoring.Input();
+        var owners = new List<int>();
+        foreach (var (of, kind) in asked.Index())
         {
-            var of = asked.Count;
-            asked.Add(said);
-            List<StoredLeaf> leaves = [.. layouts.Described(type).Select((l, place) => new StoredLeaf(of, place, l.Kind, l.FitsByte, l.IsOfReference, l.IsOfWhole, isInput, isText, isTotal))];
+            List<StoredLeaf> leaves = [.. kind.Leaves.Select((l, place) => new StoredLeaf(of, place, l.Kind, l.FitsByte, l.IsOfReference, l.IsOfWhole, kind.IsInput, kind.IsText, kind.IsTotal))];
             owners.AddRange(leaves.Select(_ => of));
             input.StoredLeaf.AddRange([.. leaves]);
         }
 
-        foreach (var type in types) Ask(type, false, false, false, said => values[type] = said);
-        foreach (var table in tables)
-            foreach (var (column, declared) in table.Columns.Index())
-                Ask(declared.Type, table is InputTable, table.Name == Reading.Model.Bytes.Name, table is FactTable { Combine: Combining.Sum } fact && column == fact.Keys, said => columns[(table.Name, column)] = said);
-
         var result = OwnRules.Finish(options => ColumnStoring.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var found = output.ColumnOfLeaf.ToLookup(c => owners[c.Leaf.Index]);
-        foreach (var (of, said) in asked.Index()) said(string.Concat(found[of].OrderBy(c => c.Place).Select(c => c.As switch { Stored.Wide => 'w', Stored.Small => 's', Stored.Text => 'b', _ => 'n' })));
+        foreach (var (of, kind) in asked.Index())
+            known.Add(kind, string.Concat(found[of].OrderBy(c => c.Place).Select(c => c.As switch { Stored.Wide => 'w', Stored.Small => 's', Stored.Text => 'b', _ => 'n' })));
     }
 }
