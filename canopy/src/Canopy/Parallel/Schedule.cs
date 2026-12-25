@@ -357,7 +357,15 @@ public sealed record Quotient(int Rows, int By, int Result) : Command;
 /// On a processor, the row count that is zero if no value leads to a better one, so that the best are gone on with first. Or -1
 /// if that is not known.
 /// </param>
-public sealed record Push(int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, SpreadLink[] Links, int Improving) : Command;
+/// <param name="Searches">
+/// On a processor, for a fact that is searched for from many starts at once: how many rows the table of the starts' parameter has, or -1. Each
+/// parameter's search is apart from the others, and goes over the rows as if it were the only one. The <see cref="Mark"/> before gives the starts.
+/// </param>
+/// <param name="Found">A row count that gets how many rows the searches have found.</param>
+/// <param name="Parameters">The columns that get, for each of these rows, its parameter, its row and its value, in the order of parameter and row.</param>
+public sealed record Push(
+    int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, SpreadLink[] Links, int Improving,
+    int Searches = -1, int Found = -1, int Parameters = -1, int Rows = -1, int Values = -1) : Command;
 
 /// <summary>A fact while it spreads.</summary>
 /// <param name="Words">The best value of each row so far, or -1 if it has none.</param>
