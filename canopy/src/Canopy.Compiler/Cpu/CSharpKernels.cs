@@ -7,7 +7,7 @@ namespace Canopy.Compiler.Cpu;
 
 /// <summary>The CPU back end's kernels and row functions, as C# over columns: what fills the frames of <see cref="CpuFrames"/>.</summary>
 /// <param name="depth">How deep the methods are.</param>
-sealed class CSharpKernels(KernelRecorder recorder, int depth)
+sealed class CSharpKernels(KernelRecorder recorder, int depth) : TargetKernels
 {
     readonly DividedKernels kernels = recorder.Bodies.Kernels.Begin(recorder, depth);
 
@@ -23,10 +23,13 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     static IEnumerable<Fill> VectorsOf(KernelWriter body) => body.Lines.Vectors is { } lines ? [new Fill(Role.Vectors) { Lines = lines }] : [];
 
     /// <summary>Adds a kernel, and returns the columns and the row counts it reads.</summary>
-    /// <param name="isUpdate">Whether it changes columns that exist already, in any place.</param>
-    public KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, bool isUpdate = false)
+    public override KernelReads Add(Action<KernelWriter> body, IReadOnlyList<int> writes, int rows) => Apply(recorder.Record(body, of: BodyKind.Apply));
+
+    /// <summary>Rows change columns that are there, and only there.</summary>
+    public KernelReads AddUpdate(Action<KernelWriter> body, IReadOnlyList<int> changes) => Apply(recorder.Record(body, changes));
+
+    KernelReads Apply(KernelWriter writer)
     {
-        var writer = recorder.Record(body, isUpdate ? writes : null, mayBeVectors: !isUpdate);
         return kernels.Add(() => new(Role.Apply)
         {
             Traits = If(writer.CanStop, Traits.Stops),
@@ -49,7 +52,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows) { Traits = If(fact.IsAwaited, Traits.Awaited) };
 
     /// <summary>Adds a kernel that marks what is so before anything spreads.</summary>
-    public KernelReads AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts)
+    public override KernelReads AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts, int changed, int rows)
     {
         var spreads = Numbered(facts);
         var writers = parts.Select(p => recorder.Record(p.Body, spreads: spreads)).ToList();
@@ -57,7 +60,9 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     }
 
     /// <summary>Adds a kernel that goes on with one fact after another until none is left, or until it has looked at enough rows.</summary>
-    public KernelReads AddPush(IReadOnlyList<Spreading> facts)
+    public override KernelReads AddCount(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, int numbers, int rows) => AddSweep(parts, [numbers], isCount: true);
+
+    public override KernelReads AddPush(IReadOnlyList<Spreading> facts, int changed, int passing, int variant, bool inRounds)
     {
         var spreads = Numbered(facts);
         var writers = facts.SelectMany(f => f.Uses).Where(u => u.Body is not null).ToDictionary(u => u, u => recorder.Record(u.Body!, spreads: spreads));
@@ -76,7 +81,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     /// </summary>
     public KernelReads AddStream(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, IReadOnlyList<int> changes)
     {
-        var writer = recorder.Record(w => w.Make(-1, body(w), writes), changes, mayBeVectors: changes.Count == 0);
+        var writer = recorder.Record(w => w.Make(-1, body(w), writes), changes, changes.Count == 0 ? BodyKind.Stream : BodyKind.ChangingStream);
         return kernels.Add(() => new(Role.Stream) { Inner = [Fill.Body(writer), .. VectorsOf(writer), .. writes.Select(c => new Fill(Role.Write, c))] }, [writer]);
     }
 
@@ -93,7 +98,7 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
         bool mayBeVectors = false)
     {
         var starts = recorder.Record(begin);
-        var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored, mayBeVectors);
+        var writer = recorder.Record(w => body(w, State(w, "s", carried)), stored, BodyKind.Along, isPlain: mayBeVectors);
         return kernels.Add(() => new(Role.Along)
         {
             Inner =

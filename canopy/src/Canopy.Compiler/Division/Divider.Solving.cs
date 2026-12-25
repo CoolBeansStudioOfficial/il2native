@@ -11,21 +11,15 @@ sealed partial class Divider
     /// <summary>Adds the kernel of a command of a tree.</summary>
     /// <param name="n">The number of the tree among all nodes.</param>
     /// <param name="number">That of the command.</param>
-    KernelReads Solve(Relation tree, int partition, PlanDivision.Told told, int n, int number, CommandKind command, int rows, IReadOnlyList<int> writes, IReadOnlyList<int> changes, int numbers)
+    KernelReads Solve(Relation tree, int partition, PlanDivision.Told told, int n, KernelForm form, IReadOnlyList<int> writes)
     {
-        void Do(KernelWriter w) => Tell(w, partition, told);
-        void Count(KernelWriter w) => w.CountRow(Tell(w, partition, told)[0], numbers, 0);
         int Of(Parameter parameter, int by) => named[new(parameter, Times.Of(n, by), 0)];
-        return command switch
+
+        return form switch
         {
-            CommandKind.Apply => isGpu ? card.Add(Do, writes, rows) : cpu.Add(Do, writes),
-            CommandKind.Update => isGpu ? card.AddStage(Do, [], rows, changes, isShared: number == Tree.UpClimb) : cpu.Add(Do, changes, isUpdate: true),
-            CommandKind.Count when isGpu => card.AddCount([(rows, Count)], numbers, rows),
-            CommandKind.Count => cpu.AddSweep([(rows, Count)], [numbers], isCount: true),
-            CommandKind.Climb => AddClimb(),
-            CommandKind.Ascend => AddAscend(),
-            CommandKind.Rise => AddRise(),
-            _ => throw new NotSupportedException(command.ToString()),
+            KernelForm.Climb => AddClimb(),
+            KernelForm.Ascend => AddAscend(),
+            _ => AddRise(),
         };
 
         // The CPU's commands that go along each chain once. Their kernels have parts. See the end of TreeLines.

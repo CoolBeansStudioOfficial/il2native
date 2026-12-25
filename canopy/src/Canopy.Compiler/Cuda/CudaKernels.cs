@@ -51,7 +51,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
     }
 
     /// <summary>Adds a kernel that makes at most one row from each.</summary>
-    public KernelReads AddCompact(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int rows)
+    public override KernelReads AddCompact(Func<KernelWriter, IReadOnlyList<Leaf>> body, IReadOnlyList<int> writes, int rows)
     {
         var writer = recorder.Record(w => w.KeepMade(writes, body(w)));
         var words = writes.Sum(c => recorder.IsWide(c) ? 2 : 1);

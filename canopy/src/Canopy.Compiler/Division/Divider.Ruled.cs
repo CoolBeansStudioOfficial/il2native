@@ -225,7 +225,7 @@ sealed partial class Divider
             if (command.Do == CommandKind.Loop)
             {
                 // On a processor whose rounds grow one fact, a closure can be found as bits before them.
-                if (!isGpu && command.At.Inside == 0 && divided.Closures.ContainsKey((partition, now))) CloseBefore(step, partition);
+                if (command.At.Inside == 0 && divided.Closures.TryGetValue((partition, now), out var closure) && closure.At == ClosureAt.BeforeLoop) CloseBefore(step, partition);
                 commands.Add(new(CommandKind.Loop, rule, now, arguments[..2], loops[command.At.At] = []));
             }
             else
@@ -279,14 +279,14 @@ sealed partial class Divider
                 if (Give(w) is { Count: > 0 } given) w.StoreAt(writes, given, w.Current);
             }
 
-            var (columns, counts) = (KernelForm)kernel.Number switch
+            var form = divided.MadeAs[(partition, (KernelForm)kernel.Number)];
+            var (columns, counts) = form switch
             {
-                _ when tasks is [{ Do: Task.Solve }] => Climb(),
-                _ when tasks is [{ Do: Task.Spread }] => AddSpread(step, command, tasks[0], kernel.Label, rows, writes, (KernelForm)kernel.Number),
+                KernelForm.Climb or KernelForm.Ascend or KernelForm.Rise => Solve((Relation)tasks[0].Node, partition, told!, tasks[0].Of, form, writes),
+                KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, tasks[0], kernel.Label, rows, form),
                 KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
-                KernelForm.Each when isGpu => card.Add(Store, writes, rows),
-                KernelForm.Each => cpu.Add(Store, writes),
+                KernelForm.Each => own.Add(Store, writes, rows),
                 KernelForm.Bytes => cpu.AddAlong([], _ => [], (w, _) =>
                 {
                     Give(w);
@@ -303,20 +303,20 @@ sealed partial class Divider
                     }
                 }, writes, rows),
                 KernelForm.Stage => card.AddStage(Store, writes, rows),
-                KernelForm.Some when isGpu => card.AddStage(StoreSome, writes, rows),
-                KernelForm.Some => cpu.Add(StoreSome, writes, isUpdate: true),
+                KernelForm.Some => card.AddStage(StoreSome, writes, rows),
+                KernelForm.SomeInPlace => cpu.AddUpdate(StoreSome, writes),
                 KernelForm.Stream => cpu.AddStream(w => Give(w), writes, changes),
-                KernelForm.SharedChange when !isGpu => cpu.Add(w => Give(w), changes, isUpdate: true),
+                KernelForm.Update => cpu.AddUpdate(w => Give(w), changes),
+                KernelForm.Change => card.AddStage(w => Give(w), [], rows, changes),
                 KernelForm.SharedChange => card.AddStage(w => Give(w), [], rows, changes, isShared: true),
                 KernelForm.Count when told is not null => CountInto(w => Give(w)[0], rows, named[new(Parameter.CountNumbers, command.At.At, 0)]),
                 KernelForm.Count => CountParts(partition, kernel.Label, named[new(Parameter.CountNumbers, kernel.Label.Of, 0)], rows),
-                KernelForm.Chain when isGpu => card.AddChain(w => Give(w), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
-                KernelForm.Chain => cpu.Add(Store, writes),
-                KernelForm.Compact => cuda!.AddCompact(w => Give(w), writes, rows),
+                KernelForm.Chain => card.AddChain(w => Give(w), writes, Own(Parameter.ChainHeads), Own(Parameter.ChainNext)),
+                KernelForm.Compact => card.AddCompact(w => Give(w), writes, rows),
                 KernelForm.Counting => Emplace(writes[0]),
                 KernelForm.CountingAndStoring => EmplaceAtOnce(),
                 KernelForm.Storing => storing[kernel.Label],
-                _ => throw new NotSupportedException(((KernelForm)kernel.Number).ToString()),
+                _ => throw new NotSupportedException(form.ToString()),
             };
             reads = reads.Columns is null ? new(columns, counts) : new(reads.Columns.With(columns), reads.Counts.With(counts));
             // A kernel that counts is made together with the one that stores, which gets the number after it, however many others
@@ -330,12 +330,6 @@ sealed partial class Divider
             IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && step.Last.Contains((a.Item, a.Field))).Select(a => named[NameOf(a)])];
 
             IReadOnlyList<int> Changes(Parameter of) => [.. step.Arguments[command.At].Where(a => a.As == of && a.Place > 0).Select(a => NumberOf(partition, a.Value.Label))];
-
-            KernelReads Climb()
-            {
-                var (_, tree, at, number) = tasks[0];
-                return Solve((Relation)tree, partition, told!, at, number, command.Do, rows, writes, Changes(Parameter.UpdateChanges), command.Do == CommandKind.Count ? named[new(Parameter.CountNumbers, kernel.Label.Of, 0)] : -1);
-            }
 
             KernelReads Along(bool isMeasure) => AddAlong(
                 (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)), divided.Tabled.Contains(tasks[0].Of),
@@ -372,7 +366,7 @@ sealed partial class Divider
     KernelReads CountInto(Func<KernelWriter, Leaf> isSo, int rows, int numbers)
     {
         IReadOnlyList<(int, Action<KernelWriter>)> parts = [(rows, w => w.CountRow(isSo(w), numbers, 0))];
-        return isGpu ? card.AddCount(parts, numbers, rows) : cpu.AddSweep(parts, [numbers], isCount: true);
+        return own.AddCount(parts, numbers, rows);
     }
 
     /// <summary>Finishes the facts that nothing makes after a step, and says where their tables are.</summary>

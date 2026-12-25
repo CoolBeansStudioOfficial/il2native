@@ -111,6 +111,8 @@ sealed class PlanDivision
     public IReadOnlyDictionary<(int Partition, Label Body), Told> Tells { get; } = new Dictionary<(int, Label), Told>();
 
     /// <summary>For a step that is a repeat: the closure that it is.</summary>
+    /// <summary>The form as which the back end of a partition makes a kernel of a form.</summary>
+    public IReadOnlyDictionary<(int Partition, KernelForm Form), KernelForm> MadeAs { get; } = new Dictionary<(int, KernelForm), KernelForm>();
     public IReadOnlyDictionary<(int Partition, int Step), Closure> Closures { get; } = new Dictionary<(int, int), Closure>();
 
     /// <summary>For the parts that walk from one row to the next: which column says which is next.</summary>
@@ -409,6 +411,7 @@ sealed class PlanDivision
             b => b, b => new Told(about.GetValueOrDefault(b, -1), reckoned[b].ToDictionary(k => k.Is), supposed[b].ToLookup(s => s.Of), [.. bound[b].OrderBy(v => WhenIs(v.At))], [.. happens[b].OrderBy(h => WhenIs(h.At))]));
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
         Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
+        MadeAs = output.MadeAs.ToDictionary(m => (m.In.Index, m.Form), m => m.As);
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         Tabled = output.TabledBy.Select(t => t.Solved.Index).ToHashSet();

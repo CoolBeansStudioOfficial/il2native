@@ -52,25 +52,24 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
     /// <summary>What a body does, for a kernel or a part of one.</summary>
     /// <param name="changes">The columns that the kernel changes in any place, so that it matters when it reads them.</param>
-    /// <param name="mayBeVectors">Whether it may do several rows at a time.</param>
     /// <param name="spreads">Which facts it lets spread, by their bits, and the number of each.</param>
     public KernelWriter Record(
-        Func<KernelWriter, IReadOnlyList<Leaf>> body, IEnumerable<int>? changes = null, bool mayBeVectors = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null)
+        Func<KernelWriter, IReadOnlyList<Leaf>> body, IEnumerable<int>? changes = null, BodyKind of = BodyKind.Other, bool isPlain = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null)
     {
         bodies.Expressions.Learn(layouts.Contents);
-        var writer = new KernelWriter(this, changes, mayBeVectors, spreads);
+        var writer = new KernelWriter(this, changes, of, isPlain, spreads);
         writer.Give(body(writer));
         writer.CloseLoops();
         return writer;
     }
 
     public KernelWriter Record(
-        Action<KernelWriter> body, IEnumerable<int>? changes = null, bool mayBeVectors = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null) => Record(
+        Action<KernelWriter> body, IEnumerable<int>? changes = null, BodyKind of = BodyKind.Other, bool isPlain = false, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads = null) => Record(
         w =>
         {
             body(w);
             return [];
-        }, changes, mayBeVectors, spreads);
+        }, changes, of, isPlain, spreads);
 
     /// <summary>Records something only to look at it.</summary>
     public KernelWriter Try(Action<KernelWriter> body) => new KernelRecorder(new(), layouts, storage, target).Record(body);
@@ -104,7 +103,7 @@ sealed class KernelRecorder(Bodies bodies, Layouts layouts, IReadOnlyList<char> 
 
         // Where a fact is may have changed since.
         if (known.FirstOrDefault(f => f.Tables.All(r => r.Value == PlaceOf(r.Key))) is { } same) return same;
-        var writer = new KernelWriter(this, null, false, null, results);
+        var writer = new KernelWriter(this, null, BodyKind.Other, false, null, results);
         List<Value> values = [.. parameters.Select((p, i) => new Value(p.Type, [.. layouts.Leaves(p.Type).Select((kind, j) => writer.Named($"p{i}_{j}", kind))], p.Set))];
         writer.Parameters = [.. parameters.SelectMany((p, i) => layouts.Leaves(p.Type).Select((kind, j) => new Spelled($"p{i}_{j}", kind)))];
         write(writer, values);
