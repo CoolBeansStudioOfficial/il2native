@@ -412,25 +412,28 @@ static class CudaCommands
         }
         """;
 
-    /// <summary>Rows, keys, places, counts. Counts how many rows each key has, one place further than the key.</summary>
-    /// <remarks>Lanes of a warp with the same key add once. The counts have one more entry than there are keys.</remarks>
-    public static readonly string CountKeys = OverKeys("if (key != none && lane == first) { atomicAdd(&words(3u)[key + 1u], popc(same)); }");
+    /// <summary>Rows, keys, places, counts, ranks. Counts how many rows each key has, and says for each row how many of its key are before it.</summary>
+    /// <remarks>Lanes of a warp with the same key add once, and share what was there before. The counts have one more entry than there are keys.</remarks>
+    public static readonly string CountKeys = OverKeys("""
+        uint found = 0u;
+        if (key != none && lane == first) { found = atomicAdd(&words(3u)[key], popc(same)); }
+        found = shuffle(found, first);
+        if (key != none) { words(4u)[row] = found + before; }
+        """);
 
     /// <summary>
-    /// Rows, keys, places, counts, starts, values or 0, members. Before it, the starts are the totals of <see cref="CountKeys"/>'s counts, so that
-    /// each key's start stands one place further than the key. Rows add themselves there, which gives their place, and leaves where the key's
-    /// rows end. So afterwards the starts say where each key's rows begin. Each warp changes one number that is far away and not two.
+    /// Rows, keys, places, ranks, starts, values or 0, members. Before it, the starts are the totals of <see cref="CountKeys"/>'s counts, so each row
+    /// has a place of its own, at the start of its key and as far on as its rank, and no two change the same number.
     /// </summary>
     /// <remarks>
-    /// Rows take places from the first on, so that they are mostly in order. Nothing is written outside the members. A key of <c>places</c> or
-    /// more is left out here and in <see cref="CountKeys"/>, so <c>key + 1</c> is at most that. The places that the warps of one key get
-    /// begin at the key's start and are as many as the key has rows.
+    /// Nothing is written outside the members. A key of <c>places</c> or more is left out here and in <see cref="CountKeys"/>. The ranks of one
+    /// key's rows are all the numbers below how many rows it has.
     /// </remarks>
     public static readonly string PlaceKeys = OverKeys("""
-        uint left = 0u;
-        if (key != none && lane == first) { left = atomicAdd(&words(4u)[key + 1u], popc(same)); }
-        left = shuffle(left, first);
-        if (key != none) { words(6u)[left + before] = arg(5u) != 0u ? words(5u)[row] : row; }
+        uint begin = 0u;
+        if (key != none && lane == first) { begin = words(4u)[key]; }
+        begin = shuffle(begin, first);
+        if (key != none) { words(6u)[begin + words(3u)[row]] = arg(5u) != 0u ? words(5u)[row] : row; }
         """);
 
     /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order.</summary>
