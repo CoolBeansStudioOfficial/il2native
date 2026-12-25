@@ -61,20 +61,25 @@ sealed partial class Divider
             var given = step.Arguments[command.At].Where(a => a.As == CommandTables.Of(command.Do, 7) && a.Item == item && a.Field > 0).ToLookup(a => a.Field);
             int Of(int field, int place = 0) => given[field].SingleOrDefault(a => a.Place == place) is { Value.Is: Giving.NewColumn or Giving.NewCount } made ? named[NameOf(made)] : -1;
             List<int> Among(int from, int to) => [.. given[FlowTables.Columns].Where(a => a.Place > from && a.Place < to).Select(a => named[NameOf(a)])];
-            var shape = step.Shapes[item];
-            var held = Enumerable.Repeat(-1, (int)shape.All).ToArray();
-            foreach (var word in step.HeldWords.Where(w => w.Item == item)) held[word.Number] = Of(FlowTables.Columns, word.Place);
+            var isSet = fact.Combine == Combining.Union;
+
+            // Words that are never compared have no columns.
+            IReadOnlyList<int> WordsHeld() =>
+            [
+                .. fact.Columns.SelectMany((_, column) => layouts.Storage(fact, column).SelectMany((kind, leaf) =>
+                    Enumerable.Range(0, kind == 'w' ? 2 : 1).Select(word => Of(FlowTables.Columns, FlowTables.WordPlace(column, leaf, word))))),
+            ];
             var columns = SourcesOf(fact, Among(0, FlowTables.DepthAt)).ConvertAll(s => s.Columns);
             layouts.Tables.Add(fact.Name, new(fact, Of(FlowTables.Rows), columns)
             {
                 Grown = GrownAs(number),
-                Index = shape.IsSet ? -1 : Of(FlowTables.Firsts, 1),
-                First = shape.IsSet ? Of(FlowTables.Firsts, 1) : -1,
+                Index = isSet ? -1 : Of(FlowTables.Firsts, 1),
+                First = isSet ? Of(FlowTables.Firsts, 1) : -1,
                 Count = Of(FlowTables.Sizes),
                 Owners = columns[0][0],
                 Next = Of(FlowTables.Columns, FlowTables.NextAt),
                 Slots = Of(FlowTables.Slots),
-                Held = shape.Form == FlowForm.Keyed ? [] : held,
+                Held = given[FlowTables.IsKeyed].Single().Value.Is == Giving.True ? [] : WordsHeld(),
                 Nesting = Of(FlowTables.Columns, FlowTables.DepthAt),
             });
         }
@@ -86,53 +91,54 @@ sealed partial class Divider
         var partition = step.Partition;
         var given = step.Arguments[command.At].ToLookup(a => (a.As, a.Item, a.Field));
         var tables = CommandTables.Of(command.Do, 7);
+        List<int> counted = [.. step.Rules.Where(r => !r.IsHelper && step.Flows.Any(f => divided!.RuleOf(f.Read) == r.Rule)).Select(r => costsOf[r.Owner])];
         var all = new List<FlowFact>();
         puts.Clear();
         foreach (var (number, item) in step.Grows.Select((g, i) => (g, i)))
         {
             var fact = (FactTable)divided!.Declared[divided.Grown[number]];
             var layout = layouts.Tables[fact.Name];
+            var isKeyed = given[(tables, item, FlowTables.IsKeyed)].Single().Value.Is == Giving.True;
             var place = Repeating.CandidatesAt(number);
             var candidates = ColumnsAt(partition, new(Parameter.ConcatTo, place, 0), fact);
             var sources = SourcesOf(fact, candidates);
             List<int> known = [.. layout.Columns.SelectMany(c => c)];
+            var keys = isKeyed ? known : [];
             var shape = step.Shapes[item];
-            var keys = shape.Form == FlowForm.Keyed ? known : [];
             var better = !shape.IsBetter ? null : new FlowBetter(shape.IsLeast, SpelledNumber(shape.Best), ColumnOf(FlowTables.Pending), ColumnOf(FlowTables.List));
             List<int> held = [.. layout.Held.Take((int)shape.Held)];
             var part = new FlowFact(
                 layout, layout.Rows, (named[new(Parameter.ConcatTotal, place, 0)], candidates), [.. known, .. fact.Nesting > 0 ? [layout.Nesting] : (int[])[]], held, (int)shape.Words, keys,
-                (int)shape.Columns, shape.Form, ColumnOf(FlowTables.Ready), fact.Nesting, better, w => Made(w, fact, shape, [.. sources.Select(w.Read)]), [], []);
+                (int)shape.Columns, shape.Form, cuda is null ? -1 : named[NameOf(given[(tables, item, FlowTables.Ready)].Single())], fact.Nesting, better, w => Made(w, fact, isKeyed, better is not null, [.. sources.Select(w.Read)]), [], []);
             int ColumnOf(int field) => given[(tables, item, field)].Single() is { Value.Is: Giving.NewColumn } made ? named[NameOf(made)] : -1;
 
             // Rows are put into lists by their words as they come.
-            foreach (var (_, heads) in given[(tables, item, FlowTables.Indexes)].Select(a => (a.Place, a.Value.Label.Of)).OrderBy(a => a.Place))
+            foreach (var chain in step.Commands.Where(c => c.Do == CommandKind.Chain && c.At.Inside > 0))
             {
-                var chain = step.Commands.Single(c => c.Do == CommandKind.Chain && c.At.Inside == heads);
-                var told = divided.Tells[(partition, step.Arguments[chain.At].Single(a => a.Value.Is == Giving.Kernel).Value.Label)];
+                var body = step.Arguments[chain.At].Single(a => a.Value.Is == Giving.Kernel).Value.Label;
+                var told = divided.Tells.GetValueOrDefault((partition, body));
+                List<PlanDivision.Does> tasks = [.. divided.Bodies[(partition, body)]];
+                if (((Scan)tasks[0].Node).Table != fact.Name) continue;
                 part.Indexes.Add(new(
-                    [.. step.Arguments[chain.At].Where(a => a.As == Parameter.ChainWords).Select(a => named[NameOf(a)])], named[new(Parameter.ChainHeads, heads, 0)], named[new(Parameter.ChainNext, heads, 0)],
-                    w => Tell(w, partition, told)));
+                    [.. step.Arguments[chain.At].Where(a => a.As == Parameter.ChainWords).Select(a => named[NameOf(a)])], named[new(Parameter.ChainHeads, chain.At.Inside, 0)], named[new(Parameter.ChainNext, chain.At.Inside, 0)],
+                    w => Tell(w, partition, told!)));
             }
 
             all.Add(part);
-            puts[fact.Name] = (puts.Count, (w, values) => Made(w, fact, shape, values));
+            puts[fact.Name] = (puts.Count, (w, values) => Made(w, fact, isKeyed, better is not null, values));
         }
 
-        foreach (var rule in step.Counting) countedAs[rule.Rule.Index] = (int)rule.Number - 1;
+        foreach (var (rule, i) in step.Rules.Where(r => counted.Contains(costsOf[r.Owner])).Select((r, i) => (r, i))) countedAs[rule.Node] = i;
 
-        // The uses of the rows of each fact, and those of rows that are known before: each has its parts.
         var first = new List<(int Rows, IReadOnlyList<FlowStage> Stages)>();
-        foreach (var use in step.Flows.OrderBy(f => f.Item).ThenBy(f => f.Use).GroupBy(f => (f.Item, f.Use)))
+        foreach (var use in step.Flows.OrderBy(f => f.Read).GroupBy(f => (f.Of, f.Drive, divided!.RuleOf(f.Read))))
         {
-            List<FlowStage> stages = [.. use.OrderBy(f => f.Turn).Select(StageOf)];
-            if (use.Key.Item >= 0) all[use.Key.Item].Uses.Add(stages);
-            else first.Add((FrameOf(partition, use.First().Read.Index).Rows, stages));
+            List<FlowStage> stages = [.. use.OrderBy(f => f.End).Select(StageOf)];
+            if (use.Key.Of is { } of) all[step.Grows.ToList().IndexOf(of)].Uses.Add(stages);
+            else first.Add((FrameOf(partition, use.First().Read).Rows, stages));
         }
 
-        closing = cuda is not null && divided!.Closures.ContainsKey((step.Partition, now))
-            ? Closing(step, (FactTable)all.Single().Layout.Table, all.Single().Candidates.Columns)
-            : [];
+        if (cuda is not null && all is [var only]) closing = Closing(step, (FactTable)only.Layout.Table, only.Candidates.Columns);
 
         // How long a record is, the rules say.
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;
@@ -143,10 +149,10 @@ sealed partial class Divider
             return (kernels += parts.Count + 3) - parts.Count - 3;
         }
 
-        reads = cuda.AddFlow(all, first, step.Counting.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Tasks!.Value, out _);
+        reads = cuda.AddFlow(all, first, counted.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Tasks!.Value, out _);
         return kernels++;
 
-        FlowStage StageOf(FlowStageOf use)
+        FlowStage StageOf(PlanDivision.FlowUse use)
         {
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, use.Body)]];
             var next = divided.Walks.TryGetValue((partition, use.Body), out var walked) ? NumberOf(partition, walked) : -1;
@@ -154,8 +160,8 @@ sealed partial class Divider
             return new((w, members) => Tell(w, partition, told!, -1, [.. members.Select(m => new Value(new PrimitiveType(Primitive.I32), [m]))]), next);
         }
 
-        (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, FlowShape shape, IReadOnlyList<Value> values) => (
-            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], [.. values.Take(shape.Compared).SelectMany(v => w.Words(v))]);
+        (IReadOnlyList<Leaf> Values, IReadOnlyList<Leaf> Words) Made(KernelWriter w, FactTable fact, bool isKeyed, bool isBetter, IReadOnlyList<Value> values) => (
+            [.. values.SelectMany(w.Parts), .. fact.Nesting > 0 ? [Nesting(w, fact, values)] : (Leaf[])[]], isKeyed ? [] : [.. values.Take(isBetter ? fact.Keys : values.Count).SelectMany(v => w.Words(v))]);
     }
 
     /// <summary>How a number is written in CUDA's C.</summary>

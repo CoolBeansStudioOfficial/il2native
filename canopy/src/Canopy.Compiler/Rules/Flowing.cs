@@ -34,6 +34,12 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Over">The number of the last thing before that goes over others, whose rows it is for. -1 for the first part.</param>
 [Fact(Combine.Any)] public readonly partial record struct FlowStretch(Ref<Driving> Of, Ref<Node> End, int Over);
 
+/// <summary>A part of a rule in such a kernel. Wherever a row meets several others one part ends, and the next one is for each of them, so that threads can share those.</summary>
+/// <param name="Of">The fact that the rule begins with, or nothing if it begins with rows that are known before.</param>
+/// <param name="Drive">Which of the ways it is that rules begin.</param>
+/// <param name="End">The number of the step before which it ends, or that of the rule. It orders the parts.</param>
+[Fact(Combine.Any)] public readonly partial record struct FlowPart(Ref<Partition> In, int Step, Ref<GrownFact>? Of, Ref<Node> Read, int Drive, int End, Label Body);
+
 [Stage(
     Reads = [
         typeof(Partition), typeof(DividedRepeat), typeof(GrownFact), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot),
@@ -113,7 +119,13 @@ public static class FlowParting
 
     const int FlowedBy = 12;
 
-    internal static Label BodyOf(Ref<FlowStretch> stretch) => new(Parameter.FlowKernel, Routing.PlaceOf(stretch.End, FlowedBy, stretch.Of.Drive), 0);
+    static Label BodyOf(Ref<FlowStretch> stretch) => new(Parameter.FlowKernel, Routing.PlaceOf(stretch.End, FlowedBy, stretch.Of.Drive), 0);
+
+    [Rule]
+    static Facts<FlowPart> Parts(Table<FlowStretch> stretches) =>
+        from stretch in stretches.Rows
+        select new FlowPart(
+            stretch.Of.In, stretch.Of.Step, Beginning.IsAll(stretch.Of.Read) ? null : stretch.Of.Read.GrownOf, stretch.Of.Read, stretch.Of.Drive, stretch.End.Number, BodyOf(stretch));
 
     [Rule] static Facts<AtOnceBody> Bodies(Table<FlowStretch> stretches) => from stretch in stretches.Rows select new AtOnceBody(stretch.Of.In, BodyOf(stretch));
 

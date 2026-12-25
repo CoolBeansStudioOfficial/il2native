@@ -33,12 +33,7 @@ sealed class PlanDivision
         public IReadOnlyList<int> Grows { get; init; } = [];
 
         /// <summary>The parts of its rules, if few kernels make all of it at once.</summary>
-        public IReadOnlyList<FlowStageOf> Flows { get; init; } = [];
-
-        /// <summary>For a repeat that has no rounds: which of its rules count what they make, and the words of its facts that are compared.</summary>
-        public IReadOnlyList<FlowCounted> Counting { get; init; } = [];
-
-        public IReadOnlyList<FlowHeldWord> HeldWords { get; init; } = [];
+        public IReadOnlyList<FlowUse> Flows { get; init; } = [];
 
         /// <summary>For a repeat that has no rounds: what its kernels are written with for each fact that grows, and how large its tasks are.</summary>
         public IReadOnlyList<FlowShape> Shapes { get; init; } = [];
@@ -48,6 +43,9 @@ sealed class PlanDivision
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
+
+    /// <summary>A part of a rule that is in a kernel for all of a repeat, as <see cref="FlowPart"/> has it.</summary>
+    public readonly record struct FlowUse(int? Of, int Read, int Drive, int End, Label Body);
 
     /// <summary>One thing that a body does, with the node that it is about.</summary>
     /// <param name="Of">The number of the node.</param>
@@ -415,8 +413,7 @@ sealed class PlanDivision
         Places = output.PlacePart.ToLookup(p => (p.In.Index, tables.Tables[p.Fact.Index].Name), p => (p.As, p.Part));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
-        var flows = output.FlowStageOf.ToLookup(f => (f.In.Index, f.Step));
-        var (counting, heldWords) = (output.FlowCounted.ToLookup(c => (c.In.Index, c.Step)), output.FlowHeldWord.ToLookup(w => (w.In.Index, w.Step)));
+        var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
         var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
         var shapes = output.FlowShape.ToLookup(s => (s.In.Index, s.Step));
         var tasks = output.FlowTasks.ToDictionary(t => (t.In.Index, t.Step));
@@ -428,8 +425,6 @@ sealed class PlanDivision
                 Way = united.ContainsKey(step.Key) ? RepeatWay.Unites : spreading.Contains(step.Key) ? RepeatWay.Spreads : RepeatWay.Grows,
                 Grows = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
                 Flows = [.. flows[step.Key]],
-                Counting = [.. counting[step.Key].OrderBy(c => c.Number)],
-                HeldWords = [.. heldWords[step.Key]],
                 Shapes = [.. shapes[step.Key].OrderBy(s => s.Item)],
                 Tasks = tasks.TryGetValue(step.Key, out var sizes) ? sizes : null,
                 Left = [.. left[step.Key]],
