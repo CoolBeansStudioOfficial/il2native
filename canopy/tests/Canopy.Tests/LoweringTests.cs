@@ -16,7 +16,7 @@ public class LoweringTests
     /// <summary>A row function that takes long, as all do.</summary>
     static readonly Function Slow = new("Slow", Seq.Of(new Local(I32, 0)), I32, Seq.Of<Statement>(new Return(new Binary(I32, BinaryKind.Add, new Local(I32, 0), new Const(I32, "1")))));
 
-    static Layouts Of(params Function[] functions) => new(new(Seq<TypeDeclaration>.Empty, Seq<TableDeclaration>.Empty, functions.ToSeq(), Seq<Description>.Empty, Seq<Stage>.Empty));
+    static Layouts Of(params Function[] functions) => new(new(Seq<TypeDeclaration>.Empty, Seq<TableDeclaration>.Empty, functions.ToSeq(), Seq<Description>.Empty, Seq<Stage>.Empty, Seq<Known>.Empty));
 
     /// <summary>What a kernel does for one row, over some columns of 32 bits, and whether it can do several rows at a time.</summary>
     /// <param name="changes">The columns that it changes in any place, if it does.</param>

@@ -48,10 +48,11 @@ sealed class FactUses
         foreach (var (number, (plan, _)) in plans.Index())
         {
             input.PlanFact.AddRange([.. plan.Contents.Tables.Select(t => new PlanFact(kept[number], tables.TableOf(t.Name), plan.Outputs.Contains(t.Name)))]);
+            input.PlanKnown.AddRange([.. plan.Contents.Knows.Select(k => new PlanKnown(kept[number], tables.TableOf(k.Table), k.Kind, k.Columns[0], k.Columns.Count))]);
             input.PlanCover.AddRange([.. plan.Assumes.Select(t => new PlanCover(kept[number], tables.TableOf(t.Owner), tables.NameOf(t.Column), tables.TableOf(t.Table)))]);
         }
 
-        var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty));
+        var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty, Seq<Known>.Empty));
         input.OneWordType.AddRange([.. tables.Types.Where(t => HasOneWord(words, t.Key)).Select(t => new OneWordType(t.Value))]);
         var result = OwnRules.Finish(options => FactPlacing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");

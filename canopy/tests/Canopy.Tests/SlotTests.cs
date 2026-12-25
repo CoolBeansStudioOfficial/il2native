@@ -34,6 +34,57 @@ public class SlotTests
         }
         """;
 
+    const string Closure = """
+        [Table] public readonly partial record struct Person(int Age);
+        [Table] public readonly partial record struct Knows(Ref<Person> Who, Ref<Person> Whom);
+        [Fact(Combine.Any)] public readonly partial record struct Reaches(Ref<Person> From, Ref<Person> To);
+        [Repeat(BoundedBy = "pairs of people")] static class Reaching
+        {
+            [Rule] static Facts<Reaches> Direct(Table<Knows> all) => from k in all select new Reaches(k.Who, k.Whom);
+            [Rule] static Facts<Reaches> Further(Table<Reaches> all, Table<Knows> knows) => from r in all join k in knows on r.To equals k.Who select new Reaches(r.From, k.Whom);
+        }
+        [Stage(Reads = [typeof(Person), typeof(Knows)], Rules = [typeof(Reaching)])] public static class S;
+        [Pipeline(Inputs = [typeof(Person), typeof(Knows)], Stages = [typeof(S)], Outputs = [typeof(Reaches)])] public static partial class P;
+        public static class Fill
+        {
+            public static P.Input Of(int people)
+            {
+                var input = new P.Input();
+                var all = new System.Collections.Generic.List<Ref<Person>>();
+                for (var i = 0; i < people; i++) all.Add(input.Person.Add(new(i)));
+                for (var i = 0; i < people; i++) input.Knows.Add(new(all[i], all[(i * 7 + 1) % people]));
+                return input;
+            }
+        }
+        """;
+
+    /// <summary>
+    /// The rows of bits of a closure name places as columns, so these must be an even number of numbers after the first column's, wherever
+    /// the bounds say they begin. Also over a graph with no rows at all.
+    /// </summary>
+    [Theory]
+    [InlineData(70_000, 0)]
+    [InlineData(70_001, 0)]
+    [InlineData(70_000, 100)]
+    [InlineData(70_001, 100)]
+    [Trait("Needs", "Cards")]
+    public void Closures_find_their_places_however_high_they_are(int from_, int people)
+    {
+        var assembly = Build.Load(Closure);
+        var pipeline = assembly.GetType("P")!;
+        var input = assembly.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [people])!;
+        var expected = Agreement.Run(pipeline, input, Device.SingleCore);
+        Devices.WithOwn(library =>
+        {
+            foreach (var device in Devices.On(library))
+            {
+                if (device is GpuDevice gpu) gpu.Bounds = gpu.Bounds with { SlotsFrom = from_ };
+                if (device is CudaDevice cuda) cuda.Bounds = cuda.Bounds with { SlotsFrom = from_, CloseLinks = 0, CloseFacts = 0 };
+                Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"from {from_}, {people} people, {device.Name}");
+            }
+        });
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(33_000)]
