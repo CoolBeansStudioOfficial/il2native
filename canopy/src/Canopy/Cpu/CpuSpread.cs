@@ -58,12 +58,7 @@ public sealed class CpuSpread
     public bool Take(out int fact, out int row)
     {
         if (Queue is not null) return Queue.Take(out fact, out row);
-        if (Order is not null)
-        {
-            Order.Looked = int.MaxValue - Left;
-            return Order.Take(out fact, out row);
-        }
-
+        if (Order is not null) return Order.Take(out fact, out row);
         if (Given.Array is { } given)
         {
             var isLeft = taken < Given.Count;
@@ -107,8 +102,7 @@ public sealed class CpuSpread
         var held = Volatile.Read(ref place);
         var isBetter = word < (uint)held;
         if (isBetter) CpuColumns.Lower(ref place, word, IsShared);
-        // A row that holds more than nothing has its bit, or whoever gave it that is about to set it.
-        if ((uint)held == uint.MaxValue && IsFirst(bits, row) || isBetter) Wait(fact, row, word);
+        if (IsFirst(bits, row) || isBetter) Wait(fact, row, word);
     }
 
     /// <summary>The same if it is larger.</summary>
@@ -120,8 +114,7 @@ public sealed class CpuSpread
         var held = Volatile.Read(ref place);
         var isBetter = word > (uint)held;
         if (isBetter) CpuColumns.Raise(ref place, word, IsShared);
-        // A row that holds more than nothing has its bit, or whoever gave it that is about to set it.
-        if ((uint)held == 0 && IsFirst(bits, row) || isBetter) Wait(fact, row, word);
+        if (IsFirst(bits, row) || isBetter) Wait(fact, row, word);
     }
 
     /// <summary>Sets a row's bit, and says whether it had none.</summary>

@@ -575,7 +575,7 @@ partial class CpuRun
     }
 
     /// <summary>From how many places on several cores are faster than one that goes in order.</summary>
-    const int ManyInOrder = 1 << 5;
+    const int ManyInOrder = 1 << 8;
 
     /// <summary>
     /// The same on one core, which can go on with exactly the best that waits. So each row is gone on with once. It stops when so
