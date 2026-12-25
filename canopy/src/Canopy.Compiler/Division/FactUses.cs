@@ -53,7 +53,6 @@ sealed class FactUses
         }
 
         var words = new Layouts(new Library(typeOf.Values.ToSeq(), tableOf.Values.ToSeq(), Seq<Function>.Empty, Seq<Description>.Empty, Seq<Stage>.Empty, Seq<Known>.Empty));
-        input.OneWordType.AddRange([.. tables.Types.Where(t => HasOneWord(words, t.Key)).Select(t => new OneWordType(t.Value))]);
         var result = OwnRules.Finish(options => FactPlacing.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
         var uses = output.FactUse.ToLookup(u => (u.In.Index, u.On));
@@ -71,9 +70,6 @@ sealed class FactUses
     public bool IsSolved { get; }
 
     public FactUse Of(string fact) => uses[fact];
-
-    /// <summary>Whether one word orders the values of a type, which are one number.</summary>
-    public static bool HasOneWord(Layouts layouts, PlanType type) => type is not OptionalType && layouts.Leaves(type) is [not (Primitive.I64 or Primitive.U64 or Primitive.F32 or Primitive.F64)];
 
     public bool IsDirect(FactTable fact) => uses.TryGetValue(fact.Name, out var use) && use.IsDirect;
 

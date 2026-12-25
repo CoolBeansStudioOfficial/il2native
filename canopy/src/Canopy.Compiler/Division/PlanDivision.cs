@@ -371,7 +371,6 @@ sealed class PlanDivision
         foreach (var (type, row) in tables.Types)
         {
             foreach (var (leaf, kind) in Columns.Of(layouts.KindOf(type)).Index()) input.TypeColumn.Add(new(row, leaf, StoredAs(kind)));
-            if (Divider.HasOneWord(layouts, type)) input.OneWordType.Add(new(row));
         }
 
         Number(input, flat, owners, [.. divided.Select(d => d.Plan)]);
