@@ -840,13 +840,19 @@ public class RoundTests
         {
             foreach (var device in Devices.On(library))
             {
-                if (device is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { CloseLinks = 0, CloseFacts = 0 };
-                if (device is Canopy.Cuda.CudaDevice card) card.Bounds = card.Bounds with { CloseLinks = 0, CloseFacts = 0 };
+                // The rounds give way to rows of bits at once, after their first facts, in the middle of them, or never.
+                if (device is not (Canopy.WebGpu.GpuDevice or Canopy.Cuda.CudaDevice)) continue;
                 foreach (var (pipeline, fill) in new[] { ("Forward", "Forwards"), ("Backward", "Backwards") })
                 {
                     var type = Along.Value.GetType(pipeline)!;
                     var input = Along.Value.GetType("Host")!.GetMethod(fill)!.Invoke(null, [edges])!;
-                    Agreement.SameSolved(type, input, Agreement.Run(type, input, Device.Scalar), device, $"{shape}, {pipeline}, {device.Name}");
+                    var expected = Agreement.Run(type, input, Device.Scalar);
+                    foreach (var after in (int[])[0, 1, 20_000, int.MaxValue])
+                    {
+                        if (device is Canopy.WebGpu.GpuDevice gpu) gpu.Bounds = gpu.Bounds with { CloseAfter = after };
+                        if (device is Canopy.Cuda.CudaDevice card) card.Bounds = card.Bounds with { CloseAfter = after };
+                        Agreement.SameSolved(type, input, expected, device, $"{shape}, {pipeline}, after {after}, {device.Name}");
+                    }
                 }
             }
         });
@@ -866,7 +872,7 @@ public class RoundTests
             foreach (var device in Devices.On(library))
             {
                 if (device is not Canopy.WebGpu.GpuDevice gpu) continue;
-                gpu.Bounds = gpu.Bounds with { CloseLinks = 0, CloseFacts = 0 };
+                gpu.Bounds = gpu.Bounds with { CloseAfter = 0 };
                 var (result, status, problem) = Agreement.TryRun(type, input, device, 16 << 20);
                 Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
                 Agreement.Same(type, expected, result, device.Name);

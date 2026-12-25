@@ -915,6 +915,10 @@ public static class Completing
             one.In, new Label(IsSet(one.Way) ? Parameter.TableFirst : Parameter.TableIndex, one.Fact.Number, 0),
             IsIndexed(one) ? At(one, Parameter.ScatterResult, Indexed, 0) : one.Way == FinishingWay.Scattered ? At(one, Parameter.ScatterResult, ScatteredFrom, 0) : At(one, Parameter.SettleIndex, SettledAll, 0));
 
+    // A set that is put in order has where the rows of each value of its first key begin, and how many there are.
+    [Rule]
+    static Facts<HasRuns> HaveRuns(Table<Finishing> all) => from one in all.Rows where IsIndexed(one) && IsSet(one.Way) select new HasRuns(one.Fact, one.In);
+
     [Rule]
     static Facts<AlsoCalled> CountIs(Table<Finishing> all) =>
         from one in all.Rows

@@ -15,10 +15,10 @@ sealed partial class GpuSession
     const long FewestResults = 1 << 16;
 
     /// <summary>
-    /// What a run gets after one without room, if the host allows it: several times what that one knew to be needed, and no fewer
-    /// words than this. A card clears what it is asked for, which takes seconds for some gigabytes.
+    /// The fewest words that a run gets after one without room, if the host allows them. A card clears what it is asked for, which takes
+    /// seconds for some gigabytes.
     /// </summary>
-    const long Margin = 4, AfterLack = 1 << 28;
+    const long AfterLack = 1 << 24;
 
     /// <summary>How many times as many rounds a program is given after a run that had too few.</summary>
     const int MoreRounds = 8;
@@ -45,10 +45,9 @@ sealed partial class GpuSession
     readonly Dictionary<(ParallelProgram, bool, string, int, int, GpuBounds, int), Prepared> programs = [];
 
     /// <summary>
-    /// The programs whose last runs had too little memory: how many words the latest of them knew to be needed, and how many
-    /// there were in a row.
+    /// The programs whose last run had too little memory: how many words it knew to be needed, and how many it had.
     /// </summary>
-    readonly Dictionary<ParallelProgram, (long Words, int Runs)> lacked = [];
+    readonly Dictionary<ParallelProgram, (long Needed, long Had)> lacked = [];
 
     /// <summary>How many words the outputs of the last run that finished had, and its input.</summary>
     readonly Dictionary<(ParallelProgram, bool), (long Words, long Input)> answered = [];
@@ -182,10 +181,10 @@ sealed partial class GpuSession
         var words = WordsOf(schedule, input);
         var allowed = Math.Min((options.Memory ?? UsualRoom) / 4, mostWords);
 
-        // After a run that lacked memory comes one with several times what it knew to be needed, and much in any case, because
-        // nobody knows what lies beyond the first table that had no place. A second one in a row gets all that the host allows.
+        // Nobody knows what lies beyond the first table that had no place. So after a run that lacked memory comes one with twice what
+        // that one had, and twice what it knew to be needed. That is not all the host allows: others may want the card's memory.
         var guess = lacked.TryGetValue(program, out var lack)
-            ? lack.Runs > 1 ? allowed : Math.Max(Margin * lack.Words, AfterLack)
+            ? Math.Max(AfterLack, 2 * Math.Max(lack.Had, lack.Needed))
             : Math.Max(LeastRoom, (long)(Math.Max(words, 1) * learned.GetValueOrDefault(program, FirstGuess)));
         if (WindowsOf(Math.Min(allowed, guess)) > 1 && !await SeesWindows()) allowed = Math.Min(allowed, 1L << windowBits);
         if (words > allowed) return NoRoom($"The input alone needs {words * 4} bytes.", words, words * 4, []);
@@ -242,7 +241,7 @@ sealed partial class GpuSession
         {
             // What is needed is known up to the table that had no place. What comes after it, nobody has counted.
             var lacking = (long)final[GpuState.Detail];
-            lacked[program] = (lacking, lacked.GetValueOrDefault(program).Runs + 1);
+            lacked[program] = (lacking, room);
             return NoRoom($"The run needs at least {lacking * 4} bytes, and had {room * 4} for its tables.", lacking, lacking * 4, costs) with { Computation = computation };
         }
 

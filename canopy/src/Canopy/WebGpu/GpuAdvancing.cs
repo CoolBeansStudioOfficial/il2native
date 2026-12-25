@@ -119,15 +119,22 @@ static class GpuAdvancing
         fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) member: u32) {
             var word = (group.y * 32768u + group.x) * 64u + member;
             for (var i = 0u; i < script[1]; i++) {
-                let new_ = script[3u + 3u * i];
-                let size = state[new_ + 1u];
+                let new_ = script[3u + 4u * i];
+                let made = script[5u + 4u * i];
+                var size = state[new_ + 1u];
+                if (made != 0u) { size = state[made + 2u]; }
                 if (word >= size) {
                     word -= size;
                     continue;
                 }
-                let old = script[2u + 3u * i];
-                let had = state[old + 1u];
-                let how = script[4u + 3u * i];
+                let old = script[2u + 4u * i];
+                var had = state[old + 1u];
+                // A column of rows that got longer where it is has its old words already, and only the new ones are written.
+                if (made != 0u) {
+                    had = state[made + 1u];
+                    if (state[new_ + 1u] == 0u) { word += had; }
+                }
+                let how = script[4u + 4u * i];
                 var value = select(how, 0xffffffffu, how == AGAIN);
                 if (word < had) { value = heap[state[old] + word]; }
                 else if (how == AGAIN && had != 0u) { value = heap[state[old] + word % had]; }
