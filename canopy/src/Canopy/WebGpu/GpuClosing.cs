@@ -8,13 +8,19 @@ namespace Canopy.WebGpu;
 static class GpuClosing
 {
     /// <summary>
-    /// The least links, and facts that there could be, for which rows of bits are taken, and the least links for each place. A graph with several links for each place leads from most places
-    /// to most, so its lists get about as many facts as there are starts times places. With fewer links the lists stay short. Fewer facts pay here than on CUDA, whose lists need no rounds: on
-    /// an RTX 4070 SUPER, 2026-12-25, rows of bits took 4.8 ms against the lists' 14 for 360,000 facts from 60,000 links, and 4.5 against 8 for 640,000 from 4,100.
+    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken. Each has its reason, and random programs vary all three.
+    /// Links: numbering the places goes over every end of every link, and by a sort if they are far apart, and there are kernels and a loop of their own. That cost 0.2 to
+    /// 0.6 ms on sparse graphs that were then left to lists, which fewer links take no longer than. For each place: lists take one step for each fact that a link passes
+    /// on, a row of bits one for each 32 starts whether they are there or not, so with few links the rows are mostly empty words and the lists short. The number is
+    /// CUDA's; where the two cross on WebGPU is not measured. Facts: on an RTX 4070 SUPER, 2026-12-25, rows of bits took 4.9 ms against the lists' 14 for 360,000 facts from
+    /// 60,000 links, and 4.6 against 8.2 for 640,000 from 4,100, fewer than on CUDA, whose lists need no rounds.
     /// </summary>
     public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 18;
 
-    /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
+    /// <summary>
+    /// How many words all links together may cost: each is one operation, and a row of each node is as many words as there are 32 starts. Larger closures are often sparse,
+    /// and then most of these words would be empty. Which number is best is not measured.
+    /// </summary>
     const uint MostWork = 1u << 27;
 
     /// <summary>How many nodes a workgroup takes in a row at most, so that no dispatch takes too long.</summary>

@@ -157,7 +157,7 @@ static class Limits
                 "as many rows of bits one after another as the longest chain of strong groups has, fewer if one workgroup goes on along it. Without room for bits, as many rounds as facts must wait for each other",
                 "each fact once, and each link once for each fact it passes on",
                 "a closure along links with several links for each place and many places is found as rows of bits: places that lead to each other are one node, each row is computed once, after those it needs, and a link costs one operation for 32 facts at a time. Threads may not wait for each other, so the graph is gone through level by level. Otherwise the facts are found round by round",
-                "Fan and others, arXiv 1812.03975, for bits. " + FewerRounds),
+                "Fan and others, arXiv 1812.03975 (RecStep), for rows of bits, which there were far faster than joins on dense graphs. Measured on an RTX 4070 SUPER, 2026-12-25, in ms, lists and then bits, with the MB of room, on random graphs: 3,000 places and 30,000 links 62 (741) and 12 (137), 5,000 and 50,000 204 (1,574) and 32 (381), 600 and 60,000 14 (724) and 4.9 (5), 800 and 4,100 8.2 (69) and 4.6 (9); 4,000 places of which each needs the next five, 185 (373) and 56 (122). " + FewerRounds),
             Advance => BestKnown(
                 Waits,
                 "as many rounds as facts must wait for each other, and each fact once", "each fact is gone on with in the round after it was found, and looked up in a constant number of steps on average. A round has the same few kernels however many rules there are",
