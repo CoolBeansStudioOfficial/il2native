@@ -137,6 +137,25 @@ public partial class CommandTests
         }
     }
 
+    /// <summary>
+    /// A place on a card begins at a multiple of four words, but a column says the length that was asked for, which tables take as how
+    /// many entries they have. Lengths just below, at and above such a multiple.
+    /// </summary>
+    [Theory, InlineData(1), InlineData(3), InlineData(4), InlineData(5), InlineData(1022), InlineData(1023), InlineData(1024), InlineData(1025), InlineData(1026)]
+    [Trait("Needs", "Cards")]
+    public void Columns_say_the_length_asked_for(int size) => Devices.WithOwn(library =>
+    {
+        foreach (var card in library?.Devices.Cast<Canopy.WebGpu.GpuDevice>() ?? [])
+        {
+            var bench = new Bench();
+            var (rows, table) = bench.Input([.. Enumerable.Repeat(1, size)]);
+            var (kept, index) = (bench.Count(), bench.Column());
+            bench.Output(kept, index);
+            bench.Check([new Keep(table[0], rows, kept, index)], [[Enumerable.Range(0, size).ToArray()]], devices: [card]);
+            Assert.Equal(size, card.OutputSizes[index]);
+        }
+    });
+
     /// <summary>Bits of which hardly any, some, most or all are set.</summary>
     [Theory, MemberData(nameof(Sizes))]
     public void Unpack(int size)

@@ -65,6 +65,9 @@ sealed partial class GpuSession
     /// <summary>How often the last run gave work to the card, and how often it waited for the card.</summary>
     public int Submissions { get; private set; }
 
+    /// <summary>For tests: how long each column of the last run's outputs says it is, in words.</summary>
+    public Dictionary<int, long> OutputSizes { get; } = [];
+
     /// <summary>For tests: how many rows the last run that finished its passes grouped by a table.</summary>
     internal long RowsByTable { get; private set; }
 
@@ -233,6 +236,8 @@ sealed partial class GpuSession
         var times = new ReadOnlySpan<ulong>(bytes + stateBytes, passes.Count * 2);
         var outputs = bytes + stateBytes + MostPasses * 16;
         var costs = Costs(schedule, final, passes, times);
+        OutputSizes.Clear();
+        foreach (var output in recording.Outputs) OutputSizes[output.Column] = final[recording.Slot(output.Column) + 1];
         RowsByTable = 0;
         foreach (var at in recording.ByTable) RowsByTable += final[at];
 

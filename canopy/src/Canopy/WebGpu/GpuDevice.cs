@@ -64,6 +64,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
     /// <summary>What the last run gave to the queue, for tests.</summary>
     internal int Submissions { get; private set; }
 
+    /// <summary>For tests: how long each column of the last run's outputs says it is, in words.</summary>
+    internal IReadOnlyDictionary<int, long> OutputSizes => session!.OutputSizes;
+
     internal int Waits { get; private set; }
 
     /// <summary>For tests: called after a run is submitted, while the device works.</summary>
@@ -375,7 +378,7 @@ sealed partial class GpuSession : IDisposable
         catch (DeviceLostException lost)
         {
             var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
-            throw new DeviceLostException($"{lost.Message} {LastSubmitted(recording)} was the last kernel submitted, and {seconds:F1} s have passed since the run began to submit.");
+            throw new DeviceLostException($"{lost.Message} {LastSubmitted(recording)} was the last kernel submitted - any one before it may be the one that did not end - and {seconds:F1} s have passed since the run began to submit.");
         }
     }
 
