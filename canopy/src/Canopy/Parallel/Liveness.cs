@@ -37,6 +37,9 @@ sealed class Liveness
     /// <summary>The columns no later command needs.</summary>
     public IReadOnlyList<int> LastUsedBy(int command) => ends[command];
 
+    /// <summary>What a push that searches from many starts writes.</summary>
+    static IEnumerable<int> Searched(Push push) => push.Searches < 0 ? [] : new[] { push.Parameters, push.Rows, push.Values }.Where(c => c >= 0);
+
     /// <summary>The columns a command writes.</summary>
     public static IEnumerable<int> WrittenBy(Command command) => command switch
     {
@@ -57,7 +60,7 @@ sealed class Liveness
         Mark c => [.. c.Marks, c.Changed],
         Update c => c.Changes,
         Either => [],
-        Push c => [.. c.Marks, c.Changed],
+        Push c => [.. c.Marks, c.Changed, .. Searched(c)],
         Collapse c => [c.Group],
         Merge c => [.. c.Known, c.Index, c.First, c.Count, c.Next, c.New, c.Changed, .. c.Own],
         Prefer c => c.Lists,
@@ -74,7 +77,7 @@ sealed class Liveness
         Chain c => [.. c.Words, c.Heads, c.Next],
         Quotient => [],
         Gather c => [c.Start, c.Members],
-        Lookup c => [c.Start, c.Members],
+        Lookup c => c.Values is { } values ? [c.Start, c.Members, values] : [c.Start, c.Members],
         Close c => c.Closure[10..],
         Compose c => c.Writes,
         Unpack c => [c.Index],
@@ -108,7 +111,7 @@ sealed class Liveness
         Mark c => [.. c.Reads, .. c.Marks, c.Changed],
         Update c => [.. c.Reads, .. c.Changes],
         Either => [],
-        Push c => [.. c.Reads, .. c.Marks, c.Changed],
+        Push c => [.. c.Reads, .. c.Marks, c.Changed, .. Searched(c)],
         Collapse c => [c.From, c.To, c.Group],
         Merge c => [.. c.Words, .. c.From, .. WrittenBy(c)],
         Prefer c => c.Lists,
@@ -125,7 +128,7 @@ sealed class Liveness
         Chain c => [.. c.Reads, .. WrittenBy(c)],
         Quotient => [],
         Gather c => [c.Key, c.Value, c.Start, c.Members],
-        Lookup c => [c.Left, .. c.Words, c.Start, c.Members],
+        Lookup c => [c.Left, .. c.Words, c.Start, c.Members, c.Order ?? -1, c.Values ?? -1],
         Compose c => [.. c.FromWords, c.From, .. c.ToWords, c.To, .. c.Writes],
         Close c => [c.Closure[2], c.Closure[3], c.Closure[5], c.Closure[6], .. c.Closure[10..]],
         Unpack c => [c.Bits, c.Index],

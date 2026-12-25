@@ -1,0 +1,58 @@
+namespace Canopy.WebGpu;
+
+/// <summary>
+/// The numbers of rows, and of other things, from which on the WebGPU back end goes another way. No result depends on any of them, so
+/// tests give a device other ones: that small inputs go every way.
+/// </summary>
+sealed record GpuBounds
+{
+    /// <summary>The bounds of a card. NVIDIA's PCI number is 0x10DE.</summary>
+    public static GpuBounds Usual(uint vendor) => new() { AtOnceFrom = vendor == 0x10DE ? 17 : 0 };
+
+    /// <summary>How many rounds of a repeat are recorded until a run needed more.</summary>
+    public int FirstRounds
+    {
+        get;
+        init => field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "A repeat that records no round goes nowhere.");
+    } = 64;
+
+    /// <summary>From how many rows on, as a power of two, sorting goes by digits and not by merging.</summary>
+    public int DigitsFrom { get; init; } = GpuRecording.UsualDigitsFrom;
+
+    /// <summary>From how many rows of the longest input on, as a power of two, totals are found in one pass, see <see cref="GpuRecording"/>.</summary>
+    public int AtOnceFrom { get; init; }
+
+    /// <summary>The most words of the heap that a kernel may see through one binding, as a power of two.</summary>
+    public int WindowBits
+    {
+        get;
+        init => field = value >= 18 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "A window holds the heads of a script and the smallest heap.");
+    } = 30;
+
+    /// <summary>From how many rows on groups may be found by a hash table rather than a sort.</summary>
+    public uint HashRows { get; init; } = 1u << GpuHashing.LeastRows;
+
+    /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>
+    public int SlotsFrom { get; init; }
+
+    /// <summary>After how many rounds of a repeat facts are peeled, and links are found that lead further than one.</summary>
+    public int RoundsBeforePeeling { get; init; } = 15;
+
+    public int RoundsBeforeShortcuts { get; init; } = 8;
+
+    /// <summary>Bounds that are each the usual one, the lowest that is right, or any between it and more than the usual one.</summary>
+    /// <param name="isLowest">All are the lowest.</param>
+    public static GpuBounds Chosen(Random random, bool isLowest, uint vendor)
+    {
+        var usual = Usual(vendor);
+        int One(int value, int lowest) =>
+            isLowest ? lowest : random.Next(3) switch { 0 => value, 1 => lowest, _ => random.Next(lowest, 2 * value + 2) };
+        return new()
+        {
+            FirstRounds = One(usual.FirstRounds, 1), DigitsFrom = One(usual.DigitsFrom, 0), AtOnceFrom = One(17, 0),
+            WindowBits = !isLowest && random.Next(2) == 0 ? usual.WindowBits : 18, HashRows = 1u << Math.Min(30, One(GpuHashing.LeastRows, 0)),
+            RoundsBeforePeeling = One(usual.RoundsBeforePeeling, 1), RoundsBeforeShortcuts = One(usual.RoundsBeforeShortcuts, 1),
+            SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0,
+        };
+    }
+}

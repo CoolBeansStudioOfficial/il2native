@@ -50,7 +50,11 @@ public sealed record Let(Relation Input, Local Variable, Expr Value) : Relation
 }
 
 /// <summary>Every pair of rows whose keys are equal.</summary>
-public sealed record Join(Relation Left, Relation Right, Seq<Expr> LeftKeys, Seq<Expr> RightKeys) : Relation
+/// <param name="Meets">
+/// Whether it meets the rows of the join that its left side is, or of the one that that one meets: its last keys are equal for all of them, so
+/// rows are only gone over that each of them has, and no more than the fewest (Veldhuizen 2014). It gives what any join gives.
+/// </param>
+public sealed record Join(Relation Left, Relation Right, Seq<Expr> LeftKeys, Seq<Expr> RightKeys, bool Meets = false) : Relation
 {
     public override Form Form => Form.Join;
 }

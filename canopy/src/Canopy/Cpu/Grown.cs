@@ -21,7 +21,7 @@ abstract class GrownTable
 /// once however many cores there are. Which number a row gets depends on that, and means nothing: the repeat's end gives
 /// every table its order.
 /// </summary>
-sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers workers, Arrays arrays, Func<int, int, Array> make) : GrownTable
+sealed partial class Grown(Merge start, CpuColumns columns, int[] counts, Workers workers, Arrays arrays, Func<int, int, Array> make) : GrownTable
 {
     /// <summary>What a place holds that nothing is known of. Below it is a candidate.</summary>
     const int Nothing = -1;
@@ -30,26 +30,38 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     const int AtOnce = 64;
 
     /// <summary>For how many more facts there is room at first.</summary>
-    const int FewRows = 1 << 10;
+    int FewRows => workers.Bounds.GrownRows;
 
     /// <summary>The most slots there can be. More would not fit in an array.</summary>
     const int MostSlots = 1 << 30;
 
     // Several commands may merge into one table. They differ only in where the candidates are.
-    Merge merge = first;
-    readonly bool isSet = first.Combine == GrownCombine.Union;
-    readonly bool isDirect = first.KeyRows >= 0;
-    readonly bool isValued = first.Combine != GrownCombine.Union && first.ValueWords > 0;
-    readonly int all = first.KeyWords + first.ValueWords;
+    Merge merge = start;
+
+    /// <summary>The command that made the table. Claimed rows get their words from the kernel that made its candidates'.</summary>
+    readonly Merge first = start;
+    readonly bool isSet = start.Combine == GrownCombine.Union;
+    readonly bool isDirect = start.KeyRows >= 0;
+    readonly bool isValued = start.Combine != GrownCombine.Union && start.ValueWords > 0;
+    readonly int all = start.KeyWords + start.ValueWords;
 
     /// <summary>How many words tell facts apart. For a set the member is one of them.</summary>
-    readonly int identity = first.Combine == GrownCombine.Union ? first.KeyWords + first.ValueWords : first.KeyWords;
+    readonly int identity = start.Combine == GrownCombine.Union ? start.KeyWords + start.ValueWords : start.KeyWords;
 
-    /// <summary>The words of each row, those of the key only if a hash finds it.</summary>
-    readonly int[][] words = new int[first.KeyWords + first.ValueWords][];
+    /// <summary>
+    /// Whether a slot is the fact itself: two words say which it is, and nothing is known of it besides. Then a look reads
+    /// the slots alone, never the rows.
+    /// </summary>
+    readonly bool isExact = start.Combine == GrownCombine.Union ? start.KeyWords + start.ValueWords == 2 : start.KeyWords == 2 && start.ValueWords == 0;
+
+    /// <summary>Whether there is the fact whose words are what a slot holds that has none.</summary>
+    int hasFree;
+
+    /// <summary>The words of each row that are looked at again: none where slots are the facts, and those of the key only if a hash finds it.</summary>
+    readonly int[][] words = new int[start.KeyWords + start.ValueWords][];
 
     /// <summary>Which of the table's columns is the same as each word, or -1.</summary>
-    readonly int[] sameAs = [.. first.Words.Select(word => first.From.Count(c => c == word) == 1 ? Array.IndexOf(first.From, word) : -1)];
+    readonly int[] sameAs = [.. start.Words.Select(word => start.From.Count(c => c == word) == 1 ? Array.IndexOf(start.From, word) : -1)];
 
     /// <summary>
     /// Finds rows by their words. The upper half of a slot is the key itself if that is one word, and otherwise its hash, so
@@ -62,7 +74,10 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     int[] contest = [];
     int[] listed = [];
     int round;
-    readonly int[][] given = new int[first.KeyWords + first.ValueWords][];
+
+    /// <summary>The words of the candidates, and their columns.</summary>
+    readonly int[][] given = new int[start.KeyWords + start.ValueWords][];
+    readonly Array[] incoming = new Array[start.Known.Length];
     int[] keys = [];
     volatile bool isBroken;
 
@@ -76,11 +91,21 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
 
     static long Slot(int tag, int row) => (long)tag << 32 | (uint)row;
 
+    /// <summary>What a slot holds that nothing is in. A slot with a row is never this.</summary>
+    const long Free = -1;
+
+    static long Key(int first, int second) => (long)first << 32 | (uint)second;
+
+    static uint HashOfWords(int first, int second) => Finish(Mix(Mix(17u, first), second));
+
+    /// <summary>The first word of each row that is stored beside its columns.</summary>
+    int StoredFrom => isExact ? all : IsHashed ? 0 : merge.KeyWords;
+
     /// <summary>The lower half of a slot, which alone changes once the slot is taken.</summary>
     static ref int RowIn(ref long slot) => ref Unsafe.Add(ref Unsafe.As<long, int>(ref slot), BitConverter.IsLittleEndian ? 0 : 1);
 
     /// <summary>The hash of the words that a slot is about.</summary>
-    uint HashOf(long slot) => identity == 1 ? Finish(Mix(17u, (int)(slot >> 32))) : (uint)(slot >> 32);
+    uint HashOf(long slot) => isExact ? HashOfWords((int)(slot >> 32), (int)slot) : identity == 1 ? Finish(Mix(17u, (int)(slot >> 32))) : (uint)(slot >> 32);
 
     /// <summary>Hashes some candidates, and lets memory bring where they are looked for first.</summary>
     void Hash(int from, Span<uint> hashes)
@@ -96,9 +121,12 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         Fetch(MemoryMarshal.Cast<uint, int>(hashes));
     }
 
+    /// <summary>How many slots a core's own caches hold. Where there are no more, asking memory for them ahead only costs.</summary>
+    int NearSlots => workers.Bounds.NearSlots;
+
     unsafe void Fetch(Span<int> places)
     {
-        if (!Sse.IsSupported) return;
+        if (!Sse.IsSupported || mask < NearSlots) return;
         fixed (long* slot = slots)
             foreach (var place in places) Sse.Prefetch0(slot + (place & mask));
     }
@@ -109,7 +137,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         merge = now;
         round++;
         var (candidates, before) = (counts[merge.Rows], counts[merge.KnownRows]);
-        if (candidates == 0 && round > 1)
+        if (candidates == 0 && round > 1 && !HasClaims)
         {
             // The table is there, and others may have added rows that its facts can be about.
             Cover();
@@ -118,14 +146,29 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
             return;
         }
 
-        for (var w = 0; w < all; w++) given[w] = columns.Narrow(merge.Words[w]);
-        keys = isDirect ? columns.Narrow(merge.From[0]) : [];
-        CheckNesting(candidates);
         Cover();
 
-        // With more than that there may be no free slot for each candidate, and one core makes slots only for what is new.
-        var isAlone = workers.PartsOf(candidates) == 1 || (IsHashed && (long)before + candidates >= MostSlots);
-        var (after, improved) = isAlone ? AddAlone(candidates, before) : AddTogether(candidates, before);
+        // What kernels claimed gets its rows first, and then the candidates that they left in columns.
+        var isClaimed = HasClaims;
+        var (after, improved) = isClaimed ? AddClaimed(before) : (before, []);
+
+        // Without candidates this still makes the table, the first time.
+        if (candidates > 0 || !isClaimed)
+        {
+            for (var w = 0; w < all; w++) given[w] = columns.Narrow(merge.Words[w]);
+            for (var c = 0; c < incoming.Length; c++) incoming[c] = columns[merge.From[c]]!;
+            keys = isDirect ? columns.Narrow(merge.From[0]) : [];
+            CheckNesting(candidates);
+
+            // With more than that there may be no free slot for each candidate, and one core makes slots only for what is new.
+            var isAlone = workers.PartsOf(candidates) == 1 || (IsHashed && (long)after + candidates >= MostSlots);
+            var (then, more) = isAlone ? AddAlone(candidates, after) : AddTogether(candidates, after);
+
+            // A row that was claimed may have got better since, and one that was better already may have again.
+            improved = after == before ? more : [.. improved.Union(more.Where(row => row < before))];
+            after = then;
+        }
+
         if (isBroken) throw new RunStopped(RunStatus.Defect, merge.Problem);
         counts[merge.KnownRows] = after;
         Report(before, after, improved);
@@ -160,7 +203,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
                 (room, last, rowsThen) = (MakeRoom(rows, needed, Math.Clamp(likely, needed, 8L * needed)), from, rows);
             }
 
-            var count = IsHashed ? FindByHash(from, some, rows, added, found) : FindByRow(from, some.Length, rows, added, found);
+            var count = isExact ? FindExact(from, some, added) : IsHashed ? FindByHash(from, some, rows, added, found) : FindByRow(from, some.Length, rows, added, found);
             for (var i = from; isValued && i < from + some.Length; i++)
             {
                 var row = found[i - from];
@@ -218,6 +261,37 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         return count;
     }
 
+    /// <summary>The same where slots are the facts, which have no value to keep the best of.</summary>
+    /// <returns>How many are new. The first of them are the candidates for them.</returns>
+    unsafe int FindExact(int from, Span<uint> hashes, Span<int> added)
+    {
+        Hash(from, hashes);
+        var (mask, first, second, count) = (this.mask, given[0], given[1], 0);
+        var sizes = isDirect && merge.Limit > 0 ? columns.Narrow(merge.Count) : null;
+        fixed (long* slot = slots)
+            for (var i = 0; i < hashes.Length; i++)
+            {
+                // Nothing can be added to a set that is unknown.
+                if (sizes is not null && sizes[keys[from + i]] < 0) continue;
+                var key = Key(first[from + i], second[from + i]);
+                added[count] = from + i;
+                if (key == Free)
+                {
+                    count += 1 - hasFree;
+                    hasFree = 1;
+                    continue;
+                }
+
+                var at = (int)hashes[i] & mask;
+                var held = slot[at];
+                while (held != Free && held != key) held = slot[at = (at + 1) & mask];
+                slot[at] = key;
+                count += held == Free ? 1 : 0;
+            }
+
+        return count;
+    }
+
     /// <summary>Whether a row has the words of a candidate. The last ones may not have theirs yet.</summary>
     bool IsKnown(int row, int candidate, int rows, Span<int> added) => row < rows ? IsSame(words, row, candidate) : IsSame(given, added[row - rows], candidate);
 
@@ -249,7 +323,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         workers.For(candidates, (part, from, to) =>
         {
             var own = isValued ? contenders[part] = [] : null;
-            claims[part] = IsHashed ? FindByHash(from, to, claimed, own) : FindByRow(from, to, claimed, own);
+            claims[part] = isExact ? FindExact(from, to, claimed) : IsHashed ? FindByHash(from, to, claimed, own) : FindByRow(from, to, claimed, own);
         });
         if (isBroken) return (before, []);
 
@@ -261,6 +335,12 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         workers.For(candidates, (part, from, _) =>
         {
             var next = before + (int)firsts[part];
+            if (isExact)
+            {
+                Store(next, claimed.AsSpan(from, (int)claims[part]));
+                return;
+            }
+
             Span<int> best = stackalloc int[AtOnce];
             for (var (i, end) = (from, from + (int)claims[part]); i < end; i += AtOnce)
             {
@@ -293,6 +373,43 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
         }
 
         return count;
+    }
+
+    /// <returns>How many facts are new. Their candidates are written from the first candidate's place on.</returns>
+    int FindExact(int from, int to, int[] claimed)
+    {
+        var count = 0;
+        var sizes = isDirect && merge.Limit > 0 ? columns.Narrow(merge.Count) : null;
+        Span<uint> hashes = stackalloc uint[AtOnce];
+        for (var first = from; first < to; first += AtOnce)
+        {
+            var some = hashes[..Math.Min(AtOnce, to - first)];
+            Hash(first, some);
+            for (var i = first; i < first + some.Length; i++)
+            {
+                // Nothing can be added to a set that is unknown.
+                if (sizes is not null && sizes[keys[i]] < 0) continue;
+                if (Put(slots, mask, some[i - first], Key(given[0][i], given[1][i]))) claimed[from + count++] = i;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>Puts a fact among slots that others put facts into too.</summary>
+    /// <returns>Whether it was not there.</returns>
+    bool Put(long[] table, int last, uint hash, long key)
+    {
+        if (key == Free) return hasFree == 0 && Interlocked.CompareExchange(ref hasFree, 1, 0) == 0;
+        for (var at = (int)hash & last;; at = (at + 1) & last)
+        {
+            var held = Volatile.Read(ref table[at]);
+            if (held == key) return false;
+            if (held != Free) continue;
+            held = Interlocked.CompareExchange(ref table[at], key, Free);
+            if (held == Free) return true;
+            if (held == key) return false;
+        }
     }
 
     int FindByHash(int from, int to, int[] claimed, List<(int, int)>? contenders)
@@ -385,7 +502,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
             room = Math.Min(room, columns[merge.Known[c]]!.Length);
         }
 
-        for (var w = IsHashed ? 0 : merge.KeyWords; w < all; w++)
+        for (var w = StoredFrom; w < all; w++)
         {
             if (sameAs[w] >= 0)
             {
@@ -428,28 +545,29 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
             for (var i = from; i < to; i++)
             {
                 var slot = old[i];
-                if ((int)slot == Nothing) continue;
+                if (slot == Free) continue;
                 var at = (int)HashOf(slot) & mask;
                 if (isShared)
                 {
-                    while ((int)Interlocked.CompareExchange(ref slots[at], slot, Slot(Nothing, Nothing)) != Nothing) at = (at + 1) & mask;
+                    while (Interlocked.CompareExchange(ref slots[at], slot, Free) != Free) at = (at + 1) & mask;
                     continue;
                 }
 
-                while ((int)slots[at] != Nothing) at = (at + 1) & mask;
+                while (slots[at] != Free) at = (at + 1) & mask;
                 slots[at] = slot;
             }
         });
         arrays.Return(old);
+        seen = new(slots, mask);
     }
 
     /// <summary>Gives rows one after another the words and columns of some candidates.</summary>
     void Store(int row, ReadOnlySpan<int> candidates)
     {
         for (var c = 0; c < merge.Known.Length; c++)
-            if (columns[merge.Known[c]] is int[] narrow) Copy(columns.Narrow(merge.From[c]), narrow, candidates);
-            else Copy(columns.Wide(merge.From[c]), columns.Wide(merge.Known[c]), candidates);
-        for (var w = IsHashed ? 0 : merge.KeyWords; w < all; w++)
+            if (columns[merge.Known[c]] is int[] narrow) Copy((int[])incoming[c], narrow, candidates);
+            else Copy((long[])incoming[c], columns.Wide(merge.Known[c]), candidates);
+        for (var w = StoredFrom; w < all; w++)
             if (sameAs[w] < 0)
                 Copy(given[w], words[w], candidates);
 
@@ -599,14 +717,24 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
 
     public override bool Has(ReadOnlySpan<int> looked)
     {
-        if (slots.Length == 0) return false;
+        if (seen is not { } table) return false;
+        var (slots, mask) = (table.Slots, table.Mask);
         var hash = 17u;
         foreach (var word in looked) hash = Mix(hash, word);
         hash = Finish(hash);
         var tag = identity == 1 ? looked[0] : (int)hash;
-        for (var at = (int)hash & mask; (int)slots[at] != Nothing; at = (at + 1) & mask)
+        var key = isExact ? Key(looked[0], looked[1]) : 0;
+        if (isExact && key == Free) return hasFree != 0;
+        for (var at = (int)hash & mask; slots[at] != Free; at = (at + 1) & mask)
         {
-            if ((int)(slots[at] >> 32) != tag) continue;
+            if (isExact)
+            {
+                if (slots[at] == key) return true;
+                continue;
+            }
+
+            // One that was claimed in this round is not there yet.
+            if ((int)(slots[at] >> 32) != tag || (int)slots[at] < 0) continue;
             var w = identity == 1 ? 1 : 0;
             while (w < looked.Length && words[w][(int)slots[at]] == looked[w]) w++;
             if (w == looked.Length) return true;
@@ -649,6 +777,7 @@ sealed class Grown(Merge first, CpuColumns columns, int[] counts, Workers worker
     /// <summary>Gives back the arrays that nobody else knows, after the repeat.</summary>
     public void Release()
     {
+        ReleaseClaims();
         arrays.Return(slots);
         arrays.Return(contest);
         arrays.Return(listed);

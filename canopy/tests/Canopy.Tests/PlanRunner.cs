@@ -233,10 +233,13 @@ sealed class PlanRunner(Pipeline plan, Dictionary<string, List<Cells>> inputs, i
     readonly Dictionary<Known, HashSet<Cells>> given = [];
     readonly Dictionary<Known, Cells> last = [];
 
+    ILookup<string, Known>? claims;
+
     /// <summary>What the rules give for a table, one row after another, against what is said of them.</summary>
     void Given(string fact, object?[] cells)
     {
-        foreach (var known in plan.Contents.Knows.Where(k => k.Table == fact && k.Kind is KnownKind.AtMostOnce or KnownKind.Sorted))
+        claims ??= plan.Contents.Knows.Where(k => k.Kind is KnownKind.AtMostOnce or KnownKind.Sorted).ToLookup(k => k.Table);
+        foreach (var known in claims[fact])
         {
             var values = new Cells([.. known.Columns.Select(c => cells[c])]);
             if (known.Kind == KnownKind.AtMostOnce)

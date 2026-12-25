@@ -54,7 +54,10 @@ sealed partial class WgslKernels
         Spelled Of(Func<(int First, int Count, int Others), int> which) =>
             words.TrueForAll(w => which(w) == which(words[0])) ? $"{which(words[0])}u" : $"array<u32, {words.Count}>({string.Join(", ", words.Select(w => $"{which(w)}u"))})[fact]";
         foreach (var role in (Role[])[Role.Claiming, Role.Placing]) Add(() => new(role, record, facts.Count) { Texts = [Of(w => w.First), Of(w => w.Count), Of(w => w.Others)] }, []);
-        return recorder.Bodies.ReadsOf([.. stages.SelectMany(s => s), .. indexes.SelectMany(i => i)], given);
+        // The column that leads on along a list is named by the frame, not by a line of a part, so it is said here. Without it the column
+        // was freed while the kernel still went along it, and whatever took its place made the list a circle.
+        var reads = recorder.Bodies.ReadsOf([.. stages.SelectMany(s => s), .. indexes.SelectMany(i => i)], given);
+        return reads with { Columns = reads.Columns.With(all.SelectMany(u => u).Select(stage => stage.Next).Where(c => c >= 0)) };
 
         Fill Part(int number)
         {

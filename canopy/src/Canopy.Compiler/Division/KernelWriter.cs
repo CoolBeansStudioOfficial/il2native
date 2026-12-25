@@ -321,6 +321,29 @@ sealed class KernelWriter
     public Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words) => new(Add(QuantityKind.HasKey, Primitive.Bool, start, kept: KeptIn([members]), a: List([at, .. words])), 0, Primitive.Bool);
 
     /// <summary>The row at a place among those of all buckets.</summary>
+    /// <summary>Where the rows of a key begin, or end, among the rows from start to before end of those in buckets, which are in the order of their keys.</summary>
+    public Leaf KeyBound(int start, int members, Leaf from, Leaf to, IReadOnlyList<Leaf> words, bool isEnd) =>
+        new(Add(isEnd ? QuantityKind.AfterKey : QuantityKind.FirstKey, Primitive.I32, start, kept: KeptIn([members]), a: List([from, to, .. words])), 0, Primitive.I32);
+
+    /// <summary>Lists that are met, so many of them, which are used for one row after another.</summary>
+    public Leaf NewMeeting(int sides) => Giving(Act.MeetNew, Primitive.I32, x: sides);
+
+    public void MeetSide(Leaf meeting, int side, int values, Leaf from, Leaf to) => Do(Act.MeetSide, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+
+    /// <summary>Begins a loop over the values that all lists have, which <see cref="CloseLoops"/> ends.</summary>
+    public void OverMeet(Leaf meeting) => Open(Act.OverMeet, 0, 0, meeting.Of);
+
+    /// <summary>How many rows of each list there are with each other, over all values that all lists have. No loop is gone over in the kernel.</summary>
+    public Leaf MeetCount(Leaf meeting)
+    {
+        GoesOver = true;
+        return Giving(Act.MeetCount, Primitive.I64, a: meeting.Of);
+    }
+
+    public Leaf MeetFrom(Leaf meeting, int side) => Giving(Act.MeetFrom, Primitive.I32, x: side, a: meeting.Of);
+
+    public Leaf MeetTo(Leaf meeting, int side) => Giving(Act.MeetTo, Primitive.I32, x: side, a: meeting.Of);
+
     public Leaf RowOf(int start, int members, Leaf at) =>
         recorder.Indexes.Contains(start) ? new(Add(QuantityKind.RowOf, Primitive.I32, start, kept: KeptIn([members]), a: Of(at)), 0, Primitive.I32) : ColumnAt(members, at);
 
@@ -679,6 +702,9 @@ sealed class KernelWriter
         spreads is null || spreads[bits].Spreads.IsSmallest ? Act.SpreadLower : Act.SpreadRaise, x: bits, y: spreads?[bits].Fact ?? 0, z: spreads?[bits].Spreads.Words ?? 0,
         operands: [Of(condition), Of(row), Of(word)]);
 
+    /// <summary>For searches from many starts: says that the search of a parameter begins with a row, if a condition holds.</summary>
+    public void Start(Leaf condition, Leaf parameter, Leaf row, Leaf word) => Do(Act.Start, operands: [Of(condition), Of(parameter), Of(row), Of(word)]);
+
     /// <summary>Counts a row for a part of the kernel if a condition holds.</summary>
     public void CountRow(Leaf condition, int column, int part) => Do(Act.CountRow, x: column, y: part, operands: Of(condition));
 
@@ -725,6 +751,12 @@ sealed class KernelWriter
     }
 
     /// <summary>Adds to the 64-bit sum at a place.</summary>
+    /// <summary>Puts a number at a place if another is still there.</summary>
+    public void Swap(int column, Leaf row, Leaf expected, Leaf value) => Do(Act.Swap, x: column, operands: [Of(row), Of(expected), Of(value)]);
+
+    /// <summary>The same, after what this thread wrote and before what it reads next.</summary>
+    public Leaf TakeOrdered(int column, Leaf row) => Giving(Act.TakeOrdered, Primitive.I32, x: column, a: Of(row));
+
     public void AddTo(int column, Leaf row, Leaf amount) => Do(Act.AddTo, x: column, operands: [Of(row), Of(amount)]);
 
     /// <summary>Stores the words of a key, and gives their hash.</summary>

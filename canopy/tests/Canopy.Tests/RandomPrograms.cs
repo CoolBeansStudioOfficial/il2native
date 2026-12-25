@@ -9,34 +9,90 @@ namespace CanopyTests;
 public abstract class RandomPrograms
 {
     // Each seed is one program. They are divided over classes because xunit runs classes side by side.
-    static void Run(int first)
+    static void Run(int first) => RunSome(first, 6);
+
+    static void RunSome(int first, int count)
     {
-        for (var seed = first; seed < first + 6; seed++)
+        for (var seed = first; seed < first + count; seed++)
         {
             var assembly = Build.Load(new Writer(new Random(seed)).Program());
             var pipeline = assembly.GetType("P")!;
             Devices.WithOwn(library =>
             {
                 var varied = Devices.Varied(library, seed);
+                var (chosen, told) = Devices.Chosen(library, seed);
+                List<string> failures = [];
                 for (var run = 0; run < 6; run++)
                 {
-                    var input = Input(pipeline, new Random(run), run * 4);
-                    var result = pipeline.GetMethod("Run")!.Invoke(null, [input, Device.Scalar, new RunOptions { Capture = true, Why = run % 2 == 0 }])!;
+                    var (size, isLarge) = SizeOf(seed, run, run * 4);
+                    if (isLarge) size = Fitting(pipeline, run, size);
+                    (size, var links) = Shaped(seed, run, size);
+                    var input = Input(pipeline, new Random(run), size, links: links);
+                    var result = pipeline.GetMethod("Run")!.Invoke(null, [input, Device.Scalar, new RunOptions { Capture = true, Why = run % 2 == 0 && !isLarge }])!;
                     var status = result.GetType().GetProperty("Status")!.GetValue(result);
                     Assert.True(RunStatus.Done.Equals(status), $"seed {seed}: {result.GetType().GetProperty("Problem")!.GetValue(result)}");
-                    Agreement.Check(pipeline, result, run);
-                    foreach (var device in Devices.References.Concat(Devices.On(library).Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0))) // The cards take turns.
-                    {
-                        Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
-                        Agreement.SameSolved(pipeline, input, result, device, $"seed {seed}, run {run}, {device.Name}");
-                    }
+                    if (!isLarge) Agreement.Check(pipeline, result, run);
+                    foreach (var device in (isLarge ? [] : Devices.References).Concat(chosen.Where((_, i) => i < 2 || (i + seed) % library!.Devices.Count == 0))) // The cards take turns.
+                        On(failures, $"seed {seed}, run {run}, {size} rows, {told(device)}", where =>
+                        {
+                            Agreement.Same(pipeline, result, Agreement.Run(pipeline, input, device), where);
+                            Agreement.SameSolved(pipeline, input, result, device, where);
+                        });
 
                     // The same rows added in another order, which no output may show, on devices set as the seed chooses.
-                    var shuffled = Input(pipeline, new Random(run), run * 4, new Random(seed + run));
-                    foreach (var device in Devices.On(library).Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
-                        Agreement.SameSolved(pipeline, shuffled, result, device, $"seed {seed}, run {run}, shuffled, {device.Name}");
+                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run), links);
+                    foreach (var device in chosen.Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
+                        On(failures, $"seed {seed}, run {run}, {size} rows, shuffled, {told(device)}", where => Agreement.SameSolved(pipeline, shuffled, result, device, where));
                 }
+
+                Assert.True(failures.Count == 0, string.Join("\n", failures));
             });
+        }
+    }
+
+    /// <summary>
+    /// One program in four has for one run few rows and many links between them, where what a repeat finds goes round and round, and a
+    /// back end may pass over all links rather than follow those of what is new. Another has a tree some levels deep, with more links
+    /// than rows.
+    /// </summary>
+    static (int Rows, int? Links) Shaped(int seed, int run, int rows) =>
+        run == 4 && seed % 4 == 1 ? (rows, 300) : run == 3 && seed % 4 == 3 ? (78, -98) : (rows, null);
+
+    /// <summary>One program in ten has many rows for its last run, more than most bounds of a back end.</summary>
+    static (int Rows, bool IsLarge) SizeOf(int seed, int run, int usual) =>
+        run == 5 && seed % 10 == 3 ? (new Random(seed).Next(5000, 20001), true) : (usual, false);
+
+    /// <summary>
+    /// As many rows as that, or fewer: what a random program makes of thousands of rows can be far more than any machine holds, and then
+    /// the plain C#, or one core that keeps every table, says that it has no room for it, or the plain C# takes long over it. The rows are
+    /// doubled while that is not so, because what goes wrong with too many takes the longest.
+    /// </summary>
+    static int Fitting(Type pipeline, int run, int size)
+    {
+        bool Fits(int rows, Device device, long memory) => Agreement.TryRun(pipeline, Input(pipeline, new Random(run), rows), device, memory).Status == RunStatus.Done;
+        var fits = 90;
+        for (var rows = size / 16; ; rows = Math.Min(size, 2 * rows))
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            if (!(Fits(rows, Device.Scalar, 64 << 20) && Fits(rows, Device.SingleCore, 128L << 20))) return fits;
+            fits = rows;
+            if (rows == size || clock.Elapsed.TotalSeconds > 4) return fits;
+        }
+    }
+
+    /// <summary>Runs what compares one device, and keeps where that was if anything goes wrong, so that the others still run.</summary>
+    static void On(List<string> failures, string where, Action<string> run)
+    {
+        try
+        {
+            run(where);
+        }
+        catch (Exception failure)
+        {
+            var root = failure;
+            while (root is System.Reflection.TargetInvocationException or AggregateException && root.InnerException is { } inner) root = inner;
+            var at = string.Join(" < ", (root.StackTrace ?? "").Split('\n').Where(l => l.Contains("Canopy.")).Take(3).Select(l => l.Trim()[3..].Split('(')[0]));
+            failures.Add($"{where}: {root.GetType().Name} {root.Message.ReplaceLineEndings(" ")} at {at}");
         }
     }
 
@@ -55,21 +111,29 @@ public abstract class RandomPrograms
             Devices.WithOwn(library =>
             {
                 var varied = Devices.Varied(library, seed);
+                var (chosen, told) = Devices.Chosen(library, seed);
+                List<string> failures = [];
                 for (var run = 0; run < 6; run++)
                 {
-                    var input = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4);
+                    var (size, isLarge) = SizeOf(seed, run, run == 5 ? 90 : run * 4);
+                    if (isLarge) size = Fitting(pipeline, run, size);
+                    (size, var links) = Shaped(seed, run, size);
+                    var input = Input(pipeline, new Random(run), size, links: links);
                     var expected = Agreement.Run(pipeline, input, Device.Scalar);
-                    if (run is > 0 and < 5) Agreement.Check(pipeline, expected, run);
-                    foreach (var device in run == 5 ? Devices.On(library) : Devices.References.Concat(Devices.On(library)))
-                    {
-                        Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"seed {seed}, run {run}, {device.Name}");
-                        Agreement.SameSolved(pipeline, input, expected, device, $"seed {seed}, run {run}, {device.Name}");
-                    }
+                    if (run is > 0 and < 5 && !isLarge) Agreement.Check(pipeline, expected, run);
+                    foreach (var device in run == 5 || isLarge ? chosen : Devices.References.Concat(chosen))
+                        On(failures, $"seed {seed}, run {run}, {size} rows, {told(device)}", where =>
+                        {
+                            Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), where);
+                            Agreement.SameSolved(pipeline, input, expected, device, where);
+                        });
 
-                    var shuffled = Input(pipeline, new Random(run), run == 5 ? 90 : run * 4, new Random(seed + run));
-                    foreach (var device in Devices.On(library).Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
-                        Agreement.SameSolved(pipeline, shuffled, expected, device, $"seed {seed}, run {run}, shuffled, {device.Name}");
+                    var shuffled = Input(pipeline, new Random(run), size, new Random(seed + run), links);
+                    foreach (var device in chosen.Append(varied).Where((_, i) => (i + run + seed) % 3 == 0))
+                        On(failures, $"seed {seed}, run {run}, {size} rows, shuffled, {told(device)}", where => Agreement.SameSolved(pipeline, shuffled, expected, device, where));
                 }
+
+                Assert.True(failures.Count == 0, string.Join("\n", failures));
             });
         }
     }
@@ -112,10 +176,10 @@ public abstract class RandomPrograms
 
     /// <summary>Fills the tables of <see cref="Writer.Tables"/>. The next node always comes later, so chains end.</summary>
     /// <param name="order">Where given, links are added in an order that it chooses.</param>
-    static object Input(Type pipeline, Random random, int size, Random? order = null)
+    static object Input(Type pipeline, Random random, int size, Random? order = null, int? links = null)
     {
         var input = Activator.CreateInstance(pipeline.GetNestedType("Input")!)!;
-        pipeline.Assembly.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, random, size, order]);
+        pipeline.Assembly.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, random, size, links ?? size * 3 / 2, order]);
         return input;
     }
 
@@ -132,7 +196,7 @@ public abstract class RandomPrograms
 
             public static class Fill
             {
-                public static void Tables(P.Input input, Random random, int size, Random? order)
+                public static void Tables(P.Input input, Random random, int size, int many, Random? order)
                 {
                     long[] edge = [0, 1, -1, int.MaxValue, int.MinValue, long.MaxValue, long.MinValue, 255, 256];
                     long Any() => random.Next(3) == 0 ? edge[random.Next(edge.Length)] : random.Next(-6, 7);
@@ -148,9 +212,23 @@ public abstract class RandomPrograms
                         input.N[nodes[i]] = new(next, x, y, color, pair, items, d, floats[((uint)(x * 31 + (int)y) + (uint)i) % floats.Length]);
                     }
 
-                    var links = new L[size * 3 / 2];
+                    var links = new L[Math.Abs(many)];
                     for (var i = 0; i < links.Length; i++)
-                        links[i] = new(nodes[random.Next(size)], nodes[random.Next(size)], (int)Any());
+                    {
+                        // Many rows are linked within small groups, so that what follows from them is not too much. Fewer than none
+                        // stands for a tree: each row but the first is linked from one of the first quarter before it, and further
+                        // links go the same way.
+                        var from = random.Next(size);
+                        var to = size <= 1000 ? random.Next(size) : Math.Min(size - 1, from / 32 * 32 + random.Next(32));
+                        if (many < 0)
+                        {
+                            to = i + 1 < size ? i + 1 : 1 + random.Next(size - 1);
+                            from = random.Next(Math.Max(1, to / 4));
+                        }
+
+                        links[i] = new(nodes[from], nodes[to], (int)Any());
+                    }
+
                     order?.Shuffle(links);
                     foreach (var link in links) input.L.Add(link);
                 }
@@ -183,6 +261,8 @@ public abstract class RandomPrograms
             for (var i = 0; i < 8; i++) Rule(late);
             for (var i = 0; i < 2; i++) late.Add(Writing());
             if (further) Further();
+            if (Chance(3)) Flags();
+            if (Chance(3)) Joined();
             var names = string.Join(", ", facts.Select(f => $"typeof({f[(f.IndexOf("struct ") + 7)..f.IndexOf('(', f.IndexOf("struct "))]})"));
 
             // A fact that is no output may be solved away. Some programs have most of them as outputs, some few, and
@@ -346,6 +426,48 @@ public abstract class RandomPrograms
             if (!isLate) finished.Add($"({property})");
         }
 
+        /// <summary>
+        /// Flags that go from parts to what holds them, several of them side by side, and a repeat that reads them: on the rows of a tree
+        /// some levels deep, with more links than rows.
+        /// </summary>
+        void Flags()
+        {
+            var flags = new List<string>();
+            for (var i = 2 + random.Next(2); i > 0; i--)
+            {
+                var flag = Fact("Any", "Ref<N> N");
+                flags.Add(flag);
+                repeats.Add($"[Repeat(BoundedBy = \"the tree\")] static class {New("Up")} {{ [Rule] static Facts<{flag}> Leaves(Table<N> ns) => from n in ns.Rows where n.X == {flags.Count} select new {flag}(n); [Rule] static Facts<{flag}> Up(Table<L> ls) => from l in ls where l.To.{flag} select new {flag}(l.From); }}");
+                kept.Add($"typeof({flag})");
+            }
+
+            var of = Fact("Only", "Ref<N> N, int V");
+            repeats.Add($"[Repeat(BoundedBy = \"the tree\")] static class {New("Of")} {{ [Rule] static Facts<{of}> First(Table<N> ns) => from n in ns.Rows where n.{flags[0]} && !n.{flags[1]} select new {of}(n, 1); [Rule] static Facts<{of}> Up(Table<L> ls) => from l in ls from v in l.To.{of} where l.From.{flags[^1]} select new {of}(l.From, v); }}");
+            kept.Add($"typeof({of})");
+        }
+
+        /// <summary>
+        /// A repeat of facts that only get added, whose rules join facts that grow with facts that grow. Their rows are found in lists that
+        /// get longer while the repeat runs. No program that this writes goes along such a list in an Advance, nor did one with further shapes
+        /// of the kind, so a fault there is only found by what <see cref="ColumnNameTests"/> reads in the compiler's own rules.
+        /// </summary>
+        void Joined()
+        {
+            var pairs = Fact("Any", "Ref<N> A, Ref<N> B");
+            var at = Fact("Any", "Ref<N> N");
+            string[] written =
+            [
+                $"Facts<{pairs}> A(Table<L> ls) => from l in ls select new {pairs}(l.From, l.To)",
+                $"Facts<{at}> B(Table<N> ns) => from n in ns.Rows where {Bool(1)} select new {at}(n)",
+                $"Facts<{at}> C(Table<{pairs}> ps) => from p in ps where p.A.{at} select new {at}(p.B)",
+                $"Facts<{pairs}> D(Table<{pairs}> ps, Table<{pairs}> qs) => from p in ps join q in qs on p.B equals q.A where p.A.{at} select new {pairs}(p.A, q.B)",
+                $"Facts<{pairs}> E(Table<{pairs}> ps) => from p in ps where p.B.{at} select new {pairs}(p.B, p.A)",
+            ];
+            random.Shuffle(written);
+            repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {New("Joined")} {{ {string.Concat(written.Select(r => $"[Rule] static {r};\n"))} }}");
+            kept.Add($"typeof({pairs})");
+        }
+
         void Repeat()
         {
             var least = Fact("Min", "Ref<N> N, int V");
@@ -368,6 +490,12 @@ public abstract class RandomPrograms
                 $"Facts<{set}> H(Table<L> ls) => from l in ls from v in l.From.{set}{Extra()} select new {set}(l.To, v)",
                 $"Facts<{pairs}> I(Table<{pairs}> ps, Table<L> ls) => from p in ps join l in ls on p.B equals l.From select new {pairs}(p.A, l.To)",
                 $"Facts<{pairs}> J(Table<L> ls) => from l in ls where l.From.{any} || l.To.{set}.IsUnknown select new {pairs}(l.From, l.To)",
+
+                // Facts that grow are joined with facts that grow: each looks for the other in lists that get longer with them.
+                $"Facts<{pairs}> K(Table<{pairs}> ps, Table<{pairs}> qs) => from p in ps join q in qs on p.B equals q.A select new {pairs}(p.A, q.B)",
+
+                // Rows that still come refer to the rows that new facts are about.
+                $"Facts<{pairs}> M(Table<{pairs}> ps) => from p in ps where p.B.{any} select new {pairs}(p.B, p.A)",
             ];
             random.Shuffle(written);
             repeats.Add($"[Repeat(BoundedBy = \"the graph\")] static class {name} {{ {string.Concat(written.Select(r => $"[Rule] static {r};\n"))} }}");

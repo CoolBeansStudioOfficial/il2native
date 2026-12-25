@@ -33,7 +33,12 @@ sealed class PlanDivision
         public IReadOnlyList<int> Grows { get; init; } = [];
 
         /// <summary>The parts of its rules, if few kernels make all of it at once.</summary>
-        public IReadOnlyList<FlowUse> Flows { get; init; } = [];
+        public IReadOnlyList<FlowStageOf> Flows { get; init; } = [];
+
+        /// <summary>For a repeat that has no rounds: which of its rules count what they make, and the words of its facts that are compared.</summary>
+        public IReadOnlyList<FlowCounted> Counting { get; init; } = [];
+
+        public IReadOnlyList<FlowHeldWord> HeldWords { get; init; } = [];
 
         /// <summary>For a repeat that has no rounds: what its kernels are written with for each fact that grows, and how large its tasks are.</summary>
         public IReadOnlyList<FlowShape> Shapes { get; init; } = [];
@@ -43,9 +48,6 @@ sealed class PlanDivision
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
-
-    /// <summary>A part of a rule that is in a kernel for all of a repeat, as <see cref="FlowPart"/> has it.</summary>
-    public readonly record struct FlowUse(int? Of, int Read, int Drive, int End, Label Body);
 
     /// <summary>One thing that a body does, with the node that it is about.</summary>
     /// <param name="Of">The number of the node.</param>
@@ -413,7 +415,8 @@ sealed class PlanDivision
         Places = output.PlacePart.ToLookup(p => (p.In.Index, tables.Tables[p.Fact.Index].Name), p => (p.As, p.Part));
         TooManyStates = output.HasTooManyStates.Select(h => h.In.Index).ToHashSet();
         var results = output.ResultAlong.ToLookup(r => (r.In.Index, r.At.Step));
-        var flows = output.FlowPart.ToLookup(f => (f.In.Index, f.Step), f => new FlowUse(f.Of is { } of ? of.Index : null, f.Read.Index, f.Drive, f.End, f.Body));
+        var flows = output.FlowStageOf.ToLookup(f => (f.In.Index, f.Step));
+        var (counting, heldWords) = (output.FlowCounted.ToLookup(c => (c.In.Index, c.Step)), output.FlowHeldWord.ToLookup(w => (w.In.Index, w.Step)));
         var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
         var shapes = output.FlowShape.ToLookup(s => (s.In.Index, s.Step));
         var tasks = output.FlowTasks.ToDictionary(t => (t.In.Index, t.Step));
@@ -425,6 +428,8 @@ sealed class PlanDivision
                 Way = united.ContainsKey(step.Key) ? RepeatWay.Unites : spreading.Contains(step.Key) ? RepeatWay.Spreads : RepeatWay.Grows,
                 Grows = !dividedRepeats.ContainsKey(step.Key) ? [] : [.. Enumerable.Range(grown.Take(dividedRepeats[step.Key]).Sum(g => g.Count), grown[dividedRepeats[step.Key]].Count)],
                 Flows = [.. flows[step.Key]],
+                Counting = [.. counting[step.Key].OrderBy(c => c.Number)],
+                HeldWords = [.. heldWords[step.Key]],
                 Shapes = [.. shapes[step.Key].OrderBy(s => s.Item)],
                 Tasks = tasks.TryGetValue(step.Key, out var sizes) ? sizes : null,
                 Left = [.. left[step.Key]],
@@ -442,21 +447,56 @@ sealed class PlanDivision
     /// <summary>The step that has put the rows into buckets which another one looks for. A step that finds them in the order of their table has not.</summary>
     public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) ? first : (user, number);
 
-    /// <summary>Gives rows that steps look for a number, the same for those of one relation by the same keys.</summary>
+    /// <summary>
+    /// Gives rows that steps look for a number, the same for those of one relation by the same keys. Lists that are met are also in an order:
+    /// those of one table by the same columns in the order of the same column are the same, whatever the rows are called.
+    /// </summary>
     static void Number(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
         var known = new Dictionary<(int Plan, Relation Relation), Dictionary<Seq<Expr>, int>>(new SameRelation());
+        var met = new Dictionary<(int Plan, string List), int>();
         var count = 0;
         for (var i = 0; i < planOf.Count; i++)
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
+
+            // What the rows of each join are in the order of where lists are met. All joins that meet a near one look for the same as the first.
+            var orders = new Dictionary<Join, Expr>();
+            for (var j = 0; j < nodes.Count; j++)
+                if (flat.Parts[nodes[j].Index] is Join { Meets: true } far)
+                {
+                    orders[far] = far.RightKeys[^1];
+                    var near = (Join)far.Left;
+                    while (near.Meets) near = (Join)near.Left;
+                    orders.TryAdd(near, far.LeftKeys[^1]);
+                }
+
             for (var j = 0; j < nodes.Count; j++)
                 foreach (var (number, relation, keys) in SidesOf(flat.Parts[nodes[j].Index]))
                 {
-                    if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
-                    if (!all.TryGetValue(keys, out var rows)) all.Add(keys, rows = count++);
+                    int rows;
+                    if (flat.Parts[nodes[j].Index] is Join join && orders.TryGetValue(join, out var order))
+                    {
+                        var list = ListOf(relation, join.Meets ? keys.Take(keys.Count - 1) : keys, order);
+                        if (list is null) rows = count++;
+                        else if (!met.TryGetValue((plan, list), out rows)) met.Add((plan, list), rows = count++);
+                    }
+                    else
+                    {
+                        if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
+                        if (!all.TryGetValue(keys, out rows)) all.Add(keys, rows = count++);
+                    }
+
                     input.SideOfStep.Add(new(nodes[j], number, rows));
                 }
+        }
+
+        static string? ListOf(Relation relation, IEnumerable<Expr> keys, Expr order)
+        {
+            if (relation is not Scan scan) return null;
+            string? Name(Expr key) => key is ColumnOf column && column.Row.Equals(scan.Row) && column.Table == scan.Table ? column.Name : null;
+            var names = keys.Append(order).Select(Name).ToList();
+            return names.Contains(null) ? null : $"{scan.Table} {string.Join(' ', names)}";
         }
 
         static IEnumerable<(int Number, Relation Relation, Seq<Expr> Keys)> SidesOf(object node) => node switch

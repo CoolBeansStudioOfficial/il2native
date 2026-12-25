@@ -11,13 +11,11 @@ namespace Canopy.WebGpu;
 static class GpuHashing
 {
     /// <summary>
-    /// From so many doublings of the longest input on a graph has these kernels too. At a million rows they save at most a fifth with few groups,
-    /// and with many they cost as much, although they then have nothing to do.
+    /// From how many rows on a table is tried, as a power of two, unless <see cref="GpuBounds.HashRows"/> says otherwise. A graph has the
+    /// kernels of the table only if its longest input has so many rows: at a million they save at most a fifth with few groups, and with many
+    /// they cost as much, although they then have nothing to do.
     /// </summary>
-    public const int LeastDoublings = 21;
-
-    /// <summary>From how many rows on a table is tried, as a power of two.</summary>
-    const int LeastRows = 17;
+    public const int LeastRows = 21;
 
     /// <summary>
     /// The fewest and the most groups for which a table is faster. Many rows would want the same place at fewer. At a million the table and the sort
@@ -76,7 +74,7 @@ static class GpuHashing
             let rows = at(1u);
             let seen = at(2u);
             let times = seen + {{PlacesInSample}}u;
-            if (rows >= {{1u << LeastRows}}u) {
+            if (rows >= script[5u + script[4]]) {
                 for (var i = member; i < {{RowsInSample}}u; i += 256u) {
                     let row = i * (rows / {{RowsInSample}}u);
                     var hash = 0u;
@@ -114,7 +112,7 @@ static class GpuHashing
             if (once != 0.0) { about = select({{RowsInSample}}.0 * once / (2.0 * twice), f32(rows), twice == 0.0); }
             if (once != 0.0 && twice != 0.0 && {{RowsInSample}}.0 * once * 4.0 > 5.0 * (2.0 * twice * groups + once * once)) { about = max(groups, once * f32(rows) / {{2 * RowsInSample}}.0); }
             var places = 0u;
-            if (rows >= {{1u << LeastRows}}u && groups >= {{LeastGroups}}.0 && about <= min({{MostGroups}}.0, f32(rows) / 8.0)) {
+            if (rows >= script[5u + script[4]] && groups >= {{LeastGroups}}.0 && about <= min({{MostGroups}}.0, f32(rows) / 8.0)) {
                 places = 4096u;
                 while (f32(places) < about * 4.0 && places < {{MostPlaces}}u) { places *= 2u; }
             }

@@ -37,14 +37,30 @@ static class Agreement
     }
 
     /// <summary>
-    /// Runs the plan, and its solution where that takes nothing for granted, to require what they say is known. Claims about the order of rows
-    /// are only looked at where rows are gone over in order.
+    /// Runs the plan, and its solution where the rows are as it takes for granted, to require what they say is known. Claims about the order of
+    /// rows are only looked at where rows are gone over in order.
     /// </summary>
     public static void CheckKnown(Pipeline plan, Dictionary<string, List<Cells>> inputs, int seed)
     {
         foreach (var one in new[] { plan, Canopy.Compiler.Solving.Solver.Solve(plan) })
-            if (one.Assumes.Count == 0 && one.Contents.Knows.Count > 0)
+            if (one.Contents.Knows.Count > 0 && one.Assumes.All(tiling => Tiles(one, tiling, inputs)))
                 new PlanRunner(one, inputs, seed, inOrder: true).Run();
+    }
+
+    /// <summary>Whether the ranges of a column cover a table exactly, one after another.</summary>
+    static bool Tiles(Pipeline plan, Tiling tiling, Dictionary<string, List<Cells>> inputs)
+    {
+        if (!inputs.TryGetValue(tiling.Owner, out var owners) || !inputs.TryGetValue(tiling.Table, out var rows)) return false;
+        var columns = plan.Contents.Tables.First(t => t.Name == tiling.Owner).Columns;
+        var column = Enumerable.Range(0, columns.Count).First(c => columns[c].Name == tiling.Column);
+        var end = 0L;
+        foreach (var range in owners.Select(owner => (Span)owner.Items[column]!))
+        {
+            if (range.Start != end) return false;
+            end += range.Count;
+        }
+
+        return end == rows.Count;
     }
 
     /// <summary>What a finished run that kept every table was given.</summary>
@@ -56,9 +72,19 @@ static class Agreement
     {
         var (result, status, problem) = TryRun(pipeline, input, device);
         for (var i = 0; i < 8 && status == RunStatus.NeedsMoreRoom; i++)
-            (result, status, problem) = TryRun(pipeline, input, device, (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!);
+            (result, status, problem) = TryRun(pipeline, input, device, More(result));
         Assert.True(status == RunStatus.Done, $"{device.Name}: {status} {problem}");
         return result;
+    }
+
+    /// <summary>
+    /// The allowance for the next run after one that needed more room. A card that only guessed too little takes what it lacked from
+    /// what it may have without being told, so nothing is said until that is not enough.
+    /// </summary>
+    static long? More(object result)
+    {
+        var needed = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)!;
+        return needed < 64 << 20 ? null : 2 * needed;
     }
 
     /// <summary>Runs a pipeline with as many rounds as it needs, keeping every table.</summary>
@@ -119,7 +145,7 @@ static class Agreement
         {
             result = pipeline.GetMethod("Run")!.Invoke(null, [input, device, options])!;
             status = result.GetType().GetProperty("Status")!.GetValue(result);
-            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = (long)result.GetType().GetProperty("MemoryNeeded")!.GetValue(result)! };
+            if (RunStatus.NeedsMoreRoom.Equals(status)) options = new() { Memory = More(result) };
         }
         while (RunStatus.NeedsMoreRounds.Equals(status) || (RunStatus.NeedsMoreRoom.Equals(status) && more++ < 8));
 

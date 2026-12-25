@@ -546,7 +546,183 @@ static class TreeLines
     };
 
     // The state of the last child has all children in it.
-    static SaidLine GiveUp(Ref<TreeBody> t, int i) => i switch
+    // The climb on a card. Each row has the state of its children so far, minus how many they are, and minus how many of them have come.
+
+    static Label CellsOf(Ref<TreeBody> t) => Tree.Column(t.Tree.Number, Tree.FreeBegin, 1);
+
+    /// <summary>The place of one of what a row has for the climb: its state, its children or those that have come.</summary>
+    static SaidLine Cell(int row, int which) => Say.Entry(row, Tree.Cells, which);
+
+    static SaidLine Climbed(Ref<TreeBody> t, int i) => t.Number switch
+    {
+        Tree.FreeBegin => FreeBegin(t, i),
+        Tree.FreeDeep => FreeDeep(t, i),
+        Tree.FreeKids => FreeKids(t, i),
+        Tree.FreeClimb => FreeClimb(t, i),
+        _ => i switch { 0 => Cell(Here, Say.Number(2)), 1 => Say.Get(CellsOf(t), 0), 2 => Say.Differ(1, One), 3 => Say.Give(2), _ => Say.Nothing() },
+    };
+
+    static SaidLine FreeBegin(Ref<TreeBody> t, int i) => i switch
+    {
+        < BeginLines => Begin(i, 0),
+        2 => Cell(Here, Zero),
+        3 => Say.Put(CellsOf(t), 1, 2),
+        4 => Cell(Here, One),
+        5 => Say.Put(CellsOf(t), Zero, 4),
+        6 => Cell(Here, Say.Number(2)),
+        7 => Say.Put(CellsOf(t), Zero, 6),
+        _ => Say.Nothing(),
+    };
+
+    /// <summary>Whether a row of those that walk does not reach a root within so many steps.</summary>
+    static SaidLine FreeDeep(Ref<TreeBody> t, int i) => i switch
+    {
+        0 => Say.Rows(Climbing.CountOf(Climbing.TableOf(t.Tree))),
+        1 => Say.Op(BinaryKind.Divide, 0, Say.Number(Tree.Walkers)),
+        2 => Say.Op(BinaryKind.Multiply, Here, 1),
+        3 => Say.Less(Here, Say.Number(Tree.Walkers)),
+        4 => Say.Vary(2),
+        5 => Say.Vary(Zero),
+        6 => Say.Loop(),
+        7 => Say.Look(4),
+        8 => Say.Look(5),
+        9 => Say.IsRow(7),
+        10 => Say.Less(8, Say.Number(Tree.Walk)),
+        11 => Say.And(9, 10),
+        12 => Say.And(11, 3),
+        13 => Say.While(12),
+        14 => Say.GetOrNothing(Link(t), 7),
+        15 => Say.Set(4, 14),
+        16 => Say.Add(8, One),
+        17 => Say.Set(5, 16),
+        18 => Say.End(),
+        19 => Say.Look(4),
+        20 => Say.IsRow(19),
+        21 => Say.And(3, 20),
+        22 => Say.Give(21),
+        _ => Say.Nothing(),
+    };
+
+    static SaidLine FreeKids(Ref<TreeBody> t, int i) => i switch
+    {
+        0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
+        1 => Say.AreSame(0, Zero),
+        2 => Say.Require(1),
+        3 => Say.Get(Link(t), Here),
+        4 => Say.IsRow(3),
+        5 => Say.When(4),
+        6 => Cell(3, One),
+        7 => Say.TakeOne(CellsOf(t), 6),
+        8 => Say.End(),
+        _ => Say.Nothing(),
+    };
+
+    /// <summary>
+    /// From each row without children upward: the row's state goes into its parent's, which changes only if that makes a difference, and the last
+    /// child to come goes on with the parent.
+    /// </summary>
+    static SaidLine FreeClimb(Ref<TreeBody> t, int i)
+    {
+        var cells = CellsOf(t);
+        const int At = 8, Turns = 9, Going = 10, Held = 14, Mine = 16, Up = 22, Trying = 25, Theirs = 29, Old = 30, New = 34;
+        return i switch
+        {
+            0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeDeep)),
+            1 => Say.AreSame(0, Zero),
+            2 => Say.Require(1),
+            3 => Cell(Here, One),
+            4 => Say.See(cells, 3),
+            5 => Say.AreSame(4, Zero),
+            6 => Say.Require(5),
+            7 => Say.AreSame(Zero, Zero),
+            At => Say.Vary(Here),
+            Turns => Say.Vary(Zero),
+            Going => Say.Vary(7),
+            11 => Say.Loop(),
+            12 => Say.Look(Going),
+            13 => Say.While(12),
+            Held => Say.Look(At),
+            15 => Cell(Held, Zero),
+            Mine => Say.See(cells, 15),
+            > Mine and <= Mine + NextLines => Next(i - Mine - 1, Mine + 1, Held, Mine),
+            20 => Cell(Held, Say.Number(2)),
+            21 => Say.Put(cells, One, 20),
+            Up => Say.Get(Link(t), Held),
+            23 => Say.IsRow(Up),
+            24 => Say.When(23),
+            Trying => Say.Vary(7),
+            26 => Say.Loop(),
+            27 => Say.Look(Trying),
+            28 => Say.While(27),
+            Theirs => Cell(Up, Zero),
+            Old => Say.See(cells, Theirs),
+            31 => Say.StateOf(Old, Start),
+            32 => Say.StateOf(Mine + NextLines, Start),
+            33 => Say.ValueUnder(Combined, 31, 32),
+            New => Say.NumberOf(33),
+            35 => Say.Differ(New, Old),
+            36 => Say.Set(Trying, 35),
+            37 => Say.When(35),
+            38 => Say.Swap(cells, Theirs, Old, New),
+            39 => Say.End(),
+            40 => Say.End(),
+            41 => Cell(Up, Say.Number(2)),
+            // What the states have become is seen by the one that comes last.
+            42 => Say.TakeOrdered(cells, 41),
+            43 => Cell(Up, One),
+            44 => Say.See(cells, 43),
+            45 => Say.Add(44, One),
+            46 => Say.AreSame(42, 45),
+            47 => Say.Set(At, Up),
+            48 => Say.Look(Turns),
+            49 => Say.Add(48, One),
+            50 => Say.Set(Turns, 49),
+            51 => Say.Less(49, Say.Number(Tree.Longest)),
+            52 => Say.And(46, 51),
+            53 => Say.Set(Going, 52),
+            54 => Say.End(),
+            55 => Say.Not(23),
+            56 => Say.When(55),
+            57 => Say.Set(Going, Zero),
+            58 => Say.End(),
+            59 => Say.End(),
+            _ => Say.Nothing(),
+        };
+    }
+
+    /// <summary>What a row gets after a climb that has solved all, or else after the rounds, which have run then.</summary>
+    static SaidLine GiveRisen(Ref<TreeBody> t, int i)
+    {
+        const int Rest = 10;
+        return i switch
+        {
+            0 => Say.Rows(Tree.Counted(t.Tree.Number, Tree.FreeLeft)),
+            1 => Say.AreSame(0, Zero),
+            2 => Say.When(1),
+            3 => Cell(Here, Zero),
+            4 => Say.Get(CellsOf(t), 3),
+            5 => Say.StateOf(4, Start),
+            6 => PutValue(t, 0, 5),
+            7 => Say.ValueUnder(Result, Here, 5),
+            8 => PutValue(t, 1, 7),
+            9 => Say.End(),
+            Rest => Say.Not(1),
+            Rest + 1 => Say.When(Rest),
+            < Rest + 2 + BeginLines => Begin(i - Rest - 2, Rest + 2),
+            Rest + 4 => Say.Get(Put(t, Tree.Child), Here),
+            Rest + 5 => Say.IsRow(Rest + 4),
+            Rest + 6 => Say.GetOrNothing(Tree.Up(t.Tree.Number), Rest + 4),
+            Rest + 7 => Say.If(Rest + 5, Rest + 6, Rest + 3),
+            Rest + 8 => Say.StateOf(Rest + 7, Start),
+            Rest + 9 => PutValue(t, 0, Rest + 8),
+            Rest + 10 => Say.ValueUnder(Result, Here, Rest + 8),
+            Rest + 11 => PutValue(t, 1, Rest + 10),
+            Rest + 12 => Say.End(),
+            _ => Say.Nothing(),
+        };
+    }
+
+    static SaidLine GiveUp(Ref<TreeBody> t, int i) => t.Tree.CanRise is not null && t.In.Target == Target.Cuda ? GiveRisen(t, i) : i switch
     {
         < BeginLines => Begin(i, 0),
         2 => Say.Get(Put(t, Tree.Child), Here),
@@ -1124,6 +1300,7 @@ static class TreeLines
         : t.Tree.Kind == NodeKind.SolveSequence ? Sequence(t, i)
         : Counts(t.Number) ? Count(t, i)
         : t.Number >= Tree.Marks && t.Number < Tree.Give ? Marking(t, i)
+        : t.Tree.Kind == NodeKind.SolveUp && t.Number is >= Tree.FreeBegin and <= Tree.FreeLeft ? Climbed(t, i)
         : t.Tree.Kind == NodeKind.SolveUp && t.Number >= Tree.HasParent ? Upwards(t, i)
         : Tree.Role(t.Number) switch
         {
@@ -1261,7 +1438,7 @@ public static class TreeReading
 /// <summary>Writes the lines.</summary>
 [Stage(Reads = [
     typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(TreeBody), typeof(GoesOverRange), typeof(NeedsValue),
-    typeof(RowIs), typeof(IsFree)])]
+    typeof(RowIs), typeof(IsFree), typeof(CanRise)])]
 public static class TreeWriting
 {
     /// <summary>How many slots there are.</summary>

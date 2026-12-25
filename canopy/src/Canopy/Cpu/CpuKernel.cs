@@ -57,6 +57,23 @@ public sealed class CpuRows
 
     internal Array[] Columns { get; }
 
+    /// <summary>Where rows go that are facts of a growing table, which takes them a batch at a time.</summary>
+    internal Grown.Claimer? Into { get; private init; }
+
+    /// <summary>Rows of a growing fact, which are written into what a claimer keeps.</summary>
+    internal CpuRows(Grown.Claimer into)
+    {
+        (Into, kinds, Columns) = (into, "", new Array[into.Columns]);
+        into.Begin(this);
+    }
+
+    /// <summary>Says where the next rows go, and for how many there is room there.</summary>
+    internal void GoOn(Array[] columns, int count, int size)
+    {
+        columns.CopyTo(Columns, 0);
+        (Count, Size) = (count, size);
+    }
+
     /// <summary>How many rows there are.</summary>
     public int Count { get; set; }
 
@@ -71,9 +88,9 @@ public sealed class CpuRows
     internal bool IsSet { get; init; }
 
     /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
-    const int Many = 1 << 16;
+    int many = int.MaxValue, nextLook = int.MaxValue;
 
-    int nextLook = Many;
+    internal int LookTwice { init => many = nextLook = value; }
 
     /// <summary>
     /// Leaves out rows that are there already. Where few are, it takes longer until the next look, so that all looks together
@@ -104,7 +121,7 @@ public sealed class CpuRows
         }
 
         arrays?.Return(slots);
-        nextLook = kept > Size / 2 ? 8 * Size : Many;
+        nextLook = kept > Size / 2 ? 8 * Size : many;
         Count = kept;
 
         bool IsSame(int a, int b)
@@ -124,6 +141,12 @@ public sealed class CpuRows
     public void Grow(int made, int more = 0)
     {
         Count = made;
+        if (Into is { } claimer)
+        {
+            claimer.Take(this, more);
+            return;
+        }
+
         if (IsSet && Size >= nextLook) LeaveOut();
         if (Count <= Size / 2 && Count <= Size - more) return;
         var larger = Math.Max(checked(2 * Size), checked(Count + more));
@@ -248,11 +271,22 @@ public sealed class CpuColumns
 
     internal CpuColumns(int count, int[] counts) => (columns, this.counts) = (new Array?[count], counts);
 
+    /// <summary>The same columns but for some, which are its own.</summary>
+    internal CpuColumns With(params ReadOnlySpan<(int Column, Array Array)> own)
+    {
+        var other = new CpuColumns(columns.Length, counts);
+        columns.CopyTo(other.columns, 0);
+        foreach (var (column, array) in own) other.columns[column] = array;
+        return other;
+    }
+
     internal Array? this[int column]
     {
         get => columns[column];
         set => columns[column] = value;
     }
+
+    internal int Length => columns.Length;
 
     /// <summary>How many rows a table has.</summary>
     public int Rows(int count) => counts[count];
@@ -349,4 +383,26 @@ public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int 
     public bool Has(int[] members, int at, int word, int second, int third) => Pair(ref At(members, at)) == Pair(word, second) && Unsafe.Add(ref At(members, at), 2) == third;
 
     public bool Has(int[] members, int at, params ReadOnlySpan<int> words) => members.AsSpan(at << shift, words.Length).SequenceEqual(words);
+
+    // Where each list is in the order of the words of keys, those of one key are next to each other.
+
+    /// <summary>The first row from start to before end whose key is not before the one given.</summary>
+    public int First(int[] members, int start, int end, params ReadOnlySpan<int> words) => shift == 0 ? start : Search(members, start, end, words, pastEqual: false);
+
+    /// <summary>The first one whose key comes after it.</summary>
+    public int After(int[] members, int start, int end, params ReadOnlySpan<int> words) => shift == 0 ? end : Search(members, start, end, words, pastEqual: true);
+
+    int Search(int[] members, int start, int end, ReadOnlySpan<int> words, bool pastEqual)
+    {
+        while (start < end)
+        {
+            var middle = (int)((uint)(start + end) >> 1);
+            var order = 0;
+            for (var i = 0; i < words.Length && order == 0; i++) order = ((uint)Unsafe.Add(ref At(members, middle), i)).CompareTo((uint)words[i]);
+            if (order < 0 || (pastEqual && order == 0)) start = middle + 1;
+            else end = middle;
+        }
+
+        return start;
+    }
 }

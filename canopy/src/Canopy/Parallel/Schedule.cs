@@ -157,7 +157,9 @@ public sealed record Gather(int Key, int Value, int Rows, int Places, int Start,
 /// <param name="Left">A column that is below zero for each row that is left out, or -1 if none is.</param>
 /// <param name="Start">Where the rows of each place begin, and after the last where they end.</param>
 /// <param name="Members">The rows, with the words of their keys or without.</param>
-public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members) : Command;
+/// <param name="Order">A column whose words the rows of each key are put in the order of, or null if they stay in their own.</param>
+/// <param name="Values">Gets that word for each row, in the order of the members, if there is such a column.</param>
+public sealed record Lookup(int Left, int[] Words, int Rows, int Start, int Members, int? Order = null, int? Values = null) : Command;
 
 /// <summary>
 /// Finds a closure as rows of bits before the rounds that would otherwise find it, if the numbers of rows call for that. Then it writes what
@@ -198,7 +200,12 @@ public sealed record Compose(int[] FromWords, int From, int FromRows, int[] ToWo
 
 /// <summary>Runs a merged kernel: a whole chain of steps over rows, which makes any number of rows from each.</summary>
 /// <param name="Made">The row count of what it makes.</param>
-public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet) : Command;
+/// <param name="Into">
+/// For rows that are facts which a repeat grows and takes at once, the number of that fact, or -1. Each row is looked for in the fact's table
+/// while the kernel runs, and only one that is new or better is kept. The next merge gives these their rows, so nothing is written here.
+/// </param>
+/// <param name="Words">The kernel that makes the words of such rows, which the first merge of the fact ran, or -1.</param>
+public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet, int Into = -1, int Words = -1) : Command;
 
 /// <summary>
 /// Runs the general form. What is carried along the rows is the same however the rows are divided, because doing one row
@@ -352,7 +359,15 @@ public sealed record Quotient(int Rows, int By, int Result) : Command;
 /// On a processor, the row count that is zero if no value leads to a better one, so that the best are gone on with first. Or -1
 /// if that is not known.
 /// </param>
-public sealed record Push(int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, SpreadLink[] Links, int Improving) : Command;
+/// <param name="Searches">
+/// On a processor, for a fact that is searched for from many starts at once: how many rows the table of the starts' parameter has, or -1. Each
+/// parameter's search is apart from the others, and goes over the rows as if it were the only one. The <see cref="Mark"/> before gives the starts.
+/// </param>
+/// <param name="Found">A row count that gets how many rows the searches have found.</param>
+/// <param name="Parameters">The columns that get, for each of these rows, its parameter, its row and its value, in the order of parameter and row.</param>
+public sealed record Push(
+    int Kernel, int[] Facts, int[] Reads, int[] Counts, int[] Marks, int Changed, int News, int Rounds, int Times, SpreadFact[] Spreads, SpreadLink[] Links, int Improving,
+    int Searches = -1, int Found = -1, int Parameters = -1, int Rows = -1, int Values = -1) : Command;
 
 /// <summary>A fact while it spreads.</summary>
 /// <param name="Words">The best value of each row so far, or -1 if it has none.</param>

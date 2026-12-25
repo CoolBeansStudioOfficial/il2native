@@ -5,13 +5,14 @@ namespace Canopy.Cpu;
 /// <param name="Grain">The fewest rows worth giving to another core.</param>
 sealed record Workers(int Count, int Grain)
 {
+    /// <summary>From how many rows on what these cores do goes another way.</summary>
+    public CpuBounds Bounds { get; init; } = CpuBounds.Usual;
+
     /// <summary>How many parts a number of rows is divided into.</summary>
     public int PartsOf(int rows) => Count == 1 ? 1 : (int)Math.Clamp(((long)rows + Grain - 1) / Grain, 1, Count * 4L);
 
-    static readonly Workers One = new(1, int.MaxValue);
-
     /// <summary>These workers, or one alone.</summary>
-    public Workers In(bool isDivided) => isDivided ? this : One;
+    public Workers In(bool isDivided) => isDivided ? this : this with { Count = 1, Grain = int.MaxValue };
 
     /// <summary>Runs a body for each part of the rows. The same number of rows always has the same parts.</summary>
     public void For(int rows, Action<int, int, int> body)

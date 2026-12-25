@@ -1,0 +1,54 @@
+namespace Canopy.Cuda;
+
+/// <summary>
+/// The numbers of rows, and of other things, from which on the CUDA back end goes another way. No result depends on any of them, so tests
+/// give a device other ones: that small inputs go every way.
+/// </summary>
+sealed record CudaBounds
+{
+    public static CudaBounds Usual { get; } = new();
+
+    /// <summary>From how many rows on groups may be found by a hash table rather than a sort.</summary>
+    public uint HashRows { get; init; } = 1u << 22;
+
+    /// <summary>From how many links and facts a closure is found as rows of bits.</summary>
+    public int CloseLinks { get; init; } = CudaClosing.FewestLinks;
+
+    public int CloseFacts { get; init; } = CudaClosing.FewestFacts;
+
+    /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>
+    public int SlotsFrom { get; init; }
+
+    /// <summary>Above how many places components are peeled by rounds.</summary>
+    public int ComponentsFew { get; init; } = CudaComponents.Few;
+
+    /// <summary>Above how many rows a sort takes more than one block. One block takes <see cref="CudaSorting.RowsInBlock"/> at most.</summary>
+    public int SortBlockRows
+    {
+        get;
+        init => field = value >= 0 && value <= CudaSorting.RowsInBlock ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "One block sorts no more rows than that.");
+    } = CudaSorting.RowsInBlock;
+
+    /// <summary>Whether the block that prepares carries out commands with few rows itself.</summary>
+    public bool CarriesOutFew { get; init; } = true;
+
+    /// <summary>
+    /// For how many nanoseconds a kernel goes on that ends only when nothing is left to do. Then another one goes on. An operating system that
+    /// shows something with the card stops a kernel that takes two seconds, and does not show anything until it ends.
+    /// </summary>
+    public ulong LongestKernel { get; init; } = 200_000_000;
+
+    /// <summary>Bounds that are each the usual one, the lowest that is right, or any between it and more than the usual one.</summary>
+    /// <param name="isLowest">All are the lowest.</param>
+    public static CudaBounds Chosen(Random random, bool isLowest)
+    {
+        int One(int usual, int lowest) =>
+            isLowest ? lowest : random.Next(3) switch { 0 => usual, 1 => lowest, _ => Math.Max(lowest, (int)Math.Pow(2, random.NextDouble() * (Math.Log2(usual) + 1))) };
+        return new()
+        {
+            HashRows = (uint)One(1 << 22, 0), CloseLinks = One(CudaClosing.FewestLinks, 0), CloseFacts = One(CudaClosing.FewestFacts, 0),
+            ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
+            CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
+        };
+    }
+}

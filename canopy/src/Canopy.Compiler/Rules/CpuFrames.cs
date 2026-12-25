@@ -140,7 +140,7 @@ static class CpuFrames
                     §for write§
                     var o§write§ = o.§stored column§(§write§);
                     §end§
-                    var made = 0;
+                    var made = o.Count;
                     var i = from;
                     §for vectors§
                     for (; i <= to - global::System.Numerics.Vector<int>.Count; i += global::System.Numerics.Vector<int>.Count)

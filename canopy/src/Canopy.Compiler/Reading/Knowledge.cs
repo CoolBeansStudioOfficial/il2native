@@ -9,7 +9,7 @@ static class Knowledge
     /// <param name="assumes">What a solved plan takes for granted.</param>
     public static Library Of(Library plan, IReadOnlyList<Tiling> assumes)
     {
-        if (!plan.Tables.Any(t => t is FactTable)) return plan;
+        if (!plan.Tables.Any(t => t is FactTable)) return plan with { Knows = Seq<Plan.Known>.Empty };
         var input = new KnownFinding.Input();
         var tableOf = plan.Tables.ToDictionary(t => t.Name);
         tableOf.TryAdd(Model.Bytes.Name, Model.Bytes);

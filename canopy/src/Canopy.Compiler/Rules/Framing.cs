@@ -289,11 +289,11 @@ public static class Framing
 
     /// <summary>Whether A is a column that a line calls by its name. In a function of the CPU B says otherwise.</summary>
     static bool NamesFirst(Ref<Instruction> line, Target target) =>
-        line.Do is Act.HasBit or Act.HasKey or Act.RowOf or Act.Await or Act.TakeOne or Act.OverChain or Act.OverSet or Act.Store or Act.SetOne or Act.Mark or Act.ClaimOne or Act.Claim or Act.ClaimColumn or Act.Differs or Act.NextDiffers
-            or Act.Lower or Act.Raise or Act.AddTo or Act.VectorLoad or Act.VectorStore
+        line.Do is Act.HasBit or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.RowOf or Act.Await or Act.TakeOne or Act.TakeOrdered or Act.OverChain or Act.OverSet or Act.Store or Act.SetOne or Act.Mark or Act.ClaimOne or Act.Claim or Act.ClaimColumn or Act.Differs or Act.NextDiffers
+            or Act.Lower or Act.Raise or Act.AddTo or Act.Swap or Act.VectorLoad or Act.VectorStore
         || (line.Do == Act.Load && (line.B != 2 || target != Target.Cpu));
 
-    static bool NamesSecond(Ref<Instruction> line) => line.Do is Act.OverChain or Act.HasKey or Act.RowOf || (line.Do == Act.WriteRange && line.From != Primitive.U8);
+    static bool NamesSecond(Ref<Instruction> line) => line.Do is Act.OverChain or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.RowOf or Act.MeetSide || (line.Do == Act.WriteRange && line.From != Primitive.U8);
 
     /// <summary>Whether a line asks how large that column is.</summary>
     static bool NamesSize(Ref<Instruction> line, Target target) => target != Target.Cpu && (line.Do is Act.HasBit or Act.OverChain || (line.Do == Act.Load && line.B != 0));
@@ -379,7 +379,7 @@ public static class Framing
         from one in fillers.Rows
         where one.Role == Role.Body && one.In.Target == Target.Cpu
         from line in one.Lines.Rows
-        where line.Do is Act.NewArray or Act.AddTo
+        where line.Do is Act.NewArray or Act.MeetNew or Act.AddTo
         from kernel in one.Whole
         select new IsPrepared(kernel);
 
