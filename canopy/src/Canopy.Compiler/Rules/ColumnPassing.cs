@@ -11,7 +11,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Any)] public readonly partial record struct MayPass(Ref<Declared> Fact, Ref<Name> Column);
 
 /// <summary>A fact that some step asks for the row of a key.</summary>
-[Fact(Combine.Any)] public readonly partial record struct IsAskedAbout(Ref<Declared> Fact);
+[Fact(Combine.Any)] public readonly partial record struct IsLookedUp(Ref<Declared> Fact);
 
 /// <summary>A node that is in the rows that something is climbed along.</summary>
 [Fact(Combine.Any)] public readonly partial record struct InClimb(Ref<Node> Node);
@@ -32,11 +32,11 @@ static class Climbs
 /// <summary>A fact that the pipeline gives out, which is stored whatever its readers do.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsStoredAnyway(Ref<Declared> Fact);
 
-static class Passing
+static class ColumnsToPass
 {
     [Rule] static Facts<IsStoredAnyway> Given(Table<GivenOut> given) => from one in given.Rows select new IsStoredAnyway(one.Fact);
 
-    [Rule] static Facts<IsAskedAbout> Asked(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.FactOf from fact in node.Declared select new IsAskedAbout(fact);
+    [Rule] static Facts<IsLookedUp> Asked(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.FactOf from fact in node.Declared select new IsLookedUp(fact);
 
     [Rule]
     static Facts<IsClimbedOver> Over(Table<InClimb> all) =>
@@ -46,7 +46,7 @@ static class Passing
     [Rule]
     static Facts<MayPass> Passable(Table<Declared> facts) =>
         from fact in facts.Rows
-        where fact.IsFact && (fact.Combine == Combining.Only || fact.Combine == Combining.Any) && !fact.IsAskedAbout && !fact.IsClimbedOver && !fact.IsStoredAnyway
+        where fact.IsFact && (fact.Combine == Combining.Only || fact.Combine == Combining.Any) && !fact.IsLookedUp && !fact.IsClimbedOver && !fact.IsStoredAnyway
         from column in fact.Columns.Part(fact.Keys, fact.Columns.Count - fact.Keys).Rows
         select new MayPass(fact, column.Name);
 }
@@ -57,5 +57,5 @@ static class Passing
     Outputs = [typeof(MayPass)])]
 public static partial class ColumnPassing;
 
-[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Declared), typeof(Field), typeof(Name), typeof(GivenOut)], Rules = [typeof(Climbs), typeof(Passing)])]
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Declared), typeof(Field), typeof(Name), typeof(GivenOut)], Rules = [typeof(Climbs), typeof(ColumnsToPass)])]
 public static class PassingColumns;
