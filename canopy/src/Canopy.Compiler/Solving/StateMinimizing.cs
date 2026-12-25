@@ -209,11 +209,11 @@ sealed class StateMinimizing
                 case SolveUp up when variables.Contains(up.Before.Id):
                     roots.Add(up.Parent);
                     return;
-                case Emit emit when plan.Contents.Tables.FirstOrDefault(t => t.Name == emit.Fact) is FactTable fact && !plan.Outputs.Contains(fact.Name):
+                case Emit emit:
                     for (var i = 0; i < emit.Columns.Count; i++)
                     {
                         var column = Nodes.Replace(emit.Columns[i], names);
-                        if (column is Local local && variables.Contains(local.Id) && i >= fact.Keys && fact.Combine is Combining.Only or Combining.Any && PassOn(fact, i, machine)) continue;
+                        if (column is Local local && variables.Contains(local.Id) && ToPass(emit.Fact, i) is { } fact && PassOn(fact, i, machine)) continue;
                         roots.Add(column);
                     }
 
@@ -235,13 +235,34 @@ sealed class StateMinimizing
     }
 
     /// <summary>Reads what the readers of a column of a fact do with it, if they all only compute with its value.</summary>
+    // The fact with a column that rules say may be passed on.
+    FactTable? ToPass(string name, int column) =>
+        plan.Contents.Tables.FirstOrDefault(t => t.Name == name) is FactTable fact && (mayPass ??= Passable()).Contains((name, fact.Columns[column].Name)) ? fact : null;
+
+    HashSet<(string Fact, string Column)>? mayPass;
+
+    HashSet<(string, string)> Passable()
+    {
+        var tables = plan.Contents.Tables.ToDictionary(t => t.Name);
+        var types = plan.Contents.Types.ToDictionary(t => t.Name);
+        var functions = plan.Contents.Functions.Concat<RowFunction>(plan.Contents.Descriptions).ToDictionary(f => f.Name);
+        var input = new ColumnPassing.Input();
+        var names = new FlatTables(input.Bytes, input.Name, input.Typed, input.Field, input.Declared, name => tables[name], name => types.GetValueOrDefault(name));
+        foreach (var table in tables.Keys) names.LearnTable(table);
+        _ = new Flat(
+            names, (input.Node, input.Inside, input.Together, input.Owner),
+            [.. StepsOfPlan.Where(s => s is not Solved).Select(s => ((IReadOnlyList<Rule>)[.. Reading.Model.RulesOf(s)], s is Repeat))], [.. StepsOfPlan.OfType<Solved>()], name => functions[name], out _);
+        input.GivenOut.AddRange([.. plan.Outputs.Select(o => new GivenOut(names.TableOf(o)))]);
+        var result = OwnRules.Finish(options => ColumnPassing.Run(input, Device.SingleCore, options));
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        return [.. output.MayPass.Select(p => (names.Tables[p.Fact.Index].Name, names.Names[p.Column.Index]))];
+    }
+
     bool PassOn(FactTable fact, int column, Machine machine)
     {
         if (!passed.Add((machine, fact.Name, column))) return true;
         var name = fact.Columns[column].Name;
-        var readers = StepsOfPlan.Where(s => Nodes.All(s).Any(n => n is Scan scan && scan.Table == fact.Name || n is ColumnOf of && of.Table == fact.Name || n is FactOf one && one.Fact == fact.Name)).ToList();
-        if (readers.Any(s => Nodes.All(s).Any(n => n is FactOf one && one.Fact == fact.Name))) return false;
-        if (readers.SelectMany(s => Nodes.All(s).OfType<Climbed>()).Any(c => Nodes.All(c.From).Any(n => n is Scan scan && scan.Table == fact.Name || n is ColumnOf of && of.Table == fact.Name))) return false;
+        var readers = StepsOfPlan.Where(s => Nodes.All(s).Any(n => n is Scan scan && scan.Table == fact.Name || n is ColumnOf of && of.Table == fact.Name)).ToList();
         foreach (var reader in readers)
         {
             if (!Nodes.All(reader).Any(n => n is ColumnOf of && of.Table == fact.Name && of.Name == name)) continue;
