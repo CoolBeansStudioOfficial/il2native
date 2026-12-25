@@ -30,7 +30,7 @@ sealed record CpuBounds
     public int ExpandUncountedRows { get; init; } = 1 << 20;
 
     /// <summary>Up to how many facts that a round found one core puts them in order.</summary>
-    public int OrderedFacts { get; init; } = 1 << 8;
+    public int OrderedFacts { get; init; } = 1 << 5;
 
     /// <summary>From how many rows on the cores put together what they made.</summary>
     public int CopiedByCoresRows { get; init; } = 1 << 14;
@@ -98,7 +98,7 @@ sealed record CpuBounds
         return new()
         {
             GroupByTableRows = One(1 << 12, 1), ListedKeys = One(1 << 15, 0), SortFewRows = One(64, 0), SortGrainsForCores = One(32, 0),
-            SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 8, 0),
+            SortFromTopRows = One(1 << 17, 1), SharedRows = One(1 << 16, 1), ExpandUncountedRows = One(1 << 20, 0), OrderedFacts = One(1 << 5, 0),
             CopiedByCoresRows = One(1 << 14, 0), ClimbFurthest = One(1 << 10, 1), CloseLinks = One(1 << 10, 0), CloseFacts = One(1 << 16, 0),
             CloseShare = One(1 << 14, 1), SplitLinks = One(1 << 17, 1), ClaimChunkBits = bits, ClaimBatch = Math.Clamp(One(512, 16), 16, 1 << bits),
             ClaimFan = One(16, 1), GrownRows = One(1 << 10, 1), NearSlots = One(1 << 18, 0), LookTwiceRows = One(1 << 16, 1), BestFew = One(128, 1),
