@@ -119,7 +119,34 @@ static class CudaFrames
     /// <summary>How many rows a lane of the kernel that compacts takes at once: fewer, the more words each of them keeps.</summary>
     static int RowsAtOnce(int words) => words <= 2 ? 8 : words <= 6 ? 4 : words <= 12 ? 2 : 1;
 
-    static string Compact(int each) => Columns + """
+    /// <summary>
+    /// Which owner a row belongs to, among rows of which <c>places</c> says where each owner's begin, with their number after the last: the last
+    /// owner that does not begin after the row. A thread's rows rise, so it goes on from where it was, in steps that double, and then halves them
+    /// (Bentley and Yao, "An almost optimal algorithm for unbounded searching", 1976; the rows of a tile and of the owners are those of Green, McColl
+    /// and Bader, "GPU Merge Path", 2012).
+    /// </summary>
+    const string Owners = """
+        own uint owner_at;
+        uint owner_of(uint* places, uint entries, uint row) {
+            uint owners = entries - 1u;
+            uint low = owner_at;
+            if (low >= owners || places[low] > row) { low = 0u; }
+            uint step = 1u;
+            while (low + step < owners && places[low + step] <= row) {
+                low += step;
+                step = step * 2u;
+            }
+            while (step > 1u) {
+                step = step / 2u;
+                if (low + step < owners && places[low + step] <= row) { low += step; }
+            }
+            owner_at = low;
+            return low;
+        }
+
+        """;
+
+    static string Compact(int each) => Columns + Owners + """
         own uint made;
         §for kept§
         own §kind§ x§kept§;
