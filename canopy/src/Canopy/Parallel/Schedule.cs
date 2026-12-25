@@ -211,8 +211,8 @@ public sealed record Compose(int[] FromWords, int From, int FromRows, int[] ToWo
 /// <param name="Words">The kernel that makes the words of such rows, which the first merge of the fact ran, or -1.</param>
 public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet, int Into = -1, int Words = -1, int Folds = 0) : Command
 {
-    /// <summary>What a core may keep of the rows that have the same words in all columns but the last: their total, the smallest, the largest, or one of them where all columns are the same.</summary>
-    public const int Summed = 1, Smallest = 2, Largest = 3, Once = 4;
+    /// <summary>What a core may keep of the rows that have the same words in all columns but the last: their total, the smallest, the largest.</summary>
+    public const int Summed = 1, Smallest = 2, Largest = 3;
 }
 
 /// <summary>

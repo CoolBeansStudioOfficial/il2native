@@ -94,9 +94,6 @@ public sealed class CpuRows
     /// </summary>
     internal int Folds { get; set; }
 
-    /// <summary>How many rows were put together with others, which a rule made all the same.</summary>
-    internal long Folded { get; private set; }
-
     /// <summary>The room for rows that are folded: what the second cache holds with room to spare.</summary>
     internal const int FoldingRoom = 4096;
 
@@ -110,7 +107,7 @@ public sealed class CpuRows
         if (IsAllOne())
         {
             for (var i = 1; i < Count; i++) Fold(0, i);
-            (Folded, Count) = (Folded + Count - 1, 1);
+            Count = 1;
             return;
         }
 
@@ -121,7 +118,7 @@ public sealed class CpuRows
         for (var i = 0; i < Count; i++)
         {
             var hash = 0u;
-            for (var c = 0; c < Keys; c++) hash = Columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])Columns[c])[i]), (int)(((long[])Columns[c])[i] >> 32));
+            for (var c = 0; c < Columns.Length - 1; c++) hash = Columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])Columns[c])[i]), (int)(((long[])Columns[c])[i] >> 32));
             var at = (int)(hash ^ hash >> 15) & mask;
             while (slots[at] >= 0 && !IsSameKey(slots[at], i)) at = (at + 1) & mask;
             if (slots[at] >= 0)
@@ -137,13 +134,12 @@ public sealed class CpuRows
         }
 
         arrays?.Return(slots);
-        (Folded, Count) = (Folded + Count - kept, kept);
+        Count = kept;
     }
 
     /// <summary>Takes the number of one row into that of another.</summary>
     void Fold(int into, int row)
     {
-        if (Folds == Parallel.Produce.Once) return;
         if (Columns[^1] is int[] narrow) narrow[into] = Folds == Parallel.Produce.Smallest ? Math.Min(narrow[into], narrow[row]) : Math.Max(narrow[into], narrow[row]);
         else
         {
@@ -157,12 +153,9 @@ public sealed class CpuRows
         }
     }
 
-    /// <summary>The columns whose words say which rows go together: all but the number that is added to, if there is one.</summary>
-    int Keys => Folds == Parallel.Produce.Once ? Columns.Length : Columns.Length - 1;
-
     bool IsAllOne()
     {
-        for (var c = 0; c < Keys; c++)
+        for (var c = 0; c < Columns.Length - 1; c++)
             if (Columns[c] is int[] narrow ? narrow.AsSpan(1, Count - 1).IndexOfAnyExcept(narrow[0]) >= 0 : ((long[])Columns[c]).AsSpan(1, Count - 1).IndexOfAnyExcept(((long[])Columns[c])[0]) >= 0)
                 return false;
         return true;
@@ -170,7 +163,7 @@ public sealed class CpuRows
 
     bool IsSameKey(int one, int other)
     {
-        for (var c = 0; c < Keys; c++)
+        for (var c = 0; c < Columns.Length - 1; c++)
             if (Columns[c] is int[] narrow ? narrow[one] != narrow[other] : ((long[])Columns[c])[one] != ((long[])Columns[c])[other]) return false;
         return true;
     }

@@ -197,7 +197,7 @@ partial class CpuRun
     }
 
     IReadOnlyList<RuleCost> Costs() =>
-        [.. schedule.Rules.Select((rule, i) => rule.Cost(rule.Rows < 0 ? -1 : counts[rule.Rows] + folded.GetValueOrDefault(rule.Rows), counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
+        [.. schedule.Rules.Select((rule, i) => rule.Cost(rule.Rows < 0 ? -1 : counts[rule.Rows], counts[rule.Rounds], TimeSpan.FromSeconds((double)ticks[i] / Stopwatch.Frequency)))];
 
     protected static long SizeOf(Array column) => (long)column.Length * (column switch { int[] => 4, long[] => 8, _ => 1 });
 
@@ -393,7 +393,7 @@ partial class CpuRun
                 var isShared = workers.PartsOf(counts[update.Rows]) > 1;
                 workers.For(counts[update.Rows], (_, from, to) => Run(changing, from, to, new("") { IsShared = isShared }));
                 break;
-            case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows] + folded.GetValueOrDefault(tally.Rows), int.MaxValue); break;
+            case Tally tally: counts[tally.Total] = (int)Math.Min((long)counts[tally.Total] + counts[tally.Rows], int.MaxValue); break;
             case MustEqual equal:
                 if (counts[equal.Expected] != counts[equal.Actual]) throw new RunStopped(RunStatus.Defect, equal.Problem);
                 break;
@@ -609,9 +609,6 @@ partial class CpuRun
         workers.For(words, (part, from, to) => Compacting.Unpack(bits, from, to, index, (int)places[part], part + 1 < places.Length ? (int)places[part + 1] : counts[unpack.Kept]));
     }
 
-    /// <summary>For the count of each command that adds up rows, how many more rows it made than it kept.</summary>
-    readonly Dictionary<int, long> folded = [];
-
     void Execute(Produce produce)
     {
         var rows = counts[produce.Rows];
@@ -634,9 +631,6 @@ partial class CpuRun
             if (made.Folds != 0) made.Fold();
         });
         var total = 0L;
-        var together = 0L;
-        foreach (var part in parts) together += part.Folded;
-        folded[produce.Made] = together;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
         Collect(parts, produce.Made, produce.Writes);
