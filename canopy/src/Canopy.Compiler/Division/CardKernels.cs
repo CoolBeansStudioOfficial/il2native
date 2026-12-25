@@ -64,15 +64,15 @@ abstract class CardKernels : TargetKernels
     /// <summary>Adds a kernel that writes the links of some rows, for shortcuts.</summary>
     public abstract KernelReads AddLinks(Func<KernelWriter, IReadOnlyList<Leaf>> link);
 
-    /// <summary>How many kernels a fold has.</summary>
-    public abstract int KernelsInFold { get; }
-
     /// <summary>Adds the kernels of a fold.</summary>
     /// <param name="start">The state carried to the first row, as a number.</param>
     /// <param name="advance">Computes the next state and the amounts, from the number of the state.</param>
     /// <param name="finish">Makes a row's results too, from the state and the totals before it.</param>
     /// <param name="counted">For each result, which total counts its rows, or -1.</param>
-    public abstract KernelReads AddFold(
+    /// <param name="passes">The bodies of each of the passes, on a target that has several.</param>
+    /// <returns>What the kernels read, and how many they are.</returns>
+    public abstract (KernelReads Reads, int Kernels) AddFold(
+        IReadOnlyList<Canopy.Compiler.Rules.FoldPass> passes,
         int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish);

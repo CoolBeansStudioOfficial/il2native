@@ -267,6 +267,7 @@ sealed partial class Divider
             List<PlanDivision.Does> tasks = [.. divided!.Bodies[(partition, kernel.Label)]];
             var told = divided.Tells.GetValueOrDefault((partition, kernel.Label));
             atHand = part;
+            var inFold = 0;
             IReadOnlyList<Leaf> Give(KernelWriter w) => Tell(w, partition, told!);
             IReadOnlyList<int> Writes(Command of) => [.. step.Arguments[of.At].Where(a => a.Value.Is == Giving.NewColumn && a.Place > 0).Select(a => named[NameOf(a)])];
             var writes = Writes(command);
@@ -284,7 +285,7 @@ sealed partial class Divider
             {
                 KernelForm.Climb or KernelForm.Ascend or KernelForm.Rise => Solve((Relation)tasks[0].Node, partition, told!, tasks[0].Of, form, writes),
                 KernelForm.SpreadCount or KernelForm.SpreadFirst or KernelForm.Spread or KernelForm.SpreadInRounds or KernelForm.Link => AddSpread(step, command, tasks[0], kernel.Label, rows, form),
-                KernelForm.Fold => AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored()),
+                KernelForm.Fold => Folding(),
                 KernelForm.Along or KernelForm.Measure => Along(kernel.Number == (int)KernelForm.Measure),
                 KernelForm.Each => own.Add(Store, writes, rows),
                 KernelForm.Bytes => cpu.AddAlong([], _ => [], (w, _) =>
@@ -324,12 +325,18 @@ sealed partial class Divider
             if ((KernelForm)kernel.Number == KernelForm.Storing) return storingAt[kernel.Label];
             var first = kernels;
             if ((KernelForm)kernel.Number == KernelForm.Counting) storingAt.Add(kernel.Label, first + 1);
-            kernels += kernel.Number == (int)KernelForm.Fold ? card.KernelsInFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
+            kernels += kernel.Number == (int)KernelForm.Fold ? inFold : kernel.Number is (int)KernelForm.Counting or (int)KernelForm.CountingAndStoring ? 2 : 1;
             return first;
 
             IReadOnlyList<int> Stored() => [.. step.Arguments[command.At].Where(a => a.Value.Is == Giving.NewColumn).OrderBy(a => a.As == Parameter.FoldResults && step.Last.Contains((a.Item, a.Field))).Select(a => named[NameOf(a)])];
 
             IReadOnlyList<int> Changes(Parameter of) => [.. step.Arguments[command.At].Where(a => a.As == of && a.Place > 0).Select(a => NumberOf(partition, a.Value.Label))];
+
+            KernelReads Folding()
+            {
+                (var made, inFold) = AddFold(partition, divided!.Folds[(partition, now)], told!, (Solved)tasks[0].Node, rows, Stored());
+                return made;
+            }
 
             KernelReads Along(bool isMeasure) => AddAlong(
                 (Solved)tasks[0].Node, partition, told!, !isMeasure && divided.Quick.Contains((partition, tasks[0].Of)), divided.Tabled.Contains(tasks[0].Of),

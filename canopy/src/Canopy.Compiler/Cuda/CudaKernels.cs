@@ -116,9 +116,8 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
 
     // The general form.
 
-    public override int KernelsInFold => 1;
-
-    public override KernelReads AddFold(
+    public override (KernelReads Reads, int Kernels) AddFold(
+        IReadOnlyList<FoldPass> passes,
         int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish)
@@ -133,7 +132,7 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
             var (after, amounts) = finish(w, w.Named("s", Primitive.I32), [.. totals.Select((isWide, i) => w.Named($"sum{i}", isWide ? Primitive.I64 : Primitive.I32))]);
             return [after, .. amounts];
         });
-        return kernels.Add(() => new(Role.Finishing, rows, states)
+        return (kernels.Add(() => new(Role.Finishing, rows, states)
         {
             Variant = (int)Fold.FormOf(states),
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
@@ -144,6 +143,6 @@ sealed partial class CudaKernels(KernelRecorder recorder) : CardKernels
                 .. totals.Select((isWide, i) => new Fill(Role.Total) { Kind = isWide ? Primitive.U64 : Primitive.U32, Texts = [moving.Lines.Given[1 + i], making.Lines.Given[1 + i]] }),
                 .. counted.Select((c, r) => (c, r)).Where(p => p.c >= 0).Select(p => new Fill(Role.Counted, 2 + p.r, p.c)),
             ],
-        }, [begin, moving, making], rows);
+        }, [begin, moving, making], rows), 1);
     }
 }

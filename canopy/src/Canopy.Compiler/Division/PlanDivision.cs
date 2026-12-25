@@ -113,6 +113,8 @@ sealed class PlanDivision
     /// <summary>For a step that is a repeat: the closure that it is.</summary>
     /// <summary>The form as which the back end of a partition makes a kernel of a form.</summary>
     public IReadOnlyDictionary<(int Partition, KernelForm Form), KernelForm> MadeAs { get; } = new Dictionary<(int, KernelForm), KernelForm>();
+    /// <summary>The bodies of the passes of a fold on a target that has several.</summary>
+    public ILookup<int, FoldPass> FoldPasses { get; } = Array.Empty<FoldPass>().ToLookup(_ => 0);
     public IReadOnlyDictionary<(int Partition, int Step), Closure> Closures { get; } = new Dictionary<(int, int), Closure>();
 
     /// <summary>For the parts that walk from one row to the next: which column says which is next.</summary>
@@ -412,6 +414,7 @@ sealed class PlanDivision
         Bodies = output.Doing.Select(d => (d.In, d.Body, Does: new Does(d.Do, Parts[d.Node.Index], d.Node.Index, d.Number))).ToLookup(d => (d.In.Index, d.Body), d => d.Does);
         Closures = output.Closure.ToDictionary(x => (x.In.Index, x.Step));
         MadeAs = output.MadeAs.ToDictionary(m => (m.In.Index, m.Form), m => m.As);
+        FoldPasses = output.FoldPass.OrderBy(p => p.Number).ToLookup(p => p.In.Index);
         Walks = output.Walks.ToDictionary(w => (w.In.Index, w.Body), w => w.Next);
         Quick = output.IsQuickAlong.Select(q => (q.In.Index, q.Solved.Index)).ToHashSet();
         Tabled = output.TabledBy.Select(t => t.Solved.Index).ToHashSet();
