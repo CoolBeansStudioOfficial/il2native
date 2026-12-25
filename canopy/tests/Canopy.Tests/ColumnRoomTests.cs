@@ -131,7 +131,7 @@ public class ColumnRoomTests
         }
     }
 
-// What the run holds at most is 264 MB. Where no column is pushed down it needs more than 315 MB, as what is free lies in stretches, and
+    // What the run holds at most is 264 MB. Where no column is pushed down it needs more than 315 MB, as what is free lies in stretches, and
     // where a column that is full gets twice its rows it holds 369 MB.
     const long Room = 270_000_000;
 }
