@@ -1,4 +1,4 @@
-using Canopy.Compiler.Division;
+using Target = Canopy.Compiler.Division.Target;
 using Canopy.Compiler.Plan;
 using Canopy.Compiler.Reading;
 using Canopy.Compiler.Rules;
