@@ -16,6 +16,9 @@ sealed record CudaBounds
 
     public int CloseFacts { get; init; } = CudaClosing.FewestFacts;
 
+    /// <summary>The fewest number that the places which only commands need have, so that tests number them as a program with very many columns does.</summary>
+    public int SlotsFrom { get; init; }
+
     /// <summary>Above how many places components are peeled by rounds.</summary>
     public int ComponentsFew { get; init; } = CudaComponents.Few;
 
@@ -45,7 +48,7 @@ sealed record CudaBounds
         {
             HashRows = (uint)One(1 << 22, 0), CloseLinks = One(CudaClosing.FewestLinks, 0), CloseFacts = One(CudaClosing.FewestFacts, 0),
             ComponentsFew = One(CudaComponents.Few, 0), SortBlockRows = Math.Min(CudaSorting.RowsInBlock, One(CudaSorting.RowsInBlock, 0)),
-            CarriesOutFew = !isLowest && random.Next(2) == 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
+            CarriesOutFew = !isLowest && random.Next(2) == 0, SlotsFrom = isLowest || random.Next(3) == 0 ? 70_000 : 0, LongestKernel = !isLowest && random.Next(3) == 0 ? 1_000_000UL : 200_000_000,
         };
     }
 }

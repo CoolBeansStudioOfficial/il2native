@@ -1196,6 +1196,11 @@ partial class CpuRun
             default: Make(new ByWords(index, left, words)); break;
         }
 
+        if (lookup.Order is not { } order) return;
+        var members = columns.Narrow(lookup.Members);
+        var values = NewNarrow(lookup.Values!.Value, starts[places]);
+        Arranging.Arrange(starts, places, members, 1 << shift, shift == 0 ? 0 : words.Length, columns.Narrow(order), values, workers);
+
         void Make<T>(T listed) where T : struct, IListed => Lists.Make(listed, rows, places, starts, total => NewNarrow(lookup.Members, Rows((long)total << shift, 4)), workers, arrays);
     }
 

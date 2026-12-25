@@ -81,7 +81,7 @@ static class Cases
                 yield return ($"random {name} run {run}", pipeline, () =>
                 {
                     var input = Activator.CreateInstance(pipeline.GetNestedType("Input")!)!;
-                    program.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, new Random(r), r * 7, null]);
+                    program.GetType("Fill")!.GetMethod("Tables")!.Invoke(null, [input, new Random(r), r * 7, r * 7 * 3 / 2, null]);
                     return input;
                 });
             }

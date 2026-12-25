@@ -523,4 +523,26 @@ public readonly struct KeyIndex
     public bool Has(int[] members, int at, int word, int second, int third) => Pair(ref At(members, at)) == Pair(word, second) && Unsafe.Add(ref At(members, at), 2) == third;
 
     public bool Has(int[] members, int at, params ReadOnlySpan<int> words) => members.AsSpan(at << shift, words.Length).SequenceEqual(words);
+
+    // Where each list is in the order of the words of keys, those of one key are next to each other.
+
+    /// <summary>The first row from start to before end whose key is not before the one given.</summary>
+    public int First(int[] members, int start, int end, params ReadOnlySpan<int> words) => shift == 0 ? start : Search(members, start, end, words, pastEqual: false);
+
+    /// <summary>The first one whose key comes after it.</summary>
+    public int After(int[] members, int start, int end, params ReadOnlySpan<int> words) => shift == 0 ? end : Search(members, start, end, words, pastEqual: true);
+
+    int Search(int[] members, int start, int end, ReadOnlySpan<int> words, bool pastEqual)
+    {
+        while (start < end)
+        {
+            var middle = (int)((uint)(start + end) >> 1);
+            var order = 0;
+            for (var i = 0; i < words.Length && order == 0; i++) order = ((uint)Unsafe.Add(ref At(members, middle), i)).CompareTo((uint)words[i]);
+            if (order < 0 || (pastEqual && order == 0)) start = middle + 1;
+            else end = middle;
+        }
+
+        return start;
+    }
 }

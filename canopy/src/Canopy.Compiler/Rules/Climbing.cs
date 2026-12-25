@@ -82,6 +82,17 @@ static class Tree
     // What one core does with each chain, and the rows that it leaves.
     public const int Once = 10, NoLoop = 11, Left = 12;
 
+    // On a card, a tree whose children may come in any order and whose states only rise is climbed first. A walk from some rows says whether
+    // all of it is near the roots. A climb that solves every row also says that no rows link in a circle. What it leaves open, the way below
+    // solves whole, and looks for circles.
+    public const int FreeBegin = 16, FreeDeep = 17, FreeKids = 18, FreeClimb = 19, FreeLeft = 20, FreeRest = 21;
+
+    /// <summary>How many rows walk up to see how far the roots are, how far they may, and how far a climb goes.</summary>
+    public const int Walkers = 1024, Walk = 128, Longest = 1024;
+
+    /// <summary>What each row has for the climb, next to each other: the state of its children, minus how many they are, and minus how many have come.</summary>
+    public const int Cells = 3;
+
     // Picks rows, and lets each climb to the next.
     public const int PickFlags = 32, Pick = 33, PickPlaces = 34, Climb = 35;
 
@@ -103,13 +114,6 @@ static class Tree
     // to the next, and only those steps and the forks are solved in rounds that look at all of them.
     public const int UpBegin = 160, UpClimb = 161, UpOpen = 162, UpRest = 163, UpWays = 164, UpPick = 165, UpMaps = 166, UpHasWay = 167, UpWayPick = 168, UpEnds = 169, UpAll = 170, UpPlaces = 171,
         UpFew = 172, UpRounds = 173, UpUpdate = 181, UpFill = 182, UpLeft = 183, UpSlowRest = 184, UpSlow = 185, UpSlowUpdate = 193;
-
-    // On a card, a tree whose children may come in any order and whose states only rise is climbed first. A walk from some rows says whether
-    // all of it is near the roots, and what a climb leaves open the way above solves whole.
-    public const int FreeBegin = 120, FreeDeep = 121, FreeKids = 122, FreeClimb = 123, FreeLeft = 124, FreeRest = 125;
-
-    /// <summary>How many rows walk up to see how far the roots are, how far they may, and how far a climb goes.</summary>
-    public const int Walkers = 1024, Walk = 128, Longest = 1024;
 
     // Rows that chains from some rows go through. Every start climbs and marks rows until it meets a picked one, or one that is marked.
     // Doubling marks the picked rows above those, and each of these marks the rows on its way. Only a climb that gave up leaves something open.
@@ -464,7 +468,7 @@ public static class Climbing
             Tree.UpPlaces or Tree.UpFew or Tree.UpUpdate => Tree.AllRows(n),
             Tree.UpSlowUpdate => Tree.Some(n, Tree.UpSlowRest),
             // What goes over all rows goes over none if the climb has solved them, but what gives each row what it gets.
-            _ => IsRisingCard(tree) && number >= Tree.HasParent && number != Tree.Give ? Tree.Some(n, Tree.FreeRest) : Divided(tree),
+            _ => IsRisingCard(tree) && number >= Tree.PickFlags && number != Tree.Give ? Tree.Some(n, Tree.FreeRest) : Divided(tree),
         };
     }
 
@@ -485,7 +489,8 @@ public static class Climbing
     static bool IsMap(int number) =>
         Tree.Role(number) is Tree.DownMaps or Tree.UpMaps or Tree.WaitMaps or Tree.WaitNextMaps || (Tree.Role(number) == Tree.FollowJoin && Tree.RoundsOf(number) is Tree.DownRounds or Tree.DownSlow);
 
-    static int ScaleOf(Ref<Node> tree, int number) => IsMap(number) || (number == Tree.Climb && tree.Kind == NodeKind.SolveDown) ? tree.StatesOf ?? 1 : 1;
+    static int ScaleOf(Ref<Node> tree, int number) => number == Tree.FreeBegin ? Tree.Cells
+        : IsMap(number) || (number == Tree.Climb && tree.Kind == NodeKind.SolveDown) ? tree.StatesOf ?? 1 : 1;
 
     /// <summary>What a command with a kernel is given after the rows that it goes over.</summary>
     static Handed WithKernel(Ref<TreeCommand> one, int number)
@@ -628,7 +633,6 @@ public static class Climbing
         Tree.Ranges or Tree.Far or Tree.Ends or Tree.EndsSlow or Tree.UpWays or Tree.UpMaps or Tree.MarkFew or Tree.Wait or Tree.WaitNext or Tree.Sorted or Tree.LastChildren => 2,
         Tree.FollowJoin => Tree.GathersIn(Tree.RoundsOf(number)),
         Tree.UpFew => 5,
-        Tree.FreeBegin => 3,
         Tree.Give or Tree.HandedOn => 0,
         _ => 1,
     };
@@ -664,8 +668,7 @@ public static class Climbing
             Tree.EndsUpdate => AnyOf(item, Tree.Column(n, Tree.Ends, 1), Tree.Column(n, Tree.Ends, 2), Labels.One()),
             Tree.DownWays or Tree.DownRows or Tree.DownUpdate => Only(item, Tree.Down(n)),
             Tree.UpClimb => AnyOf(item, Tree.Up(n), Tree.Column(n, Tree.UpBegin, 2), Labels.One()),
-            Tree.FreeKids => Only(item, Tree.Column(n, Tree.FreeBegin, 2)),
-            Tree.FreeClimb => AnyOf(item, Tree.Column(n, Tree.FreeBegin, 1), Tree.Column(n, Tree.FreeBegin, 3), Labels.One()),
+            Tree.FreeKids or Tree.FreeClimb => Only(item, Tree.Column(n, Tree.FreeBegin, 1)),
             Tree.UpUpdate or Tree.UpFill or Tree.UpSlowUpdate => Only(item, Tree.Up(n)),
             Tree.MarkClimb or Tree.MarkPicked or Tree.MarkWays or Tree.MarkSlowClimb => Only(item, Tree.Marked(n, false)),
             Tree.MarkJump => Only(item, Tree.Column(n, Tree.MarkFew, 1)),

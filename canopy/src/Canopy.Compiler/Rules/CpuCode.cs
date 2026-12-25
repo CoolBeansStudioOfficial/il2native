@@ -21,10 +21,11 @@ static class CpuCode
     internal static Write Text(Ref<Filled> place, Ref<Instruction> line) => place.Spot.Filling switch
     {
         // Arrays and sums are made before the first row.
-        Filling.Lines => line.Do == Act.NewArray ? Write.Nothing
+        Filling.Lines => line.Do is Act.NewArray or Act.MeetNew ? Write.Nothing
             : place.Spot.Outer != Role.Ahead ? Code(line, place.Spot.Depth + line.Depth)
             : Asked(place, line, place.Spot.Depth + line.Depth),
         Filling.Before => line.Do == Act.NewArray ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new int[") + Number(line.A) + Write.Text("];\n")
+            : line.Do == Act.MeetNew ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Meeting(") + Number(line.A) + Write.Text(");\n")
             : line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Write.Text("var ") + Name(line) + Write.Text(" = new global::Canopy.Cpu.Sums(") + Column(line.A) + Write.Text(", o.IsShared);\n")
             : Write.Nothing,
         Filling.After => line.Do == Act.AddTo ? Texts.Indent(place.Spot.Depth) + Name(line) + Write.Text(".Finish();\n") : Write.Nothing,
@@ -82,6 +83,8 @@ static class CpuCode
         Act.UnlessBegin => Write.Text("if (!") + Of(line, 0, target) + Write.Text(") {"),
         Act.OverRows => Write.Text("for (var ") + Of(line, 0, target) + Write.Text(" = ") + Of(line, 1, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text(" < ") + Of(line, 2, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text("++)"),
         Act.OverCount => Write.Text("for (var ") + Of(line, 0, target) + Write.Text(" = 0; ") + Of(line, 0, target) + Write.Text(" < ") + Of(line, 1, target) + Write.Text("; ") + Of(line, 0, target) + Write.Text("++) {"),
+        Act.MeetSide => Of(line, 0, target) + Write.Text(".Side(") + Number(line.A) + Write.Text(", ") + Column(line.B) + Write.Text(", ") + Of(line, 1, target) + Write.Text(", ") + Of(line, 2, target) + Write.Text(");"),
+        Act.OverMeet => Write.Text("while (") + Of(line, 0, target) + Write.Text(".Next())"),
         Act.Break => Write.Text("break;"),
         _ => Write.Text("continue;"),
     };
@@ -109,6 +112,9 @@ static class CpuCode
         Act.Await => Write.Text("global::Canopy.Cpu.CpuColumns.Await(") + Column(line.A) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.TakeOne => Write.Text("global::System.Threading.Interlocked.Decrement(ref ") + Column(line.A) + Write.Text("[") + Of(line, 0) + Write.Text("]) + 1"),
         Act.RowOf => Write.Text("x") + Number(line.A) + Write.Text(".Row(") + Column(line.B) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
+        Act.MeetFrom => Of(line, 0) + Write.Text(".From(") + Number(line.A) + Write.Text(")"),
+        Act.MeetTo => Of(line, 0) + Write.Text(".To(") + Number(line.A) + Write.Text(")"),
+        Act.MeetCount => Of(line, 0) + Write.Text(".Count()"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
     };
@@ -260,6 +266,8 @@ static class CpuCode
         Act.Call => Texts.Indent(depth) + Write.Text("var ") + Name(line) + Write.Text(" = F") + Number(line.A) + Write.Text("(c"),
         Act.Place => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".Place("),
         Act.HasKey => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".Has(") + Column(line.B) + Write.Text(", ") + Of(line, 0),
+        Act.FirstKey => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".First(") + Column(line.B) + Write.Text(", "),
+        Act.AfterKey => Let(line, depth) + Write.Text("x") + Number(line.A) + Write.Text(".After(") + Column(line.B) + Write.Text(", "),
         Act.WriteCall => Texts.Indent(depth) + Write.Text("F") + Number(line.A) + Write.Text("(c, w") + Number(line.B),
         Act.ReturnAll => Texts.Indent(depth) + Write.Text("return ("),
         Act.FirstOperand => Of(line, 0),

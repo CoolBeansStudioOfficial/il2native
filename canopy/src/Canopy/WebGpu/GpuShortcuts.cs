@@ -63,17 +63,17 @@ static class GpuShortcuts
         """;
 
     /// <summary>For the kernel in which values spread: goes along the shortcuts of a row. Its function <c>come(to_, word)</c> takes what comes to a row of any fact.</summary>
-    /// <remarks>Its script: the phase, the first shortcut of each row, all of them, each with where it leads and three words, how many there are, and the numbers of the facts' first rows.</remarks>
+    /// <remarks>Its script: the phase, the two lists of hubs, the first shortcut of each row, all of them, each with where it leads and three words, how many there are, and the numbers of the facts' first rows.</remarks>
     public const string Along = """
         var<private> shortcut_starts: u32;
         var<private> shortcuts: u32;
         fn shortcuts_of(part: u32, row: u32) -> u32 {
             if (shortcut_starts == 0u) { return 0u; }
-            let place = shortcut_starts - 1u + state[script[4u + part]] + row;
+            let place = shortcut_starts - 1u + state[script[6u + part]] + row;
             return atomicLoad(&heap[place + 1u]) - atomicLoad(&heap[place]);
         }
         fn go_far(part: u32, row: u32, number: u32, word: u32) {
-            let shortcut = shortcuts + 4u * (atomicLoad(&heap[shortcut_starts - 1u + state[script[4u + part]] + row]) + number);
+            let shortcut = shortcuts + 4u * (atomicLoad(&heap[shortcut_starts - 1u + state[script[6u + part]] + row]) + number);
             let first = atomicLoad(&heap[shortcut + 1u]);
             let least = atomicLoad(&heap[shortcut + 2u]);
             let most = atomicLoad(&heap[shortcut + 3u]);
@@ -84,7 +84,7 @@ static class GpuShortcuts
         """;
 
     /// <summary>What the kernel in which values spread does first.</summary>
-    public const string FindShortcuts = "    shortcut_starts = select(0u, state[script[1]] + 1u, state[script[3]] != 0u);\n    shortcuts = state[script[2]];\n";
+    public const string FindShortcuts = "    shortcut_starts = select(0u, state[script[3]] + 1u, state[script[5]] != 0u);\n    shortcuts = state[script[4]];\n";
 
     /// <summary>
     /// How many threads look at four rows each, which are one group, a word that counts, then the lists of links: the rows of the fact that they are for, and where the links of
