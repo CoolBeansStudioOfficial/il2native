@@ -235,7 +235,6 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
                 break;
             }
 
-            // The searches from many starts are one core's, which are not of its commands and not worth a second writing.
             case Push { Searches: >= 0 } push: Search(push); break;
             case Push push: Execute(push); break;
             case WriteBytes write: Execute(write); break;
@@ -663,6 +662,54 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     }
 
     /// <summary>
+    /// The searches from many starts: for each parameter what it begins with spreads as if it were the only one, and its rows come after those of the
+    /// parameters before it.
+    /// </summary>
+    void Search(Push push)
+    {
+        var fact = push.Spreads[0];
+        var (rows, bits) = (Counts[fact.Rows], Columns.Narrow(fact.Known));
+        var values = fact.Words < 0 ? null : Columns.Narrow(fact.Words);
+        var starts = Columns.Frontier.SelectMany(p => p.Starts).ToLookup(s => (int)(s.Key >> 32));
+        var parameters = starts.Select(s => s.Key).Order().ToArray();
+        var hits = new (int[] Rows, int[] Words)[parameters.Length];
+        all.Apply(parameters.Length, i =>
+        {
+            var spread = new CpuSpread { Left = int.MaxValue };
+            foreach (var (key, word) in starts[parameters[i]])
+            {
+                if (values is null) spread.Reach(bits, rows, 0, (int)key);
+                else if (fact.IsSmallest) spread.Lower(bits, rows, 0, (int)key, values, word);
+                else spread.Raise(bits, rows, 0, (int)key, values, word);
+            }
+
+            Columns.Frontier = [spread];
+            Execute(push with { Searches = -1 });
+            int[] found = [.. Enumerable.Range(0, rows).Where(row => (bits[row >> 5] >> row & 1) != 0)];
+            hits[i] = (found, values is null ? [] : [.. found.Select(row => values[row])]);
+
+            // The next one finds nothing there.
+            all.Apply(bits.Length, word => bits[word] = 0);
+            if (values is not null) all.Apply(rows, row => values[row] = fact.IsSmallest ? -1 : 0);
+        });
+
+        Columns.Frontier = [];
+        var before = all.RunningTotal(hits.Length, i => hits[i].Rows.Length);
+        var total = Counts[push.Found] = checked((int)before[hits.Length]);
+        var (parameterOf, rowOf) = (NewNarrow(push.Parameters, total), NewNarrow(push.Rows, total));
+        var valueOf = push.Values < 0 ? null : NewNarrow(push.Values, total);
+        all.Apply(hits.Length, i =>
+        {
+            all.Apply(hits[i].Rows.Length, j =>
+            {
+                var place = (int)before[i] + j;
+                (parameterOf[place], rowOf[place]) = (parameters[i], hits[i].Rows[j]);
+                if (valueOf is not null) valueOf[place] = hits[i].Words[j];
+            });
+        });
+    }
+
+    /// <summary>
     /// Each row learns the last row that leads to it and the last one it leads to. If both are the same, it is in that one's group.
     /// The others begin again without the links between rows that learned different things.
     /// </summary>
@@ -740,7 +787,7 @@ sealed class ReferenceRun(ParallelProgram program, Primitives all, RunOptions op
     /// decides. What finds a fact later is the sorted order itself.
     /// </summary>
     // Rows that a table takes as they are made wait here for the next merge, which looks at them like at all others.
-    protected override void Claim(Produce produce, int rows)
+    void Claim(Produce produce, int rows)
     {
         var made = Made(produce.Kernel, rows, _ => new(Kinds(produce.Writes)));
         Collect(made, produce.Made, produce.Writes);

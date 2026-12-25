@@ -629,7 +629,7 @@ partial class CpuRun
     }
 
     /// <summary>Makes rows that are facts, which their table takes as they come.</summary>
-    protected virtual void Claim(Produce produce, int rows)
+    void Claim(Produce produce, int rows)
     {
         var table = (Grown)columns.Grown[produce.Into];
         // Here the kernel does what a merge does with candidates too. Where a row made many of them the last time, fewer rows are worth another core.
