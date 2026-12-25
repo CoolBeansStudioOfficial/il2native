@@ -486,14 +486,17 @@ sealed class PlanDivision
     public (int User, int Number) BucketsOf(int user, int number) => shared.TryGetValue((user, number), out var first) ? first : (user, number);
 
     /// <summary>
-    /// Gives rows that steps look for a number, the same for those of one relation by the same keys. Lists that are met are also in an order:
-    /// those of one table by the same columns in the order of the same column are the same, whatever the rows are called.
+    /// Gives the rows that steps look for numbers, which <see cref="SideNumbering"/> says: it is told of each side what relation and keys it
+    /// has, by numbers that are equal where those are the same, and whether its lists are met.
     /// </summary>
     static void Number(RuleDividing.Input input, Flat flat, IReadOnlyList<Ref<Owner>> owners, IReadOnlyList<int> planOf)
     {
-        var known = new Dictionary<(int Plan, Relation Relation), Dictionary<Seq<Expr>, int>>(new SameRelation());
-        var met = new Dictionary<(int Plan, string List), int>();
-        var count = 0;
+        var said = new SideNumbering.Input();
+        var (relations, expressions) = (new Dictionary<Relation, int>(ReferenceEqualityComparer.Instance), new Dictionary<Expr, int>());
+        var (tables, columns) = (new Dictionary<string, int>(), new Dictionary<string, int>());
+        var sides = new List<(Ref<Node> Node, int Number)>();
+        static int Of<T>(Dictionary<T, int> numbers, T one) where T : notnull => numbers.TryGetValue(one, out var known) ? known : numbers[one] = numbers.Count;
+
         for (var i = 0; i < planOf.Count; i++)
         {
             var (nodes, plan) = (input.Owner[owners[i]].Nodes, planOf[i]);
@@ -512,30 +515,31 @@ sealed class PlanDivision
             for (var j = 0; j < nodes.Count; j++)
                 foreach (var (number, relation, keys) in SidesOf(flat.Parts[nodes[j].Index]))
                 {
-                    int rows;
-                    if (flat.Parts[nodes[j].Index] is Join join && orders.TryGetValue(join, out var order))
+                    var join = flat.Parts[nodes[j].Index] as Join;
+                    Expr? order = null;
+                    var isMet = join is not null && orders.TryGetValue(join, out order);
+                    List<Expr> by = [.. keys];
+                    if (isMet)
                     {
-                        var list = ListOf(relation, join.Meets ? keys.Take(keys.Count - 1) : keys, order);
-                        if (list is null) rows = count++;
-                        else if (!met.TryGetValue((plan, list), out rows)) met.Add((plan, list), rows = count++);
-                    }
-                    else
-                    {
-                        if (!known.TryGetValue((plan, relation), out var all)) known.Add((plan, relation), all = []);
-                        if (!all.TryGetValue(keys, out rows)) all.Add(keys, rows = count++);
+                        if (join!.Meets) by.RemoveAt(by.Count - 1);
+                        by.Add(order!);
                     }
 
-                    input.SideOfStep.Add(new(nodes[j], number, rows));
+                    var scan = isMet ? relation as Scan : null;
+                    var side = said.SideSaid.Add(new(sides.Count, plan, Of(relations, relation), scan is null ? -1 : Of(tables, scan.Table), by.Count, isMet));
+                    sides.Add((nodes[j], number));
+                    for (var k = 0; k < by.Count; k++)
+                    {
+                        var column = scan is not null && by[k] is ColumnOf of && of.Row.Equals(scan.Row) && of.Table == scan.Table ? Of(columns, of.Name) : -1;
+                        said.SideKeySaid.Add(new(side, k, Of(expressions, by[k]), column, k == by.Count - 1));
+                    }
                 }
         }
 
-        static string? ListOf(Relation relation, IEnumerable<Expr> keys, Expr order)
-        {
-            if (relation is not Scan scan) return null;
-            string? Name(Expr key) => key is ColumnOf column && column.Row.Equals(scan.Row) && column.Table == scan.Table ? column.Name : null;
-            var names = keys.Append(order).Select(Name).ToList();
-            return names.Contains(null) ? null : $"{scan.Table} {string.Join(' ', names)}";
-        }
+        var result = OwnRules.Finish(options => SideNumbering.Run(said, Device.SingleCore, options));
+        var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
+        var rows = output.NumberOfSide.ToDictionary(n => n.Side.Index, n => n.Rows);
+        foreach (var (place, side) in sides.Index()) input.SideOfStep.Add(new(side.Node, side.Number, rows[place]));
 
         static IEnumerable<(int Number, Relation Relation, Seq<Expr> Keys)> SidesOf(object node) => node switch
         {
@@ -544,13 +548,6 @@ sealed class PlanDivision
             Fewer fewer => [(0, fewer.One, fewer.KeysOfOne), (1, fewer.Two, fewer.KeysOfTwo)],
             _ => [],
         };
-    }
-
-    sealed class SameRelation : IEqualityComparer<(int Plan, Relation Relation)>
-    {
-        public bool Equals((int Plan, Relation Relation) x, (int Plan, Relation Relation) y) => x.Plan == y.Plan && ReferenceEquals(x.Relation, y.Relation);
-
-        public int GetHashCode((int Plan, Relation Relation) obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.Relation) ^ obj.Plan;
     }
 
     static Stored StoredAs(char kind) => kind switch { 'w' => Stored.Wide, 's' => Stored.Small, 'b' => Stored.Text, _ => Stored.Narrow };
