@@ -33,7 +33,7 @@ public sealed class Meeting(int sides)
 
     // What the lists that stay have in common: for each value from the lowest on how many tuples of them have it, where that is not nothing, and
     // which list was left out. Nothing is marked if that is -1.
-    int[] marks = [], marked = [];
+    int[] marks = GC.AllocateArray<int>(1, true), marked = [];
     uint lowest;
     int markedCount, leftOut = -1, size;
 
@@ -81,6 +81,7 @@ public sealed class Meeting(int sides)
     }
 
     /// <summary>The count of the lists that are kept and one more, which the number says.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long Look(int side, int[] values, int start, int end) => leftOut == side && end - start <= most ? Looked(values, start, end) : LookAnew(side, values, start, end);
 
     long LookAnew(int side, int[] values, int start, int end)
@@ -96,28 +97,36 @@ public sealed class Meeting(int sides)
 
         if (shortest == 0) return 0;
         if (end - start > Longer * (long)shortest || (leftOut != side && !Mark(side))) return Met();
-        most = Longer * (long)shortest;
-        return Looked(values, start, end);
+        return end - start > most ? Met() : Looked(values, start, end);
     }
 
-    /// <summary>Adds up what is marked at the values of some rows.</summary>
-    long Looked(int[] values, int at, int end)
+    /// <summary>
+    /// Adds up what is marked at the values of some rows. A value outside the range is looked up at the place after it, which is always empty,
+    /// so that there is no branch to guess, and eight rows are looked up at once where the processor can gather.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    unsafe long Looked(int[] values, int at, int end)
     {
-        ref var table = ref MemoryMarshal.GetArrayDataReference(marks);
         var (first, places) = (lowest, (uint)size);
         var sum = 0L;
-
-        // Four rows at once, as what the processor does for one does not wait for what it does for the one before.
-        for (; at <= end - 4; at += 4)
+        var table = (int*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(marks));
         {
-            var (a, b, c, d) = (At(values, at) - first, At(values, at + 1) - first, At(values, at + 2) - first, At(values, at + 3) - first);
-            sum += (a < places ? Unsafe.Add(ref table, a) : 0) + (long)(b < places ? Unsafe.Add(ref table, b) : 0) + (c < places ? Unsafe.Add(ref table, c) : 0) + (d < places ? Unsafe.Add(ref table, d) : 0);
-        }
+            if (Avx2.IsSupported && end - at >= Vector256<int>.Count)
+            {
+                var (lows, last) = (Vector256.Create(first), Vector256.Create(places));
+                ref var start = ref MemoryMarshal.GetArrayDataReference(values);
+                // What is added up stays within 32 bits, since a list that could take it beyond is not looked up here.
+                var found = Vector256<int>.Zero;
+                for (; at <= end - Vector256<int>.Count; at += Vector256<int>.Count)
+                {
+                    var place = Vector256.Min(Vector256.LoadUnsafe(ref start, (nuint)at).AsUInt32() - lows, last);
+                    found += Avx2.GatherVector256(table, place.AsInt32(), sizeof(int));
+                }
 
-        for (; at < end; at++)
-        {
-            var place = At(values, at) - first;
-            if (place < places) sum += Unsafe.Add(ref table, place);
+                sum = Vector256.Sum(found);
+            }
+
+            for (; at < end; at++) sum += table[Math.Min(At(values, at) - first, places)];
         }
 
         return sum;
@@ -143,12 +152,24 @@ public sealed class Meeting(int sides)
             if (i != changing) shortest = Math.Min(shortest, lists[i].End - lists[i].Start);
         if (shortest == 0) return true;
         if (list.End - list.Start > Longer * (long)shortest || (leftOut != changing && !Mark(changing))) return false;
+        if (list.End - list.Start > most) return false;
         found = Looked(list.Values, list.Start, list.End);
         return true;
     }
 
     /// <summary>Marks what all lists but one have in common, if the range of their values is not too wide for that.</summary>
     bool Mark(int changing)
+    {
+        if (!Marking(changing)) return false;
+        var (shortest, highest) = (int.MaxValue, 1);
+        for (var i = 0; i < lists.Length; i++)
+            if (i != changing) shortest = Math.Min(shortest, lists[i].End - lists[i].Start);
+        for (var i = 0; i < markedCount; i++) highest = Math.Max(highest, marks[marked[i]]);
+        most = Math.Min(Longer * (long)shortest, int.MaxValue / highest);
+        return true;
+    }
+
+    bool Marking(int changing)
     {
         for (var i = 0; i < markedCount; i++) marks[marked[i]] = 0;
         (markedCount, leftOut) = (0, -1);
@@ -167,7 +188,7 @@ public sealed class Meeting(int sides)
         {
             var range = (long)high - low + 1;
             if (range > Math.Min(Math.Max(FewPlaces, PlacesPerRow * (long)rows), MostPlaces)) return false;
-            if (range > marks.Length) marks = new int[BitOperations.RoundUpToPowerOf2((ulong)range)];
+            if (range >= marks.Length) marks = GC.AllocateArray<int>((int)BitOperations.RoundUpToPowerOf2((ulong)range + 1), true);
             if (rows > marked.Length) marked = new int[BitOperations.RoundUpToPowerOf2((uint)rows)];
             size = (int)range;
             if (lists.Length == 2)

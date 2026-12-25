@@ -129,22 +129,13 @@ sealed partial class Divider
             else first.Add((FrameOf(partition, use.First().Read.Index).Rows, stages));
         }
 
-        closing = divided!.Closures.ContainsKey((step.Partition, now))
+        closing = divided!.Closures.TryGetValue((step.Partition, now), out var closure) && closure.At == ClosureAt.InFlow
             ? Closing(step, (FactTable)all.Single().Layout.Table, all.Single().Candidates.Columns)
             : [];
-
-        // How long a record is, the rules say.
         int Said(int parameter) => given[(CommandTables.Of(command.Do, parameter), 0, 0)].Single().Value.Number;
-        if (cuda is null)
-        {
-            var (columns, counts) = ((WgslKernels)card).AddAdvance(all, first, step.Arranged!, Said(6));
-            reads = new(columns, counts);
-            var made = step.Arranged!.Kernel.Turns + 3;
-            return (kernels += made) - made;
-        }
-
-        reads = cuda.AddFlow(all, first, step.Counting.Count, named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Arranged!, step.Tasks!.Value, out _);
-        return kernels++;
+        (reads, var made) = card.AddFlow(new(
+            all, first, step.Counting.Count, () => named[NameOf(given[(Parameter.FlowControl, 0, 0)].Single())], step.Arranged!, step.Tasks, () => Said(6)));
+        return (kernels += made) - made;
 
         Label Meant(Label name) => divided![partition, name] is { } other ? Meant(other) : name;
 

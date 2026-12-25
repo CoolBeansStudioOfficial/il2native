@@ -42,7 +42,12 @@ static class Devices
                 card.FirstRounds = random.Next(1, 40);
                 card.DigitsFrom = random.Next(2) == 0 ? 0 : card.DigitsFrom;
                 card.WindowBits = random.Next(2) == 0 ? GpuBounds.NarrowWindow : card.WindowBits;
+
+                // No run may depend on what the heap holds when it begins. Which it is is chosen apart, so that what else a seed chooses stays.
+                card.Left = (HeapLeft)new Random(~seed).Next(4);
             }
+
+            foreach (var card in (own ?? Cuda.Value).Devices.Cast<CudaDevice>()) card.Left = (HeapLeft)new Random(~seed).Next(4);
 
             foreach (var card in (own ?? Cuda.Value).Devices.Cast<CudaDevice>()) card.LongestKernel = random.Next(3) == 0 ? 1_000_000UL : card.LongestKernel;
         }
@@ -80,12 +85,14 @@ static class Devices
                     // A narrow window through which a kernel sees the heap also bounds how large the heap is, so the programs with
                     // many rows keep the usual one.
                     if (seed % 10 == 3) card.WindowBits = GpuBounds.Usual(card.Vendor).WindowBits;
-                    told[card] = With(usual, card.Bounds);
+                    card.Left = (HeapLeft)new Random(~(31 * seed + i)).Next(4);
+                    told[card] = $"{With(usual, card.Bounds)}, heap {card.Left}";
                     break;
                 case CudaDevice card:
                     var before = card.Bounds;
                     card.Bounds = mode == 0 ? CudaBounds.Usual : CudaBounds.Chosen(random, mode == 1);
-                    told[card] = With(CudaBounds.Usual, card.Bounds);
+                    card.Left = (HeapLeft)new Random(~(31 * seed + i)).Next(4);
+                    told[card] = $"{With(CudaBounds.Usual, card.Bounds)}, heap {card.Left}";
                     break;
             }
         }

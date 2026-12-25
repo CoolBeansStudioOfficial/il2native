@@ -112,9 +112,8 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
     // The general form.
 
     /// <summary>Over rows, over workgroups, and over rows again to make the results.</summary>
-    public override int KernelsInFold => 3;
-
-    public override KernelReads AddFold(
+    public override (KernelReads Reads, int Kernels) AddFold(
+        IReadOnlyList<FoldPass> passes,
         int rows, int states, IReadOnlyList<bool> totals, IReadOnlyList<int> writes, IReadOnlyList<int> counted, Func<KernelWriter, Leaf> start,
         Func<KernelWriter, Leaf, (Leaf State, IReadOnlyList<Leaf> Amounts)> advance,
         Func<KernelWriter, Leaf, IReadOnlyList<Leaf>, (Leaf State, IReadOnlyList<Leaf> Amounts)> finish)
@@ -130,14 +129,15 @@ sealed partial class WgslKernels(KernelRecorder recorder) : CardKernels
             Texts = [begin.Lines.Given[0], moving.Lines.Given[0], making.Lines.Given[0]],
             Inner =
             [
-                .. role == Role.Carrying ? [Fill.Body(begin, Role.Start)] : role == Role.Folding ? [Fill.Body(moving, Role.Fold)] : (Fill[])[Fill.Body(moving, Role.Fold), Fill.Body(making)],
+                .. passes.Where(p => p.Pass == role).Select(p => BodyOf(p.Body)),
                 .. Fold.IsWrittenOut(Target.WebGpu, states) ? Enumerable.Range(0, states).Select(k => new Fill(Role.Case) { Texts = [$"_{k}", $"{k}u"] }) : [new Fill(Role.Case) { Traits = Traits.Many, Texts = ["[i]", "i"] }],
                 .. totals.Select((isWide, i) => new Fill(Role.Total, 1 + totals.Take(i).Sum(w => w ? 2 : 1)) { Kind = isWide ? Primitive.U64 : Primitive.U32, Texts = [moving.Lines.Given[1 + i], making.Lines.Given[1 + i]] }),
             ],
         };
-        var reads = Add(() => Pass(Role.Folding), [begin, moving, making], rows);
-        Add(() => Pass(Role.Carrying), []);
-        Add(() => Pass(Role.Finishing), []);
-        return reads;
+        Fill BodyOf(Role body) => Fill.Body(body == Role.Start ? begin : body == Role.Fold ? moving : making, body);
+        List<Role> roles = [.. passes.Select(p => p.Pass).Distinct()];
+        var reads = Add(() => Pass(roles[0]), [begin, moving, making], rows);
+        foreach (var role in roles.Skip(1)) Add(() => Pass(role), []);
+        return (reads, roles.Count);
     }
 }
