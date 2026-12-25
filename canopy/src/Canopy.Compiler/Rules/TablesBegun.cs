@@ -6,7 +6,7 @@ namespace Canopy.Compiler.Rules;
 // how many there are. A set that is put in order has these from the start. Others, inputs above all, get them from the first step that looks.
 
 /// <summary>A table that has, from whoever makes it, where the rows of each value of its first key begin.</summary>
-[Fact(Combine.Any)] public readonly partial record struct HasRuns(Ref<Declared> Table, Ref<Partition> In);
+[Fact(Combine.Union)] public readonly partial record struct HasRuns(Ref<Declared> Table, Ref<Partition> In);
 
 /// <summary>The step that finds them for a table that does not: the first that looks rows up in it.</summary>
 [Fact(Combine.Min)] public readonly partial record struct BegunAt(Ref<Partition> In, Ref<Declared> Table, int Step);
