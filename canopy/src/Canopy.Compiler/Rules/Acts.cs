@@ -40,6 +40,9 @@ public enum Act
     /// <summary>Gives a list to the lists that are met, which the first is: A is its number, B the column of their values, and the next two where it begins and ends.</summary>
     MeetSide,
 
+    /// <summary>The same for a list that stays while an inner loop changes another one.</summary>
+    MeetKeep,
+
     /// <summary>A loop over the values that all lists of the first have.</summary>
     OverMeet,
 
@@ -82,6 +85,9 @@ public enum Act
 
     /// <summary>How many tuples of rows of the lists of the first have equal values.</summary>
     MeetCount,
+
+    /// <summary>The count of the lists that are kept by the first and one more, whose number A is, and the column and places as in MeetSide.</summary>
+    MeetLook,
 
     LoadArray,
 

@@ -40,7 +40,7 @@ public static class ReadingBodies
 
     [Rule]
     static Facts<BodyReads> OfSeconds(Table<KernelLine> lines) =>
-        from line in lines.Rows where Says(line) && line.Do is Act.OverChain or Act.WriteRange or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.RowOf or Act.MeetSide select new BodyReads(line.Area.Zone.Body, Second(line));
+        from line in lines.Rows where Says(line) && line.Do is Act.OverChain or Act.WriteRange or Act.HasKey or Act.FirstKey or Act.AfterKey or Act.RowOf or Act.MeetSide or Act.MeetKeep or Act.MeetLook select new BodyReads(line.Area.Zone.Body, Second(line));
 
     // What finds something in a growing set.
     [Rule]

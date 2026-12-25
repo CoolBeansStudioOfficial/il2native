@@ -29,6 +29,108 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What the rows that a join looks for are in the order of, where lists are met.</summary>
 [Fact(Combine.Only)] public readonly partial record struct MetOrder(Ref<Node> User, Ref<Node> Key);
 
+// Lists that stay. Where rows are only counted and an inner loop goes around the place where they are met, a list whose keys use nothing that
+// the loop gives is the same for all its rows. If all lists but one are, they are given once before the loop, what they have in common is marked,
+// and each row of the loop only looks the values of its own list up there.
+
+/// <summary>The loop that goes around a step most closely: the step that opens it.</summary>
+[Fact(Combine.Only)] public readonly partial record struct LoopBelow(Ref<Node> Step, Ref<Node> Loop);
+
+/// <summary>That the keys by which a step looks for the list that it has where lists are met use what the loop around the meeting gives.</summary>
+[Fact(Combine.Any)] public readonly partial record struct ListVaries(Ref<Node> User);
+
+/// <summary>How many lists of a meeting vary, and which one, if it is one.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct VaryingLists(Ref<Node> Near, long Number);
+
+/// <summary>That all lists but one of a near join stay while the loop around it goes on.</summary>
+[Fact(Combine.Any)] public readonly partial record struct KeepsLists(Ref<Node> Near);
+
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(MetWith), typeof(IsMeeting), typeof(LastKey), typeof(OnlyCounted), typeof(Has), typeof(UsesVariable)], Rules = [typeof(Looping)])]
+public static class KeptLists
+{
+    static bool IsLoop(Ref<Node> node) => Shaping.GoesOver(node.Kind) && !MetJoins.IsOfMeet(node);
+
+    [Rule]
+    static Facts<ListVaries> OfNear(Table<Node> nodes, Table<Inside> parts) =>
+        from near in nodes.Rows
+        where near.IsMeeting
+        from loop in near.LoopBelow
+        from input in loop.First
+        join part in parts.Rows on near equals part.Of
+        where part.Role == 2
+        from variable in part.Part.UsesVariable
+        where !input.Has.Contains(variable)
+        select new ListVaries(near);
+
+    [Rule]
+    static Facts<ListVaries> OfFar(Table<MetWith> all, Table<Inside> parts) =>
+        from one in all
+        from loop in one.Near.LoopBelow
+        from input in loop.First
+        join part in parts.Rows on one.Far equals part.Of
+        where part.Role == 2 && part.Place != (one.Far.LastKey ?? -1)
+        from variable in part.Part.UsesVariable
+        where !input.Has.Contains(variable)
+        select new ListVaries(one.Far);
+
+    [Rule] static Facts<VaryingLists> Near(Table<Node> nodes) => from near in nodes.Rows where near.IsMeeting && near.ListVaries select new VaryingLists(near, 1L);
+
+    [Rule] static Facts<VaryingLists> Far(Table<MetWith> all) => from one in all where one.Far.ListVaries select new VaryingLists(one.Near, 1L);
+
+    [Rule]
+    static Facts<KeepsLists> Keeps(Table<Node> nodes) =>
+        from near in nodes.Rows
+        where near.OnlyCounted && near.VaryingLists == 1L
+        from loop in near.LoopBelow
+        select new KeepsLists(near);
+}
+
+// Which loop is around a step: the last step before it that goes over rows. Lists that are only counted are no loop, and lists that are met
+// otherwise are one, which the near join opens.
+[Repeat(BoundedBy = "how many steps a relation has")]
+static class Looping
+{
+    static bool IsStep(Ref<Node> node) => Shaping.IsStep(node.Kind) && !MetJoins.Meets(node);
+
+    [Rule]
+    static Facts<LoopBelow> Plain(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where IsStep(node)
+        from below in node.First
+        where Shaping.GoesOver(below.Kind) && !MetJoins.IsOfMeet(below)
+        select new LoopBelow(node, below);
+
+    [Rule]
+    static Facts<LoopBelow> Met(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where IsStep(node)
+        from below in node.First
+        where MetJoins.Meets(below)
+        from near in below.MetWith
+        where !near.OnlyCounted
+        select new LoopBelow(node, near);
+
+    [Rule]
+    static Facts<LoopBelow> PastCounted(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where IsStep(node)
+        from below in node.First
+        where MetJoins.Meets(below)
+        from near in below.MetWith
+        where near.OnlyCounted
+        from loop in near.LoopBelow
+        select new LoopBelow(node, loop);
+
+    [Rule]
+    static Facts<LoopBelow> Past(Table<Node> nodes) =>
+        from node in nodes.Rows
+        where IsStep(node)
+        from below in node.First
+        where !Shaping.GoesOver(below.Kind)
+        from loop in below.LoopBelow
+        select new LoopBelow(node, loop);
+}
+
 /// <summary>Rows that a step looks for.</summary>
 /// <param name="Number">Which of them, if the step looks for several.</param>
 [Fact(Combine.Any)] public readonly partial record struct Seek(Ref<Node> User, int Number, Ref<Node> Relation);
