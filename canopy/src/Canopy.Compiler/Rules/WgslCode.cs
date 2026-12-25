@@ -173,7 +173,8 @@ static class WgslCode
                     + Read(isShared) + Column(line.A) + Write.Text(" + 2u * bitcast<u32>(") + Of(line, 0) + Write.Text(") + 1u") + EndOfRead(isShared) + Write.Text(")")
                 : Write.Text("wide_at(") + Place(line) + Write.Text(", ") + Size(line) + Write.Text(", ") + Of(line, 0) + Write.Text(")")
             : (IsSigned(line.Kind) ? Write.Text("bitcast<i32>(") : Write.Nothing)
-                + (line.B > 0 ? (line.From == Primitive.U8 ? Write.Text("byte_at(") : Write.Text("narrow_at(")) + Place(line) + Write.Text(", ") + Size(line) + Write.Text(", ") + Of(line, 0) + Write.Text(")")
+                + (line.B == 3 ? Write.Text("owner_of(") + Column(line.A) + Write.Text(", n") + Number(line.A) + Write.Text(", bitcast<u32>(") + Of(line, 0) + Write.Text("))")
+                    : line.B > 0 ? (line.From == Primitive.U8 ? Write.Text("byte_at(") : Write.Text("narrow_at(")) + Place(line) + Write.Text(", ") + Size(line) + Write.Text(", ") + Of(line, 0) + Write.Text(")")
                     : line.From == Primitive.U8 ? Write.Text("((") + Read(isShared) + Row(line, 0) + Write.Text(" / 4u") + EndOfRead(isShared) + Write.Text(" >> (8u * (bitcast<u32>(") + Of(line, 0) + Write.Text(") & 3u))) & 255u)")
                     : Read(isShared) + Row(line, 0) + EndOfRead(isShared))
                 + (line.Kind == Primitive.Bool ? Write.Text(" != 0u") : IsSigned(line.Kind) ? Write.Text(")") : Write.Nothing);

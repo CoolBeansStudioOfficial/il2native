@@ -151,8 +151,18 @@ sealed partial class Divider
     void Add(PlanDivision.Step step)
     {
         var partition = step.Partition;
+        var begun = new List<string>();
         foreach (var table in step.Searched)
-            if (layouts.Tables[table] is { First: < 0 } layout) Begin(layout, KeyRows((FactTable)layout.Table));
+        {
+            if (layouts.Tables[table] is not { First: < 0 } layout) continue;
+            Begin(layout, KeyRows((FactTable)layout.Table));
+            begun.Add(table);
+        }
+
+        // Rules say which tables a step begins. Until they say the commands too, the two have to agree.
+        var said = divided.Begun.Where(b => b.Partition == partition && b.Step == now).Select(b => b.Table).Order(StringComparer.Ordinal).ToList();
+        if (!said.SequenceEqual(begun.Order(StringComparer.Ordinal)))
+            throw new InvalidOperationException($"Begun at step {now} for {target}: the rules say [{string.Join(", ", said)}], the steps [{string.Join(", ", begun)}].");
 
         // Everything gets its number first, because a kernel may be for several commands.
         foreach (var argument in step.Commands.SelectMany(c => step.Arguments[c.At]))
