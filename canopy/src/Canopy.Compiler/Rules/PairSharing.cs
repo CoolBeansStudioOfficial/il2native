@@ -8,13 +8,16 @@ namespace Canopy.Compiler.Rules;
 // is known once all bodies are.
 
 /// <summary>That a command has a body which comes from the pairs that the Expand at a place makes.</summary>
-[Fact(Combine.Any)] public readonly partial record struct ReadsPairs(Ref<Partition> In, int Place, Time At, CommandKind Do);
+[Fact(Combine.Any)] public readonly partial record struct ReadsPairs(Ref<Partition> In, int Place, Label Body, CommandKind Do);
+
+/// <summary>A body that does. Two kernels may have the same one, one that counts and one that stores.</summary>
+[Fact(Combine.Any)] public readonly partial record struct PairBody(Ref<Partition> In, int Place, Label Body);
 
 [Fact(Combine.Sum)] public readonly partial record struct PairReaders(Ref<Partition> In, int Place, long Number);
 
 /// <summary>
-/// That the pairs of an Expand are read by one command of CUDA that has at most one result for each, so that it finds them itself where each row's
-/// begin, and nobody stores them.
+/// That the pairs of an Expand are read by one body, that of a command of a graphics card that compacts or puts what is made into places, so
+/// that it finds them itself where each row's begin, and nobody stores them.
 /// </summary>
 [Fact(Combine.Any)] public readonly partial record struct SharedPairs(Ref<Partition> In, int Place);
 
@@ -22,7 +25,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Max)] public readonly partial record struct PairsForm(Ref<Partition> In, int Place, int Form);
 
 /// <summary>Finds whether the pairs of each Expand are stored, and gives it its arguments.</summary>
-[Stage(Reads = [typeof(Partition), typeof(Slot), typeof(Running), typeof(Doing), typeof(ReadsPairs), typeof(PairReaders), typeof(SharedPairs), typeof(PairsForm)])]
+[Stage(Reads = [typeof(Partition), typeof(Slot), typeof(Running), typeof(Doing), typeof(ReadsPairs), typeof(PairBody), typeof(PairReaders), typeof(SharedPairs), typeof(PairsForm)])]
 public static class PairSharing
 {
     static Handed ArgumentOfExpand(int place, Label rows, int form, int number) => number switch
@@ -40,14 +43,16 @@ public static class PairSharing
         from run in runs.Rows
         join doing in doings.Rows on new { run.In, run.Body } equals new { doing.In, doing.Body }
         where doing.Do == Task.Enter || doing.Do == Task.At
-        select new ReadsPairs(run.In, Arrivals.PlaceOf(doing.Number), run.At, run.Do);
+        select new ReadsPairs(run.In, Arrivals.PlaceOf(doing.Number), run.Body, run.Do);
 
-    [Rule] static Facts<PairReaders> CountReaders(Table<ReadsPairs> all) => from one in all select new PairReaders(one.In, one.Place, 1);
+    [Rule] static Facts<PairBody> Bodies(Table<ReadsPairs> all) => from one in all select new PairBody(one.In, one.Place, one.Body);
+
+    [Rule] static Facts<PairReaders> CountReaders(Table<PairBody> all) => from one in all select new PairReaders(one.In, one.Place, 1);
 
     [Rule]
     static Facts<SharedPairs> Shared(Table<ReadsPairs> all, Table<PairReaders> counts) =>
         from one in all.Rows
-        where one.Do == CommandKind.Compact && one.In.Target == Target.Cuda
+        where (one.Do == CommandKind.Compact && one.In.Target == Target.Cuda) || (one.Do == CommandKind.Emplace && one.In.Target == Target.WebGpu)
         join count in counts.Rows on new { one.In, one.Place } equals new { count.In, count.Place }
         where count.Number == 1
         select new SharedPairs(one.In, one.Place);
