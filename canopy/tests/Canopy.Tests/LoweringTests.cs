@@ -24,7 +24,8 @@ public class LoweringTests
     {
         var bodies = new Bodies();
         var kernels = new CSharpKernels(new(bodies, Of(Slow), [.. new string('n', 16)], Target.Cpu), 0);
-        kernels.Add(body, changes, isUpdate: changes.Length > 0);
+        if (changes.Length > 0) kernels.AddUpdate(body, changes);
+        else kernels.Add(body, changes, 0);
         bodies.Lower();
         var code = kernels.Finish();
         return (code.Split("for (; i < to; i++)")[1].Split("static ")[0], code.Contains("Vector<int>.Count"));

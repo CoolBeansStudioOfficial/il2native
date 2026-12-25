@@ -75,6 +75,6 @@ sealed partial class Divider
             (NumberOf(partition, part.Rows), (Action<KernelWriter>)(w => w.CountRow(
                 Tell(w, partition, divided.Tells[(partition, part.Body)])[0],
                 numbers, i)))).ToList();
-        return isGpu ? card.AddCount(parts, numbers, rows) : cpu.AddSweep(parts, [numbers], isCount: true);
+        return own.AddCount(parts, numbers, rows);
     }
 }

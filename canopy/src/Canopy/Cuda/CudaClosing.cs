@@ -9,10 +9,11 @@ namespace Canopy.Cuda;
 static class CudaClosing
 {
     /// <summary>
-    /// The least links, and links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
-    /// most places to most, so its lists get about as many facts as there are starts times places, each of at least 16 bytes against a bit. With fewer links the lists stay
-    /// short, and on fewer facts they are done before the bits are set up. Measured on an RTX 4070 SUPER: 9 to 25 million facts from 30,000 to 50,000 links took the bits
-    /// 0.6 to 0.9 times as long as lists; 360,000 facts from 60,000 links 6 times as long; chains and graphs with one link or so for each place as long or longer.
+    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
+    /// most places to most, so its lists get about as many facts as there are starts times places, each of at least 16 bytes against a bit. Setting up the rows costs about
+    /// 1 ms here, which the lists of smaller graphs do not take. Measured on an RTX 4070 SUPER, 2026-12-25, in ms, lists and then bits: 8 links for each of 300 places
+    /// 1.54 and 1.33, but clusters of 6 places that each need the other five, 600 places, 0.60 and 1.39, and looking at a tree of 3,200 links that then takes lists
+    /// 0.79 and 0.90. So the bounds on links and facts are above where dense random graphs cross. Clusters over these bounds still lose: 9,600 places 0.80 and 1.89.
     /// </summary>
     public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 20;
 

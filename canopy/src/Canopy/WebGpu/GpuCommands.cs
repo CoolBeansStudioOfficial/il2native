@@ -131,7 +131,9 @@ static class GpuCommands
 
         // Whether what is placed now may be left out.
         var<private> can_fail: bool;
-        fn place(slot: u32, size: u32) {
+        fn place(slot: u32, wanted: u32) {
+            // Kernels that read four words at a time need what has a place to begin at a multiple of four.
+            let size = add(wanted, 3u) & ~3u;
             state[slot] = 0u;
             state[slot + 1u] = 0u;
             if (size == 0u) { return; }
@@ -152,6 +154,7 @@ static class GpuCommands
                     i++;
                 }
             }
+            // Kernels that read four words at a time need what has a place to begin at a multiple of four.
             let used = add(state[2], size);
             let is_full = i == count && state[4] - start < size;
             if (is_full && can_fail) { return; }
@@ -981,15 +984,15 @@ static class GpuCommands
     /// <param name="isWide">Whether the amounts and the totals have two words.</param>
     /// <param name="empty">What the one workgroup of no rows does.</param>
     /// <param name="of">The amount of a narrow <c>row</c>.</param>
-    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "atomicLoad(&heap[at(1u) + row])")
+    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "v", string first = "", string together = "")
     {
         var (part, value, words) = isWide ? ("vec4<u32>", "vec2<u32>", 4) : ("u32", "u32", 2);
         var helpers = isWide
             ? """
               fn amount_of(row: u32, rows: u32) -> vec4<u32> {
                   if (row >= rows) { return vec4<u32>(); }
-                  let low = atomicLoad(&heap[at(1u) + 2u * row]);
-                  let high = atomicLoad(&heap[at(1u) + 2u * row + 1u]);
+                  let low = word_at(at(1u) + 2u * row);
+                  let high = word_at(at(1u) + 2u * row + 1u);
                   return vec4<u32>(low & 0xffffu, low >> 16u, high & 0xffffu, high >> 16u);
               }
 
@@ -1005,16 +1008,48 @@ static class GpuCommands
               fn halves_of(a: vec2<u32>) -> vec4<u32> { return vec4<u32>(a.x & 0xffffu, a.x >> 16u, a.y & 0xffffu, a.y >> 16u); }
               """
             : """
+              fn amounts_of(v: vec4<u32>) -> vec4<u32> { return AMOUNTS; }
+
               fn amount_of(row: u32, rows: u32) -> u32 {
                   if (row >= rows) { return 0u; }
-                  return AMOUNT;
+                  return amounts_of(vec4<u32>(word_at(at(1u) + row))).x;
+              }
+
+              // The amounts of four rows, the first of which is a multiple of four. The column begins at a multiple of four words too.
+              fn four_of(row: u32, rows: u32) -> vec4<u32> {
+                  if (row >= rows) { return vec4<u32>(); }
+                  return select(vec4<u32>(), amounts_of(heap[(at(1u) + row) >> 2u]), vec4<u32>(row, row + 1u, row + 2u, row + 3u) < vec4<u32>(rows));
               }
 
               fn plus(a: u32, b: u32) -> u32 { return a + b; }
               fn whole_of(a: u32) -> u32 { return a; }
               fn halves_of(a: u32) -> vec4<u32> { return vec4<u32>(a & 0xffffu, a >> 16u, 0u, 0u); }
-              """.Replace("AMOUNT", of);
-        return (Subgroups + Common + helpers + "\n\n" + $$"""
+              """.Replace("AMOUNTS", of);
+
+        // Four rows that follow each other are read by one access where a row takes one word.
+        var read = isWide
+            ? """
+              for (var j = 0u; j < 4u; j += 2u) {
+                          // Two rows are four words.
+                          let row = mine + 4u * lanes * k + j;
+                          var two = vec4<u32>();
+                          if (row < rows) { two = heap[(at(1u) + 2u * row) >> 2u]; }
+                          if (row + 1u >= rows) { two = vec4<u32>(two.xy, 0u, 0u); }
+                          let first = vec4<u32>(two.x & 0xffffu, two.x >> 16u, two.y & 0xffffu, two.y >> 16u);
+                          let second = vec4<u32>(two.z & 0xffffu, two.z >> 16u, two.w & 0xffffu, two.w >> 16u);
+                          amounts[4u * k + j] = first;
+                          amounts[4u * k + j + 1u] = second;
+                          held += first + second;
+                      }
+              """
+            : """
+              let four = four_of(mine + 4u * lanes * k, rows);
+                      for (var j = 0u; j < 4u; j++) {
+                          amounts[4u * k + j] = four[j];
+                          held += four[j];
+                      }
+              """;
+        return (Subgroups + AtOnceCommon + helpers + "\n\n" + $$"""
             var<workgroup> tile_: u32;
             var<workgroup> parts: array<{{part}}, 32>;
             var<workgroup> before: {{value}};
@@ -1023,9 +1058,9 @@ static class GpuCommands
             var<workgroup> found: array<atomic<u32>, 4>;
 
             fn say(tile: u32, sum: {{value}}, kind: u32) {
-                let place = at(2u) + {{words}}u + {{words}}u * tile;
+                let place = {{words}}u + {{words}}u * tile;
                 let halves = halves_of(sum);
-                for (var i = 0u; i < {{words}}u; i++) { atomicMax(&heap[place + i], halves[i] | (kind << 16u)); }
+                for (var i = 0u; i < {{words}}u; i++) { atomicMax(&spine[place + i], halves[i] | (kind << 16u)); }
             }
 
             @compute @workgroup_size(256)
@@ -1034,7 +1069,7 @@ static class GpuCommands
                 @builtin(subgroup_id) subgroup: u32) {
                 let rows = at(0u);
                 if (member == 0u) {
-                    tile_ = atomicAdd(&heap[at(2u)], 1u);
+                    tile_ = atomicAdd(&spine[0], 1u);
                     if (tile_ * {{RowsAtOnce}}u >= rows) {
                         if (rows == 0u && tile_ == 0u) { {{empty}} }
                         tile_ = 0xffffffffu;
@@ -1042,13 +1077,16 @@ static class GpuCommands
                 }
                 let tile = workgroupUniformLoad(&tile_);
                 if (tile == 0xffffffffu) { return; }
-                let first = tile * {{RowsAtOnce}}u + subgroup * 16u * lanes + lane;
+                // Each lane takes four rows that follow each other, four times.
+                let mine = tile * {{RowsAtOnce}}u + subgroup * 16u * lanes + 4u * lane;
                 var amounts: array<{{part}}, 16>;
+                var helds: array<{{part}}, 4>;
                 var sum = {{part}}();
-                for (var i = 0u; i < 16u; i++) {
-                    let amount = amount_of(first + i * lanes, rows);
-                    amounts[i] = amount;
-                    sum += subgroupAdd(amount);
+                for (var k = 0u; k < 4u; k++) {
+                    var held = {{part}}();
+                    {{read}}
+                    helds[k] = held;
+                    sum += subgroupAdd(held);
                 }
                 if (lane == 0u) { parts[subgroup] = sum; }
                 workgroupBarrier();
@@ -1068,9 +1106,9 @@ static class GpuCommands
                     if (member == 0u) {
                         var spins = 0u;
                         while (looks_at > 0u && spins < 8u) {
-                            let place = at(2u) + {{words}}u * looks_at;
+                            let place = {{words}}u * looks_at;
                             var said = vec4<u32>();
-                            for (var i = 0u; i < {{words}}u; i++) { said[i] = atomicLoad(&heap[place + i]); }
+                            for (var i = 0u; i < {{words}}u; i++) { said[i] = atomicLoad(&spine[place + i]); }
                             let kinds = said >> vec4<u32>(16u);
                             if (kinds.x == 0u || {{(isWide ? "any(kinds != kinds.xxxx)" : "kinds.y != kinds.x")}}) {
                                 spins++;
@@ -1111,51 +1149,81 @@ static class GpuCommands
                 if (member == 0u) { say(tile, through, 2u); }
                 let isLast = (tile + 1u) * {{RowsAtOnce}}u >= rows;
                 var running = plus(ahead, whole_of(place_));
-                for (var i = 0u; i < 16u; i++) {
-                    let row = first + i * lanes;
-                    let amount = amounts[i];
-                    let place = plus(running, whole_of(subgroupExclusiveAdd(amount)));
-                    running = plus(running, whole_of(subgroupAdd(amount)));
-                    {{body}}
+                {{first}}
+                for (var k = 0u; k < 4u; k++) {
+                    var next = plus(running, whole_of(subgroupExclusiveAdd(helds[k])));
+                    running = plus(running, whole_of(subgroupAdd(helds[k])));
+                    var stored: {{(isWide ? "array<vec2<u32>, 4>" : "vec4<u32>")}};
+                    for (var j = 0u; j < 4u; j++) {
+                        let i = 4u * k + j;
+                        let row = mine + 4u * lanes * k + j;
+                        let amount = amounts[i];
+                        let place = next;
+                        next = plus(next, whole_of(amount));
+                        {{body}}
+                    }
+                    {{together}}
                 }
             }
-            """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
+            """);
     }
 
+    /// <summary>
+    /// The heap of the kernels that find totals in one pass is read and written four words at a time, and not atomically: that
+    /// takes a card less than half as long. What workgroups say is in a buffer of its own.
+    /// </summary>
+    const string AtOnceCommon = """
+        @group(0) @binding(0) var<storage, read_write> heap: array<vec4<u32>>;
+        @group(0) @binding(1) var<storage, read_write> state: array<u32>;
+        @group(0) @binding(2) var<storage, read> script: array<u32>;
+        @group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;
+        fn at(parameter: u32) -> u32 { return state[script[parameter]]; }
+        fn word_at(place: u32) -> u32 { return heap[place >> 2u][place & 3u]; }
+        fn set_word(place: u32, value: u32) { heap[place >> 2u][place & 3u] = value; }
+
+        """;
+
     /// <summary>Says the total of all rows, which is where a kernel of <see cref="AtOnce"/> tells what to read.</summary>
-    const string SayTotal = "if (isLast && member == 0u) { atomicStore(&heap[at(2u) + 1u], through); }";
+    const string SayTotal = "if (isLast && member == 0u) { set_word(at(2u) + 1u, through); }";
 
-    // Rows, flags, what workgroups say, index.
+    // Rows, flags, total, index.
     public static readonly string KeepAtOnce = AtOnce(
-        "if (i == 0u) { " + SayTotal + " }\n            if (amount != 0u) { atomicStore(&heap[at(3u) + place], row); }");
+        "if (i == 0u) { " + SayTotal + " }\n                if (amount != 0u) { set_word(at(3u) + place, row); }");
 
-    // Rows, flags, what workgroups say, starts, groups. There is one entry after the last group.
+    // Rows, flags, total, starts, groups. There is one entry after the last group.
     public static readonly string StartsAtOnce = AtOnce(
         """
         if (i == 0u && isLast && member == 0u) {
-                    atomicStore(&heap[at(2u) + 1u], through);
-                    atomicStore(&heap[at(3u) + through], rows);
-                }
-                if (amount != 0u) { atomicStore(&heap[at(3u) + place], row); }
+                        set_word(at(2u) + 1u, through);
+                        set_word(at(3u) + through, rows);
+                    }
+                    if (amount != 0u) { set_word(at(3u) + place, row); }
         """,
-        empty: "atomicStore(&heap[at(3u)], 0u);");
+        empty: "set_word(at(3u), 0u);");
 
-    // Rows, amounts, what workgroups say, totals before each row. There is one entry after the last row, for the total of all.
+    // One entry for each row, four at a time where four rows are left.
+    const string StoreFour = """
+        let first_row = mine + 4u * lanes * k;
+                    if (first_row + 3u < rows) {
+                        heap[(at(3u) + first_row) >> 2u] = stored;
+                    } else {
+                        for (var j = 0u; j < 4u; j++) { if (first_row + j < rows) { set_word(at(3u) + first_row + j, stored[j]); } }
+                    }
+        """;
+
+    const string SayLast = "if (isLast && member == 0u) { set_word(at(3u) + rows, through); }";
+
+    // Rows, amounts, unused, totals before each row. There is one entry after the last row, for the total of all.
     public static readonly string TotalsAtOnce = AtOnce(
-        """
-        if (isLast && member == 0u) { atomicStore(&heap[at(3u) + rows], through); }
-                if (row < rows) { atomicStore(&heap[at(3u) + row], place); }
-        """,
-        empty: "atomicStore(&heap[at(3u)], 0u);");
+        "stored[j] = place;", empty: "set_word(at(3u), 0u);", first: SayLast, together: StoreFour);
 
-    // Rows, words of bits, what workgroups say, how many bits are set before each word. There is one entry after the last word.
+    // Rows, words of bits, unused, how many bits are set before each word. There is one entry after the last word.
     public static readonly string BitTotalsAtOnce = AtOnce(
-        """
-        if (isLast && member == 0u) { atomicStore(&heap[at(3u) + rows], through); }
-                if (row < rows) { atomicStore(&heap[at(3u) + row], place); }
-        """,
-        empty: "atomicStore(&heap[at(3u)], 0u);",
-        of: "countOneBits(atomicLoad(&heap[at(1u) + row]))");
+        "stored[j] = place;", empty: "set_word(at(3u), 0u);", of: "countOneBits(v)", first: SayLast, together: StoreFour);
+
+    // Entries to clear. What the workgroups of the next kernel that does it all in one pass say begins as zero.
+    public static readonly string ClearSaid = ForEach(
+        "atomicStore(&spine[row], 0u);", "@group(1) @binding(0) var<storage, read_write> spine: array<atomic<u32>>;\n");
 
     // Words, bits, how many are set before each word, result.
     public static readonly string UnpackEach = ForEach("""
@@ -1166,15 +1234,22 @@ static class GpuCommands
         }
         """);
 
-    // The same with totals of two words.
+    // The same with totals of two words. Two rows are written as four words where two are left.
     public static readonly string RunningAtOnce = AtOnce(
-        """
-        if (row < rows) {
-                    atomicStore(&heap[at(3u) + 2u * row], place.x);
-                    atomicStore(&heap[at(3u) + 2u * row + 1u], place.y);
-                }
-        """,
-        isWide: true);
+        "stored[j] = place;",
+        isWide: true,
+        together: """
+            let first_row = mine + 4u * lanes * k;
+                        for (var j = 0u; j < 4u; j += 2u) {
+                            let row = first_row + j;
+                            if (row + 1u < rows) {
+                                heap[(at(3u) + 2u * row) >> 2u] = vec4<u32>(stored[j], stored[j + 1u]);
+                            } else if (row < rows) {
+                                set_word(at(3u) + 2u * row, stored[j].x);
+                                set_word(at(3u) + 2u * row + 1u, stored[j].y);
+                            }
+                        }
+            """);
 
     // Rows, flags, places, index.
     public static readonly string Keep = Placed("heap[at(3u) + place] = row;");
@@ -1554,12 +1629,16 @@ static class GpuCommands
         """);
 
     /// <summary>What there is besides on a device with subgroups.</summary>
+    /// <summary>The kernels whose second group is where workgroups say what they have found.</summary>
+    public static bool IsSaying(string? command) => command is not null && (command == ClearSaid || command == KeepAtOnce || command == StartsAtOnce
+        || command == TotalsAtOnce || command == RunningAtOnce || command == BitTotalsAtOnce);
+
     public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, UnpackEach, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, UnpackEach, ClearSaid, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }

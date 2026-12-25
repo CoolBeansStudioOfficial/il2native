@@ -42,7 +42,11 @@ namespace Canopy.Compiler.Rules;
 
 // The same as C# says it, for as long as it does.
 
-[Table] public readonly partial record struct SaidBody(int Number, Target Target, bool IsFunction, bool MayBeVectors);
+[Table] public readonly partial record struct SaidBody(int Number, Target Target, bool IsFunction, BodyKind As, bool IsPlain);
+
+/// <summary>What kind of kernel a body is for, as far as going over several rows at a time goes: an apply, a stream, a pass along rows, or
+/// another.</summary>
+public enum BodyKind { Other, Apply, Stream, ChangingStream, Along }
 
 [Table] public readonly partial record struct SaidBlock(Ref<SaidBody> Body, int Place, Ref<SaidBlock>? Outer, int From, int Loops, int Depth);
 

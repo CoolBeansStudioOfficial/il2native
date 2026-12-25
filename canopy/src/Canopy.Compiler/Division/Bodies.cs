@@ -77,10 +77,10 @@ sealed class Bodies
 
 
     /// <summary>Adds a body, and returns it and its number.</summary>
-    public (Ref<SaidBody> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, bool mayBeVectors)
+    public (Ref<SaidBody> Body, int Number) Add(KernelWriter writer, Target target, bool isFunction, BodyKind of, bool isPlain)
     {
         writers.Add(writer);
-        return (input.SaidBody.Add(new(writers.Count - 1, target, isFunction, mayBeVectors)), writers.Count - 1);
+        return (input.SaidBody.Add(new(writers.Count - 1, target, isFunction, of, isPlain)), writers.Count - 1);
     }
 
     /// <summary>The body with a number.</summary>

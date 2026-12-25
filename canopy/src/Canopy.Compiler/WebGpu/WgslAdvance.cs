@@ -15,7 +15,9 @@ sealed partial class WgslKernels
     /// <param name="arranged">Where records have what, and which numbers the parts have, as rules say.</param>
     /// <param name="given">The row counts of all there is to begin with.</param>
     /// <param name="record">How many words say all of a fact, as the rules say.</param>
-    public KernelReads AddAdvance(IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first, PlanDivision.FlowArrangement arranged, int record)
+    public override (KernelReads Reads, int Kernels) AddFlow(FlowCall flow) => (AddAdvance(flow.Facts, flow.First, flow.Arranged, flow.Record()), flow.Arranged.Kernel.Turns + 3);
+
+    KernelReads AddAdvance(IReadOnlyList<FlowFact> facts, IReadOnlyList<(int Rows, IReadOnlyList<FlowStage> Stages)> first, PlanDivision.FlowArrangement arranged, int record)
     {
         recorder.Records = [.. facts.Select(f => new FactRecord(f.Known, f.At, [.. f.Held.Select((_, i) => f.Record.HeldAt + i)], f.Record.KnownWords, f.Nesting))];
         List<int> given = [.. facts.Select(f => f.Candidates.Rows), .. first.Select(f => f.Rows)];

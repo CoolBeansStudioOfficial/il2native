@@ -466,8 +466,9 @@ public sealed record FlowTable(int Rows, int Candidates, int[] Columns, int Read
 /// <param name="Given">The same as for <see cref="Flow"/>.</param>
 /// <param name="Uses">For each fact, and then for all that is there to begin with, what each row is for: how many rules read it.</param>
 /// <param name="Parts">What rules do in each part.</param>
+/// <param name="Closure">As <see cref="Flow.Closure"/> says it.</param>
 /// <param name="RecordWords">How many words say all of a fact.</param>
-public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, FlowTable[] Facts, int[] Made) : Command;
+public sealed record Advance(int Kernel, int[] Reads, int[] Counts, int[] Given, int[] Uses, AdvancePart[] Parts, int RecordWords, FlowTable[] Facts, int[] Made, int[] Closure) : Command;
 
 /// <summary>What some part of all rules does.</summary>
 /// <param name="HasFacts">Whether it gives facts.</param>

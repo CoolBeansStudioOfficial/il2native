@@ -43,10 +43,10 @@ sealed class KernelWriter
     int effects;
 
     /// <param name="results">What a function gives. A kernel has none.</param>
-    public KernelWriter(KernelRecorder recorder, IEnumerable<int>? changes, bool mayBeVectors, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads, IReadOnlyList<Primitive>? results = null)
+    public KernelWriter(KernelRecorder recorder, IEnumerable<int>? changes, BodyKind of, bool isPlain, IReadOnlyDictionary<int, (int Fact, Spreading Spreads)>? spreads, IReadOnlyList<Primitive>? results = null)
     {
         (this.recorder, bodies, layouts, this.changes, this.spreads, Results) = (recorder, recorder.Bodies, recorder.Layouts, [.. changes ?? []], spreads, results);
-        (Body, Number) = bodies.Add(this, recorder.Target, results is not null, mayBeVectors);
+        (Body, Number) = bodies.Add(this, recorder.Target, results is not null, of, isPlain);
         block = bodies.Blocks.Add(new(Body, bodies.Blocks.Count, null, 0, 0, 0));
         Current = Only(QuantityKind.Row, Primitive.I32);
     }
