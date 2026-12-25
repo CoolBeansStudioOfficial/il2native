@@ -189,7 +189,13 @@ public class GroupingTests
                     var random = new Random(rows + kind);
                     for (var i = 0; i < rows; i++)
                     {
-                        var k = kind switch { 0 => random.Next(5), 1 => i, _ => random.Next(10) < 9 ? 7 : random.Next(rows) };
+                        // Few keys, none twice, mostly one, and each some times: then a core keeps them all, in a table that grows. Keys that
+                        // repeat at first and never again, and the other way round: what a core decides on its first rows may turn out wrong.
+                        var k = kind switch
+                        {
+                            0 => random.Next(5), 1 => i, 3 => random.Next(rows / 8 + 1), 4 => i < 6000 ? i % 7 : i, 5 => i < rows / 2 ? i : i % 7,
+                            _ => random.Next(10) < 9 ? 7 : random.Next(rows),
+                        };
                         yield return new(unchecked(k * 40_503), random.Next(-1000, 1000));
                     }
                 }
@@ -208,7 +214,7 @@ public class GroupingTests
             Assert.True(along.Any(l => l.Contains($", -1, {folds})")), $"no result folds as {folds} in\n{string.Join("\n", along)}");
         var assembly = Build.Load(Source);
         foreach (var (name, fill) in (( string, string)[])[("Group", "Grouped"), ("Distinct", "Distinctly"), ("Low", "Lowest")])
-            foreach (var kind in (int[])[0, 1, 2])
+            foreach (var kind in (int[])[0, 1, 2, 3, 4, 5])
             {
                 var pipeline = assembly.GetType(name)!;
                 var input = assembly.GetType("Host")!.GetMethod(fill)!.Invoke(null, [rows, kind])!;

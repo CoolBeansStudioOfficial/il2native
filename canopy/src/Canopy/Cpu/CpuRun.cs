@@ -629,9 +629,9 @@ partial class CpuRun
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
         shares.For(rows, (part, from, to) =>
         {
-            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, LookTwice = workers.Bounds.LookTwiceRows };
+            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, All = (to - from), LookTwice = workers.Bounds.LookTwiceRows };
             Run(kernel, from, to, made);
-            if (made.Folds != 0) made.Fold();
+            if (made.Folds != 0) made.FoldRest();
         });
         var total = 0L;
         var together = 0L;
@@ -980,13 +980,13 @@ partial class CpuRun
         CpuRows Room(AlongResult result, int i, bool isEmpty)
         {
             var room = isEmpty ? 0 : arrays.RoomFor(kernel, i, rows) / parts;
-            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room };
+            return new(Kinds(result.Columns), arrays, isEmpty || result.Folds == 0 ? room : CpuRows.FoldingRoom) { Folds = result.Folds, Expected = result.Folds == 0 ? 0 : room, All = rows / parts };
         }
         void Go(int from, int to, CpuRows into)
         {
             Run(kernel, from, to, into);
             foreach (var result in into.Results)
-                if (result is { Folds: not 0 }) result.Fold();
+                if (result is { Folds: not 0 }) result.FoldRest();
         }
         if (along.Class >= 0) Tabulate(along, rows);
         else if (along.Measure >= 0 && parts > 1)
