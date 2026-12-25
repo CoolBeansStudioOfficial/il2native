@@ -45,9 +45,20 @@ sealed class PlanDivision
 
         public FlowTasks? Tasks { get; init; }
 
+        /// <summary>For a repeat that has no rounds: where its records have what, and which numbers its parts have.</summary>
+        public FlowArrangement? Arranged { get; init; }
+
         /// <summary>The tables that it leaves.</summary>
         public IReadOnlyList<MadeTable> Left { get; init; } = [];
     }
+
+    /// <summary>Where the records of a repeat that has no rounds have what, and which numbers its parts have, as <see cref="FlowLayout"/> says.</summary>
+    /// <param name="Records">By the place of each fact among those of the repeat, as <paramref name="At"/> has the registers or words of its columns.</param>
+    /// <param name="FirstUse">The first use of each source of rows.</param>
+    /// <param name="Differs">Of which of the words of a record not all facts have the same.</param>
+    public sealed record FlowArrangement(
+        FlowKernelOf Kernel, IReadOnlyList<FlowRecord> Records, IReadOnlyList<IReadOnlyList<int>> At, IReadOnlyList<FlowPartAt> Parts, IReadOnlyList<int> FirstUse, IReadOnlyList<FlowTurn> Turns,
+        IReadOnlySet<int> Differs);
 
     /// <summary>One thing that a body does, with the node that it is about.</summary>
     /// <param name="Of">The number of the node.</param>
@@ -419,6 +430,19 @@ sealed class PlanDivision
         var (united, spreading) = (output.UnitedRepeat.ToDictionary(r => (r.In.Index, r.Step), r => (Rule)flat.Owners[r.There.Index]), output.SpreadRepeat.Select(r => (r.In.Index, r.Step)).ToHashSet());
         var shapes = output.FlowShape.ToLookup(s => (s.In.Index, s.Step));
         var tasks = output.FlowTasks.ToDictionary(t => (t.In.Index, t.Step));
+        var records = output.FlowRecord.ToLookup(r => (r.In.Index, r.Step));
+        var columnsAt = output.FlowColumnAt.ToLookup(a => (a.In.Index, a.Step));
+        var (partsAt, sourcesAt) = (output.FlowPartAt.ToLookup(p => (p.In.Index, p.Step)), output.FlowSourceAt.ToLookup(p => (p.In.Index, p.Step)));
+        var (turns, differs) = (output.FlowTurn.ToLookup(t => (t.In.Index, t.Step)), output.FlowDiffers.ToLookup(d => (d.In.Index, d.Step), d => d.Which));
+        var arranged = output.FlowKernelOf.ToDictionary(k => (k.In.Index, k.Step), k =>
+        {
+            var step = (k.In.Index, k.Step);
+            var columns = columnsAt[step].ToLookup(a => a.Item);
+            List<FlowRecord> facts = [.. records[step].OrderBy(r => r.Item)];
+            return new FlowArrangement(
+                k, facts, [.. facts.Select(f => (IReadOnlyList<int>)[.. columns[f.Item].OrderBy(a => a.Number).Select(a => a.At)])], [.. partsAt[step].OrderBy(p => p.Number)],
+                [.. sourcesAt[step].OrderBy(s => s.Number).Select(s => s.FirstUse)], [.. turns[step].OrderBy(t => t.Turn)], differs[step].ToHashSet());
+        });
         foreach (var step in output.Command.GroupBy(c => (c.In.Index, c.At.Step)))
             this.steps.Add(step.Key, new(step.Key.Index, [.. step], arguments[step.Key].ToLookup(a => a.At), [.. made[step.Key]], [.. results[step.Key].OrderBy(r => r.Number)], [.. OwnersFor(step.Key).SelectMany(o => searched[o]).Distinct()])
             {
@@ -431,6 +455,7 @@ sealed class PlanDivision
                 HeldWords = [.. heldWords[step.Key]],
                 Shapes = [.. shapes[step.Key].OrderBy(s => s.Item)],
                 Tasks = tasks.TryGetValue(step.Key, out var sizes) ? sizes : null,
+                Arranged = arranged.GetValueOrDefault(step.Key),
                 Left = [.. left[step.Key]],
             });
 
