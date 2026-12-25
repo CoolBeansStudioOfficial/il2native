@@ -41,7 +41,7 @@ static class Devices
             {
                 card.FirstRounds = random.Next(1, 40);
                 card.DigitsFrom = random.Next(2) == 0 ? 0 : card.DigitsFrom;
-                card.WindowBits = random.Next(2) == 0 ? 18 : card.WindowBits;
+                card.WindowBits = random.Next(2) == 0 ? GpuBounds.NarrowWindow : card.WindowBits;
             }
 
             foreach (var card in (own ?? Cuda.Value).Devices.Cast<CudaDevice>()) card.LongestKernel = random.Next(3) == 0 ? 1_000_000UL : card.LongestKernel;

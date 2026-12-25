@@ -33,6 +33,90 @@ public class SeveralSumTests
         }
     }
 
+    /// <summary>
+    /// Sums, differences and comparisons of 64 bits of numbers around where a carry or a borrow is.
+    /// </summary>
+    [Fact]
+    public void Numbers_of_64_bits_carry_where_a_thread_does_several_rows()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct U(int Key, long A, long B);
+            [Fact(Combine.Sum)] public readonly partial record struct Added(int Key, long Sum);
+            [Fact(Combine.Sum)] public readonly partial record struct Taken(int Key, long Sum);
+            [Fact(Combine.Max)] public readonly partial record struct Most(int Key, long Value);
+            [Fact(Combine.Min)] public readonly partial record struct Least(int Key, long Value);
+            [Stage(Reads = [typeof(U)])]
+            public static class Rules
+            {
+                [Rule] static Facts<Added> Plus(Table<U> us) => from u in us.Rows select new Added(u.Key, u.A + u.B);
+                [Rule] static Facts<Taken> Minus(Table<U> us) => from u in us.Rows select new Taken(u.Key, u.A - u.B);
+                [Rule] static Facts<Most> Larger(Table<U> us) => from u in us.Rows select new Most(u.Key, u.A + 1L);
+                [Rule] static Facts<Least> Smaller(Table<U> us) => from u in us.Rows select new Least(u.Key, u.B - 1L);
+            }
+            [Pipeline(Inputs = [typeof(U)], Stages = [typeof(Rules)], Outputs = [typeof(Added), typeof(Taken), typeof(Most), typeof(Least)])]
+            public static partial class P;
+            public static class Host
+            {
+                public static P.Input Fill(int rows)
+                {
+                    long[] edges = [0, 1, -1, 1L << 31, -(1L << 31), 1L << 32, -(1L << 32), (1L << 32) - 1, -(1L << 32) - 1, long.MaxValue, long.MinValue];
+                    var input = new P.Input();
+                    for (var i = 0; i < rows; i++) input.U.Add(new(i % 17, edges[i % 11], edges[(i * 3 + i / 11) % 11]));
+                    return input;
+                }
+            }
+            """);
+        var pipeline = program.GetType("P")!;
+        var fill = program.GetType("Host")!.GetMethod("Fill")!;
+        foreach (var rows in (int[])[100, 3000, 70_000])
+        {
+            var input = fill.Invoke(null, [rows])!;
+            var expected = Agreement.Run(pipeline, input, Device.Scalar);
+            foreach (var device in Devices.For(rows)) Agreement.SameSolved(pipeline, input, expected, device, $"{rows} rows, {device.Name}");
+        }
+    }
+
+    /// <summary>
+    /// A number is widened and added to in the pass that makes the rows of several facts. The driver of an Intel Arc 140T (32.0.101.8132)
+    /// took a wrong carry for one in four of them when it was found by a comparison.
+    /// </summary>
+    [Fact]
+    public void A_carry_is_right_where_a_pass_widens_and_adds()
+    {
+        var program = Build.Load("""
+            [Table] public readonly partial record struct U(int Key, bool Flag);
+            [Fact(Combine.Sum)] public readonly partial record struct Twice(int Key, long Sum);
+            [Fact(Combine.Sum)] public readonly partial record struct Mixed(int Key, long Sum);
+            [Fact(Combine.Sum)] public readonly partial record struct Single(int Key, long Sum);
+            [Fact(Combine.Max)] public readonly partial record struct Most(int Key, int Value);
+            [Stage(Reads = [typeof(U)])]
+            public static class Rules
+            {
+                [Rule] static Facts<Twice> A(Table<U> us) => from u in us.Rows where u.Flag select new Twice(u.Key, u.Key + 1L);
+                [Rule] static Facts<Twice> B(Table<U> us) => from u in us.Rows where u.Flag select new Twice(u.Key, u.Key + 1L);
+                [Rule] static Facts<Mixed> C(Table<U> us) => from u in us.Rows select new Mixed(u.Key, u.Key + 1L);
+                [Rule] static Facts<Mixed> D(Table<U> us) => from u in us.Rows where u.Flag select new Mixed(u.Key, u.Key + 1L);
+                [Rule] static Facts<Single> E(Table<U> us) => from u in us.Rows select new Single(u.Key, u.Key + 1L);
+                [Rule] static Facts<Most> F(Table<U> us) => from u in us.Rows select new Most(u.Key, u.Key + 1);
+                [Rule] static Facts<Most> G(Table<U> us) => from u in us.Rows where u.Flag select new Most(u.Key, u.Key + 2);
+            }
+            [Pipeline(Inputs = [typeof(U)], Stages = [typeof(Rules)], Outputs = [typeof(Twice), typeof(Mixed), typeof(Single), typeof(Most)])] public static partial class P;
+            public static class Host
+            {
+                public static P.Input Fill(int rows)
+                {
+                    var input = new P.Input();
+                    for (var i = 0; i < rows; i++) input.U.Add(new(i * 31 % 17 - 8, i % 4 != 1));
+                    return input;
+                }
+            }
+            """);
+        var pipeline = program.GetType("P")!;
+        var input = program.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [3000])!;
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in Devices.For(3000)) Agreement.SameSolved(pipeline, input, expected, device, device.Name);
+    }
+
     static string Program(Random random)
     {
         var (facts, rules, outputs) = (new StringBuilder(), new StringBuilder(), new List<string>());

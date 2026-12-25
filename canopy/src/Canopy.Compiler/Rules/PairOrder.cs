@@ -8,33 +8,26 @@ namespace Canopy.Compiler.Rules;
 // order, which the card sees to where it is asked, the pairs come in the order of the first row and then of the second, each once. A fact of
 // such pairs is in order already, so that nothing has to be sorted, divided or taken.
 
-/// <summary>That a relation gives each pair of rows of two tables at most once, in the order of the first and then of the second, by a join.</summary>
-[Fact(Combine.Any)] public readonly partial record struct PairsOnce(Ref<Node> Relation, Ref<Node> First, Ref<Node> Second, Ref<Node> Join);
-
 /// <summary>That the table of a fact is what one rule makes, which is such pairs.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsInOrder(Ref<FactIn> Fact);
 
 /// <summary>A join whose second side has to have the rows of each bucket in order.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOrderedJoin(Ref<Partition> In, Ref<Node> Join);
 
+/// <summary>A target whose buckets can be put in the order of their rows, so that the pairs of a join come in order.</summary>
+[Table] public readonly partial record struct OrdersPairs(Target Target);
+
+/// <summary>A relation that gives what comes out of a join: the join itself, or a step behind it.</summary>
+[Fact(Combine.Any)] public readonly partial record struct BehindJoin(Ref<Node> Relation, Ref<Node> Join);
+
 [Repeat(BoundedBy = "how deep rules are")]
-static class PassingPairs
+static class PassingJoins
 {
-    [Rule]
-    static Facts<PairsOnce> Joined(Table<Node> nodes, Table<Inside> parts, Table<RowsOnce> rows) =>
-        from node in nodes.Rows
-        where node.Kind == NodeKind.Join
-        from input in node.First
-        where !input.MovesRows
-        join one in rows on input equals one.Relation
-        join part in parts.Rows on node equals part.Of
-        where part.Role == 1 && part.Place == 0 && !part.Part.MovesRows
-        join other in rows on part.Part equals other.Relation
-        select new PairsOnce(node, one.Row, other.Row, node);
+    [Rule] static Facts<BehindJoin> Joined(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Join select new BehindJoin(node, node);
 
     [Rule]
-    static Facts<PairsOnce> Passed(Table<Node> nodes, Table<PairsOnce> known) =>
-        from node in nodes.Rows where OnceSteps.IsStep(node.Kind) && !OnceSteps.Orders(node.Kind) from input in node.First join one in known on input equals one.Relation select new PairsOnce(node, one.First, one.Second, one.Join);
+    static Facts<BehindJoin> Passed(Table<Node> nodes, Table<BehindJoin> known) =>
+        from node in nodes.Rows where OnceSteps.IsStep(node.Kind) from input in node.First join one in known on input equals one.Relation select new BehindJoin(node, one.Join);
 }
 
 /// <summary>A fact of pairs, and the join that makes them.</summary>
@@ -47,14 +40,15 @@ static class PassingPairs
 
 public static class OrderedPairs
 {
-    // Only CUDA's buckets can be put in order so far. What one rule makes of a fact that nothing asks about, and that has two references as
-    // its key and nothing else, is in order if the rows are.
+    // What one rule makes of a fact that nothing asks about, and that has two references as its key and nothing else, is in order if the rows
+    // are.
 
     [Rule]
-    static Facts<CanBeInOrder> Candidates(Table<FactIn> facts) =>
+    static Facts<CanBeInOrder> Candidates(Table<FactIn> facts, Table<OrdersPairs> targets) =>
         from fact in facts.Rows
-        where fact.In.Target == Target.Cuda && fact.In.IsMerged
-        where fact.Way == FinishingWay.Sorted && fact.IsOfOneRule && fact.GrownAt < 0 && !fact.IsRead && fact.HasTable
+        join target in targets.Rows on fact.In.Target equals target.Target
+        where fact.In.IsMerged && fact.IsOfPairs
+        where fact.Way == FinishingWay.Sorted && !fact.IsRead && fact.HasTable
         where fact.Fact.Keys == 2 && fact.Fact.Columns.Count == 2
         where fact.Fact.Nesting == 0 && fact.Fact.Limit == 0 && fact.Fact.Combine != Combining.Sum
         select new CanBeInOrder(fact);
@@ -70,14 +64,8 @@ public static class OrderedPairs
         select new RuleGives(fact, relation, output);
 
     [Rule]
-    static Facts<PairsMade> Made(Table<RuleGives> gives, Table<PairsOnce> pairs, Table<Inside> columns, Table<Inside> others) =>
-        from one in gives.Rows
-        join pair in pairs.Rows on one.Relation equals pair.Relation
-        join first in columns.Rows on one.Output equals first.Of
-        where first.Role == 0 && first.Place == 0 && first.Part == pair.First
-        join second in others.Rows on one.Output equals second.Of
-        where second.Role == 0 && second.Place == 1 && second.Part == pair.Second
-        select new PairsMade(one.Fact, pair.Join);
+    static Facts<PairsMade> Made(Table<RuleGives> gives, Table<BehindJoin> joins) =>
+        from one in gives.Rows join behind in joins.Rows on one.Relation equals behind.Relation select new PairsMade(one.Fact, behind.Join);
 
     [Rule] static Facts<IsInOrder> InOrder(Table<PairsMade> all) => from one in all select new IsInOrder(one.Fact);
 
@@ -85,5 +73,5 @@ public static class OrderedPairs
 }
 
 /// <summary>Finds which facts are pairs that come in order.</summary>
-[Stage(Reads = [typeof(Node), typeof(Inside), typeof(FactIn), typeof(DividedRule), typeof(Declared), typeof(Partition), typeof(Owner), typeof(RowsOnce), typeof(MovesRows)], Rules = [typeof(PassingPairs), typeof(OrderedPairs)])]
+[Stage(Reads = [typeof(Node), typeof(FactIn), typeof(DividedRule), typeof(Declared), typeof(Partition), typeof(Owner), typeof(OrdersPairs)], Rules = [typeof(PassingJoins), typeof(OrderedPairs)])]
 public static class PairOrder;

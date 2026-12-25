@@ -89,16 +89,19 @@ static class WgslLibrary
             }
             """),
 
+        // The carry and the borrow are found from the bits. Where one thread does several rows in a loop, the driver of an Intel Arc 140T (32.0.101.8132)
+        // takes a wrong one for some of them if they are found by a comparison.
         new(LibraryPart.Add64, """
             fn add64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
                 let low = a.x + b.x;
-                return vec2<u32>(low, a.y + b.y + select(0u, 1u, low < a.x));
+                return vec2<u32>(low, a.y + b.y + (((a.x & b.x) | ((a.x | b.x) & ~low)) >> 31u));
             }
             """),
 
         new(LibraryPart.Sub64, """
             fn sub64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
-                return vec2<u32>(a.x - b.x, a.y - b.y - select(0u, 1u, a.x < b.x));
+                let low = a.x - b.x;
+                return vec2<u32>(low, a.y - b.y - (((~a.x & b.x) | (~(a.x ^ b.x) & low)) >> 31u));
             }
             """),
 
