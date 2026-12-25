@@ -1561,6 +1561,29 @@ static class GpuCommands
     // Places, result, value.
     public static readonly string Fill = ForEach("heap[at(1u) + row] = script[2];");
 
+    /// <summary>The longest list of a key that <see cref="OrderKeys"/> puts in order. A workgroup of many lists is not held up long by one of these.</summary>
+    const int LongestOrdered = 32;
+
+    // Places, starts, members, a word that says whether some key has more rows than are put in order here. Puts the members of each key in order, by
+    // insertion, which only looks where they are in order already. It reads and writes only from the key's start to before the next one's.
+    public static readonly string OrderKeys = ForEach("""
+        let from_ = heap[at(1u) + row];
+        let to_ = heap[at(1u) + row + 1u];
+        if (to_ - from_ > LONGEST_ORDERED) {
+            heap[at(3u)] = 1u;
+            return;
+        }
+        for (var i = from_ + 1u; i < to_; i++) {
+            let value = heap[at(2u) + i];
+            var j = i;
+            while (j > from_ && heap[at(2u) + j - 1u] > value) {
+                heap[at(2u) + j] = heap[at(2u) + j - 1u];
+                j--;
+            }
+            if (j != i) { heap[at(2u) + j] = value; }
+        }
+        """.Replace("LONGEST_ORDERED", $"{LongestOrdered}u"));
+
     // Rows, places, values, result.
     public static readonly string Scatter = ForEach("""
         var value = row;
@@ -1576,11 +1599,12 @@ static class GpuCommands
         if (key < at(2u)) { atomicAdd(&heap[at(3u) + key], 1u); }
         """).Replace("heap: array<u32>", "heap: array<atomic<u32>>");
 
-    // Rows, keys, places, counts, starts, values or 0, members. Each row takes the last place that its key has left.
+    // Rows, keys, places, counts, starts, values or 0, members. Each row takes the first place that its key has left, so that the rows of a key
+    // are mostly in order. A place is at or after the key's start and before the next one's, so nothing is written outside the members.
     public static readonly string PlaceKeys = ForEach("""
         let key = atomicLoad(&heap[at(1u) + row]);
         if (key >= at(2u)) { return; }
-        let place = atomicLoad(&heap[at(4u) + key]) + atomicSub(&heap[at(3u) + key], 1u) - 1u;
+        let place = atomicLoad(&heap[at(4u) + key + 1u]) - atomicSub(&heap[at(3u) + key], 1u);
         var value = row;
         if (script[5] != 0u) { value = atomicLoad(&heap[at(5u) + row]); }
         atomicStore(&heap[at(6u) + place], value);
@@ -1708,6 +1732,6 @@ static class GpuCommands
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, UnpackEach, ClearSaid, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, OrderKeys, Unpack, UnpackEach, ClearSaid, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All, .. GpuClosing.All,
     ];
 }
