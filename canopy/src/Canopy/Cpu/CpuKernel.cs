@@ -271,6 +271,15 @@ public sealed class CpuColumns
 
     internal CpuColumns(int count, int[] counts) => (columns, this.counts) = (new Array?[count], counts);
 
+    /// <summary>The same columns but for some, which are its own.</summary>
+    internal CpuColumns With(params ReadOnlySpan<(int Column, Array Array)> own)
+    {
+        var other = new CpuColumns(columns.Length, counts);
+        columns.CopyTo(other.columns, 0);
+        foreach (var (column, array) in own) other.columns[column] = array;
+        return other;
+    }
+
     internal Array? this[int column]
     {
         get => columns[column];

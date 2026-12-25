@@ -33,22 +33,13 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
         var first = owners.Count - 2 * trees.Count;
         foreach (var (i, (tree, values)) in trees.Index())
         {
-            var place = input.WorkedTree.Add(new(owners[first + 2 * i], owners[first + 2 * i + 1], tree.SoFar.Id, tree.Child.Id, values[0].Count, values.Count));
+            var place = input.WorkedTree.Add(new(owners[first + 2 * i], owners[first + 2 * i + 1], null, tree.SoFar.Id, tree.Child.Id, values[0].Count, values.Count));
             foreach (var (number, value) in values.Index())
                 foreach (var (leaf, part) in value.Index())
                     if (part is { } known_) input.StateValue.Add(new(place, number, leaf, known_));
         }
 
-        for (var i = 0; i < owners.Count; i++)
-            foreach (var node in Enumerable.Range(0, input.Owner[owners[i]].Nodes.Count).Select(n => input.Owner[owners[i]].Nodes[n]))
-                switch (flat.Parts[node.Index])
-                {
-                    case Const { Type: PrimitiveType { Kind: Primitive.Bool } } truth: input.ConstantNumber.Add(new(node, truth.Value == "true" ? 1 : 0)); break;
-                    case Const { Type: NamedType or PrimitiveType { Kind: not (Primitive.U64 or Primitive.F32 or Primitive.F64) } } number when long.TryParse(number.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value):
-                        input.ConstantNumber.Add(new(node, value));
-                        break;
-                    case Loop loop: input.LoopNumbers.Add(new(node, loop.Start, loop.Step, loop.Count)); break;
-                }
+        Constants(input, flat, owners);
 
         var result = OwnRules.Finish(options => StateWorking.Run(input, Device.SingleCore, options));
         var output = result.Output ?? throw new InvalidOperationException($"Canopy's own rules did not finish: {result.Status} {result.Problem}");
@@ -62,5 +53,20 @@ sealed record StatesTogether(int States, int Start, IReadOnlyList<int> All)
         }
 
         return known;
+    }
+
+    /// <summary>What the constants and loops are of the expressions that are to be worked out.</summary>
+    public static void Constants(StateWorking.Input input, Flat flat, Range<Owner> owners)
+    {
+        for (var i = 0; i < owners.Count; i++)
+            foreach (var node in Enumerable.Range(0, input.Owner[owners[i]].Nodes.Count).Select(n => input.Owner[owners[i]].Nodes[n]))
+                switch (flat.Parts[node.Index])
+                {
+                    case Const { Type: PrimitiveType { Kind: Primitive.Bool } } truth: input.ConstantNumber.Add(new(node, truth.Value == "true" ? 1 : 0)); break;
+                    case Const { Type: NamedType or PrimitiveType { Kind: not (Primitive.U64 or Primitive.F32 or Primitive.F64) } } number when long.TryParse(number.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value):
+                        input.ConstantNumber.Add(new(node, value));
+                        break;
+                    case Loop loop: input.LoopNumbers.Add(new(node, loop.Start, loop.Step, loop.Count)); break;
+                }
     }
 }

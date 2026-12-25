@@ -49,6 +49,7 @@ sealed unsafe class Native : IDisposable
         QueueSubmit = (delegate* unmanaged<nint, nuint, nint*, void>)Find("wgpuQueueSubmit");
         QueueWriteBuffer = (delegate* unmanaged<nint, nint, ulong, void*, nuint, void>)Find("wgpuQueueWriteBuffer");
         QueueRelease = Release("Queue");
+        QueueOnSubmittedWorkDone = (delegate* unmanaged<nint, CallbackInfo, ulong>)Find("wgpuQueueOnSubmittedWorkDone");
         BufferMapAsync = (delegate* unmanaged<nint, ulong, nuint, nuint, CallbackInfo, ulong>)Find("wgpuBufferMapAsync");
         BufferGetConstMappedRange = (delegate* unmanaged<nint, nuint, nuint, void*>)Find("wgpuBufferGetConstMappedRange");
         BufferUnmap = Release("Buffer", "Unmap");
@@ -100,6 +101,7 @@ sealed unsafe class Native : IDisposable
     public readonly delegate* unmanaged<nint, nint, ulong, void*, nuint, void> QueueWriteBuffer;
     public readonly delegate* unmanaged<nint, void> QueueRelease;
     public readonly delegate* unmanaged<nint, ulong, nuint, nuint, CallbackInfo, ulong> BufferMapAsync;
+    public readonly delegate* unmanaged<nint, CallbackInfo, ulong> QueueOnSubmittedWorkDone;
     public readonly delegate* unmanaged<nint, nuint, nuint, void*> BufferGetConstMappedRange;
     public readonly delegate* unmanaged<nint, void> BufferUnmap;
     public readonly delegate* unmanaged<nint, void> BufferDestroy;
@@ -140,6 +142,17 @@ sealed unsafe class Native : IDisposable
     /// <summary>For callbacks that only say how it went.</summary>
     public static CallbackInfo Finishes(GCHandle completions) =>
         new() { Mode = WaitAnyOnly, Callback = (nint)(delegate* unmanaged<int, StringView, void*, void*, void>)&OnStatus, First = (void*)GCHandle.ToIntPtr(completions) };
+
+    /// <summary>
+    /// For a callback that only has to come: whoever waits for it learns from the wait how it went. It takes nothing of what it is
+    /// given.
+    /// </summary>
+    public static CallbackInfo Comes() => new() { Mode = WaitAnyOnly, Callback = (nint)(delegate* unmanaged<void>)&OnCome };
+
+    [UnmanagedCallersOnly]
+    static void OnCome()
+    {
+    }
 
     [UnmanagedCallersOnly]
     static void OnObject(int status, nint handle, StringView message, void* completions, void* index) =>

@@ -127,6 +127,17 @@ sealed partial class BrowserGpu : GpuApi
     public override void Submit(ReadOnlySpan<nint> recorded) =>
         Script.Submit(id, MemoryMarshal.Cast<nint, int>(MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(recorded), recorded.Length)));
 
+    public override Func<ValueTask> Mark()
+    {
+        var mark = Script.Mark(id);
+        return async () =>
+        {
+            var problem = await Script.Reached(id, mark);
+            ThrowIfLost();
+            if (problem.Length > 0) throw new DeviceLostException($"The device gave no answer. {problem}");
+        };
+    }
+
     public override async ValueTask<T> Read<T>(nint buffer, ulong size, Func<nint, T> look)
     {
         var problem = await Script.Map(id, (int)buffer, size);
@@ -206,6 +217,12 @@ sealed partial class BrowserGpu : GpuApi
 
         [JSImport("submit", Module)]
         public static partial void Submit(int device, [JSMarshalAs<JSType.MemoryView>] Span<int> recorded);
+
+        [JSImport("mark", Module)]
+        public static partial int Mark(int device);
+
+        [JSImport("reached", Module)]
+        public static partial Task<string> Reached(int device, int mark);
 
         [JSImport("map", Module)]
         public static partial Task<string> Map(int device, int buffer, double size);
