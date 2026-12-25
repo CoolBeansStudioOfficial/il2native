@@ -440,31 +440,33 @@ sealed class CudaRecording
     }
 
     /// <summary>
-    /// Records a closure as rows of bits, if there is room for them and they do not cost too much. Then what was found before counts as nothing, so that nobody
-    /// does it again.
+    /// Records a closure as rows of bits, if the flow found too much to go on and there is room for the bits.
     /// </summary>
-    void Close(Flow flow)
+    /// <param name="over">Not zero if the flow stopped for it.</param>
+    /// <returns>Where the state says whether rows of bits were taken.</returns>
+    int Close(Flow flow, int over)
     {
         var closure = flow.Closure;
         var (isKeptFirst, before, links) = (closure[0] == 0, Rows(flow.Facts[0].Candidates), Rows(closure[4]));
         var (starts, ends, from, to) = (Slot(closure[2]), Slot(closure[3]), Slot(closure[5]), Slot(closure[6]));
 
         // Every start and every place gets a number, in the order of their values.
-        // With few links the lists are done before rows of bits are set up, so nothing is numbered then.
-        var (one, ways, twice, fewest) = (Rows(Schedule.One), NewCount(), NewCount(), NewCount());
+        // Unless the flow stopped for it, everything here has no rows.
+        var (one, ways, twice) = (Rows(Schedule.One), NewCount(), NewCount());
         var (allLinks, allBefore) = (links, before);
         (links, before) = (NewCount(), NewCount());
-        Add(Step.Scale, fewest, one, bounds.CloseLinks);
-        Add(Step.IfAtMost, links, fewest, allLinks, allLinks);
-        Add(Step.IfAtMost, before, fewest, allLinks, allBefore);
+        Add(Step.If, links, allLinks, over);
+        Add(Step.If, before, allBefore, over);
         Add(Step.Scale, twice, links, 2);
         Add(Step.Add, ways, twice, before);
-        var (startCount, startValues, starting) = Numbered(before, closure[7], (before, starts));
-        var (placeCount, placeValues, placed) = Numbered(ways, closure[8], (links, from), (links, to), (before, ends));
+        var quarter = NewCount();
+        Add(Step.Divide, quarter, links, CudaClosing.LinksForPlace);
+        var (startCount, startValues, starting) = Numbered(before, before, closure[7], (before, starts));
+        var (placeCount, placeValues, placed) = Numbered(ways, quarter, closure[8], (links, from), (links, to), (before, ends));
 
         // Now that starts and places are counted, rows of bits are taken or not. Without them there is nothing to do from here on.
         var isChosen = NewCount();
-        Run(CudaClosing.Choose, [Allowed, placeCount, startCount, links, before, isChosen, isKeptFirst ? 1 : 0, bounds.CloseFacts], isAlone: true);
+        Run(CudaClosing.Choose, [Allowed, placeCount, startCount, links, before, isChosen, isKeptFirst ? 1 : 0], isAlone: true);
         Flush();
         (links, before, placeCount, startCount) = (Chosen(links), Chosen(before), Chosen(placeCount), Chosen(startCount));
         int Chosen(int count)
@@ -583,18 +585,45 @@ sealed class CudaRecording
         Flush();
         finished.AddRange([counted, begins, bits, items, startValues, placeValues]);
         ReleaseFinished();
-        Add(Step.IfNot, allBefore, allBefore, isUsed);
+        return isUsed;
 
-        (int Count, int Values, List<int> Numbers) Numbered(int most, int turned, params (int Rows, int Values)[] columns)
+        // Every value of some columns gets a number, in the order of the values: its distance to the least one, if there are at most as many such numbers as the limit
+        // says, and otherwise its place among the values that there are, which a table and a sort find.
+        (int Count, int Values, List<int> Numbers) Numbered(int most, int limit, int turned, params (int Rows, int Values)[] columns)
         {
-            var (count, table, numbers, values, size) = (NewCount(), NewSlot(), NewSlot(), NewSlot(), Scaled(most, 2, 2));
+            var (range, two) = (NewSlot(), Scaled(one, 0, 2));
+            var (isDirect, directCount, low) = (NewCount(), NewCount(), NewCount());
+            Place(range, two);
+            Run(CudaCommands.Fill, [two, range, 0, 4]);
+            Flush();
+            foreach (var (rows, column) in columns) Run(CudaClosing.Range, [rows, column, turned, range]);
+            Flush();
+            Run(CudaClosing.Decide, [range, limit, isDirect, directCount, low], isAlone: true);
+            Flush();
+
+            // What the table and the sort go over has no rows where the distance is the number.
+            var (result, direct, hashed) = (new List<int>(), new List<int>(), new List<(int Rows, int Values)>());
+            foreach (var (rows, column) in columns)
+            {
+                var (mine, other) = (NewCount(), NewCount());
+                Add(Step.If, mine, rows, isDirect);
+                Add(Step.IfNot, other, rows, isDirect);
+                direct.Add(mine);
+                hashed.Add((other, column));
+                result.Add(NewSlot());
+                Place(result[^1], rows);
+            }
+
+            var (hashedMost, count, table, numbers, values, total) = (NewCount(), NewCount(), NewSlot(), NewSlot(), NewSlot(), NewCount());
+            Add(Step.IfNot, hashedMost, most, isDirect);
+            var size = Scaled(hashedMost, 2, 2);
             Place(table, size, 8);
             Run(CudaCommands.Fill, [size, table, 0, 8]);
             Flush();
-            foreach (var (rows, column) in columns) Run(CudaClosing.Enter, [rows, column, table]);
+            foreach (var (rows, column) in hashed) Run(CudaClosing.Enter, [rows, column, table]);
             Flush();
             Place(numbers, size);
-            Place(values, most);
+            Place(values, hashedMost);
             RunChain(CudaClosing.Number, [size, table, numbers, values, count]);
             Flush();
             var (keys, order, inOrder, places) = (NewSlot(), NewSlot(), NewSlot(), NewSlot());
@@ -604,12 +633,14 @@ sealed class CudaRecording
             Place(order, count);
             foreach (var _ in Sort([keys], count, order, areSlots: true)) Flush();
             Flush();
-            Place(inOrder, count);
+            Add(Step.Add, total, count, directCount);
+            Place(inOrder, total);
             Place(places, count);
             Run(CudaClosing.Ordered, [count, order, values, inOrder, places]);
+            Run(CudaClosing.DirectValues, [directCount, low, turned, inOrder]);
             Flush();
-            var (found, result) = (new List<int>(), new List<int>());
-            foreach (var (rows, column) in columns)
+            var found = new List<int>();
+            foreach (var (rows, column) in hashed)
             {
                 found.Add(NewSlot());
                 Place(found[^1], rows);
@@ -617,26 +648,30 @@ sealed class CudaRecording
             }
 
             Flush();
-            foreach (var ((rows, _), slot) in columns.Zip(found))
+            for (var i = 0; i < columns.Length; i++)
             {
-                result.Add(NewSlot());
-                Place(result[^1], rows);
-                Run(CudaClosing.Through, [rows, slot, places, result[^1]]);
+                Run(CudaClosing.Through, [hashed[i].Rows, found[i], places, result[i]]);
+                Run(CudaClosing.Direct, [direct[i], columns[i].Values, turned, low, result[i]]);
             }
 
             Flush();
-            finished.AddRange([table, numbers, values, keys, order, places, .. found]);
+            finished.AddRange([range, table, numbers, values, keys, order, places, .. found]);
             ReleaseFinished();
-            return (count, inOrder, result);
+            return (total, inOrder, result);
         }
     }
+
+    /// <summary>
+    /// The most rounds of a flow that goes on after rows of bits were not taken. A round ends when a table is full, which becomes at least twice as large then, or after the
+    /// longest time a kernel may take.
+    /// </summary>
+    const int MostRoundsAfter = 1 << 20;
 
     /// <summary>Records a repeat without rounds. It is a loop all the same, because the kernel ends when a table is full, and goes on once that is larger. It also ends after some time, so that no kernel takes too long.</summary>
     void Record(Flow flow)
     {
         rule = flow.Rule;
         var (one, facts, control) = (Rows(Schedule.One), flow.Facts.Length, Slot(flow.Control));
-        if (flow.Closure.Length > 0) Close(flow);
         var (isFull, numbers, rooms, next) = (NewCount(), NewCount(), flow.Facts.Select(_ => NewCount()).ToList(), flow.Facts.Select(_ => NewCount()).ToList());
         foreach (var fact in flow.Facts) Add(Step.Subtract, Rows(fact.Rows), one, one);
         var sources = facts + flow.Given.Length;
@@ -654,7 +689,37 @@ sealed class CudaRecording
 
         // A fact may be about rows of another one that is made here too. Then there are as many places as that has room for.
         var places = flow.Facts.Select(f => Array.FindIndex(flow.Facts, g => g.Rows == f.Places) is >= 0 and var other ? rooms[other] : f.Places < 0 ? 0 : Rows(f.Places)).ToList();
-        Repeat(0, () =>
+        // The flow of a closure stops once it has found so many facts. Then they are found as rows of bits, which begin anew from what was there before the flow.
+        // Where those do not fit, the flow goes on.
+        var isClosure = flow.Closure.Length > 0;
+        var (over, unused, resume) = (NewCount(), NewCount(), NewCount());
+        Add(Step.Subtract, over, one, one);
+        Repeat(0, () => Round(isClosure ? bounds.CloseAfter : int.MaxValue, isClosure ? over : unused));
+        if (isClosure)
+        {
+            var isUsed = Close(flow, over);
+            rule = flow.Rule;
+            foreach (var fact in flow.Facts) Add(Step.IfNot, Rows(fact.Rows), Rows(fact.Rows), isUsed);
+            Add(Step.IfNot, resume, over, isUsed);
+            Flush();
+
+            // The step before decides about the first round too, so that no kernel of the loop is launched unless the flow goes on.
+            Add(Step.Break, resume);
+            Add(Step.EndRound, 0, NewCount());
+            Prepare([], isApart: true);
+            var outer = nodes;
+            nodes = [];
+            Round(int.MaxValue, unused);
+            if (waiting.Count > 0) Flush();
+
+            // It ends by count too, whatever the step before decided: a fault there may give too few facts, but the card goes on.
+            Add(Step.EndRound, MostRoundsAfter, NewCount());
+            Flush();
+            outer.Add(new CudaLoop(nodes, IsDecidedBefore: true));
+            nodes = outer;
+        }
+
+        void Round(int cap, int isOver)
         {
             // Everything gets room for what is there and for more. At first nothing has any.
             var (larger, tables, lists) = (new List<(int To, int From)>(), new List<(int To, int From)>(), new List<Action>());
@@ -664,16 +729,7 @@ sealed class CudaRecording
                 // What is done for one fact needs nothing from the others.
                 var (fact, all, known) = (flow.Facts[i], rooms[i], Rows(flow.Facts[i].Rows));
                 var own = chain = CudaSession.ChainsAside + 1 + i;
-                var (copied, spares, made) = (NewCount(), Array.ConvertAll(fact.Columns, _ => NewSlot()), 0);
-                for (var c = 0; c < spares.Length; c++)
-                {
-                    (made, _) = (NewCount(), NewCount());
-                    Add(Step.GrowExactly, spares[c], Slot(fact.Columns[c]), all, SizeOf(fact.Columns[c]), made);
-                    larger.Add((Slot(fact.Columns[c]), spares[c]));
-                }
-
-                Add(Step.If, copied, known, made);
-                RunCopy(CudaCommands.Append, copied, nothing, fact.Columns.Zip(spares, (c, s) => new[] { Slot(c), s, SizeOf(c) }));
+                Lengthen([.. fact.Columns.Select(c => (c, SizeOf(c)))], all, known, nothing, larger);
                 Widen(fact.Ready, all, 0);
                 foreach (var first in fact.Firsts) Widen(first, places[i], -1);
                 if (fact.Sizes >= 0) Widen(fact.Sizes, places[i], 0);
@@ -758,7 +814,7 @@ sealed class CudaRecording
             }
 
             Add(Step.Gap, left);
-            Run(CudaFlowing.Mend, [left, control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]), flow.Facts[i].List < 0 ? 0 : 1 })], isAlone: true);
+            Run(CudaFlowing.Mend, [left, control, isFull, tasks, facts, .. Enumerable.Range(0, facts).SelectMany(i => new[] { rooms[i], Rows(flow.Facts[i].Rows), next[i], CopiedOf(flow.Facts[i]), RenewedOf(flow.Facts[i]), flow.Facts[i].List < 0 ? 0 : 1 }), cap, isOver], isAlone: true);
             Flush();
             Add(Step.Exchange, picked, put, one);
             Add(Step.Release, put);
@@ -776,11 +832,12 @@ sealed class CudaRecording
             void Widen(int column, int rows, int value)
             {
                 var (spare, size, before) = (NewSlot(), NewCount(), NewCount());
-                Add(Step.GrowExactly, spare, Slot(column), rows, 4, size);
-                Run(CudaGrowing.Widen, [size, Slot(column), spare, before, value]);
+                Add(Step.Lengthen, spare, Slot(column), rows, 4, size);
+                Run(CudaGrowing.Widen, [size, Slot(column), spare, before, value, spare + 1]);
                 larger.Add((Slot(column), spare));
             }
-        });
+        }
+
         finished.AddRange([jobs, picked, put]);
         for (var i = 0; i < flow.Made.Length; i++) Add(Step.Hear, Rows(flow.Made[i]), control, CudaFlowing.NumbersAt(sources) + i);
         for (var i = 0; i < facts; i++)
@@ -1700,15 +1757,22 @@ sealed class CudaRecording
 
             case Chain linked:
             {
-                // Rows that are findable already stay so, unless there is no room for more.
+                // Rows that are findable already stay so, unless the lists get larger.
                 var (rows, done, left, renewed) = (Rows(linked.Rows), NewCount(), NewCount(), NewCount());
-                foreach (var column in linked.Words.Append(linked.Next)) Add(Step.Renew, Slot(column), rows, 4, NewCount(), done);
+                var longer = new List<(int To, int From)>();
+                Lengthen([.. linked.Words.Append(linked.Next).Select(c => (c, 4))], rows, done, NewCount(), longer);
 
-                // There are two lists for each row that the others have room for. So these get larger whenever the others do, and are empty when all rows are put in again.
+                // There are at least two lists for each row. A table of them that is too small gets twice as large or more, and is empty, and all rows are put in again.
                 Add(Step.Renew, Slot(linked.Heads), rows, 8, renewed, done);
                 Add(Step.Subtract, left, rows, done);
                 Run(CudaCommands.Fill, [renewed, Slot(linked.Heads), -1, 8]);
                 yield return default;
+                foreach (var (to, from) in longer)
+                {
+                    Add(Step.Adopt, to, from);
+                    freeSlots.Push(from);
+                }
+
                 Run(null, [left, done], linked.Kernel, rows: left);
                 yield return default;
                 Add(Step.Scale, done, rows, 1);
@@ -1808,8 +1872,8 @@ sealed class CudaRecording
         {
             if (column < 0) continue;
             var (spare, size, _) = (NewSlot(), NewCount(), NewCount());
-            Add(Step.Grow, spare, Slot(column), Rows(merge.KeyRows), 4, size);
-            Run(CudaGrowing.Widen, [size, Slot(column), spare, size + 1, value]);
+            Add(Step.Lengthen, spare, Slot(column), Rows(merge.KeyRows), 4, size);
+            Run(CudaGrowing.Widen, [size, Slot(column), spare, size + 1, value, spare + 1]);
             made.Add((column, spare));
         }
 
@@ -1868,25 +1932,17 @@ sealed class CudaRecording
                 ], total: added);
         yield return default;
 
-        // Rows get room for twice as many whenever there is too little, so all copies together are of no more than twice the rows.
-        var (before, after, copied) = (NewCount(), NewCount(), NewCount());
+        var (before, after) = (NewCount(), NewCount());
         Add(Step.Scale, before, known, 1);
         Add(Step.Add, after, known, added);
         List<(int Column, int Size)> grown = [.. merge.Known.Select(c => (c, SizeOf(c))), .. held.Append(merge.Next).Where(c => c >= 0).Select(c => (c, 4))];
-        var (spares, larger) = (grown.ConvertAll(_ => NewSlot()), 0);
-        for (var i = 0; i < grown.Count; i++)
-        {
-            (larger, _) = (NewCount(), NewCount());
-            Add(Step.Grow, spares[i], Slot(grown[i].Column), after, grown[i].Size, larger);
-        }
-
-        Add(Step.If, copied, before, larger);
-        RunCopy(CudaCommands.Append, copied, NewCount(), grown.Zip(spares, (g, s) => new[] { Slot(g.Column), s, g.Size }));
+        var longer = new List<(int To, int From)>();
+        Lengthen(grown, after, before, NewCount(), longer);
         yield return default;
-        for (var i = 0; i < grown.Count; i++)
+        foreach (var (to, from) in longer)
         {
-            Add(Step.Adopt, Slot(grown[i].Column), spares[i]);
-            freeSlots.Push(spares[i]);
+            Add(Step.Adopt, to, from);
+            freeSlots.Push(from);
         }
 
         List<int[]> columns = [.. merge.From.Zip(merge.Known, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) })];
@@ -2102,6 +2158,26 @@ sealed class CudaRecording
     static int CountOf(int place) => place - CudaState.FirstCount;
 
     IEnumerable<int[]> Copies(int[] from, int[] to) => from.Zip(to, (a, b) => new[] { Slot(a), Slot(b), SizeOf(a) });
+
+    /// <summary>
+    /// Gives columns room for exactly so many rows. One that cannot get longer where it is is copied to another place, and takes that once it is
+    /// there, which is what is added to <paramref name="longer"/>. Each has its own count of what is copied, which is nothing where it stayed.
+    /// </summary>
+    /// <param name="rows">Where the state has how many rows there is to be room for.</param>
+    /// <param name="known">Where it has how many rows there is something in.</param>
+    void Lengthen(IReadOnlyList<(int Column, int Size)> columns, int rows, int known, int nothing, List<(int To, int From)> longer)
+    {
+        foreach (var (column, size) in columns)
+        {
+            var spare = NewSlot();
+            var (made, _) = (NewCount(), NewCount());
+            var copied = NewCount();
+            Add(Step.Lengthen, spare, Slot(column), rows, size, made);
+            Add(Step.If, copied, known, spare + 1);
+            RunCopy(CudaCommands.Append, copied, nothing, [[Slot(column), spare, size]]);
+            longer.Add((Slot(column), spare));
+        }
+    }
 
     /// <summary>Copies rows of columns, each given as where it is, where it goes and the bytes of a row.</summary>
     /// <param name="second">The number of the script after the rows.</param>

@@ -5,7 +5,7 @@ using Canopy.Parallel;
 namespace Canopy.Compiler.Rules;
 
 // A join of two tables goes over the rows of the first in their order, and finds those of the second by buckets. If each bucket has its rows in
-// order, which the card sees to where it is asked, the pairs come in the order of the first row and then of the second, each once. A fact of
+// order, which the card sees to where it is asked and a processor does always, the pairs come in the order of the first row and then of the second, each once. A fact of
 // such pairs is in order already, so that nothing has to be sorted, divided or taken.
 
 /// <summary>That the table of a fact is what one rule makes, which is such pairs.</summary>
@@ -40,8 +40,9 @@ public static class OrderedPairs
     // What one rule makes of a fact that nothing asks about, and that has two references as its key and nothing else, is in order if the rows
     // are.
 
-    // A card with CUDA can put buckets in the order of their rows, so that the pairs of a join come in order.
-    static bool OrdersPairs(Target target) => target == Target.Cuda;
+    // A card with CUDA can put buckets in the order of their rows, so that the pairs of a join come in order. A processor lists the rows of
+    // each bucket in their order always.
+    static bool OrdersPairs(Target target) => target is Target.Cuda or Target.Cpu;
 
     [Rule]
     static Facts<CanBeInOrder> Candidates(Table<FactIn> facts) =>

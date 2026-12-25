@@ -9,19 +9,54 @@ namespace Canopy.Cuda;
 static class CudaClosing
 {
     /// <summary>
-    /// The least links, links for each place, and facts that there could be, for which rows of bits are taken. A graph with several links for each place leads from
-    /// most places to most, so its lists get about as many facts as there are starts times places, each of at least 16 bytes against a bit. Setting up the rows costs about
-    /// 1 ms here, which the lists of smaller graphs do not take. Measured on an RTX 4070 SUPER, 2026-12-25, in ms, lists and then bits: 8 links for each of 300 places
-    /// 1.54 and 1.33, but clusters of 6 places that each need the other five, 600 places, 0.60 and 1.39, and looking at a tree of 3,200 links that then takes lists
-    /// 0.79 and 0.90. So the bounds on links and facts are above where dense random graphs cross. Clusters over these bounds still lose: 9,600 places 0.80 and 1.89.
+    /// How many facts the flow of a closure may find before rows of bits are taken instead, which then begin anew, so that at most about twice as many are found twice: rows
+    /// of bits cost about 0.8 ms to set up here, in which lists find about this many facts (225 for each microsecond on 3,000 places and 30,000 links, RTX 4070 SUPER,
+    /// 2026-12-25). And the least links for each place: a graph with several leads from most places to most, and a link then costs one operation for 32 facts.
     /// </summary>
-    public const int FewestLinks = 1 << 12, LinksForPlace = 4, FewestFacts = 1 << 20;
+    public const int After = 200_000, LinksForPlace = 4;
 
     /// <summary>How many words all links together may cost. Larger closures are often sparse, and then most of these words would be empty.</summary>
     const uint MostWork = 1u << 27;
 
     /// <summary>From how many links on that a node needs each other node puts in its own bits. Otherwise one block collects them.</summary>
     const uint Many = 64;
+
+    /// <summary>
+    /// Rows, values, whether they have a sign, two words that are 0: finds the least and the most among values as numbers without a sign that have the same order. The
+    /// first word gets the most of their complements, which is the complement of the least.
+    /// </summary>
+    public static readonly string Range = CudaLibrary.ForEach("""
+        var value = words(1u)[row] ^ (arg(2u) << 31);
+        atomicMax(&words(3u)[0], ~value);
+        atomicMax(&words(3u)[1], value);
+        """);
+
+    /// <summary>
+    /// Those two words, how many numbers there may be, results: whether the distance to the least is a number for each value, which it is if the values are in a range
+    /// of at most so many, how many numbers there are then, and the least.
+    /// </summary>
+    public static readonly string Decide = """
+        kernel(256) {
+            if (is_idle() || block + tid != 0u) { return; }
+            var low = ~words(0u)[0];
+            var high = words(0u)[1];
+            var is_direct = 1ul;
+            var count = 0ul;
+            if (low <= high) {
+                is_direct = (ulong)(high - low) < at(1u) ? 1ul : 0ul;
+                count = is_direct != 0ul ? (ulong)(high - low) + 1ul : 0ul;
+            }
+            state[arg(2u)] = is_direct;
+            state[arg(3u)] = count;
+            state[arg(4u)] = (ulong)low;
+        }
+        """;
+
+    /// <summary>Rows, values, whether they have a sign, the least, numbers.</summary>
+    public static readonly string Direct = CudaLibrary.ForEach("words(4u)[row] = (words(1u)[row] ^ (arg(2u) << 31)) - (uint)at(3u);");
+
+    /// <summary>Numbers, the least, whether they have a sign, values.</summary>
+    public static readonly string DirectValues = CudaLibrary.ForEach("words(3u)[row] = ((uint)at(1u) + row) ^ (arg(2u) << 31);");
 
     /// <summary>Rows, values, a table of twice as many places. Puts in each value once.</summary>
     public static readonly string Enter = CudaLibrary.ForEach("""
@@ -94,7 +129,7 @@ static class CudaClosing
             var words_ = ((is_first ? places : starts) + 31ul) / 32ul;
             var nodes = places + (is_first ? starts : 0ul);
             var items = is_first ? starts : places;
-            var is_used = links >= FOR_PLACE * places && starts * places >= arg(7u) && words_ * nodes * 4ul <= at(0u) / 8ul && words_ * (nodes + links + at(4u) + items) <= WORK;
+            var is_used = links >= FOR_PLACE * places && words_ * nodes * 4ul <= at(0u) / 8ul && words_ * (nodes + links + at(4u) + items) <= WORK;
             state[arg(5u)] = is_used ? 1ul : 0ul;
         }
         """.Replace("FOR_PLACE", $"{LinksForPlace}ul").Replace("WORK", $"{MostWork}ul");
@@ -251,5 +286,5 @@ static class CudaClosing
         }
         """;
 
-    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give, Choose];
+    public static IReadOnlyList<string> All { get; } = [Enter, Number, Find, NumberGroups, Through, Turned, Ordered, PutBehind, Count, Plan, Begin, Ready, Close, CountBits, Give, Choose, Range, Decide, Direct, DirectValues];
 }

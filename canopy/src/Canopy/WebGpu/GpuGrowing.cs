@@ -50,7 +50,11 @@ static class GpuGrowing
     /// <summary>Rows, old column, new column, how many words are old, value. A longer column whose new words are all the same.</summary>
     public static readonly string Widen = ForEach("""
         var value = script[4];
-        if (row < state[script[3]]) { value = heap[at(1u) + row]; }
+        if (row < state[script[3]]) {
+            // A column that got longer where it is has what it had already.
+            if (state[script[5]] == 0u) { return; }
+            value = heap[at(1u) + row];
+        }
         heap[at(2u) + row] = value;
         """);
 

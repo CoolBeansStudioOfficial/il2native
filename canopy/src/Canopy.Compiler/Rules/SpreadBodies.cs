@@ -101,7 +101,7 @@ static class KeepingAsItIs
 [Stage(
     Reads = [
         typeof(SpreadRepeat), typeof(SpreadCommand), typeof(Awaiting), typeof(WaitsOn), typeof(LinksFacts), typeof(SpreadsFrom), typeof(GoesBack), typeof(MustWait), typeof(IsSwept), typeof(WaitsIn), typeof(PlaceInRepeat), typeof(StaysOpen),
-        typeof(LaidColumn), typeof(HasOwnReads), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(JoinWait), typeof(KeyAt), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
+        typeof(LaidColumn), typeof(HasLaid), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(JoinWait), typeof(KeyAt), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
         typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot)],
     Rules = [typeof(FollowingChanges), typeof(KeepingAsItIs)])]
 public static class SpreadTelling
@@ -370,6 +370,7 @@ public static class SpreadTelling
         where one.What == Spread.Laid
         from wait in one.Wait
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column) && Spread.Lays(one, column.Place)
         from row in column.Column.First
         select new Binding(one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 0, 0), row, BoundAs.Read, null, Marks.Kernel(), Spread.MembersOf(one.Of));
 
@@ -379,6 +380,7 @@ public static class SpreadTelling
         where one.What == Spread.Laid
         from wait in one.Wait
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column) && Spread.Lays(one, column.Place)
         select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), Of(column.Column, Laid), Reckoned.Under, 0, Nowhere(), Nowhere(), column.Column, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
 
     [Rule]
@@ -387,8 +389,9 @@ public static class SpreadTelling
         where one.What == Spread.Laid
         from wait in one.Wait
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column) && Spread.Lays(one, column.Place)
         select new Happens(
-            one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 2, column.Place), Happening.PutAll, 0, Spread.LaidOut(one.Of, column.Place, 0), Of(column.Column, Laid), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(0, 2, column.Place), Happening.PutAll, 0, Spread.LaidOut(one.Of, column.Place, 0, Spread.LaidIn(one.In, column.Place)), Of(column.Column, Laid), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
     // The best values of a fact go from their words to the table that is left.
 
@@ -436,7 +439,7 @@ public static class SpreadTelling
 
     static Mark OfSpread(int role) => new(Marks.OfSpread, role);
 
-    const int TheMember = -1, Sure = -2, Nothing = -3, Most = -4, Zero = -5, AtOwn = -6, TheParameter = -7;
+    const int TheMember = -1, Sure = -2, Nothing = -3, Most = -4, Zero = -5, AtOwn = -6, TheParameter = -7, TheList = -8;
 
     [Rule]
     static Facts<SpreadWalk> ForStarts(Table<SpreadCommand> all, Table<SpreadsFrom> rules) =>
@@ -589,9 +592,30 @@ public static class SpreadTelling
         join wait in waits.Rows on one.In equals wait.In
         where !wait.IsLast && !wait.IsOwn
         join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where !WaitFinding.IsListsNumber(wait.Wait, column.Column)
         select new Happens(
-            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 1, Spread.LaidOut(wait.Wait.Read.Number, column.Place, 0),
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 1,
+            Spread.LaidOut(wait.Wait.Read.Number, column.Place, 0, Spread.LaidIn(one.In, column.Place)),
             OfSpread(TheMember), Marks.Kernel(), Marks.Kernel(), column.Column, null, Nowhere());
+
+    // A column that is the number of the list is the row whose list is gone through.
+
+    [Rule]
+    static Facts<Reckoning> Listing(Table<SpreadCommand> all) =>
+        from one in all.Rows
+        where one.What == Spread.Push
+        select new Reckoning(one.In.In, SpreadDividing.BodyOf(one), OfSpread(TheList), Reckoned.Walked, 0, Nowhere(), Nowhere(), null, Marks.Kernel(), Marks.Kernel(), Marks.Kernel());
+
+    [Rule]
+    static Facts<Happens> ReadsNumber(Table<SpreadCommand> all, Table<Awaiting> waits, Table<LaidColumn> laid) =>
+        from one in all.Rows
+        where one.What == Spread.Push
+        join wait in waits.Rows on one.In equals wait.In
+        where !wait.IsLast && !wait.IsOwn
+        join column in laid.Rows on wait.Wait.Rule equals column.Rule
+        where WaitFinding.IsListsNumber(wait.Wait, column.Column)
+        select new Happens(
+            one.In.In, SpreadDividing.BodyOf(one), new Moment(wait.Wait.Read.Number, 1, column.Place), Happening.Assume, 2, Nowhere(), OfSpread(TheList), Marks.Kernel(), Marks.Kernel(), column.Column, null, Nowhere());
 
     // Marking what a rule gives: a bit for a fact that only says that something is so, and otherwise the word of its value.
 

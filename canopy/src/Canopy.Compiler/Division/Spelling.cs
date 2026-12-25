@@ -94,7 +94,7 @@ sealed class Spelling(Bodies bodies, BodyLowering.Output output, IReadOnlyList<K
         {
             OperandForm.Said => new(TextOfStep(), operand.Kind),
             OperandForm.Written => new("", operand.Kind, OperandForm.Number, NumberOf(TextOfStep())),
-            OperandForm.Number or OperandForm.Row or OperandForm.Rows or OperandForm.Member => new("", operand.Kind, operand.By, operand.Number),
+            OperandForm.Number or OperandForm.Row or OperandForm.Rows or OperandForm.Member or OperandForm.Walked => new("", operand.Kind, operand.By, operand.Number),
             _ => new(name, operand.Kind, operand.By, operand.Number),
         };
     }

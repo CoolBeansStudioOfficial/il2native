@@ -534,7 +534,9 @@ public static class Meeting
 
     [Rule]
     static Facts<Argument> GatheredInOrder(Table<IsOrderedBucket> all) =>
+        // Only a card is told: a processor's Lookup lists the rows of each bucket in their order as it is.
         from one in all
+        where one.In.Target != Target.Cpu
         from slot in one.In.Slots.Part(0, 1).Rows
         select new Argument(one.In, new Time(one.Step, one.Place + 1, 0), Parameter.GatherInOrder + slot.Number, 0, 0, 0, Hand.Flag(true), null);
 
