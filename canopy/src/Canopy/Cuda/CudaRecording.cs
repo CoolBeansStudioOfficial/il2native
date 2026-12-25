@@ -1440,6 +1440,12 @@ sealed class CudaRecording
                 TrimColumn(keep.Index, Rows(keep.Kept));
                 break;
 
+            // The kernel that reads the pairs finds them in where each row's begin, so only that is kept.
+            case Expand { Places: { } kept } expand:
+                Total(Slot(expand.Count), Rows(expand.Rows), Slot(kept), Rows(expand.Expanded));
+                yield return default;
+                break;
+
             case Expand expand:
             {
                 var places = NewSlot();

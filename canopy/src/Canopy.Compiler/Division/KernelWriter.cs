@@ -226,6 +226,9 @@ sealed class KernelWriter
     /// <summary>A column at another row.</summary>
     public Leaf ColumnAt(int column, Leaf row, Primitive kind = Primitive.I32) => Load(column, row, kind, mayBeMissing: false);
 
+    /// <summary>Which owner a row belongs to, where the column says where each owner's rows begin, and has one more entry than there are owners.</summary>
+    public Leaf OwnerAt(int column, Leaf row) => new(Add(QuantityKind.Load, Primitive.I32, 3, kept: KeptIn([column]), a: Of(row)), 0, Primitive.I32);
+
     /// <summary>A column at a row that may not exist. It then has no meaning.</summary>
     public Leaf ColumnAtOrNothing(int column, Leaf row) => Load(column, row, Primitive.I32, mayBeMissing: true);
 
@@ -340,6 +343,17 @@ sealed class KernelWriter
         return Giving(Act.MeetCount, Primitive.I64, a: meeting.Of);
     }
 
+    /// <summary>Gives a list that stays while the rows of an inner loop change another one.</summary>
+    public void MeetKeep(Leaf meeting, int side, int values, Leaf from, Leaf to) => Do(Act.MeetKeep, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+
+    /// <summary>The count of the lists that are kept and this one.</summary>
+    public Leaf MeetLook(Leaf meeting, int side, int values, Leaf from, Leaf to)
+    {
+        GoesOver = true;
+        var effect = Do(Act.MeetLook, Primitive.I64, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+        return new(bodies.Add(new Recorded(Body, 0, QuantityKind.Result, null, 1, Primitive.I64, 0, null, null, null, effect, null, null, null, null, null)), 0, Primitive.I64);
+    }
+
     public Leaf MeetFrom(Leaf meeting, int side) => Giving(Act.MeetFrom, Primitive.I32, x: side, a: meeting.Of);
 
     public Leaf MeetTo(Leaf meeting, int side) => Giving(Act.MeetTo, Primitive.I32, x: side, a: meeting.Of);
@@ -412,6 +426,8 @@ sealed class KernelWriter
                 around.Calls.Add((node, function.Number));
                 break;
 
+            // There is one way to look, which the layout says: a set that still grows has its members only in slots, in no order, and a finished
+            // one has them sorted and no slots.
             case SetContains contains:
                 var name = SetOf(contains.Set)!;
                 var layout = Table(name);
@@ -464,7 +480,10 @@ sealed class KernelWriter
         });
     }
 
-    /// <summary>Where the facts of rows are, if there is a place for each row.</summary>
+    /// <summary>
+    /// Where the facts of rows are, if there is a place for each row. Nothing is chosen here: which columns the layout has says how a fact is
+    /// told to be there and read, and how the fact is combined says what its value's column holds.
+    /// </summary>
     Ref<FactPlace>? FactOf(TableLayout layout, FactTable fact)
     {
         if (layout.Words >= 0 || layout.Bits >= 0)

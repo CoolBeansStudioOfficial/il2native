@@ -52,6 +52,9 @@ sealed class GpuRecording
     bool isInLoop;
     int rule = -1;
 
+    /// <summary>For each grouping, where the state says how many of its rows went by the table.</summary>
+    public List<int> ByTable { get; } = [];
+
     /// <param name="alignment">What the start of each part of the script must be a multiple of, in words.</param>
     /// <param name="room">The most words the heap can have, which bounds how many rows there can be to sort.</param>
     /// <param name="rounds">How many rounds are recorded of each loop that has no limit of its own.</param>
@@ -71,7 +74,7 @@ sealed class GpuRecording
         // Sorting rows takes two words for each, and there is at least one word to sort by.
         while ((long)GpuCommands.RowsInRun << merges < room / 3) merges++;
 
-        var levels = Levels.Of(Grouping.FoundIn(schedule.Commands));
+        var levels = Levels.Of(1L << doublings > bounds.HashRows ? Grouping.FoundIn(schedule.Commands) : schedule.Commands);
         var liveness = new Liveness(schedule, capture, [.. levels.SelectMany(l => l)]);
         var position = 0;
         foreach (var level in levels)
@@ -1491,6 +1494,22 @@ sealed class GpuRecording
                 break;
             }
 
+            // Where each word's numbers go is found in one pass over the words, and then each word puts its own there.
+            case Unpack unpack when IsAtOnce:
+            {
+                var words = Rows(unpack.Words);
+                var places = PlaceTotals(words);
+                var said = Said(words, 2);
+                yield return default;
+                Run(GpuCommands.BitTotalsAtOnce, words, [words, Slot(unpack.Bits), said, places], group: GpuCommands.RowsAtOnce, least: 1);
+                yield return default;
+                finished.AddRange([said, places]);
+                Add(Step.Read, Rows(unpack.Kept), places, words);
+                PlaceColumn(unpack.Index, Rows(unpack.Kept));
+                Run(GpuCommands.UnpackEach, words, [words, Slot(unpack.Bits), places, Slot(unpack.Index)]);
+                break;
+            }
+
             case Unpack unpack:
             {
                 var places = PlacesOf(Slot(unpack.Bits), Rows(unpack.Words), out var groups, GpuCommands.ReduceBits);
@@ -1717,6 +1736,7 @@ sealed class GpuRecording
         var (over, used) = (NewCount(), NewCount());
         Add(Step.Hear, over, counted, 1);
         Add(Step.IfNot, found, hashed, over);
+        ByTable.Add(found);
         Add(Step.IfNot, sorted, rows, found);
         Add(Step.If, used, places, found);
 

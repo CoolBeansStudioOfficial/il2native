@@ -260,6 +260,56 @@ public class JoinTests
     }
 
     /// <summary>
+    /// Rows that are only added up are added as a join makes them: all to one total, to few, and to as many as there are rows, where the
+    /// adding up is given up. Pairs that meet many rows fill the room for rows many times over.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(300)]
+    [InlineData(60_000)]
+    public void Totals_over_a_join_are_those_of_its_rows(int size)
+    {
+        const string Source = """
+            [Table] public readonly partial record struct P(int Key, int Own);
+            [Table] public readonly partial record struct Q(int Key, int V, int Few);
+            [Fact(Combine.Sum)] public readonly partial record struct All(int Group, long Total);
+            [Fact(Combine.Sum)] public readonly partial record struct ByFew(int Group, long Total);
+            [Fact(Combine.Sum)] public readonly partial record struct ByOwn(int Group, long Total);
+            [Fact(Combine.Min)] public readonly partial record struct Least(int Group, int Value);
+            [Fact(Combine.Max)] public readonly partial record struct Most(int Group, long Value);
+            static class Rules
+            {
+                [Rule] static Facts<All> One(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new All(0, q.V);
+                [Rule] static Facts<ByFew> Some(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new ByFew(q.Few, q.V);
+                [Rule] static Facts<ByOwn> Each(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new ByOwn(p.Own, q.V);
+                [Rule] static Facts<Least> Low(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new Least(q.Few, q.V);
+                [Rule] static Facts<Most> High(Table<P> ps, Table<Q> qs) => from p in ps.Rows join q in qs.Rows on p.Key equals q.Key select new Most(q.Few, q.V + 3_000_000_000L);
+            }
+            [Stage(Reads = [typeof(P), typeof(Q)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(P), typeof(Q)], Stages = [typeof(S)], Outputs = [typeof(All), typeof(ByFew), typeof(ByOwn), typeof(Least), typeof(Most)])] public static partial class Totals;
+            public static class Host
+            {
+                public static object Fill(int size)
+                {
+                    var random = new Random(size);
+                    var input = new Totals.Input();
+                    for (var i = 0; i < size; i++) input.P.Add(new(unchecked(random.Next(size / 2 + 1) * 40_503), i));
+                    for (var i = 0; i < size; i++) input.Q.Add(new(unchecked(random.Next(size / 2 + 1) * 40_503), random.Next(-1000, 1000), random.Next(5)));
+                    return input;
+                }
+            }
+            """;
+        var (compiled, errors) = Build.Compile(Source);
+        Assert.Empty(errors);
+        foreach (var kept in (string[])["Folds: 1", "Folds: 2", "Folds: 3"]) Assert.Contains(compiled.SyntaxTrees, t => t.ToString().Contains(kept));
+        var assembly = Build.Load(Source);
+        var pipeline = assembly.GetType("Totals")!;
+        var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [size])!;
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in Devices.For(size)) Agreement.SameSolved(pipeline, input, expected, device, $"{size} rows, {device.Name}");
+    }
+
+    /// <summary>
     /// Pairs of what two sides of a join say, without what they were joined by: few keys that lead to many, many that lead to few, both, and
     /// numbers that are too far apart for a bit each. Each side may be a set, leave out rows or go over others.
     /// </summary>

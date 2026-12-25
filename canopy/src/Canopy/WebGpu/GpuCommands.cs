@@ -1045,7 +1045,8 @@ static class GpuCommands
     /// <param name="body">What to do with a <c>row</c> that has an <c>amount</c>, with the total <c>place</c> before it.</param>
     /// <param name="isWide">Whether the amounts and the totals have two words.</param>
     /// <param name="empty">What the one workgroup of no rows does.</param>
-    static string AtOnce(string body, bool isWide = false, string empty = "")
+    /// <param name="of">The amount of a narrow <c>row</c>.</param>
+    static string AtOnce(string body, bool isWide = false, string empty = "", string of = "atomicLoad(&heap[at(1u) + row])")
     {
         var (part, value, words) = isWide ? ("vec4<u32>", "vec2<u32>", 4) : ("u32", "u32", 2);
         var helpers = isWide
@@ -1071,13 +1072,13 @@ static class GpuCommands
             : """
               fn amount_of(row: u32, rows: u32) -> u32 {
                   if (row >= rows) { return 0u; }
-                  return atomicLoad(&heap[at(1u) + row]);
+                  return AMOUNT;
               }
 
               fn plus(a: u32, b: u32) -> u32 { return a + b; }
               fn whole_of(a: u32) -> u32 { return a; }
               fn halves_of(a: u32) -> vec4<u32> { return vec4<u32>(a & 0xffffu, a >> 16u, 0u, 0u); }
-              """;
+              """.Replace("AMOUNT", of);
         return (Subgroups + Common + helpers + "\n\n" + $$"""
             var<workgroup> tile_: u32;
             var<workgroup> parts: array<{{part}}, 32>;
@@ -1211,6 +1212,24 @@ static class GpuCommands
                 if (row < rows) { atomicStore(&heap[at(3u) + row], place); }
         """,
         empty: "atomicStore(&heap[at(3u)], 0u);");
+
+    // Rows, words of bits, what workgroups say, how many bits are set before each word. There is one entry after the last word.
+    public static readonly string BitTotalsAtOnce = AtOnce(
+        """
+        if (isLast && member == 0u) { atomicStore(&heap[at(3u) + rows], through); }
+                if (row < rows) { atomicStore(&heap[at(3u) + row], place); }
+        """,
+        empty: "atomicStore(&heap[at(3u)], 0u);",
+        of: "countOneBits(atomicLoad(&heap[at(1u) + row]))");
+
+    // Words, bits, how many are set before each word, result.
+    public static readonly string UnpackEach = ForEach("""
+        var bits = heap[at(1u) + row];
+        for (var to_ = at(3u) + heap[at(2u) + row]; bits != 0u; to_++) {
+            heap[to_] = row * 32u + firstTrailingBit(bits);
+            bits &= bits - 1u;
+        }
+        """);
 
     // The same with totals of two words.
     public static readonly string RunningAtOnce = AtOnce(
@@ -1600,12 +1619,12 @@ static class GpuCommands
         """);
 
     /// <summary>What there is besides on a device with subgroups.</summary>
-    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce];
+    public static readonly IReadOnlyList<string> WithSubgroups = [WideDigits.Count, WideDigits.Scatter, KeepAtOnce, StartsAtOnce, TotalsAtOnce, RunningAtOnce, BitTotalsAtOnce];
 
     /// <summary>Every kernel that is not made for a pipeline.</summary>
     public static readonly IReadOnlyList<string> All =
     [
         Prepare, PrepareMore, PrepareAny, ReduceNarrow, ReduceBits, ReduceWide, TotalNarrow, TotalWide, SortRuns, SortMerge, Number, SortSample, SortRange, SortKey, SortCount, SortScatter, Keep, .. GpuHashing.All, Expand, Begins, Starts, Pick, PickBest.All, PickBest.Others, GroupTotal.All, GroupTotal.Others,
-        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All,
+        Take, Append, Fill, Scatter, ScatterWide, CountKeys, PlaceKeys, Unpack, UnpackEach, WriteBytes, Publish, .. GpuGrowing.All, .. GpuAdvancing.All, .. GpuComponents.All, .. GpuLeaping.All, .. GpuShortcuts.All,
     ];
 }

@@ -9,7 +9,6 @@ namespace Canopy.Compiler.Division;
 /// </summary>
 sealed partial class Divider
 {
-    public static bool HasOneWord(Layouts layouts, PlanType type) => FactUses.HasOneWord(layouts, type);
 
     /// <summary>What the plan does with its facts.</summary>
     readonly FactUses uses;

@@ -64,6 +64,12 @@ namespace Canopy.Compiler.Rules;
 /// <summary>That the rules give pairs of rows, the first two columns, each once and in their order.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOfPairs(Ref<PlanFact> Fact);
 
+/// <summary>That no two rows that the rule gives have the same key, the key having several columns.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsOnceByKey(Ref<PlanFact> Fact);
+
+/// <summary>That the rows it gives come in the order of their key.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsSortedByKey(Ref<PlanFact> Fact);
+
 /// <summary>That a rule, and no solution, makes it.</summary>
 [Fact(Combine.Any)] public readonly partial record struct IsOfRule(Ref<PlanFact> Fact);
 
@@ -82,18 +88,16 @@ namespace Canopy.Compiler.Rules;
 /// <summary>What a plan does with one of its facts. See <see cref="FactIn"/>.</summary>
 [Fact(Combine.Any)] public readonly partial record struct FactUse(
     Ref<KeptPlan> In, Ref<Declared> Fact, Target On, bool IsDirect, bool HasPlaces, bool IsOfOneRule, bool IsByRow, int First, int Last, int GrownAt, bool IsGrownInOrder, bool IsRead, bool HasTable,
-    FinishingWay Way, bool IsSortedByOne, bool IsOfPairs);
+    FinishingWay Way, bool IsSortedByOne, bool IsOfPairs, bool IsKeptAsWord);
 
 [Stage(Reads = [
     typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-    typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(RowOnce), typeof(PlanKnown)])]
+    typeof(PlanFact), typeof(PlanCover), typeof(HasOneWord), typeof(RowOnce), typeof(PlanKnown)])]
 public static class FactKeeping
 {
     [Rule] static Facts<PlanOwner> OfSteps(Table<PlanStepPart> all) => from one in all select new PlanOwner(one.In, one.Owner);
 
     [Rule] static Facts<PlanOwner> OfFunctions(Table<PlanCalls> all) => from one in all select new PlanOwner(one.In, one.Function);
-
-    [Rule] static Facts<HasOneWord> Words(Table<OneWordType> all) => from one in all select new HasOneWord(one.Type);
 
     // Who makes facts.
 
@@ -195,9 +199,23 @@ public static class FactKeeping
     [Rule]
     static Facts<IsOfPairs> PairsKnown(Table<PlanKnown> all, Table<PlanFact> facts) =>
         from one in all.Rows
-        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == 2
+        where one.Kind == KnownKind.AtMostOnce && one.First == 0 && one.Count == 2
         join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
         select new IsOfPairs(fact);
+
+    [Rule]
+    static Facts<IsOnceByKey> OnceByKey(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.AtMostOnce && one.First == 0 && one.Count == Ordering.KeyOf(one.Table)
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsOnceByKey(fact);
+
+    [Rule]
+    static Facts<IsSortedByKey> SortedByKey(Table<PlanKnown> all, Table<PlanFact> facts) =>
+        from one in all.Rows
+        where one.Kind == KnownKind.Sorted && one.First == 0 && one.Count == Ordering.KeyOf(one.Table)
+        join fact in facts.Rows on new { one.In, one.Table } equals new { fact.In, fact.Table }
+        select new IsSortedByKey(fact);
 
     [Rule] static Facts<IsOfRule> ByRule(Table<MadeAt> all) => from one in all where one.Maker.Kind == NodeKind.Rule select new IsOfRule(one.Fact);
 
@@ -244,11 +262,11 @@ public static class FactKeeping
         && (ScattersSome(target) || fact.IsCompleteByFirst || fact.IsSortedByFirst);
 
     /// <summary>
-    /// Whether what a rule makes is the table already: it gives the first column in its order and no value of it twice. A set that rules ask
-    /// about is found by its keys, which are only made when it is sorted.
+    /// Whether what a rule makes is the table already: it gives the first column, or the whole key, in its order and no value of it twice. A set
+    /// that rules ask about is found by its keys, which are only made when it is sorted.
     /// </summary>
     static bool IsAsGiven(Ref<PlanFact> fact) =>
-        fact.In.IsMerged && fact.IsOfRule && fact.IsOnceByFirst && fact.IsSortedByFirst && !(fact.Table.Combine == Combining.Union && fact.IsAskedFor);
+        fact.In.IsMerged && fact.IsOfRule && ((fact.IsOnceByFirst && fact.IsSortedByFirst) || (fact.IsOnceByKey && fact.IsSortedByKey)) && !(fact.Table.Combine == Combining.Union && fact.IsAskedFor);
 
     /// <summary>
     /// Whether rows are in order once they are sorted by the first column alone, as the others follow from it. All columns are then keys, or
@@ -269,6 +287,10 @@ public static class FactKeeping
         : fact.Table.Combine != Combining.Union ? FinishingWay.Sorted
         : fact.Table.Limit == 0 ? FinishingWay.SortedSet : FinishingWay.LimitedSet;
 
+    // A value that has a place of its own is one word, which a card combines in one step. That of a fact that may have one value only is compared
+    // leaf by leaf, so that two that differ are seen.
+    static bool IsKeptAsWord(Ref<Declared> fact) => fact.Combine != Combining.Only;
+
     [Rule]
     static Facts<FactUse> Uses(Table<PlanFact> facts) =>
         from fact in facts.Rows
@@ -276,14 +298,14 @@ public static class FactKeeping
         from target in fact.In.All.Rows
         select new FactUse(
             fact.In, fact.Table, target.Of, IsDirect(fact, target.Of), HasPlaces(fact, target.Of), fact.MakerCount == 1, fact.IsByRow, fact.FirstMaking ?? 0, fact.LastMaking is { } last ? last + 1 : 0, fact.LastGrowing ?? -1,
-            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(LeavesOutTables(target.Of) && IsDirect(fact, target.Of) && fact.IsByRow), WayOf(fact, target.Of), IsSortedByOne(fact), fact.IsOfPairs);
+            fact.LastGrowing is not null && (fact.IsGrownNested ? fact.Table.Nesting > 0 : IsAboutRow(fact.Table)), fact.IsAskedFor, !(LeavesOutTables(target.Of) && IsDirect(fact, target.Of) && fact.IsByRow), WayOf(fact, target.Of), IsSortedByOne(fact), fact.IsOfPairs, IsKeptAsWord(fact.Table));
 }
 
 /// <summary>Finds where plans keep their facts.</summary>
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-        typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(PlanKnown), typeof(GrowsHere), typeof(byte)],
-    Stages = [typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting)],
+        typeof(PlanFact), typeof(PlanCover), typeof(PlanKnown), typeof(GrowsHere), typeof(byte)],
+    Stages = [typeof(FindingOneWords), typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting)],
     Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross)])]
 public static partial class FactPlacing;

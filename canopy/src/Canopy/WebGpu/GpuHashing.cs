@@ -10,11 +10,18 @@ namespace Canopy.WebGpu;
 /// </remarks>
 static class GpuHashing
 {
-    /// <summary>From how many rows on a table is tried, as a power of two. Below, it is hardly faster than sorting.</summary>
-    public const int LeastRows = 17;
+    /// <summary>
+    /// From how many rows on a table is tried, as a power of two, unless <see cref="GpuBounds.HashRows"/> says otherwise. A graph has the
+    /// kernels of the table only if its longest input has so many rows: at a million they save at most a fifth with few groups, and with many
+    /// they cost as much, although they then have nothing to do.
+    /// </summary>
+    public const int LeastRows = 21;
 
-    /// <summary>The fewest and the most groups for which a table is faster. Many rows would want the same place at fewer, and more do not fit in the card's cache.</summary>
-    const int LeastGroups = 64, MostGroups = 1 << 20;
+    /// <summary>
+    /// The fewest and the most groups for which a table is faster. Many rows would want the same place at fewer. At a million the table and the sort
+    /// are about level on an RTX 4070 SUPER, and the sort is ahead on an RTX 5070 Laptop.
+    /// </summary>
+    const int LeastGroups = 64, MostGroups = 1 << 19;
 
     /// <summary>The most places a table has. If more than half of them are taken it is given up.</summary>
     const int MostPlaces = 2 * MostGroups;

@@ -296,6 +296,8 @@ public static class Routing
         7 => run.Do == CommandKind.Emplace ? Hand.Flag(run.Form == KernelForm.CountingAndStoring) : run.Do == CommandKind.Produce ? Hand.Flag(IsSet(run)) : Hand.Nothing(),
         8 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } fact ? Hand.Grown(fact.Number) : Hand.Number(-1),
         9 => run.Do != CommandKind.Produce ? Hand.Nothing() : IsClaimed(run) && run.For.GrownOf is { } grown ? Hand.KernelMade(Repeating.WordsAtFirst(grown)) : Hand.Number(-1),
+        // Said by its name, and only where it holds, so that a command without it is as before.
+        10 => run.Do == CommandKind.Produce ? Hand.Number(Folds(run)) : Hand.Nothing(),
         _ => Hand.Nothing(),
     };
 
@@ -313,10 +315,23 @@ public static class Routing
     static bool IsSet(Ref<Running> run) =>
         run.In.IsSolved && run.Makes == Purpose.Fact && (run.From.Kind == NodeKind.FactOf || (run.Route is { } route && route.LastOver is not null)) && run.For.Declared is { } fact && fact.Combine != Combining.Sum && run.At.Inside == 0;
 
+    /// <summary>
+    /// What each core keeps of the rows of a command with the same key, as <see cref="Parallel.Produce"/> numbers it. Rows of a Sum fact say
+    /// no more than their total, and those of a Min or Max fact no more than the smallest or largest, so only that need be kept (CANOPY.md
+    /// 8.4, tables exist only when needed). Whole numbers give the same in any order.
+    /// </summary>
+    static int Folds(Ref<Running> run) =>
+        run.In.IsSolved && run.Makes == Purpose.Fact && run.At.Inside == 0 && run.For.Declared is { } fact && fact.Nesting == 0 && fact.Limit == 0
+            && fact.Columns.Count == fact.Keys + 1 && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Primitive
+            ? fact.Combine == Combining.Sum && (value.Type.Primitive == Primitive.I64 || value.Type.Primitive == Primitive.U64) ? 1
+                : value.Type.Primitive != Primitive.I32 && value.Type.Primitive != Primitive.I64 ? 0
+                : fact.Combine == Combining.Min ? 2 : fact.Combine == Combining.Max ? 3 : 0
+            : 0;
+
     [Rule]
     static Facts<Argument> Given(Table<Running> runs) =>
         from run in runs.Rows
-        from slot in run.In.Slots.Part(0, 10).Rows
+        from slot in run.In.Slots.Part(0, 11).Rows
         let value = ArgumentOf(run, slot.Number)
         where value.Is != Giving.Nothing
         select new Argument(run.In, run.At, KernelOf(run.Do) + slot.Number, 0, 0, 0, value, null);
@@ -443,22 +458,6 @@ public static class Routing
     [Rule]
     static Facts<Command> Expanding(Table<Running> runs) => from run in runs.Rows where run.Form == KernelForm.Stage select new Command(run.In, After(run.At), CommandKind.Expand, run.For.Owner);
 
-    static Handed ArgumentOfExpand(int place, Label rows, int number) => number switch
-    {
-        0 => Hand.Column(new Label(Parameter.ApplyWrites, place, 1)),
-        1 => Hand.Column(new Label(Parameter.ApplyWrites, place, 2)),
-        2 => Hand.Count(rows),
-        3 => Hand.NewCount(),
-        _ => Hand.NewColumn(Stored.Narrow),
-    };
-
-    [Rule]
-    static Facts<Argument> Expanded(Table<Running> runs) =>
-        from run in runs.Rows
-        where run.Form == KernelForm.Stage
-        from slot in run.In.Slots.Part(0, 6).Rows
-        select new Argument(run.In, After(run.At), Parameter.ExpandStart + slot.Number, 0, 0, 0, ArgumentOfExpand(PlaceOf(run), run.Rows, slot.Number), null);
-
     // What comes out.
 
     [Rule]
@@ -485,15 +484,15 @@ public static class Routing
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(Slot), typeof(Partition), typeof(DividedRule), typeof(GrownFact),
-        typeof(TypeColumn), typeof(TableColumn), typeof(OneWordType), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(CarriedCount), typeof(SolutionStates),
+        typeof(TypeColumn), typeof(TableColumn), typeof(SideOfStep), typeof(Digits), typeof(FactIn), typeof(CoveredBy), typeof(ChildrenOf), typeof(Joined), typeof(ClimbedBy), typeof(CarriedCount), typeof(SolutionStates),
         typeof(PieceRow), typeof(WritesBytes), typeof(MadeEarlier), typeof(RuleIn), typeof(RepeatStep), typeof(OrdersPairs), typeof(byte)],
     Stages = [
-        typeof(PairOrder), typeof(Beginning), typeof(StateCounting), typeof(MachineTabling), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(MetJoins), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
-        typeof(Collecting), typeof(FlowTables), typeof(FlowLayout), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(AlongRows), typeof(SpreadDividing), typeof(SpreadTelling), typeof(SpreadForms), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting),
+        typeof(FindingOneWords), typeof(PairOrder), typeof(Beginning), typeof(StateCounting), typeof(MachineTabling), typeof(Widths), typeof(PiecesPlaced), typeof(PiecesCounted), typeof(WayFinding), typeof(Preferring), typeof(Shaping), typeof(WaitFinding), typeof(UnitingFirst), typeof(MetJoins), typeof(KeptLists), typeof(Pairing), typeof(Meeting), typeof(Composing), typeof(StoringRanges), typeof(Arranging), typeof(Flowing), typeof(Repeating), typeof(FlowParting), typeof(Unfolding), typeof(Routing),
+        typeof(Collecting), typeof(FlowTables), typeof(FlowLayout), typeof(Climbing), typeof(Carrying), typeof(FoldDividing), typeof(AlongRows), typeof(SpreadDividing), typeof(SpreadTelling), typeof(SpreadForms), typeof(Uniting), typeof(UnitedReading), typeof(UnitedTelling), typeof(ChangingPlaces), typeof(Completing), typeof(ByteWriting), typeof(PairSharing),
         typeof(TreeReading), typeof(TreeWriting), typeof(TreeTelling), typeof(SolvedReading), typeof(CarryTelling), typeof(ResultTelling), typeof(GivingTelling), typeof(Arrivals), typeof(NestingOfBodies), typeof(BodyTelling), typeof(NestingOfTables), typeof(TableTelling), typeof(ClosingNames), typeof(Closing)],
     Outputs = [
         typeof(Command), typeof(Argument), typeof(Doing), typeof(AlsoCalled), typeof(NamedAs), typeof(Keeps), typeof(NeededTotal), typeof(MadeFacts), typeof(SideRows), typeof(SearchedBy), typeof(SideStep), typeof(HeldFor),
-        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(Finishing), typeof(PlacePart), typeof(CountedPart), typeof(FlowStageOf), typeof(FlowKernelOf), typeof(FlowRecord), typeof(FlowColumnAt), typeof(FlowPartAt), typeof(FlowSourceAt), typeof(FlowTurn), typeof(FlowDiffers), typeof(FlowCounted), typeof(FlowHeldWord), typeof(FlowShape), typeof(FlowTasks),
+        typeof(ResultAlong), typeof(Folding), typeof(FoldedResult), typeof(FoldLast), typeof(FoldedInto), typeof(HasMaps), typeof(HasTooManyStates), typeof(Finishing), typeof(PlacePart), typeof(CountedPart), typeof(FlowStageOf), typeof(FlowKernelOf), typeof(FlowRecord), typeof(FlowColumnAt), typeof(FlowPartAt), typeof(FlowSourceAt), typeof(FlowTurn), typeof(FlowDiffers), typeof(FlowCounted), typeof(FlowHeldWord), typeof(FlowShape), typeof(FlowTasks),
         typeof(MadeTable), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(HandedTo), typeof(UsesBucketsOf), typeof(IsQuickAlong), typeof(IsTabled), typeof(TabledBy), typeof(WaitsOn),
-        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(Walks), typeof(Closure), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadVariant)])]
+        typeof(PieceWidth), typeof(PieceAt), typeof(StatesIn), typeof(Reckoning), typeof(Binding), typeof(Happens), typeof(Supposed), typeof(Walks), typeof(Closure), typeof(SpreadPart), typeof(SpreadUse), typeof(SpreadNumbered), typeof(SpreadVariant), typeof(SharedPairs)])]
 public static partial class RuleDividing;

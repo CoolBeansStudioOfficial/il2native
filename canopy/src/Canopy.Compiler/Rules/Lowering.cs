@@ -114,7 +114,7 @@ static class Lower
     // Values from columns.
 
     /// <summary>How a column is read: 0 where the row is certainly there, 1 where it may be missing, and 2 in a function.</summary>
-    static int HowRead(Ref<Quantity> q, Ref<KeptColumn> column, bool mayBeMissing) => q.Body.Target switch
+    static int HowRead(Ref<Quantity> q, Ref<KeptColumn> column, bool mayBeMissing) => q.Number == 3 ? 3 : q.Body.Target switch
     {
         Target.Cuda => mayBeMissing || column.IsText || (column.Stored == Primitive.U8 && q.Body.IsFunction) ? 1 : 0,
         Target.WebGpu => q.Body.IsFunction ? 2 : mayBeMissing || column.IsText ? 1 : 0,

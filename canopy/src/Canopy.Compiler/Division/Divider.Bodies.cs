@@ -18,6 +18,9 @@ sealed partial class Divider
         var next = 0;
         var (all, bound) = part < 0 ? (told.All, told.Bound) : ([.. told.All.Where(h => h.At.Place == part)], [.. told.Bound.Where(b => b.At.Place == part)]);
         var lists = new List<Happens>();
+
+        // The meetings whose lists that stay were given before a loop, by their near joins, and the numbers of those lists.
+        var kept = new Dictionary<int, (Leaf Meeting, HashSet<int> Lists)>();
         Leaf? times = null;
         var isMultiplied = false;
         Run(0);
@@ -65,7 +68,8 @@ sealed partial class Divider
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
                 case Happening.MeetSide: lists.Add(one); break;
                 case Happening.Meet: Meet(one.Number); break;
-                case Happening.CountMeet: CountMeet(one.Number); break;
+                case Happening.CountMeet: CountMeet(one.Node!.Index, one.Number); break;
+                case Happening.KeepList: KeepList(one); break;
                 case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], one.Number)) : [Of(one.A)]); break;
                 case Happening.Go: w.Go(Of(one.A), Of(one.B)); break;
                 case Happening.AlongSet: known[new(one.A.Of, Marks.Member)] = w.AlongSet(NumberOf(partition, one.Column), Of(one.A), Of(one.B), Of(one.C)); break;
@@ -174,15 +178,37 @@ sealed partial class Divider
         }
 
         // Counts the rows of the lists that are met, without going over them.
-        void CountMeet(int count)
+        void CountMeet(int near, int count)
         {
-            var meeting = Gather(count, out var ordered);
-            var found = w.MeetCount(meeting);
+            List<Happens> ordered;
+            Leaf found;
+            if (kept.Remove(near, out var earlier))
+            {
+                // Only the one list that changes is given, as the count is asked.
+                ordered = [.. lists.OrderBy(l => l.Number)];
+                lists.Clear();
+                var changing = ordered.Single(l => !earlier.Lists.Contains(l.Number));
+                found = w.MeetLook(earlier.Meeting, changing.Number, NumberOf(partition, changing.Column), Of(changing.A), Of(changing.B));
+            }
+            else
+            {
+                found = w.MeetCount(Gather(count, out ordered));
+            }
+
             w.Require(w.Op(BinaryKind.Greater, found, w.Constant(Primitive.I64, "0")));
             times = times is { } before ? w.Op(BinaryKind.Multiply, before, found) : found;
 
             // What is found of a row is bound all the same, though nothing asks for it.
             foreach (var one in ordered) known[one.C] = w.Int(0);
+        }
+
+        // Gives a list that stays to the meeting of its near join, which is made for the first of them.
+        void KeepList(Happens one)
+        {
+            var (near, side) = (one.Node!.Index, one.Number % 256);
+            if (!kept.TryGetValue(near, out var meeting)) kept[near] = meeting = (w.NewMeeting(one.Number / 256), []);
+            meeting.Lists.Add(side);
+            w.MeetKeep(meeting.Meeting, side, NumberOf(partition, one.Column), Of(one.A), Of(one.B));
         }
 
         Leaf Gather(int count, out List<Happens> ordered)
@@ -250,6 +276,7 @@ sealed partial class Divider
             {
                 Reckoned.Leaf => w.Evaluate((Expr)divided.Parts[one.Node!.Index]).Leaves[one.Number],
                 Reckoned.Column => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A)),
+                Reckoned.SharedOwner => w.OwnerAt(NumberOf(partition, one.Column), Of(one.A)),
                 Reckoned.ColumnOrNothing => w.ColumnAtOrNothing(NumberOf(partition, one.Column), Of(one.A)),
                 Reckoned.WideColumn => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.I64),
                 Reckoned.Flag => w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.Bool),

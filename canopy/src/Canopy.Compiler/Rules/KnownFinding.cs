@@ -14,6 +14,9 @@ namespace Canopy.Compiler.Rules;
 
 [Fact(Combine.Any)] public readonly partial record struct MovesRows(Ref<Node> Relation);
 
+/// <summary>That a relation gives each row of a group node, that is each group, at most once.</summary>
+[Fact(Combine.Only)] public readonly partial record struct GroupsOnce(Ref<Node> Relation, Ref<Node> Group);
+
 /// <summary>An order whose first key is the row itself, rising.</summary>
 [Fact(Combine.Any)] public readonly partial record struct OrdersByRow(Ref<Node> Relation);
 
@@ -42,6 +45,12 @@ static class PassingOnce
     [Rule]
     static Facts<RowsOnce> Passed(Table<Node> nodes, Table<RowsOnce> known) =>
         from node in nodes.Rows where OnceSteps.IsStep(node.Kind) from input in node.First join one in known on input equals one.Relation select new RowsOnce(node, one.Row);
+
+    [Rule] static Facts<GroupsOnce> Grouped(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Group select new GroupsOnce(node, node);
+
+    [Rule]
+    static Facts<GroupsOnce> PassedGroups(Table<Node> nodes, Table<GroupsOnce> known) =>
+        from node in nodes.Rows where OnceSteps.IsStep(node.Kind) from input in node.First join one in known on input equals one.Relation select new GroupsOnce(node, one.Group);
 
     [Rule] static Facts<LeavesRowsOut> Tested(Table<Node> nodes) => from node in nodes.Rows where OnceSteps.Leaves(node.Kind) select new LeavesRowsOut(node);
 
@@ -149,13 +158,19 @@ public static class SolvedRows
 /// <summary>That a solution gives a table's first column the rows that it goes through.</summary>
 [Fact(Combine.Any)] public readonly partial record struct PassGives(Ref<Declared> Table);
 
+/// <summary>How many key variables a group node has.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct GroupKeys(Ref<Node> Group, int Count);
+
+/// <summary>How many of the first columns of a table are the key variables of the groups that its one rule gives rows for, each in its place.</summary>
+[Fact(Combine.Sum)] public readonly partial record struct GroupColumns(Ref<Declared> Table, int Count);
+
 /// <summary>That something is known about a table: of <paramref name="Count"/> columns from <paramref name="First"/> on.</summary>
 [Fact(Combine.Any)] public readonly partial record struct KnownOf(Ref<Declared> Table, KnownKind Kind, int First, int Count);
 
 [Stage(
     Reads = [
         typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(RowOnce), typeof(RowsOnce), typeof(LeavesRowsOut), typeof(MovesRows),
-        typeof(PairsOnce)],
+        typeof(PairsOnce), typeof(GroupsOnce)],
     Rules = [typeof(FollowingOn)])]
 public static class Claiming
 {
@@ -234,7 +249,44 @@ public static class Claiming
 
     [Rule] static Facts<KnownOf> PairsOnceEach(Table<PairsGiven> all) => from one in all select new KnownOf(one.Table, KnownKind.AtMostOnce, 0, 2);
 
-    [Rule] static Facts<KnownOf> PairsInOrder(Table<PairsGiven> all) => from one in all select new KnownOf(one.Table, KnownKind.Sorted, 0, 2);
+    // Their order is not claimed. A processor meets the rows of both sides in order, but a card only those of the first, and gives the second in
+    // order where it is asked to (see PairOrder.cs). Sorted is said only where every back end gives that order.
+
+    // Of a group: a rule that has all its keys as the first columns, in their order, gives the table's rows each once. Groups come in the order of
+    // their keys on every device, whatever the order of the rows that are grouped.
+
+    [Rule] static Facts<GroupKeys> CountKeys(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind == NodeKind.Group && part.Role == 1 group part by part.Of into keys select new GroupKeys(keys.Key, keys.Count());
+
+    [Rule]
+    static Facts<GroupColumns> OfGroupColumns(Table<OneGiver> all, Table<GivenColumn> columns, Table<Inside> parts, Table<GroupsOnce> groups) =>
+        from one in all
+        where one.Maker.Kind == NodeKind.Rule
+        from relation in one.Maker.First
+        join grouped in groups on relation equals grouped.Relation
+        join column in columns on one.Table equals column.Table
+        join part in parts.Rows on grouped.Group equals part.Of
+        where part.Role == 1 && part.Place == column.Column && part.Part == column.Value
+        group column by column.Table into found
+        select new GroupColumns(found.Key, found.Count());
+
+    [Rule]
+    static Facts<KnownOf> GroupsOnceEach(Table<OneGiver> all, Table<GroupsOnce> groups) =>
+        from one in all
+        where one.Maker.Kind == NodeKind.Rule
+        from relation in one.Maker.First
+        join grouped in groups on relation equals grouped.Relation
+        where grouped.Group.GroupKeys > 0 && one.Table.GroupColumns == grouped.Group.GroupKeys
+        select new KnownOf(one.Table, KnownKind.AtMostOnce, 0, (int)grouped.Group.GroupKeys);
+
+    [Rule]
+    static Facts<KnownOf> GroupsInOrder(Table<OneGiver> all, Table<GroupsOnce> groups) =>
+        from one in all
+        where one.Maker.Kind == NodeKind.Rule
+        from relation in one.Maker.First
+        where !relation.MovesRows
+        join grouped in groups on relation equals grouped.Relation
+        where grouped.Group.GroupKeys > 0 && one.Table.GroupColumns == grouped.Group.GroupKeys
+        select new KnownOf(one.Table, KnownKind.Sorted, 0, (int)grouped.Group.GroupKeys);
 
     // Of a solution: its result has the row that it goes through, and goes through each once and in order.
 

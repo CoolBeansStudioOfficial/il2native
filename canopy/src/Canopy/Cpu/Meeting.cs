@@ -37,6 +37,9 @@ public sealed class Meeting(int sides)
     uint lowest;
     int markedCount, leftOut = -1, size;
 
+    // How many rows the list that looks may have at most for the marks to be used.
+    long most;
+
     /// <summary>The most places that marks have, as they are more than a cache holds beyond that, and how many places there may be for each row.</summary>
     const int MostPlaces = 1 << 21, PlacesPerRow = 64, FewPlaces = 1 << 16;
 
@@ -67,6 +70,59 @@ public sealed class Meeting(int sides)
     /// <summary>How many tuples there are of one row from each list with the same value, over all values that all have.</summary>
     public long Count() => Marked(out var found) ? found : Met();
 
+    // Where the kernel knows which lists stay while one changes, it keeps them before the loop over the rows that change it, and then gives only
+    // the list that changes and asks for the count.
+
+    /// <summary>Gives a list that stays.</summary>
+    public void Keep(int side, int[] values, int start, int end)
+    {
+        Side(side, values, start, end);
+        leftOut = -1;
+    }
+
+    /// <summary>The count of the lists that are kept and one more, which the number says.</summary>
+    public long Look(int side, int[] values, int start, int end) => leftOut == side && end - start <= most ? Looked(values, start, end) : LookAnew(side, values, start, end);
+
+    long LookAnew(int side, int[] values, int start, int end)
+    {
+        Side(side, values, start, end);
+        var shortest = int.MaxValue;
+        for (var i = 0; i < lists.Length; i++)
+        {
+            ref var list = ref lists[i];
+            (list.From, list.To) = (list.Start, list.Start);
+            if (i != side) shortest = Math.Min(shortest, list.End - list.Start);
+        }
+
+        if (shortest == 0) return 0;
+        if (end - start > Longer * (long)shortest || (leftOut != side && !Mark(side))) return Met();
+        most = Longer * (long)shortest;
+        return Looked(values, start, end);
+    }
+
+    /// <summary>Adds up what is marked at the values of some rows.</summary>
+    long Looked(int[] values, int at, int end)
+    {
+        ref var table = ref MemoryMarshal.GetArrayDataReference(marks);
+        var (first, places) = (lowest, (uint)size);
+        var sum = 0L;
+
+        // Four rows at once, as what the processor does for one does not wait for what it does for the one before.
+        for (; at <= end - 4; at += 4)
+        {
+            var (a, b, c, d) = (At(values, at) - first, At(values, at + 1) - first, At(values, at + 2) - first, At(values, at + 3) - first);
+            sum += (a < places ? Unsafe.Add(ref table, a) : 0) + (long)(b < places ? Unsafe.Add(ref table, b) : 0) + (c < places ? Unsafe.Add(ref table, c) : 0) + (d < places ? Unsafe.Add(ref table, d) : 0);
+        }
+
+        for (; at < end; at++)
+        {
+            var place = At(values, at) - first;
+            if (place < places) sum += Unsafe.Add(ref table, place);
+        }
+
+        return sum;
+    }
+
     /// <summary>Counts with marks if all lists but one are those of the time before, and that one is not much longer than they are.</summary>
     bool Marked(out long found)
     {
@@ -87,24 +143,7 @@ public sealed class Meeting(int sides)
             if (i != changing) shortest = Math.Min(shortest, lists[i].End - lists[i].Start);
         if (shortest == 0) return true;
         if (list.End - list.Start > Longer * (long)shortest || (leftOut != changing && !Mark(changing))) return false;
-        ref var table = ref MemoryMarshal.GetArrayDataReference(marks);
-        var (values, at, end, first, places) = (list.Values, list.Start, list.End, lowest, (uint)size);
-        var sum = 0L;
-
-        // Four rows at once, as what the processor does for one does not wait for what it does for the one before.
-        for (; at <= end - 4; at += 4)
-        {
-            var (a, b, c, d) = (At(values, at) - first, At(values, at + 1) - first, At(values, at + 2) - first, At(values, at + 3) - first);
-            sum += (a < places ? Unsafe.Add(ref table, a) : 0) + (long)(b < places ? Unsafe.Add(ref table, b) : 0) + (c < places ? Unsafe.Add(ref table, c) : 0) + (d < places ? Unsafe.Add(ref table, d) : 0);
-        }
-
-        for (; at < end; at++)
-        {
-            var place = At(values, at) - first;
-            if (place < places) sum += Unsafe.Add(ref table, place);
-        }
-
-        found = sum;
+        found = Looked(list.Values, list.Start, list.End);
         return true;
     }
 

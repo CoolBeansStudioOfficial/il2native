@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Canopy.Parallel;
 
 namespace Canopy.Scalar;
@@ -8,7 +9,7 @@ sealed class Store
     readonly Dictionary<Type, StoredRows> tables = [];
     readonly Dictionary<Type, object> sequences = [];
     readonly IReadOnlyDictionary<Type, Lazy<StoredRows>>? finished;
-    long used;
+    long used, held;
 
     public Store()
     {
@@ -22,7 +23,8 @@ sealed class Store
 
     public long Allowance { get; init; } = long.MaxValue;
 
-    public long Used => used;
+    /// <summary>The most bytes that were in use at once.</summary>
+    public long Most { get; private set; }
 
     public IEnumerable<StoredRows> Tables => tables.Values;
 
@@ -47,8 +49,26 @@ sealed class Store
     public void Charge(long bytes)
     {
         used += bytes;
-        if (used > Allowance)
-            throw new RunStopped(RunStatus.NeedsMoreRoom, $"The run needs at least {used} bytes.");
+        Look();
+    }
+
+    /// <summary>
+    /// A rule gathers a row until it ends, to group or sort it, or because it may not add facts while it reads. Of thousands of rows a rule can make
+    /// billions, so they count before they are facts, and also if they never become any.
+    /// </summary>
+    public void Hold<T>()
+    {
+        held += Unsafe.SizeOf<T>();
+        Look();
+    }
+
+    /// <summary>A rule has ended, and what it gathered is gone.</summary>
+    public void LetGo() => held = 0;
+
+    void Look()
+    {
+        Most = Math.Max(Most, used + held);
+        if (Most > Allowance) throw new RunStopped(RunStatus.NeedsMoreRoom, $"The run needs at least {Most} bytes.");
     }
 }
 

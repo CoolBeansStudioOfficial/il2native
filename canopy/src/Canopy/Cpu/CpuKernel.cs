@@ -88,6 +88,86 @@ public sealed class CpuRows
     /// <summary>Whether a row that is there twice counts once.</summary>
     internal bool IsSet { get; init; }
 
+    /// <summary>
+    /// What is kept of rows with the same words in all columns but the last one, as <see cref="Parallel.Produce"/> numbers it, or zero. Where
+    /// the rows turn out to have different words, they are kept as they are from then on.
+    /// </summary>
+    internal int Folds { get; set; }
+
+    /// <summary>The room for rows that are folded: what the second cache holds with room to spare.</summary>
+    internal const int FoldingRoom = 4096;
+
+    /// <summary>For rows that were to be folded and are not: how many there may be.</summary>
+    internal int Expected { private get; init; }
+
+    /// <summary>Puts rows with the same words together, at the place of the first of them.</summary>
+    internal void Fold()
+    {
+        if (Count < 2) return;
+        if (IsAllOne())
+        {
+            for (var i = 1; i < Count; i++) Fold(0, i);
+            Count = 1;
+            return;
+        }
+
+        var mask = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)(2 * Count)) - 1;
+        var slots = arrays?.Rent<int>(mask + 1) ?? new int[mask + 1];
+        Array.Fill(slots, -1, 0, mask + 1);
+        var kept = 0;
+        for (var i = 0; i < Count; i++)
+        {
+            var hash = 0u;
+            for (var c = 0; c < Columns.Length - 1; c++) hash = Columns[c] is int[] narrow ? CpuColumns.Hash(hash, narrow[i]) : CpuColumns.Hash(CpuColumns.Hash(hash, (int)((long[])Columns[c])[i]), (int)(((long[])Columns[c])[i] >> 32));
+            var at = (int)(hash ^ hash >> 15) & mask;
+            while (slots[at] >= 0 && !IsSameKey(slots[at], i)) at = (at + 1) & mask;
+            if (slots[at] >= 0)
+            {
+                Fold(slots[at], i);
+                continue;
+            }
+
+            slots[at] = kept;
+            if (kept != i)
+                foreach (var column in Columns) Array.Copy(column, i, column, kept, 1);
+            kept++;
+        }
+
+        arrays?.Return(slots);
+        Count = kept;
+    }
+
+    /// <summary>Takes the number of one row into that of another.</summary>
+    void Fold(int into, int row)
+    {
+        if (Columns[^1] is int[] narrow) narrow[into] = Folds == Parallel.Produce.Smallest ? Math.Min(narrow[into], narrow[row]) : Math.Max(narrow[into], narrow[row]);
+        else
+        {
+            var wide = (long[])Columns[^1];
+            wide[into] = Folds switch
+            {
+                Parallel.Produce.Summed => unchecked(wide[into] + wide[row]),
+                Parallel.Produce.Smallest => Math.Min(wide[into], wide[row]),
+                _ => Math.Max(wide[into], wide[row]),
+            };
+        }
+    }
+
+    bool IsAllOne()
+    {
+        for (var c = 0; c < Columns.Length - 1; c++)
+            if (Columns[c] is int[] narrow ? narrow.AsSpan(1, Count - 1).IndexOfAnyExcept(narrow[0]) >= 0 : ((long[])Columns[c]).AsSpan(1, Count - 1).IndexOfAnyExcept(((long[])Columns[c])[0]) >= 0)
+                return false;
+        return true;
+    }
+
+    bool IsSameKey(int one, int other)
+    {
+        for (var c = 0; c < Columns.Length - 1; c++)
+            if (Columns[c] is int[] narrow ? narrow[one] != narrow[other] : ((long[])Columns[c])[one] != ((long[])Columns[c])[other]) return false;
+        return true;
+    }
+
     /// <summary>From how many rows on it is worth looking for some that are there twice, and how many there may be until the next look.</summary>
     int many = int.MaxValue, nextLook = int.MaxValue;
 
@@ -149,8 +229,15 @@ public sealed class CpuRows
         }
 
         if (IsSet && Size >= nextLook) LeaveOut();
+        if (Folds != 0)
+        {
+            // Rows of few keys stay in the room that there is. Where more than half of it stays full, adding up is not worth it.
+            Fold();
+            if (Count > Size / 2) Folds = 0;
+        }
+
         if (Count <= Size / 2 && Count <= Size - more) return;
-        var larger = Math.Max(checked(2 * Size), checked(Count + more));
+        var larger = Math.Max(Math.Max(checked(2 * Size), checked(Count + more)), Folds != 0 ? 0 : Expected);
         for (var i = 0; i < Columns.Length; i++)
         {
             Array column = kinds[i] == 'w' ? arrays?.Rent<long>(larger) ?? new long[larger] : arrays?.Rent<int>(larger) ?? new int[larger];
