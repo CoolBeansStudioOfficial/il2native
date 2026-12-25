@@ -179,6 +179,29 @@ public class SpreadTests
         }
     }
 
+    /// <summary>
+    /// Many cores that go on together, more of them than there are, on a small road: a row that waits has its bit, or whoever takes it drops it, and what it
+    /// would give further on is too large. It shows only in some runs, so there are many, and each is compared row by row.
+    /// </summary>
+    [Fact]
+    public void Distances_on_more_threads_than_cores_are_those_of_one()
+    {
+        const int Side = 316, Size = Side * Side;
+        var random = new Random(3);
+        var order = Enumerable.Range(0, Size).ToArray();
+        random.Shuffle(order.AsSpan(1));
+        var links = Enumerable.Range(0, Size)
+            .SelectMany(i => new[] { i % Side < Side - 1 ? (i, i + 1) : (-1, -1), i < Size - Side ? (i, i + Side) : (-1, -1) })
+            .Where(l => l.Item1 >= 0).SelectMany(l => new[] { (order[l.Item1], order[l.Item2]), (order[l.Item2], order[l.Item1]) }).ToArray();
+        var type = Program.Value.GetType("FarRun")!;
+        var input = Program.Value.GetType("Fill")!.GetMethod("Of")!.Invoke(null, [type.GetNestedType("Input")!, Size, links, 3, 100, -1])!;
+        var expected = Rows(Agreement.Run(type, input, Device.SingleCore));
+        var device = Device.OnCores(2 * Environment.ProcessorCount);
+        for (var run = 0; run < 200; run++) Assert.True(expected.SequenceEqual(Rows(Agreement.Run(type, input, device))), $"run {run}");
+
+        static string[] Rows(object result) => [.. ((System.Collections.IEnumerable)result.GetType().GetProperty("Output")!.GetValue(result)!.GetType().GetProperty("Far")!.GetValue(result.GetType().GetProperty("Output")!.GetValue(result))!).Cast<object>().Select(f => f.ToString()!)];
+    }
+
     /// <summary>A round goes one link further, so along a long way only shortcuts keep the rounds few. A run that needs more rounds begins again.</summary>
     [Fact]
     public void Distances_along_a_comb_take_few_tries()
