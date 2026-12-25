@@ -377,9 +377,6 @@ public enum Task
 /// <param name="Rows">The same number for all that look for rows of one relation of a plan by the same keys.</param>
 [Table] public readonly partial record struct SideOfStep(Ref<Node> User, int Number, int Rows);
 
-/// <summary>A type with one leaf that one word orders.</summary>
-[Table] public readonly partial record struct OneWordType(Ref<Typed> Type);
-
 /// <summary>All numbers there are, for what is no part of a partition. There is one row, with the number 0.</summary>
 [Table] public readonly partial record struct Digits(int Number, Range<Slot> Slots);
 
