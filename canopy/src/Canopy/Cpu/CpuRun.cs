@@ -648,9 +648,10 @@ class CpuRun
     protected virtual void Claim(Produce produce, int rows)
     {
         var table = (Grown)columns.Grown[produce.Into];
-        // Here the kernel does what a merge does with candidates too, and a row may make many of them, so fewer rows are worth another core.
-        var shares = workers with { Grain = Math.Max(1, workers.Grain / 16) };
-        var (kernel, parts) = (program.Cpu[produce.Kernel], shares.PartsOf(rows));
+        // Here the kernel does what a merge does with candidates too. Where a row made many of them the last time, fewer rows are worth another core.
+        var kernel = program.Cpu[produce.Kernel];
+        var shares = workers with { Grain = Math.Max(1, workers.Grain / table.FanOf(kernel)) };
+        var parts = shares.PartsOf(rows);
         table.BeginClaims(program.Cpu[produce.Words], parts);
         var made = new long[parts];
         shares.For(rows, (part, from, to) =>
@@ -661,6 +662,7 @@ class CpuRun
             kernel(columns, from, to, into);
             made[part] = claimer.End(into);
         });
+        table.Learn(kernel, rows, made.Sum());
         counts[produce.Made] = (int)Math.Min(made.Sum(), int.MaxValue);
     }
 

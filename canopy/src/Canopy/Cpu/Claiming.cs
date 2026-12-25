@@ -52,9 +52,23 @@ sealed partial class Grown
 
     bool HasClaims => used > 0;
 
+    /// <summary>For each kernel that claims, how many rows it made for each that it went over the last time, up to the most that counts.</summary>
+    readonly Dictionary<CpuKernel, int> fans = [];
+
+    /// <summary>How many times as many rows as usual a kernel has work for, at most.</summary>
+    const int MostFan = 16;
+
+    /// <summary>How many times as much work a row is for a kernel as for one that only writes what it makes. Without knowing, one.</summary>
+    public int FanOf(CpuKernel kernel) => fans.GetValueOrDefault(kernel, 1);
+
+    public void Learn(CpuKernel kernel, int rows, long made) => fans[kernel] = (int)Math.Clamp(made / Math.Max(rows, 1), 1, MostFan);
+
     /// <summary>Says which kernel makes the words of claimed rows, and in how many parts they will come.</summary>
     public void BeginClaims(CpuKernel words, int parts)
     {
+        // A round often finds about as much that is new as the one before. Slots for that are cheaper made now than while kernels wait.
+        var likely = (long)counts[merge.KnownRows] + 2L * counts[merge.NewRows];
+        if (likely < MostSlots / 2 && 2 * likely > mask + 1) MakeSlots(likely);
         wordsOfClaims = words;
         atOnce = Math.Min(parts, workers.Count);
         if (claimers.Length >= parts) return;
