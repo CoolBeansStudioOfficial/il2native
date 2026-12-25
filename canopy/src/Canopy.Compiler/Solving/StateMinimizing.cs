@@ -128,7 +128,7 @@ sealed class StateMinimizing
 
         Machine Add(PlanType type)
         {
-            var machine = new Machine(type) { Values = new Divider.States(layouts, type).Known(layouts) };
+            var machine = new Machine(type) { Values = new Divider.States(layouts, type).Known() };
             machines.Add(machine);
             return machine;
         }
@@ -310,7 +310,7 @@ sealed class StateMinimizing
             {
                 var part = (Expr)flat.Parts[node.Index];
                 var isState = part is Local local && computation.Variables.Contains(local.Id);
-                var values = isState ? machine.Values : new Divider.States(layouts, part.Type).Known(layouts);
+                var values = isState ? machine.Values : new Divider.States(layouts, part.Type).Known();
                 count *= values.Count;
                 if (count > MostCases || values.Any(v => v.Any(leaf => leaf is null))) break;
                 list.Add(new(node, part.Type, values, isState ? 1 : 0, part is Local l ? l.Id : -1));
