@@ -39,6 +39,21 @@ public class RunningTests
             }
     });
 
+    /// <summary>
+    /// Nothing is learned yet of a program's first run on a card. It then has at most as many dispatches in a submission as are sure to
+    /// be short, several hundred for few rows, and a run with no more than those is one submission.
+    /// </summary>
+    [Fact]
+    [Trait("Needs", "Cards")]
+    public void A_short_first_run_is_one_submission() => OnCards(devices =>
+    {
+        foreach (var device in devices)
+        {
+            var result = Encoded.Run(Ops(1000), device);
+            Assert.Equal((RunStatus.Done, (1, 1)), (result.Status, Asked(device)));
+        }
+    });
+
     /// <summary>A driver gives up on a submission that takes too long, so a long run is given to the card in several, and still waited for once.</summary>
     [Fact]
     [Trait("Needs", "Cards")]

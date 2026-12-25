@@ -319,10 +319,15 @@ sealed partial class GpuSession : IDisposable
 
         WriteInputs(schedule, recording, input, initial);
         Write<uint>(state.Handle, 0, initial);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var passes = Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
         afterSubmit?.Invoke();
         Waits++;
-        return await api.Read(answer.Handle, answerSize, answers => finish(answers, passes));
+        return await api.Read(answer.Handle, answerSize, answers =>
+        {
+            taken = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+            return finish(answers, passes);
+        });
     }
 
     /// <summary>The bytes that the state takes at the start of the answer.</summary>

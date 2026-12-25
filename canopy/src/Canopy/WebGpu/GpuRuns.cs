@@ -72,43 +72,42 @@ sealed partial class GpuSession
 
     // A driver gives up on a submission that takes too long, mostly after 2 s, and the device is then lost. So a long run is
     // recorded once and given to the queue in several submissions, with one wait after the last. A program that nothing is known of
-    // gets short ones, short enough for a card ten times slower than usual. Later runs go by what the last one took for each
-    // dispatch, the wait for a card that others use included, towards what a submission is meant to take. A dispatch is not cut:
-    // one that alone takes longer than the driver allows still loses the device.
+    // is cut by what dispatches take on a slow card. Once a run of it took less than a submission may, it is not cut again, and
+    // one that took longer is cut by what it took for each dispatch. A dispatch is not cut: one that alone takes longer than the
+    // driver allows still loses the device.
 
-    /// <summary>
-    /// What a submission is meant to take. A 10th of what the driver allows, so that on a card that five programs use it still
-    /// ends in time.
-    /// </summary>
+    /// <summary>What a submission is meant to take. A quarter of what the driver allows.</summary>
     public double SecondsPerSubmission { get; set; } = UsualSecondsPerSubmission;
 
-    public const double UsualSecondsPerSubmission = 0.2;
+    public const double UsualSecondsPerSubmission = 0.5;
 
-    /// <summary>What a dispatch is taken to need if nothing is known of its program, and what each row of the longest input adds.</summary>
-    const double UnknownDispatch = 0.4e-3, UnknownRow = 5e-9;
+    /// <summary>
+    /// What a dispatch is taken to need if nothing is known of its program, and what each row of the longest input adds. The first is
+    /// four times what a dispatch over little data took on the slowest card measured, an AMD integrated one.
+    /// </summary>
+    const double UnknownDispatch = 0.2e-3, UnknownRow = 5e-9;
 
-    /// <summary>What the last run of a program had at most in a submission, its longest input, how long it took and how many dispatches.</summary>
-    readonly Dictionary<ParallelProgram, (int Each, double Rows, double Seconds, int Dispatches)> paces = [];
+    /// <summary>What the last run of a program had as its longest input, how long it took and how many dispatches.</summary>
+    readonly Dictionary<ParallelProgram, (double Rows, double Seconds, int Dispatches)> paces = [];
 
     /// <summary>How many dispatches the next submissions have at most.</summary>
     int dispatchesEach;
 
-    /// <summary>
-    /// How many dispatches a submission of a program has at most. A run that took less than a submission may take lets the next
-    /// have four times as many, and one that took longer is cut by what it took.
-    /// </summary>
+    /// <summary>How long the card took for what the last run gave it, without what only the host did.</summary>
+    double taken;
+
+    /// <summary>How many dispatches a submission of a program has at most.</summary>
     int DispatchesEach(ParallelProgram program, double rows)
     {
         var meant = SecondsPerSubmission;
         var most = meant / (UnknownDispatch + rows * UnknownRow);
         if (paces.TryGetValue(program, out var last))
         {
-            var taken = last.Seconds * Math.Max(1, rows / last.Rows);
-            most = taken <= meant ? 4.0 * last.Each : meant * last.Dispatches / taken;
-            most = Math.Min(most, 4.0 * last.Each);
+            var expected = last.Seconds * Math.Max(1, rows / last.Rows);
+            most = expected <= meant ? int.MaxValue : meant * last.Dispatches / expected;
         }
 
-        return (int)Math.Clamp(most, 1, 1 << 24);
+        return (int)Math.Clamp(most, 1, 1 << 30);
     }
 
     /// <summary>For tests: what the card has, as if it had no more.</summary>
@@ -219,10 +218,9 @@ sealed partial class GpuSession
         initial[recording.ResultRoom] = (uint)given;
         var rows = (double)Math.Max(longest, 1);
         dispatchesEach = DispatchesEach(program, rows);
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var result = await Execute(prepared, schedule, input, initial, room, given, afterSubmit,
             (answers, passes) => Finish(program, options, prepared, initial.Length, words, room, answers, passes));
-        paces[program] = (dispatchesEach, rows, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds, Math.Max(recording.Steps.Count, 1));
+        paces[program] = (rows, taken, Math.Max(recording.Steps.Count, 1));
         return result;
     }
 
