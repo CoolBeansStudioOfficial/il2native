@@ -16,30 +16,8 @@ namespace Canopy.Compiler.Rules;
 /// <param name="Held">How many words the record has places for that say which fact it is.</param>
 /// <param name="Form">For a card: how a row of the fact is found.</param>
 /// <param name="Words">How many words tell facts apart, and <paramref name="Columns"/> in how many columns they are.</param>
-/// <param name="IsSet">Whether its rows are members of sets, which are listed by the row that they are members of.</param>
-/// <param name="All">How many words say all of a fact.</param>
-/// <param name="Compared">Of how many of its first columns a new one is given with the words.</param>
 [Fact(Combine.Any)] public readonly partial record struct FlowShape(
-    Ref<Partition> In, int Step, int Item, bool IsBetter, bool IsLeast, Primitive Best, long Held, FlowForm Form, long Words, long Columns, bool IsSet, long All, int Compared);
-
-/// <summary>The words of a fact up to those of one of its columns.</summary>
-[Fact(Combine.Sum)] public readonly partial record struct FlowWordsUpTo(Ref<FlowFactOf> Of, Ref<TableColumn> Column, long Number);
-
-/// <summary>A word of a fact that is compared, by its number among all words, and the place of its column in the record.</summary>
-[Fact(Combine.Any)] public readonly partial record struct FlowHeldWord(Ref<Partition> In, int Step, int Item, int Number, int Place);
-
-/// <summary>A rule that counts what it makes: one that is told about, and of which some part is there. They are numbered from 1 on.</summary>
-[Fact(Combine.Any)] public readonly partial record struct FlowCounting(Ref<Partition> In, int Step, Ref<Node> Rule);
-
-[Fact(Combine.Sum)] public readonly partial record struct FlowCounted(Ref<Partition> In, int Step, Ref<Node> Rule, long Number);
-
-/// <summary>Which of the uses of its fact it is, from 1 on. Rows that are known before are counted as one fact.</summary>
-[Fact(Combine.Sum)] public readonly partial record struct FlowUseNumber(Ref<Driving> Drive, long Number);
-
-/// <summary>A part of a rule, where it is among all.</summary>
-/// <param name="Item">The fact whose new rows the rule reads, or -1 if it begins with rows that are known before.</param>
-/// <param name="Use">Which of the uses of these it is, and <paramref name="Turn"/> which part of the use.</param>
-[Fact(Combine.Any)] public readonly partial record struct FlowStageOf(Ref<Partition> In, int Step, int Item, int Use, int Turn, Ref<Node> Read, Label Body);
+    Ref<Partition> In, int Step, int Item, bool IsBetter, bool IsLeast, Primitive Best, long Held, FlowForm Form, long Words, long Columns);
 
 /// <summary>A row is found by its columns, by the hash of its words, or it is the one of the row that it is about.</summary>
 public enum FlowForm { Keyed, Hashed, Placed }
@@ -408,71 +386,6 @@ public static class FlowTables
         where IsIdentity(fact, column)
         select new ColumnsOfIdentity(fact, 1);
 
-    // Rules that count, the uses of rows, and their parts.
-
-    [Rule]
-    static Facts<FlowCounting> Counting(Table<Driving> drives, Table<FlowStretch> parts) =>
-        from part in parts.Rows
-        join drive in drives.Rows on part.Of equals drive
-        from output in drive.Read.Owner.Root.Second
-        from fact in output.GrownOf
-        where !fact.IsHelper
-        select new FlowCounting(drive.In, drive.Step, drive.Read.Owner.Root);
-
-    [Rule]
-    static Facts<FlowCounted> CountedBefore(Table<FlowCounting> rules, Table<FlowCounting> others) =>
-        from one in rules.Rows
-        join other in others.Rows on new { one.In, one.Step } equals new { other.In, other.Step }
-        where other.Rule.Number <= one.Rule.Number
-        select new FlowCounted(one.In, one.Step, one.Rule, 1);
-
-    static bool IsBefore(Ref<Driving> other, Ref<Driving> one) =>
-        other.Read.Number < one.Read.Number || (other.Read.Number == one.Read.Number && other.Drive <= one.Drive);
-
-    [Rule]
-    static Facts<FlowUseNumber> Ways(Table<Driving> drives, Table<Driving> others) =>
-        from one in drives.Rows
-        where one.Loop == Flowing.AtOncePlace
-        join other in others.Rows on new { one.In, one.Step, one.Loop } equals new { other.In, other.Step, other.Loop }
-        where Beginning.IsAll(one.Read) ? Beginning.IsAll(other.Read) && IsBefore(other, one) : !Beginning.IsAll(other.Read) && other.Read.GrownOf == one.Read.GrownOf && IsBefore(other, one)
-        select new FlowUseNumber(one, 1);
-
-    [Rule]
-    static Facts<FlowStageOf> OfFactRows(Table<FlowStretch> parts, Table<FlowFactOf> facts) =>
-        from part in parts.Rows
-        where !Beginning.IsAll(part.Of.Read)
-        join fact in facts.Rows on new { part.Of.In, part.Of.Step } equals new { fact.In, fact.Step }
-        where part.Of.Read.GrownOf == fact.Fact
-        select new FlowStageOf(part.Of.In, part.Of.Step, fact.Item, (int)part.Of.FlowUseNumber - 1, (int)part.TurnOfPart - 1, part.Of.Read, FlowParting.BodyOf(part));
-
-    [Rule]
-    static Facts<FlowStageOf> OfFirstRows(Table<FlowStretch> parts) =>
-        from part in parts.Rows
-        where Beginning.IsAll(part.Of.Read)
-        select new FlowStageOf(part.Of.In, part.Of.Step, -1, (int)part.Of.FlowUseNumber - 1, (int)part.TurnOfPart - 1, part.Of.Read, FlowParting.BodyOf(part));
-
-    // The words that are compared, by their numbers among all words of a fact.
-
-    static bool IsNotAfter(Ref<TableColumn> other, Ref<TableColumn> column) => other.Column < column.Column || (other.Column == column.Column && other.Leaf <= column.Leaf);
-
-    [Rule]
-    static Facts<FlowWordsUpTo> Words(Table<FlowFactOf> facts, Table<TableColumn> columns, Table<TableColumn> others) =>
-        from fact in facts.Rows
-        join column in columns.Rows on fact.Fact.Fact equals column.Table
-        join other in others.Rows on column.Table equals other.Table
-        where IsNotAfter(other, column)
-        select new FlowWordsUpTo(fact, column, Repeating.WordsIn(other));
-
-    [Rule]
-    static Facts<FlowHeldWord> ComparedWords(Table<FlowWordsUpTo> upTo) =>
-        from one in upTo
-        where IsHeld(one.Of, one.Column)
-        from slot in one.Of.In.Slots.Part(0, Repeating.WordsIn(one.Column)).Rows
-        select new FlowHeldWord(
-            one.Of.In, one.Of.Step, one.Of.Item, (int)one.Number - Repeating.WordsIn(one.Column) + slot.Number, WordAt(one.Column, slot.Number));
-
-    static int ComparedColumns(Ref<FlowFactOf> fact) => fact.IsFoundByColumns ? 0 : IsBetter(fact) ? fact.Fact.Fact.Keys : fact.Fact.Fact.Columns.Count;
-
     static FlowForm FormOf(Ref<FlowFactOf> fact) => fact.IsFoundByColumns ? FlowForm.Keyed : IsCuda(fact.In) && HasHash(fact) ? FlowForm.Hashed : FlowForm.Placed;
 
     static bool IsBetter(Ref<FlowFactOf> fact) => IsCuda(fact.In) && Flowing.Improves(fact.Fact.Fact);
@@ -487,8 +400,7 @@ public static class FlowTables
         from fact in facts.Rows
         select new FlowShape(
             fact.In, fact.Step, fact.Item, IsBetter(fact), fact.Fact.Fact.Combine == Combining.Min, IsBetter(fact) ? BestOf(fact) : default,
-            fact.IsFoundByColumns ? 0 : IsBetter(fact) ? fact.WordsOfIdentity : fact.WordsOfAll, FormOf(fact), fact.WordsOfIdentity, fact.ColumnsOfIdentity,
-            IsSet(fact), fact.WordsOfAll, ComparedColumns(fact));
+            fact.IsFoundByColumns ? 0 : IsBetter(fact) ? fact.WordsOfIdentity : fact.WordsOfAll, FormOf(fact), fact.WordsOfIdentity, fact.ColumnsOfIdentity);
 
     // A block has 512 tasks and one more for each use and source, and room beyond them for twice the parts of the longest rule.
 
