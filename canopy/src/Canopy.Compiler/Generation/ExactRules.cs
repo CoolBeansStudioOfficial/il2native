@@ -79,9 +79,27 @@ sealed class ExactRules
             foreach (var called in calls[method]) waiting.Push(called);
         }
 
+        // What a copy cannot reach from outside its class goes with it: a type that only the class itself sees, with all its members.
+        var hidden = new List<INamedTypeSymbol>();
+        var named = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var naming = new Stack<SyntaxNode>(copied.Select(m => (SyntaxNode)Declaration(m)!));
+        while (naming.Count > 0)
+        {
+            var declaration = naming.Pop();
+            var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+            foreach (var name in declaration.DescendantNodes().OfType<SimpleNameSyntax>())
+            {
+                var symbol = model.GetSymbolInfo(name, cancel).Symbol;
+                if ((symbol as INamedTypeSymbol ?? symbol?.ContainingType) is not { } type || Hidden(type.OriginalDefinition) is not { } root || !named.Add(root)) continue;
+                hidden.Add(root);
+                foreach (var part in root.DeclaringSyntaxReferences) naming.Push(part.GetSyntax(cancel));
+            }
+        }
+
+        var placed = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var files = new List<(string, string)>();
         var exact = rules.Where(differing.Contains).ToList();
-        foreach (var (group, at) in copied.GroupBy(m => (Tree: Declaration(m)!.SyntaxTree, Holder: Copies(m.ContainingType)))
+        foreach (var (group, at) in copied.Where(m => Hidden(m.ContainingType) is null).GroupBy(m => (Tree: Declaration(m)!.SyntaxTree, Holder: Copies(m.ContainingType)))
             .OrderBy(g => g.Key.Holder, StringComparer.Ordinal).ThenBy(g => g.Key.Tree.FilePath, StringComparer.Ordinal).Select((g, i) => (g, i)))
         {
             var model = compilation.GetSemanticModel(group.Key.Tree);
@@ -102,11 +120,15 @@ sealed class ExactRules
                 var rewritten = (MethodDeclarationSyntax)new Rewriter(this, model, copied).Visit(Declaration(method)!)!;
                 var isRule = exact.Contains(method, SymbolEqualityComparer.Default);
                 rewritten = rewritten.WithAttributeLists(default).WithLeadingTrivia().WithTrailingTrivia()
-                    .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(IsPublic(method) ? SyntaxKind.PublicKeyword : SyntaxKind.InternalKeyword), SyntaxFactory.Token(SyntaxKind.StaticKeyword)))
+                    .WithModifiers(SyntaxFactory.TokenList(SyntaxFactory.Token(TakesHidden(method) ? SyntaxKind.PrivateKeyword : IsPublic(method) ? SyntaxKind.PublicKeyword : SyntaxKind.InternalKeyword), SyntaxFactory.Token(SyntaxKind.StaticKeyword)))
                     .WithIdentifier(SyntaxFactory.Identifier(isRule ? method.Name + "Exactly" : method.Name));
                 text.Append(rewritten.NormalizeWhitespace().ToFullString()).Append('\n');
                 if (isRule) Dispatch(text, method);
             }
+
+            foreach (var type in hidden.Where(t => Copies(t.ContainingType) == group.Key.Holder && placed.Add(t)).OrderBy(t => t.Name, StringComparer.Ordinal))
+                foreach (var part in type.DeclaringSyntaxReferences.Select(r => r.GetSyntax(cancel)))
+                    text.Append(new Rewriter(this, compilation.GetSemanticModel(part.SyntaxTree), copied).Visit(part)!.NormalizeWhitespace().ToFullString()).Append('\n');
 
             text.Append("    }\n}\n");
             files.Add(($"{group.Key.Holder}.{at}.Exact.g.cs", text.ToString()));
@@ -141,6 +163,28 @@ sealed class ExactRules
                 ? named.DeclaredAccessibility == Accessibility.Public && (named.ContainingType is null || Visible(named.ContainingType)) && named.TypeArguments.All(Visible)
                 : type.DeclaredAccessibility is Accessibility.Public or Accessibility.NotApplicable;
         return method.Parameters.All(p => Visible(p.Type)) && Visible(method.ReturnType);
+    }
+
+    /// <summary>The outermost type around one, or itself, that only the class around it sees, if there is one.</summary>
+    INamedTypeSymbol? Hidden(INamedTypeSymbol type)
+    {
+        INamedTypeSymbol? found = null;
+        for (var at = type; at.ContainingType is not null; at = at.ContainingType)
+            if (at.DeclaredAccessibility is Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal && SymbolEqualityComparer.Default.Equals(at.ContainingAssembly, compilation.Assembly))
+                found = at;
+        return found;
+    }
+
+    /// <summary>Whether a method takes or gives what only its class sees, so that its copy can be seen by no more.</summary>
+    bool TakesHidden(IMethodSymbol method)
+    {
+        bool Is(ITypeSymbol type) => type switch
+        {
+            INamedTypeSymbol named => Hidden(named.OriginalDefinition) is not null || named.TypeArguments.Any(Is),
+            IArrayTypeSymbol array => Is(array.ElementType),
+            _ => false,
+        };
+        return method.Parameters.Any(p => Is(p.Type)) || Is(method.ReturnType);
     }
 
     MethodDeclarationSyntax? Declaration(IMethodSymbol method) =>
@@ -213,6 +257,7 @@ sealed class ExactRules
             var made = (InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
             if (model.GetSymbolInfo(node, all.cancel).Symbol is not IMethodSymbol target) return made;
             var method = (target.ReducedFrom ?? target).OriginalDefinition;
+            if (all.Hidden(method.ContainingType) is not null) return made;
             var holder = copied.Contains(method) ? method.ContainingType : all.InLibrary(method)?.ContainingType is not null ? method.ContainingType : null;
             if (holder is null) return made;
             var arguments = made.ArgumentList;
@@ -229,6 +274,7 @@ sealed class ExactRules
             if (node.Parent is NameColonSyntax or NameEqualsSyntax) return node;
             if (model.GetSymbolInfo(node, all.cancel).Symbol is not { } symbol || symbol is IMethodSymbol || symbol.ContainingType is null) return node;
             if (symbol is not (INamedTypeSymbol or IFieldSymbol { IsStatic: true } or IPropertySymbol { IsStatic: true })) return node;
+            if (all.Hidden(symbol as INamedTypeSymbol ?? symbol.ContainingType) is not null) return node;
             if (symbol is IFieldSymbol { IsConst: true, DeclaredAccessibility: Accessibility.Private, ConstantValue: { } value } constant)
                 return SyntaxFactory.ParseExpression($"(({constant.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){SymbolDisplay.FormatPrimitive(value, true, false)})").WithTriviaFrom(node);
             var name = symbol is INamedTypeSymbol type
