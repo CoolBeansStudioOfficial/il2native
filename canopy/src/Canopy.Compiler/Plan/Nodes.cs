@@ -77,6 +77,57 @@ public static class Nodes
             }
     }
 
+    /// <summary>
+    /// The same node with other parts in place of some, the outermost first. Where a part is a variable that is defined, and not read, it can
+    /// only be another variable.
+    /// </summary>
+    /// <param name="instead">What goes in place of a part, or null if only its own parts may change.</param>
+    /// <param name="defined">What goes in place of a variable that is defined.</param>
+    public static T Exchange<T>(T node, Func<object, object?> instead, Func<Local, Local> defined) where T : notnull
+    {
+        if (instead(node) is { } other) return (T)other;
+        if (node is ISeq list) return (T)list.Each(item => IsPart(item.GetType()) ? Exchange(item, instead, defined) : item);
+        var shape = Shapes[node.GetType()];
+        var parameters = node.GetType().GetConstructors().OrderByDescending(c => c.GetParameters().Length).First().GetParameters();
+        var values = new object?[shape.Values.Count];
+        var isKept = true;
+        for (var i = 0; i < values.Length; i++)
+        {
+            var value = shape.Values[i].Get.Invoke(node);
+            var type = parameters[i].ParameterType;
+            values[i] = !shape.Values[i].IsPart || value is null ? value
+                : type == typeof(Local) ? defined((Local)value)
+                : type == typeof(Seq<Local>) ? (object)((Seq<Local>)value).Select(defined).ToSeq()
+                : Exchange(value, instead, defined);
+            isKept &= ReferenceEquals(values[i], value) || !shape.Values[i].IsPart;
+        }
+
+        return isKept ? node : (T)shape.New!.Invoke(values.AsSpan());
+    }
+
+    /// <summary>The parts that a node reads: not the variables that it defines.</summary>
+    public static IEnumerable<object> Read(object node)
+    {
+        if (node is ISeq list)
+        {
+            foreach (var item in list.Items) yield return item;
+            yield break;
+        }
+
+        var shape = Shapes[node.GetType()];
+        var parameters = node.GetType().GetConstructors().OrderByDescending(c => c.GetParameters().Length).First().GetParameters();
+        for (var i = 0; i < shape.Values.Count; i++)
+        {
+            if (!shape.Values[i].IsPart || parameters[i].ParameterType == typeof(Local) || parameters[i].ParameterType == typeof(Seq<Local>)) continue;
+            switch (shape.Values[i].Get.Invoke(node))
+            {
+                case null: break;
+                case ISeq items: foreach (var item in items.Items) yield return item; break;
+                case var part: yield return part; break;
+            }
+        }
+    }
+
     /// <summary>The same node with other expressions in place of some variables.</summary>
     public static T Replace<T>(T node, IReadOnlyDictionary<int, Expr> variables) where T : notnull =>
         variables.Count == 0 ? node : Rewrite(node, inner => inner is Local local && variables.TryGetValue(local.Id, out var known) ? known : inner);

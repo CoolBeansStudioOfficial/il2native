@@ -61,8 +61,8 @@ sealed class Solver
     public static Pipeline Solve(Pipeline plan, out Pipeline? forCards)
     {
         var (shortest, cardsDiffer) = Shortest.Of(plan.Contents, plan.Outputs, forCards: false);
-        forCards = cardsDiffer ? SolveFrom(plan, Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps) : null;
-        return SolveFrom(plan, shortest);
+        forCards = cardsDiffer ? StateMinimizing.Apply(SolveFrom(plan, Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps)) : null;
+        return StateMinimizing.Apply(SolveFrom(plan, shortest));
     }
 
     static Pipeline SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest)
