@@ -495,7 +495,7 @@ static class Rising
 [Repeat(BoundedBy = "how deep expressions are")]
 static class Turning
 {
-    static bool IsLoop(Act act) => act is Act.OverRows or Act.OverChain or Act.OverSet or Act.OverCount;
+    static bool IsLoop(Act act) => act is Act.OverRows or Act.OverChain or Act.OverSet or Act.OverCount or Act.OverMeet;
 
     [Rule]
     static Facts<Turns> OfEffects(Table<Quantity> all) =>
@@ -512,7 +512,7 @@ static class Turning
 static class BeingDue
 {
     /// <summary>Whether an effect only gives something, and need not happen if no one wants that.</summary>
-    static bool OnlyGives(Act act) => act is Act.Copy or Act.Vary or Act.Declare or Act.LoadArray or Act.NewArray or Act.Load;
+    static bool OnlyGives(Act act) => act is Act.Copy or Act.Vary or Act.Declare or Act.LoadArray or Act.NewArray or Act.MeetNew or Act.Load;
 
     [Rule] static Facts<IsWanted> Kept(Table<Effect> effects) => from effect in effects.Rows where !OnlyGives(effect.Do) select new IsWanted(effect);
 

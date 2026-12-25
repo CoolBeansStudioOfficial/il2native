@@ -11,8 +11,9 @@ namespace Canopy.Compiler.Rules;
 /// that look there. So a step that needs only the other rows of a join stays outside of them: inside, it would take a list of its own.
 /// </param>
 /// <param name="BeginsGrowing">Whether the rows that all begins with become more by that.</param>
+/// <param name="MayMeet">Whether joins may meet, which processors do and graphics cards do not.</param>
 [Table] public readonly partial record struct Walk(
-    Ref<WalkStep>? In, WalkPlace Place, bool IsEmitted, bool IsCounted, bool IsFirstRound, bool IsRepeated, bool BeginsGrowing);
+    Ref<WalkStep>? In, WalkPlace Place, bool IsEmitted, bool IsCounted, bool IsFirstRound, bool IsRepeated, bool BeginsGrowing, bool MayMeet);
 
 /// <summary>The rows of a rule, those that have an order of their own inside others, or the other rows of a join.</summary>
 public enum WalkPlace { Rule, Inner, Other }
@@ -26,6 +27,9 @@ public enum WalkPlace { Rule, Inner, Other }
 
 /// <summary>One of the keys of a join.</summary>
 [Table] public readonly partial record struct JoinKey(Ref<WalkStep> Join, int Key);
+
+/// <summary>For a key of a join that is one word: a number that is the same for the same expression on the left side, or -1.</summary>
+[Table] public readonly partial record struct KeyShape(Ref<WalkStep> Join, int Key, int Shape);
 
 /// <summary>A variable, and where it is defined: by a step, or by the rows that all begins with.</summary>
 [Table] public readonly partial record struct WalkVariable(Ref<Walk> Of, Ref<WalkStep>? By);
@@ -112,6 +116,38 @@ public enum WalkPlace { Rule, Inner, Other }
 /// <summary>That two joins that follow each other could be done the other way round, with some of the keys of the second.</summary>
 [Fact(Combine.Any)] public readonly partial record struct CanTurn(Ref<WalkStep> Near, Ref<WalkStep> Far);
 
+// Joins that meet. A join far behind a near one meets it if one of its keys is computed from what the near one has found, and all others from
+// what was there before: both then say which values that may have, and only those that all say are gone over.
+
+/// <summary>A key of a join that uses what an earlier join of the same rows has found.</summary>
+[Fact(Combine.Any)] public readonly partial record struct LateOf(Ref<WalkStep> Far, Ref<WalkStep> Near, int Key);
+
+[Fact(Combine.Sum)] public readonly partial record struct LateNumber(Ref<WalkStep> Far, Ref<WalkStep> Near, long Number);
+
+[Fact(Combine.Sum)] public readonly partial record struct KeyNumber(Ref<WalkStep> Join, long Number);
+
+/// <summary>The number that <see cref="KeyShape"/> has for the key that is late.</summary>
+[Fact(Combine.Only)] public readonly partial record struct LateShape(Ref<WalkStep> Far, Ref<WalkStep> Near, int Shape);
+
+/// <summary>Rows with a step that goes over more rows.</summary>
+[Fact(Combine.Any)] public readonly partial record struct IsDeep(Ref<Walk> Walk);
+
+/// <summary>Why a join cannot meet a near one.</summary>
+[Fact(Combine.Union)] public readonly partial record struct UnfitWith(Ref<WalkStep> Far, Ref<WalkStep> Near);
+
+[Fact(Combine.Union)] public readonly partial record struct FitWith(Ref<WalkStep> Far, Ref<WalkStep> Near);
+
+/// <summary>That a join could meet one before it, and so is no near one.</summary>
+[Fact(Combine.Any)] public readonly partial record struct FitsSome(Ref<WalkStep> Join);
+
+/// <summary>That a join meets a near one, and with it those between the two, which all follow each other.</summary>
+[Fact(Combine.Any)] public readonly partial record struct MeetsNear(Ref<WalkStep> Far, Ref<WalkStep> Near);
+
+[Fact(Combine.Any)] public readonly partial record struct IsInMeet(Ref<WalkStep> Join);
+
+/// <summary>Which key of a join that meets is the late one.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Met(Ref<WalkStep> Far, int Key);
+
 /// <summary>The first join of the same rows after one that could turn with it, if that could turn with the join after it.</summary>
 [Fact(Combine.Min)] public readonly partial record struct NextCircle(Ref<WalkStep> Far, int Number);
 
@@ -178,8 +214,8 @@ public enum TurnKind
 [Fact(Combine.Union)] public readonly partial record struct EarlyAmong(Ref<WalkStep> Join, int Key);
 
 [Stage(
-    Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey)],
-    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Splitting), typeof(CircleWays), typeof(Recipes)])]
+    Reads = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey), typeof(KeyShape)],
+    Rules = [typeof(Homing), typeof(Containing), typeof(Ranking), typeof(Tabling), typeof(Fitting), typeof(MeetingJoins), typeof(Splitting), typeof(CircleWays), typeof(Recipes)])]
 public static class Joining
 {
     [Rule]
@@ -196,7 +232,7 @@ public static class Joining
     const int Deepest = 64;
 
     /// <summary>Whether some rows are others, or among the other rows of one of their joins.</summary>
-    static bool IsWithin(Ref<Walk> walk, Ref<Walk> outer)
+    internal static bool IsWithin(Ref<Walk> walk, Ref<Walk> outer)
     {
         var at = walk;
         for (var i = 0; i < Deepest; i++)
@@ -357,7 +393,7 @@ public static class Joining
     [Rule]
     static Facts<CanTurn> Turning(Table<NextJoin> pairs, Table<IsEarlyKey> early) =>
         from pair in pairs
-        where pair.Near.Needs > 0 && !pair.Near.HasBetween && !pair.Far.HasMixedKey
+        where pair.Near.Needs > 0 && !pair.Near.HasBetween && !pair.Far.HasMixedKey && !pair.Near.IsInMeet && !pair.Far.IsInMeet
         join key in early on pair.Far equals key.Join
         from late in pair.Far.LateKeys
         select new CanTurn(pair.Near, pair.Far);
@@ -367,6 +403,108 @@ public static class Joining
     [Rule]
     static Facts<NextCircle> After(Table<CanTurn> all, Table<CanTurn> others) =>
         from one in all join other in others on one.Far.Of equals other.Near.Of where other.Near.Number > one.Far.Number select new NextCircle(one.Far, other.Near.Number);
+}
+
+static class Fitting
+{
+    /// <summary>Whether a step is a join that may meet others: one of rows that may, which goes over rows of its own.</summary>
+    static bool IsJoin(Ref<WalkStep> step) => step.Other is not null && step.Of.MayMeet && Joining.IsMade(step.Of);
+
+    [Rule]
+    static Facts<LateOf> Late(Table<WalkStep> fars, Table<WalkStep> nears, Table<KeyUse> uses) =>
+        from far in fars.Rows
+        where IsJoin(far)
+        join near in nears.Rows on far.Of equals near.Of
+        where IsJoin(near) && near.Number < far.Number
+        join use in uses on far equals use.Join
+        from walk in use.Variable.VariableHome
+        where near.Other is { } other && Joining.IsWithin(walk, other)
+        select new LateOf(far, near, use.Key);
+
+    [Rule] static Facts<LateNumber> Counted(Table<LateOf> all) => from one in all select new LateNumber(one.Far, one.Near, 1L);
+
+    [Rule] static Facts<KeyNumber> Keys(Table<JoinKey> keys) => from key in keys select new KeyNumber(key.Join, 1L);
+
+    [Rule]
+    static Facts<LateShape> Shapes(Table<LateOf> all, Table<LateNumber> counts, Table<KeyShape> shapes) =>
+        from one in all
+        join count in counts on new { one.Far, one.Near } equals new { count.Far, count.Near }
+        where count.Number == 1L
+        join shape in shapes on new { Join = one.Far, one.Key } equals new { shape.Join, shape.Key }
+        where shape.Shape >= 0
+        select new LateShape(one.Far, one.Near, shape.Shape);
+
+    [Rule] static Facts<IsDeep> Deep(Table<WalkStep> steps) => from step in steps.Rows where step.GoesOver select new IsDeep(step.Of);
+
+    // Several late keys, a late key that uses more than the near join has found, one that is not of one word, or nothing to be found before.
+
+    [Rule]
+    static Facts<UnfitWith> Several(Table<LateNumber> all) =>
+        from one in all where one.Number > 1L || one.Far.KeyNumber < 2L select new UnfitWith(one.Far, one.Near);
+
+    [Rule]
+    static Facts<UnfitWith> Mixed(Table<LateOf> all, Table<KeyUse> uses) =>
+        from one in all
+        join use in uses on one.Far equals use.Join
+        where use.Key == one.Key
+        from walk in use.Variable.VariableHome
+        where one.Near.Other is { } other && !Joining.IsWithin(walk, other)
+        select new UnfitWith(one.Far, one.Near);
+
+    // A key that uses what a join between the two has found comes too late for the near one.
+    [Rule]
+    static Facts<UnfitWith> Between(Table<LateNumber> all, Table<KeyUse> uses, Table<WalkStep> others) =>
+        from one in all
+        join use in uses on one.Far equals use.Join
+        from walk in use.Variable.VariableHome
+        join other in others.Rows on one.Far.Of equals other.Of
+        where other.Number > one.Near.Number && other.Number < one.Far.Number && other.Other is { } rows && Joining.IsWithin(walk, rows)
+        select new UnfitWith(one.Far, one.Near);
+
+    static bool IsDeepSide(Ref<WalkStep> step) => step.Other is { } other && other.IsDeep;
+
+    [Rule]
+    static Facts<UnfitWith> Else(Table<LateNumber> all) =>
+        from one in all
+        where !Joining.Goes(one.Far) || !Joining.Goes(one.Near) || one.Near.Needs == 0 || IsDeepSide(one.Far) || IsDeepSide(one.Near)
+        select new UnfitWith(one.Far, one.Near);
+
+    [Rule]
+    static Facts<UnfitWith> Unshaped(Table<LateOf> all, Table<KeyShape> shapes) =>
+        from one in all join shape in shapes on new { Join = one.Far, one.Key } equals new { shape.Join, shape.Key } where shape.Shape < 0 select new UnfitWith(one.Far, one.Near);
+
+    [Rule]
+    static Facts<FitWith> Fit(Table<LateNumber> all) => from one in all where !one.Far.UnfitWith.Contains(one.Near) select new FitWith(one.Far, one.Near);
+
+    [Rule] static Facts<FitsSome> Some(Table<LateNumber> all) => from one in all where !one.Far.UnfitWith.Contains(one.Near) select new FitsSome(one.Far);
+}
+
+[Repeat(BoundedBy = "how many joins follow each other")]
+static class MeetingJoins
+{
+    [Rule]
+    static Facts<MeetsNear> First(Table<NextJoin> pairs) =>
+        from pair in pairs
+        where !pair.Near.FitsSome && !pair.Near.HasBetween && pair.Far.FitWith.Contains(pair.Near)
+        select new MeetsNear(pair.Far, pair.Near);
+
+    [Rule]
+    static Facts<MeetsNear> Further(Table<MeetsNear> all, Table<NextJoin> pairs, Table<LateShape> shapes, Table<LateShape> others) =>
+        from one in all
+        join pair in pairs on one.Far equals pair.Near
+        where !pair.Near.HasBetween && pair.Far.FitWith.Contains(one.Near)
+        join shape in shapes on new { one.Far, one.Near } equals new { shape.Far, shape.Near }
+        join other in others on new { pair.Far, one.Near } equals new { other.Far, other.Near }
+        where shape.Shape == other.Shape
+        select new MeetsNear(pair.Far, one.Near);
+
+    [Rule] static Facts<IsInMeet> OfFar(Table<MeetsNear> all) => from one in all select new IsInMeet(one.Far);
+
+    [Rule] static Facts<IsInMeet> OfNear(Table<MeetsNear> all) => from one in all select new IsInMeet(one.Near);
+
+    [Rule]
+    static Facts<Met> Which(Table<MeetsNear> all, Table<LateOf> late) =>
+        from one in all join key in late on new { one.Far, one.Near } equals new { key.Far, key.Near } select new Met(one.Far, key.Key);
 }
 
 [Repeat(BoundedBy = "how many circles of a rule are split")]
@@ -517,9 +655,9 @@ static class Tabling
 
 /// <summary>Puts the joins of rules in order.</summary>
 [Pipeline(
-    Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey)],
+    Inputs = [typeof(Walk), typeof(WalkStep), typeof(WalkVariable), typeof(StepUse), typeof(EndUse), typeof(KeyUse), typeof(JoinKey), typeof(KeyShape)],
     Stages = [typeof(Joining)],
-    Outputs = [typeof(KeepsWhatMeets), typeof(BuiltLine), typeof(PlainLine), typeof(TurnedLine), typeof(TurnedKey), typeof(WayTake)])]
+    Outputs = [typeof(Met), typeof(KeepsWhatMeets), typeof(BuiltLine), typeof(PlainLine), typeof(TurnedLine), typeof(TurnedKey), typeof(WayTake)])]
 public static partial class JoinPlacing;
 
 /// <summary>Says how rows are written again: in the order found, as they were, and each way round a circle.</summary>
