@@ -209,7 +209,11 @@ public sealed record Compose(int[] FromWords, int From, int FromRows, int[] ToWo
 /// while the kernel runs, and only one that is new or better is kept. The next merge gives these their rows, so nothing is written here.
 /// </param>
 /// <param name="Words">The kernel that makes the words of such rows, which the first merge of the fact ran, or -1.</param>
-public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet, int Into = -1, int Words = -1) : Command;
+public sealed record Produce(int Kernel, int Rows, int[] Reads, int[] Counts, int Made, int[] Writes, int[] Changes, bool IsSet, int Into = -1, int Words = -1, int Folds = 0) : Command
+{
+    /// <summary>What a core may keep of the rows that have the same words in all columns but the last: their total, the smallest, the largest.</summary>
+    public const int Summed = 1, Smallest = 2, Largest = 3;
+}
 
 /// <summary>
 /// Runs the general form. What is carried along the rows is the same however the rows are divided, because doing one row

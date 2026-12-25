@@ -283,7 +283,8 @@ public static class ScheduleCode
         : !IsFirst(argument.As);
 
     static Write OfArgument(Ref<GivenArgument> argument, long place) =>
-        (int)place == AfterAll ? (argument.Is == ArgumentKind.Record ? Write.Text(")") : Write.Text("]")) : (IsNext(argument) ? Write.Text(", ") : Write.Nothing) + ValueOf(argument);
+        argument.As == Parameter.ProduceFolds && argument.Number == 0 ? Write.Nothing
+        : (int)place == AfterAll ? (argument.Is == ArgumentKind.Record ? Write.Text(")") : Write.Text("]")) : (IsNext(argument) ? Write.Text(", ") : Write.Nothing) + (argument.As == Parameter.ProduceFolds ? Write.Text("Folds: ") : Write.Nothing) + ValueOf(argument);
 
     static Write ValueOf(Ref<GivenArgument> argument) => argument.Is switch
     {

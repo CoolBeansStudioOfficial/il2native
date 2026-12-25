@@ -1482,6 +1482,22 @@ sealed class GpuRecording
                 break;
             }
 
+            // Where each word's numbers go is found in one pass over the words, and then each word puts its own there.
+            case Unpack unpack when IsAtOnce:
+            {
+                var words = Rows(unpack.Words);
+                var places = PlaceTotals(words);
+                var said = Said(words, 2);
+                yield return default;
+                Run(GpuCommands.BitTotalsAtOnce, words, [words, Slot(unpack.Bits), said, places], group: GpuCommands.RowsAtOnce, least: 1);
+                yield return default;
+                finished.AddRange([said, places]);
+                Add(Step.Read, Rows(unpack.Kept), places, words);
+                PlaceColumn(unpack.Index, Rows(unpack.Kept));
+                Run(GpuCommands.UnpackEach, words, [words, Slot(unpack.Bits), places, Slot(unpack.Index)]);
+                break;
+            }
+
             case Unpack unpack:
             {
                 var places = PlacesOf(Slot(unpack.Bits), Rows(unpack.Words), out var groups, GpuCommands.ReduceBits);

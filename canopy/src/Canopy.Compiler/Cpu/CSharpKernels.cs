@@ -44,9 +44,9 @@ sealed class CSharpKernels(KernelRecorder recorder, int depth)
     static IEnumerable<Fill> PartsOf(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<KernelWriter> writers) => parts.Zip(writers, (p, w) => Fill.Body(w, Role.Part, p.Rows));
 
     static Dictionary<int, (int Fact, Spreading Spreads)> Numbered(IReadOnlyList<Spreading> facts) =>
-        facts.Select((f, i) => (f, i)).ToDictionary(p => p.f.Known, p => (p.f.Uses.Count == 0 ? -1 : p.i, p.f));
+        facts.Select((f, i) => (f, i)).ToDictionary(p => p.f.Known, p => (p.f.IsAwaited ? p.i : -1, p.f));
 
-    static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows) { Traits = If(fact.Uses.Count > 0, Traits.Awaited) };
+    static Fill FactOf(Spreading fact) => new(Role.Fact, fact.Known, fact.Words, fact.Rows) { Traits = If(fact.IsAwaited, Traits.Awaited) };
 
     /// <summary>Adds a kernel that marks what is so before anything spreads.</summary>
     public KernelReads AddFirst(IReadOnlyList<(int Rows, Action<KernelWriter> Body)> parts, IReadOnlyList<Spreading> facts)

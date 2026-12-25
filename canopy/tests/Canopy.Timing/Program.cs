@@ -4,6 +4,7 @@ using Canopy;
 using Canopy.Cuda;
 using Canopy.Examples;
 using Canopy.Examples.Calls;
+using Canopy.Examples.Coverage;
 using Canopy.WebGpu;
 using CanopyTests;
 
@@ -69,7 +70,26 @@ return;
 void On(Device device, int runs, bool isPaired, string note)
 {
     Console.WriteLine($"\n{device.Name}{note}");
+    Begin(device);
     foreach (var one in cases) one(device, runs, isPaired);
+}
+
+// Starting a driver, and the runtime's first use of what every run needs, are no part of the first case's first run. So a pipeline that is not timed goes ahead.
+void Begin(Device device)
+{
+    var start = Stopwatch.GetTimestamp();
+    var ring = new Collapsed.Input();
+    var nodes = ring.Node.AddRange([.. Enumerable.Range(0, 100).Select(i => new Node(null, Kind.Leaf, i, Canopy.Range<byte>.Empty))]);
+    ring.Link.AddRange([.. Enumerable.Range(0, 100).Select(i => new Link(nodes[i], nodes[(i + 1) % 100], true))]);
+    foreach (var unsolved in (bool[])[false, true])
+    {
+        RunResult<Collapsed.Output> result;
+        var tries = 0;
+        do (result, tries) = (Collapsed.Run(ring, device, new() { Unsolved = unsolved }), tries + 1);
+        while (result.Status is RunStatus.NeedsMoreRounds or RunStatus.NeedsMoreRoom && tries < 20);
+    }
+
+    Console.WriteLine($"  {"starting the device",-30}       {Stopwatch.GetElapsedTime(start).TotalMilliseconds,8:N1} ms");
 }
 
 void Case<O>(string name, bool unsolved, long memory, Func<Device, RunOptions, RunResult<O>> run, Func<Device, RunOptions, IEnumerable<RunResult<O>>?, Estimate> estimate, Func<O, IEnumerable<int>> answer, Func<int[]> expected) where O : class
