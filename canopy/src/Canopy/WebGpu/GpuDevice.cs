@@ -52,6 +52,9 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
         set => Bounds = Bounds with { WindowBits = value };
     }
 
+    /// <summary>For tests: what the heap holds when a run begins.</summary>
+    internal HeapLeft Left { get; set; }
+
     /// <summary>For tests: the card is as one that computes wrong what it sees through many bindings.</summary>
     internal bool FailsProbe { get; set; }
 
@@ -188,6 +191,7 @@ sealed class GpuDevice(string name, uint vendor, Func<ValueTask<GpuApi>> open, b
             }
 
             (session.Preparing, session.MostBytes, session.FailsProbe, session.SecondsPerSubmission) = (default, MostBytes, FailsProbe, SecondsPerSubmission);
+            session.Left = Left;
             var result = await session.RunAsync(program, input, options, Bounds, AfterSubmit);
             (Submissions, Waits) = (session.Submissions, session.Waits);
             ready[program] = true;
@@ -290,6 +294,9 @@ sealed partial class GpuSession : IDisposable
     /// <summary>Through how many bindings kernels see a heap of so many words.</summary>
     int WindowsOf(long room) => (int)((room + (1L << windowBits) - 1) >> windowBits);
 
+    /// <summary>What the heap is filled with before a run.</summary>
+    public HeapLeft Left { get; set; }
+
     /// <summary>How long the last run had kernels translated and recordings made.</summary>
     public TimeSpan Preparing { get; set; }
 
@@ -328,6 +335,7 @@ sealed partial class GpuSession : IDisposable
     {
         api.ClearError();
         var recording = prepared.Recording;
+        lastStep = null;
         Asked = (ulong)room * 4;
         if (Asked > MostBytes) throw new DeviceLostException(DeviceLostException.NoMemory);
         // A kernel may see the heap as entries of four words.
@@ -343,17 +351,32 @@ sealed partial class GpuSession : IDisposable
         var answerSize = stateBytes + MostPasses * 16 + (ulong)results * 4;
         Reserve(answer, answerSize, MapRead | CopyTarget);
 
+        if (Left != HeapLeft.AsItIs)
+        {
+            var words = HeapFill.Of(Left);
+            for (var at = 0L; at < (long)heap.Size / 4; at += HeapFill.Words)
+                Write<uint>(heap.Handle, at, words.AsSpan(0, (int)Math.Min(HeapFill.Words, (long)heap.Size / 4 - at)));
+        }
+
         WriteInputs(schedule, recording, input, initial);
         Write<uint>(state.Handle, 0, initial);
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var passes = await Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
-        afterSubmit?.Invoke();
-        Waits++;
-        return await api.Read(answer.Handle, answerSize, answers =>
+        try
         {
-            taken = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
-            return finish(answers, passes);
-        });
+            var passes = await Submit(prepared, initial.Length, stateBytes, results, isTimedByRule);
+            afterSubmit?.Invoke();
+            Waits++;
+            return await api.Read(answer.Handle, answerSize, answers =>
+            {
+                taken = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+                return finish(answers, passes);
+            });
+        }
+        catch (DeviceLostException lost)
+        {
+            var seconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds;
+            throw new DeviceLostException($"{lost.Message} {LastSubmitted(recording)} was the last kernel submitted, and {seconds:F1} s have passed since the run began to submit.");
+        }
     }
 
     /// <summary>The bytes that the state takes at the start of the answer.</summary>
@@ -431,6 +454,20 @@ sealed partial class GpuSession : IDisposable
         foreach (var value in needs) recorded.Add(value);
     }
 
+    /// <summary>The last kernel of what was recorded to be submitted, for the message of a device that is lost.</summary>
+    GpuStep? lastStep;
+
+    string LastSubmitted(GpuRecording recording)
+    {
+        if (lastStep is not { } step) return "Nothing";
+        var name = step.Command is not { } text
+            ? $"Kernel {step.Kernel}"
+            : GpuCommands.All.ToList().IndexOf(text) is >= 0 and var at
+                ? $"Command kernel {at} of GpuCommands.All"
+                : $"Command kernel {GpuCommands.WithSubgroups.ToList().IndexOf(text)} of GpuCommands.WithSubgroups";
+        return $"{name}, of rule {step.Rule} and {recording.Steps.Count} dispatches in all,";
+    }
+
     /// <summary>Submits everything at once, and returns which rule each timed pass belongs to.</summary>
     async ValueTask<List<int>> Submit(Prepared prepared, int stateWords, ulong stateBytes, long results, bool isWanted)
     {
@@ -482,6 +519,7 @@ sealed partial class GpuSession : IDisposable
             }
 
             dispatched++;
+            lastStep = step;
             if (!isOpen || (isDivided && passes[^1] != step.Rule && passes.Count < MostPasses))
             {
                 if (isOpen) Record(GpuOp.EndPass);
