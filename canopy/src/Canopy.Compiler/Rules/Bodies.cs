@@ -81,6 +81,9 @@ public enum QuantityKind
     /// <summary>The row being computed, and where a row is among all that wait for the same.</summary>
     Row, Member,
 
+    /// <summary>The row whose list the kernel around this goes through.</summary>
+    Walked,
+
     /// <summary>What an effect gives.</summary>
     Result,
 
