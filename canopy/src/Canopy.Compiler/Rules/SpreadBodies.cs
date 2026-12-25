@@ -86,7 +86,7 @@ static class KeepingAsItIs
 /// <summary>Says what the kernels of such a repeat do.</summary>
 [Stage(
     Reads = [
-        typeof(SpreadRepeat), typeof(SpreadCommand), typeof(Awaiting), typeof(WaitsOn), typeof(LinksFacts), typeof(SpreadsFrom), typeof(GoesBack), typeof(MustWait), typeof(WaitsIn), typeof(PlaceInRepeat), typeof(StaysOpen),
+        typeof(SpreadRepeat), typeof(SpreadCommand), typeof(Awaiting), typeof(WaitsOn), typeof(LinksFacts), typeof(SpreadsFrom), typeof(GoesBack), typeof(MustWait), typeof(IsSwept), typeof(WaitsIn), typeof(PlaceInRepeat), typeof(StaysOpen),
         typeof(LaidColumn), typeof(HasOwnReads), typeof(Keeps), typeof(GrownFact), typeof(GrownOf), typeof(StillGrows), typeof(JoinWait), typeof(KeyAt), typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed),
         typeof(Field), typeof(Declared), typeof(Name), typeof(byte), typeof(Slot)],
     Rules = [typeof(FollowingChanges), typeof(KeepingAsItIs)])]
@@ -412,6 +412,12 @@ public static class SpreadTelling
     // The parts of the first kernel: those for what earlier rules made of each fact come before those of the rules.
     const int Starting = 1000;
 
+    /// <summary>
+    /// Whether the first kernel holds a rule. One that waits gives nothing the first time. But where the kernel goes over the rows again and again, it is what lets
+    /// the fact spread.
+    /// </summary>
+    static bool IsInFirst(Ref<SpreadRepeat> repeat, Ref<Owner> rule) => !rule.MustWait || repeat.IsSwept;
+
     static int PartOf(Ref<SpreadRepeat> repeat, Ref<GrownFact> fact) => fact.Number - SpreadDividing.FirstOf(repeat);
 
     static Mark OfSpread(int role) => new(Marks.OfSpread, role);
@@ -423,7 +429,7 @@ public static class SpreadTelling
         from one in all.Rows
         where one.What == Spread.Mark
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
-        where !rule.Rule.MustWait
+        where IsInFirst(one.In, rule.Rule)
         select new SpreadWalk(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, null, false, false);
 
     [Rule]
@@ -431,7 +437,7 @@ public static class SpreadTelling
         from one in all.Rows
         where one.What == Spread.Mark
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
-        where !rule.Rule.MustWait
+        where IsInFirst(one.In, rule.Rule)
         select new SpreadEmit(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), rule.Rule, true);
 
     [Rule]
@@ -439,7 +445,7 @@ public static class SpreadTelling
         from one in all.Rows
         where one.What == Spread.Mark
         join rule in rules.Rows on one.In.Rules equals rule.Rule.In
-        where !rule.Rule.MustWait
+        where IsInFirst(one.In, rule.Rule)
         select new SpreadPart(one.In.In, SpreadDividing.BodyOf(one), Starting + NumberOf(rule.Rule), SpreadDividing.RowsOf(rule.Rule), null);
 
     // What earlier rules made of a fact is so from the start.
