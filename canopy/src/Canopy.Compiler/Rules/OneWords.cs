@@ -1,3 +1,6 @@
+using Canopy.Compiler.Division;
+using Canopy.Compiler.Plan;
+
 namespace Canopy.Compiler.Rules;
 
 // Whether one word orders the values of a type: it has one leaf, and that is a whole number of 32 bits or fewer.
