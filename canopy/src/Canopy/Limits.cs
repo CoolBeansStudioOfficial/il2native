@@ -153,6 +153,11 @@ static class Limits
                 "c, without rounds",
                 "go on with each fact once", "each fact is taken once, by whoever has nothing to do, and looked up in a constant number of steps on average. Blocks of threads share out whatever their facts lead to, and all blocks what a single one does if that is much. Nobody waits for others, so the time is that of the longest chain of facts or of all the work",
                 "Chen and others, Atos, ICPP 2022, for queues instead of rounds: there queues that stay in one launch were faster where little waits at a time and whole blocks share their work. Canopy uses them for every size, and has not timed where rounds would be faster. Shmueli, 1993, for why no method can know the fewest facts"),
+            Advance { Closure.Length: > 0 } => BestKnown(
+                "as many rows of bits one after another as the longest chain of strong groups has, fewer if one workgroup goes on along it. Without room for bits, as many rounds as facts must wait for each other",
+                "each fact once, and each link once for each fact it passes on",
+                "a closure along links with several links for each place and many places is found as rows of bits: places that lead to each other are one node, each row is computed once, after those it needs, and a link costs one operation for 32 facts at a time. Threads may not wait for each other, so the graph is gone through level by level. Otherwise the facts are found round by round",
+                "Fan and others, arXiv 1812.03975, for bits. " + FewerRounds),
             Advance => BestKnown(
                 Waits,
                 "as many rounds as facts must wait for each other, and each fact once", "each fact is gone on with in the round after it was found, and looked up in a constant number of steps on average. A round has the same few kernels however many rules there are",

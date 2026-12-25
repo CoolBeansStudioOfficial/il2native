@@ -52,7 +52,8 @@ public class SlotTests
                 var input = new P.Input();
                 var all = new System.Collections.Generic.List<Ref<Person>>();
                 for (var i = 0; i < people; i++) all.Add(input.Person.Add(new(i)));
-                for (var i = 0; i < people; i++) input.Knows.Add(new(all[i], all[(i * 7 + 1) % people]));
+                for (var i = 0; i < people; i++)
+                    for (var k = 1; k <= 5; k++) input.Knows.Add(new(all[i], all[(i * 7 + k) % people]));
                 return input;
             }
         }
@@ -78,7 +79,7 @@ public class SlotTests
         {
             foreach (var device in Devices.On(library))
             {
-                if (device is GpuDevice gpu) gpu.Bounds = gpu.Bounds with { SlotsFrom = from_ };
+                if (device is GpuDevice gpu) gpu.Bounds = gpu.Bounds with { SlotsFrom = from_, CloseLinks = 0, CloseFacts = 0 };
                 if (device is CudaDevice cuda) cuda.Bounds = cuda.Bounds with { SlotsFrom = from_, CloseLinks = 0, CloseFacts = 0 };
                 Agreement.Same(pipeline, expected, Agreement.Run(pipeline, input, device), $"from {from_}, {people} people, {device.Name}");
             }

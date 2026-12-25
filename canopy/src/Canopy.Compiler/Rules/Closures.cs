@@ -146,7 +146,7 @@ public static class Closing
     [Rule]
     static Facts<Closable> Candidates(Table<DividedRepeat> repeats, Table<FactIn> facts, Table<Owner> owners, Table<FirstReader> first, Table<LastReader> last, Table<AfterNames> bottoms) =>
         from repeat in repeats.Rows
-        where repeat.In.Target != Target.WebGpu && repeat.Grows.At(1) is null
+        where repeat.Grows.At(1) is null
         from grown in repeat.Grows.At(0)
         let fact = grown.Fact
         where IsPair(fact)
