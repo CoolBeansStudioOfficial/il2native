@@ -1033,20 +1033,27 @@ public class RoundTests
             [Pipeline(Inputs = [typeof(Place), typeof(Way)], Stages = [typeof(S)], Outputs = [typeof(Far)])] public static partial class All;
             public static class Host
             {
-                public static object Ways()
+                public static object Ways(int count)
                 {
                     var input = new All.Input();
-                    var places = input.Place.Reserve(300);
-                    for (var i = 0; i < 300; i++) input.Place[places[i]] = new(i);
+                    var places = input.Place.Reserve(count);
+                    for (var i = 0; i < count; i++) input.Place[places[i]] = new(i);
                     var random = new System.Random(3);
-                    for (var i = 0; i < 900; i++) input.Way.Add(new(places[random.Next(300)], places[random.Next(300)], 1 + random.Next(100)));
+                    for (var i = 0; i < 3 * count; i++) input.Way.Add(new(places[random.Next(count)], places[random.Next(count)], 1 + random.Next(100)));
                     return input;
                 }
             }
             """);
         var type = program.GetType("All")!;
-        var input = program.GetType("Host")!.GetMethod("Ways")!.Invoke(null, null)!;
-        var expected = Agreement.Run(type, input, Device.Scalar);
-        foreach (var device in Devices.Parallel) Agreement.SameSolved(type, input, expected, device, device.Name);
+        // A card writes all facts of a round before it sorts out what is known, which are as many as the third power of the places.
+        Take(300, Devices.Parallel.OfType<Canopy.Cpu.CpuDevice>());
+        Take(100, Devices.Parallel.Where(d => d is not Canopy.Cpu.CpuDevice));
+
+        void Take(int places, IEnumerable<Device> devices)
+        {
+            var input = program.GetType("Host")!.GetMethod("Ways")!.Invoke(null, [places])!;
+            var expected = Agreement.Run(type, input, Device.Scalar);
+            foreach (var device in devices) Agreement.SameSolved(type, input, expected, device, device.Name);
+        }
     }
 }
