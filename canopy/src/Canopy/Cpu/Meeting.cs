@@ -11,23 +11,48 @@ namespace Canopy.Cpu;
 /// each list the rows with it are. Each list is gone along from its beginning and skips what the others do not have by steps that get twice as
 /// long, so what it does is at most about as long as the shortest of the lists, times the logarithms of how much longer the others are: the
 /// leapfrog join of Veldhuizen (2014), which is worst-case optimal. Values are compared without a sign, as the words that order them are.
+///
+/// Where rows are only counted, a meeting is often the one before with one list changed, because the others depend only on variables that are
+/// still the same: the lists of a row, while the rows of an inner loop go by. What these have in common is then found once and marked in an
+/// array that has a place for each value in its range, with how many tuples of them have it. The list that changes only looks up its values
+/// there, a step for each, as a loop by hand does that marks the neighbours of a vertex.
 /// </summary>
 public sealed class Meeting(int sides)
 {
-    /// <summary>One list: what its rows have, where the rows with the value at hand are, and where the list ends.</summary>
+    /// <summary>One list: what its rows have, where it begins, where the rows with the value at hand are, and where the list ends.</summary>
     struct List
     {
         public int[] Values;
-        public int From, To, End;
+        public int Start, From, To, End;
+
+        /// <summary>Whether it is the list that was given the time before.</summary>
+        public bool Stays;
     }
 
     readonly List[] lists = new List[sides];
+
+    // What the lists that stay have in common: for each value from the lowest on how many tuples of them have it, where that is not nothing, and
+    // which list was left out. Nothing is marked if that is -1.
+    int[] marks = [], marked = [];
+    uint lowest;
+    int markedCount, leftOut = -1, size;
+
+    /// <summary>The most places that marks have, as they are more than a cache holds beyond that, and how many places there may be for each row.</summary>
+    const int MostPlaces = 1 << 21, PlacesPerRow = 64, FewPlaces = 1 << 16;
+
+    /// <summary>
+    /// Lists of about the same length are compared so many rows against so many at once, and a list much longer than the other is skipped
+    /// through: so is one that changes and is so many times as long as those that stay, rather than looked up row by row.
+    /// </summary>
+    const int Longer = 16;
 
     /// <summary>Gives a list: what the rows from start to before end have, in that order.</summary>
     public void Side(int side, int[] values, int start, int end)
     {
         ref var list = ref lists[side];
-        (list.Values, list.From, list.To, list.End) = (values, start, start, end);
+        list.Stays = list.Values == values && list.Start == start && list.End == end;
+        if (!list.Stays && side != leftOut) leftOut = -1;
+        (list.Values, list.Start, list.From, list.To, list.End) = (values, start, start, start, end);
     }
 
     /// <summary>Where the rows of a list with the value found are.</summary>
@@ -40,7 +65,127 @@ public sealed class Meeting(int sides)
     public bool Next() => lists.Length == 2 ? NextOfTwo() : NextOfAll();
 
     /// <summary>How many tuples there are of one row from each list with the same value, over all values that all have.</summary>
-    public long Count()
+    public long Count() => Marked(out var found) ? found : Met();
+
+    /// <summary>Counts with marks if all lists but one are those of the time before, and that one is not much longer than they are.</summary>
+    bool Marked(out long found)
+    {
+        found = 0;
+        var changing = -1;
+        for (var i = 0; i < lists.Length; i++)
+        {
+            if (lists[i].Stays) continue;
+            if (changing >= 0) return false;
+            changing = i;
+        }
+
+        // Where all stay, the one that was left out last time is as good as any.
+        if (changing < 0) changing = Math.Max(leftOut, 0);
+        ref var list = ref lists[changing];
+        var shortest = int.MaxValue;
+        for (var i = 0; i < lists.Length; i++)
+            if (i != changing) shortest = Math.Min(shortest, lists[i].End - lists[i].Start);
+        if (shortest == 0) return true;
+        if (list.End - list.Start > Longer * (long)shortest || (leftOut != changing && !Mark(changing))) return false;
+        ref var table = ref MemoryMarshal.GetArrayDataReference(marks);
+        var (values, at, end, first, places) = (list.Values, list.Start, list.End, lowest, (uint)size);
+        var sum = 0L;
+
+        // Four rows at once, as what the processor does for one does not wait for what it does for the one before.
+        for (; at <= end - 4; at += 4)
+        {
+            var (a, b, c, d) = (At(values, at) - first, At(values, at + 1) - first, At(values, at + 2) - first, At(values, at + 3) - first);
+            sum += (a < places ? Unsafe.Add(ref table, a) : 0) + (long)(b < places ? Unsafe.Add(ref table, b) : 0) + (c < places ? Unsafe.Add(ref table, c) : 0) + (d < places ? Unsafe.Add(ref table, d) : 0);
+        }
+
+        for (; at < end; at++)
+        {
+            var place = At(values, at) - first;
+            if (place < places) sum += Unsafe.Add(ref table, place);
+        }
+
+        found = sum;
+        return true;
+    }
+
+    /// <summary>Marks what all lists but one have in common, if the range of their values is not too wide for that.</summary>
+    bool Mark(int changing)
+    {
+        for (var i = 0; i < markedCount; i++) marks[marked[i]] = 0;
+        (markedCount, leftOut) = (0, -1);
+
+        // Common values lie between the highest first one and the lowest last one.
+        var (low, high, rows) = (0u, uint.MaxValue, int.MaxValue);
+        for (var i = 0; i < lists.Length; i++)
+        {
+            ref var list = ref lists[i];
+            if (i == changing) continue;
+            (low, high, rows) = (Math.Max(low, At(list.Values, list.Start)), Math.Min(high, At(list.Values, list.End - 1)), Math.Min(rows, list.End - list.Start));
+        }
+
+        (lowest, size) = (low, 0);
+        if (low <= high)
+        {
+            var range = (long)high - low + 1;
+            if (range > Math.Min(Math.Max(FewPlaces, PlacesPerRow * (long)rows), MostPlaces)) return false;
+            if (range > marks.Length) marks = new int[BitOperations.RoundUpToPowerOf2((ulong)range)];
+            if (rows > marked.Length) marked = new int[BitOperations.RoundUpToPowerOf2((uint)rows)];
+            size = (int)range;
+            if (lists.Length == 2)
+            {
+                MarkOne(changing ^ 1);
+                leftOut = changing;
+                return true;
+            }
+
+            // The lists that stay are met as any are: the first says what may be in all, and each other goes to it.
+            var first = changing == 0 ? 1 : 0;
+            Span<int> at = lists.Length <= 8 ? stackalloc int[8] : new int[lists.Length];
+            for (var i = 0; i < lists.Length; i++) at[i] = lists[i].Start;
+            while (at[first] < lists[first].End)
+            {
+                var target = At(lists[first].Values, at[first]);
+                if (target > high) break;
+                var (tuples, above, isInAll) = (1L, target, true);
+                for (var i = 0; i < lists.Length && isInAll; i++)
+                {
+                    if (i == changing) continue;
+                    var (values, end, from) = (lists[i].Values, lists[i].End, at[i]);
+                    if (At(values, from) < target && (from = Skip(values, from, end, target)) >= end) goto done;
+                    var to = from;
+                    while (to < end && At(values, to) == target) to++;
+                    at[i] = from;
+                    if (to == from) (isInAll, above) = (false, At(values, from));
+                    else (tuples, at[i]) = (tuples * (to - from), to);
+                }
+
+                if (!isInAll) at[first] = at[first] < lists[first].End && At(lists[first].Values, at[first]) < above ? Skip(lists[first].Values, at[first], lists[first].End, above) : at[first];
+                else if (target >= low)
+                {
+                    if (tuples > int.MaxValue) return false;
+                    var place = (int)(target - low);
+                    (marks[place], marked[markedCount++]) = ((int)tuples, place);
+                }
+            }
+        }
+
+    done:
+        leftOut = changing;
+        return true;
+    }
+
+    /// <summary>Marks the values of one list, which are all there is to have in common where one other list changes.</summary>
+    void MarkOne(int side)
+    {
+        ref var list = ref lists[side];
+        for (var at = list.Start; at < list.End; at++)
+        {
+            var place = (int)(At(list.Values, at) - lowest);
+            if (marks[place]++ == 0) marked[markedCount++] = place;
+        }
+    }
+
+    long Met()
     {
         if (lists.Length == 2) return CountOfTwo();
         if (lists.Length == 3) return CountOfThree();
@@ -54,9 +199,6 @@ public sealed class Meeting(int sides)
 
         return count;
     }
-
-    /// <summary>Lists of about the same length are compared so many rows against so many at once, and a list much longer than the other is skipped through.</summary>
-    const int Longer = 16;
 
     long CountOfTwo()
     {

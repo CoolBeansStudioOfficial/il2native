@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.Loader;
 using Canopy;
 using Canopy.Compiler;
+using Canopy.Compiler.Plan;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -77,12 +78,16 @@ public class ItselfTests
             {
                 public static global::Canopy.Device Device = global::Canopy.Device.SingleCore;
 
+                // Who wants to see the runs of the rules, which then keep every table.
+                public static global::System.Action<object> Seen;
+
                 /// <summary>The first program of the compiler whose output differs from the single core's, and where. Null if none has.</summary>
                 public static string Difference;
 
                 public static global::Canopy.RunResult<O> Run<O>(global::System.Func<global::Canopy.RunOptions, global::Canopy.RunResult<O>> run, global::Canopy.RunOptions options) where O : class
                 {
-                    var result = run(options);
+                    var result = run(Seen == null ? options : new global::Canopy.RunOptions { Capture = true, Memory = options.Memory });
+                    Seen?.Invoke(result);
                     var device = Device;
                     if (Difference != null || device == global::Canopy.Device.SingleCore || result.Status != global::Canopy.RunStatus.Done) return result;
                     try
@@ -180,6 +185,44 @@ public class ItselfTests
         var (_, second) = Made(CompilerIn(next), project, Options);
         Assert.Equal(first.Keys, second.Keys);
         foreach (var (name, text) in first) Assert.True(text == second[name], $"{name} differs.");
+    }
+
+    /// <summary>What the plans of the compiler's own rules say is known holds in what scalar execution makes of them, as they build a program.</summary>
+    [Fact]
+    public void What_is_known_of_the_rules_of_the_compiler_holds()
+    {
+        var assembly = Next.Value.Compiler;
+        var chosen = assembly.GetType("Canopy.Compiler.Chosen")!;
+        var program = CSharpCompilation.Create(
+            "Program", [CSharpSyntaxTree.ParseText(Small, Options), CSharpSyntaxTree.ParseText("global using System; global using Canopy;", Options)], Next.Value.Project.References,
+            new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        var runs = new List<object>();
+        try
+        {
+            chosen.GetField("Device")!.SetValue(null, Device.Scalar);
+            chosen.GetField("Seen")!.SetValue(null, (Action<object>)(run =>
+            {
+                if ((RunStatus)run.GetType().GetProperty("Status")!.GetValue(run)! == RunStatus.Done) runs.Add(run);
+            }));
+            Made(CompilerIn(assembly), program, Options);
+        }
+        finally
+        {
+            chosen.GetField("Seen")!.SetValue(null, null);
+            chosen.GetField("Device")!.SetValue(null, Device.SingleCore);
+        }
+
+        Assert.NotEmpty(runs);
+        var claimed = 0;
+        // One run of each pipeline: the definition of a plan is slow.
+        foreach (var run in runs.DistinctBy(run => run.GetType()))
+        {
+            var pipeline = run.GetType().GetGenericArguments()[0].DeclaringType!;
+            Agreement.Check(pipeline, run, 1);
+            claimed += PlanText.Read<Canopy.Compiler.Plan.Pipeline>((string)pipeline.GetProperty("Plan")!.GetValue(null)!).Contents.Knows.Count;
+        }
+
+        Assert.NotEqual(0, claimed);
     }
 
     /// <summary>The compiler's own rules, which are programs that somebody needs, translate a program on each card as they do on one core.</summary>

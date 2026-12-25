@@ -88,9 +88,34 @@ public sealed record Repeat(string Name, string BoundedBy, Seq<string> Grows, Se
 /// <param name="Produces">The facts its rules produce.</param>
 public sealed record Stage(string Name, Seq<string> Reads, Seq<string> Produces, Seq<PlanStep> Steps);
 
+/// <summary>What can be known about a table of facts before anything runs. See <see cref="Known"/>.</summary>
+public enum KnownKind
+{
+    /// <summary>The rules give each value of these columns together at most once. So no two rows of the table agree on them.</summary>
+    AtMostOnce,
+
+    /// <summary>
+    /// The rules give their rows in the order of these columns, if rows are gone over in their order and what each meets in its order.
+    /// Not every device meets rows in their order.
+    /// </summary>
+    Sorted,
+
+    /// <summary>No two rows of the table agree on these columns together, though the rules may give them often.</summary>
+    Unique,
+
+    /// <summary>Each row of the table that these columns refer to is in exactly one row of this one.</summary>
+    Complete,
+}
+
+/// <summary>
+/// Something about a table of facts that follows from the rules alone. Any back end may use or ignore it. That a fact only grows is said by
+/// <see cref="Repeat.Grows"/>, and how many states something carried has by <see cref="CarriedState"/>.
+/// </summary>
+public sealed record Known(string Table, KnownKind Kind, Seq<int> Columns);
+
 /// <summary>What a rule library declares. It travels with the library, so others can build on it without its source.</summary>
 public sealed record Library(
-    Seq<TypeDeclaration> Types, Seq<TableDeclaration> Tables, Seq<Function> Functions, Seq<Description> Descriptions, Seq<Stage> Stages);
+    Seq<TypeDeclaration> Types, Seq<TableDeclaration> Tables, Seq<Function> Functions, Seq<Description> Descriptions, Seq<Stage> Stages, Seq<Known> Knows);
 
 /// <summary>A whole pipeline. This is the only thing back ends share, and it says nothing about any device.</summary>
 /// <param name="Assumes">What a solved plan takes for granted. Without it, the unsolved plan must run.</param>

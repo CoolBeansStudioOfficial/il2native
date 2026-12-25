@@ -32,7 +32,7 @@ public class DivisionTests
                 new FactTable("F", Seq.Of(new Column("From", node), new Column("To", node)), 2, Combining.Any, 0, 0),
                 new FactTable("G", Seq.Of(new Column("Row", node)), 1, Combining.Any, 0, 0)),
             Seq<Function>.Empty, Seq<Description>.Empty,
-            Seq.Of(new Stage(isSolved ? "(solved)" : "S", Seq.Of("N"), Seq.Of("F", "G"), Seq.Of<PlanStep>(new RunRule(makes), new RunRule(asks))))), Seq<Tiling>.Empty);
+            Seq.Of(new Stage(isSolved ? "(solved)" : "S", Seq.Of("N"), Seq.Of("F", "G"), Seq.Of<PlanStep>(new RunRule(makes), new RunRule(asks)))), Seq<Known>.Empty), Seq<Tiling>.Empty);
         var divided = new PlanDivision([(plan, isSolved)], isMerged: true, hasCards: true);
         foreach (var target in Enum.GetValues<Target>())
         {
