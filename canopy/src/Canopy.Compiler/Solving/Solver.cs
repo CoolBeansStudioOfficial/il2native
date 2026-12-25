@@ -41,6 +41,9 @@ sealed class Solver
     /// <summary>What of that is finished before the pass that the rule is in.</summary>
     IReadOnlyList<(string Rule, string Fact)> atHand = [];
 
+    /// <summary>Whether joins may meet, and whether some do.</summary>
+    bool mayMeet, meets;
+
     /// <param name="shortest">The steps of the plan without what they do not need.</param>
     Solver(Pipeline plan, IReadOnlyList<PlanStep> shortest, General.Finding found, HashSet<(string, string)> kept)
     {
@@ -60,11 +63,14 @@ sealed class Solver
     public static Pipeline Solve(Pipeline plan, out Pipeline? forCards)
     {
         var (shortest, cardsDiffer) = Shortest.Of(plan.Contents, plan.Outputs, forCards: false);
-        forCards = cardsDiffer ? StateMinimizing.Apply(SolveFrom(plan, Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps)) : null;
-        return StateMinimizing.Apply(SolveFrom(plan, shortest));
+        var (solved, meets) = SolveFrom(plan, shortest, mayMeet: true);
+
+        // Graphics cards meet no lists.
+        forCards = cardsDiffer || meets ? StateMinimizing.Apply(SolveFrom(plan, cardsDiffer ? Shortest.Of(plan.Contents, plan.Outputs, forCards: true).Steps : shortest, mayMeet: false).Solved) : null;
+        return StateMinimizing.Apply(solved);
     }
 
-    static Pipeline SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest)
+    static (Pipeline Solved, bool Meets) SolveFrom(Pipeline plan, IReadOnlyList<PlanStep> shortest, bool mayMeet)
     {
         var found = General.Find([.. shortest.OfType<RunRule>().Select(s => s.Rule)], [.. shortest.OfType<Repeat>()], plan.Contents);
         var (solver, solved) = Solve([]);
@@ -72,11 +78,12 @@ sealed class Solver
         // Computing a fact again joins the pass that makes it with the one that uses it. Where they are apart all the same, and it
         // is stored for others anyway, reading it is less. It takes no more passes: those there are stay right, because the fact is finished
         // before the pass that reads it, and what it is made from is needed by one rule less.
-        return solver.atHand.Count == 0 ? solved : Solve([.. solver.atHand]).Solved;
+        if (solver.atHand.Count > 0) (solver, solved) = Solve([.. solver.atHand]);
+        return (solved, solver.meets);
 
         (Solver Solver, Pipeline Solved) Solve(HashSet<(string, string)> kept)
         {
-            var solver = new Solver(plan, shortest, found, kept);
+            var solver = new Solver(plan, shortest, found, kept) { mayMeet = mayMeet };
             solver.Tile();
             solver.Eliminate();
             solver.PassThrough();
@@ -305,8 +312,9 @@ sealed class Solver
         atHand = [.. toRead.Select(i => again[i])];
 
         var single = steps.Where(s => s.General is null && s.Plan is RunRule).ToList();
-        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum, (Seq<string>?)null))], plan.Contents, name => functions[name])
+        var joined = Joins.Plan([.. single.Select(s => ((RunRule)s.Plan).Rule).Select(r => (r, r.Output is Emit emit && ((FactTable)tables[emit.Fact]).Combine == Combining.Sum, (Seq<string>?)null))], plan.Contents, name => functions[name], mayMeet)
             .Zip(single).ToDictionary(j => j.Second, j => j.First);
+        meets = joined.Values.SelectMany(rules => rules).SelectMany(r => Nodes.All(r.Rows)).Any(part => part is Join { Meets: true });
         var repeats = steps.Where(s => s.Plan is Repeat).ToList();
         var ordered = new Queue<Rule>(Joins.Plan([.. repeats.SelectMany(s => RulesOf(s.Plan).Select(r => (r, true, (Seq<string>?)((Repeat)s.Plan).Grows)))], plan.Contents, name => functions[name]).Select(r => r.Single()));
         foreach (var step in repeats) step.Plan = (Repeat)step.Plan with { Rules = ((Repeat)step.Plan).Rules.Select(_ => ordered.Dequeue()).ToSeq() };

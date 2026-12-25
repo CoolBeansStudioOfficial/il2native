@@ -321,6 +321,29 @@ sealed class KernelWriter
     public Leaf HasKey(int start, int members, Leaf at, IReadOnlyList<Leaf> words) => new(Add(QuantityKind.HasKey, Primitive.Bool, start, kept: KeptIn([members]), a: List([at, .. words])), 0, Primitive.Bool);
 
     /// <summary>The row at a place among those of all buckets.</summary>
+    /// <summary>Where the rows of a key begin, or end, among the rows from start to before end of those in buckets, which are in the order of their keys.</summary>
+    public Leaf KeyBound(int start, int members, Leaf from, Leaf to, IReadOnlyList<Leaf> words, bool isEnd) =>
+        new(Add(isEnd ? QuantityKind.AfterKey : QuantityKind.FirstKey, Primitive.I32, start, kept: KeptIn([members]), a: List([from, to, .. words])), 0, Primitive.I32);
+
+    /// <summary>Lists that are met, so many of them, which are used for one row after another.</summary>
+    public Leaf NewMeeting(int sides) => Giving(Act.MeetNew, Primitive.I32, x: sides);
+
+    public void MeetSide(Leaf meeting, int side, int values, Leaf from, Leaf to) => Do(Act.MeetSide, x: side, y: values, operands: [meeting.Of, Of(from), Of(to)]);
+
+    /// <summary>Begins a loop over the values that all lists have, which <see cref="CloseLoops"/> ends.</summary>
+    public void OverMeet(Leaf meeting) => Open(Act.OverMeet, 0, 0, meeting.Of);
+
+    /// <summary>How many rows of each list there are with each other, over all values that all lists have. No loop is gone over in the kernel.</summary>
+    public Leaf MeetCount(Leaf meeting)
+    {
+        GoesOver = true;
+        return Giving(Act.MeetCount, Primitive.I64, a: meeting.Of);
+    }
+
+    public Leaf MeetFrom(Leaf meeting, int side) => Giving(Act.MeetFrom, Primitive.I32, x: side, a: meeting.Of);
+
+    public Leaf MeetTo(Leaf meeting, int side) => Giving(Act.MeetTo, Primitive.I32, x: side, a: meeting.Of);
+
     public Leaf RowOf(int start, int members, Leaf at) =>
         recorder.Indexes.Contains(start) ? new(Add(QuantityKind.RowOf, Primitive.I32, start, kept: KeptIn([members]), a: Of(at)), 0, Primitive.I32) : ColumnAt(members, at);
 
