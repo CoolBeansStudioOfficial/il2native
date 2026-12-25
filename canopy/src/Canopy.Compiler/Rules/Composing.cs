@@ -193,5 +193,5 @@ public static class Composing
         from side in sides.Rows
         where side.Column == 0
         let place = Times.Of(side.Output.Number, ComposedBy)
-        select new MadeFacts(side.Rule.In, TimeOf(side), side.Output, new Label(Parameter.ComposeMade, place, 0), new Label(Parameter.ComposeWrites, place, 0));
+        select new MadeFacts(side.Rule.In, TimeOf(side), side.Output, new Label(Parameter.ComposeMade, place, 0), new Label(Parameter.ComposeWrites, place, 0), false);
 }
