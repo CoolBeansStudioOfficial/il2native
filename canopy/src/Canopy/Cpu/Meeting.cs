@@ -1,5 +1,7 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Canopy.Cpu;
 
@@ -35,6 +37,90 @@ public sealed class Meeting(int sides)
 
     /// <summary>Goes to the next value that all lists have. There is none left if this is false.</summary>
     public bool Next() => lists.Length == 2 ? NextOfTwo() : NextOfAll();
+
+    /// <summary>How many tuples there are of one row from each list with the same value, over all values that all have.</summary>
+    public long Count()
+    {
+        if (lists.Length == 2) return CountOfTwo();
+        var count = 0L;
+        while (Next())
+        {
+            var found = 1L;
+            foreach (ref var list in lists.AsSpan()) found *= list.To - list.From;
+            count += found;
+        }
+
+        return count;
+    }
+
+    /// <summary>Lists of about the same length are compared so many rows against so many at once, and a list much longer than the other is skipped through.</summary>
+    const int Longer = 16;
+
+    long CountOfTwo()
+    {
+        ref var one = ref lists[0];
+        ref var other = ref lists[1];
+        var (first, second) = (one.Values, other.Values);
+        var (i, ends, j, secondEnds) = (one.From, one.End, other.From, other.End);
+        var count = 0L;
+        var block = Vector256<uint>.Count;
+        if (Vector256.IsHardwareAccelerated && ends - i < Longer * (long)(secondEnds - j) && secondEnds - j < Longer * (long)(ends - i))
+            while (i <= ends - block && j <= secondEnds - block)
+            {
+                var (last, secondLast) = (At(first, i + block - 1), At(second, j + block - 1));
+
+                // Rows with the last value may go on in the next block. Then these are counted one value after another.
+                if (last == secondLast && ((i + block < ends && At(first, i + block) == last) || (j + block < secondEnds && At(second, j + block) == last)))
+                {
+                    while (i < ends && j < secondEnds && (At(first, i) <= last || At(second, j) <= last)) count += Step(first, second, ref i, ref j, ends, secondEnds);
+                    continue;
+                }
+
+                var mine = Vector256.LoadUnsafe(ref MemoryMarshal.GetArrayDataReference(first), (nuint)i).AsUInt32();
+                var theirs = Vector256.LoadUnsafe(ref MemoryMarshal.GetArrayDataReference(second), (nuint)j).AsUInt32();
+                var next = Vector256.Create(1u, 2, 3, 4, 5, 6, 7, 0);
+                for (var turn = 0; turn < block; turn++)
+                {
+                    count += BitOperations.PopCount(Vector256.Equals(mine, theirs).ExtractMostSignificantBits());
+                    theirs = Vector256.Shuffle(theirs, next);
+                }
+
+                if (last <= secondLast) i += block;
+                if (secondLast <= last) j += block;
+            }
+
+        while (i < ends && j < secondEnds) count += Step(first, second, ref i, ref j, ends, secondEnds);
+        return count;
+    }
+
+    /// <summary>Goes past the lower of what two lists have next, or past all rows with a value that both have, and counts the pairs of those.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static long Step(int[] first, int[] second, ref int i, ref int j, int ends, int secondEnds)
+    {
+        var (a, b) = (At(first, i), At(second, j));
+        if (a < b)
+        {
+            i = Skip(first, i, ends, b);
+            return 0;
+        }
+
+        if (b < a)
+        {
+            j = Skip(second, j, secondEnds, a);
+            return 0;
+        }
+
+        var (from, secondFrom) = (i, j);
+        while (++i < ends && At(first, i) == a)
+        {
+        }
+
+        while (++j < secondEnds && At(second, j) == a)
+        {
+        }
+
+        return (long)(i - from) * (j - secondFrom);
+    }
 
     bool NextOfTwo()
     {

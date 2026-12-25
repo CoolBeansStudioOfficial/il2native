@@ -18,8 +18,11 @@ sealed partial class Divider
         var next = 0;
         var (all, bound) = part < 0 ? (told.All, told.Bound) : ([.. told.All.Where(h => h.At.Place == part)], [.. told.Bound.Where(b => b.At.Place == part)]);
         var lists = new List<Happens>();
+        Leaf? times = null;
+        var isMultiplied = false;
         Run(0);
         for (; next < bound.Count; next++) Bind(bound[next]);
+        if (times is not null && !isMultiplied) throw new InvalidOperationException("Rows were counted that no sum takes.");
         return given;
 
         // Does what comes from somewhere on, up to where what it is in ends or asks whether to go on. Gives where that is.
@@ -62,6 +65,7 @@ sealed partial class Divider
                 case Happening.Over: known[one.C] = w.Over(Of(one.A), Of(one.B)); break;
                 case Happening.MeetSide: lists.Add(one); break;
                 case Happening.Meet: Meet(one.Number); break;
+                case Happening.CountMeet: CountMeet(one.Number); break;
                 case Happening.Chain: known[one.C] = w.Along(NumberOf(partition, one.Column), NumberOf(partition, one.Kept), one.Node is { } chained ? WordsOf(w, WantedBy(divided.Parts[chained.Index], one.Number)) : [Of(one.A)]); break;
                 case Happening.Go: w.Go(Of(one.A), Of(one.B)); break;
                 case Happening.AlongSet: known[new(one.A.Of, Marks.Member)] = w.AlongSet(NumberOf(partition, one.Column), Of(one.A), Of(one.B), Of(one.C)); break;
@@ -79,6 +83,7 @@ sealed partial class Divider
                 case Happening.Give: given.Add(Of(one.A)); break;
                 case Happening.GiveValue:
                     var value = w.Evaluate((Expr)divided.Parts[one.Node!.Index]);
+                    if (one.Do == Happening.GiveValue && one.Number == 1 && times is { } many) value = new(value.Type, [Times(value.Only, many)]);
                     if (divided.Parts[one.Node.Index] is Local variable) setsOf[variable.Id] = value.Set;
                     given.AddRange(w.Parts(value));
                     break;
@@ -86,7 +91,10 @@ sealed partial class Divider
                 case Happening.GiveTotal: given.Add(w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.I64)); break;
                 case Happening.GiveBest: given.AddRange(w.Parts(w.FromWord(one.Field is { } kept ? divided.TypeOf(kept) : ((Expr)divided.Parts[one.Node!.Index]).Type, w.ColumnAt(NumberOf(partition, one.Column), Of(one.A), Primitive.U32)))); break;
                 case Happening.Note: w.Mark(NumberOf(partition, one.Column), Of(one.A)); break;
-                case Happening.AddTo: w.AddTo(NumberOf(partition, one.Column), Of(one.A), w.As(Primitive.I64, ValueOf(one).Only)); break;
+                case Happening.AddTo:
+                    var added = w.As(Primitive.I64, ValueOf(one).Only);
+                    w.AddTo(NumberOf(partition, one.Column), Of(one.A), times is { } over ? Times(added, over) : added);
+                    break;
                 case Happening.Raise or Happening.Lower:
                     w.Raise(NumberOf(partition, one.Column), Of(one.A), w.Words(ValueOf(one))[0], isSmallest: one.Do == Happening.Lower);
                     break;
@@ -155,14 +163,38 @@ sealed partial class Divider
             }
         }
 
+        // What so many rows add that each add as much.
+        Leaf Times(Leaf value, Leaf many)
+        {
+            isMultiplied = true;
+            return w.Op(BinaryKind.Multiply, w.As(Primitive.I64, value), many);
+        }
+
+        // Counts the rows of the lists that are met, without going over them.
+        void CountMeet(int count)
+        {
+            var meeting = Gather(count, out var ordered);
+            var found = w.MeetCount(meeting);
+            w.Require(w.Op(BinaryKind.Greater, found, w.Constant(Primitive.I64, "0")));
+            times = times is { } before ? w.Op(BinaryKind.Multiply, before, found) : found;
+
+            // What is found of a row is bound all the same, though nothing asks for it.
+            foreach (var one in ordered) known[one.C] = w.Int(0);
+        }
+
+        Leaf Gather(int count, out List<Happens> ordered)
+        {
+            var meeting = w.NewMeeting(count);
+            ordered = [.. lists.OrderBy(l => l.Number)];
+            lists.Clear();
+            foreach (var (one, i) in ordered.Select((one, i) => (one, i)).ToList()) w.MeetSide(meeting, i, NumberOf(partition, one.Column), Of(one.A), Of(one.B));
+            return meeting;
+        }
+
         // Meets the lists, and goes over the rows that each has with what all have.
         void Meet(int count)
         {
-            var meeting = w.NewMeeting(count);
-            var ordered = lists.OrderBy(l => l.Number).ToList();
-            lists.Clear();
-            var bounds = ordered.Select(l => (From: Of(l.A), To: Of(l.B))).ToList();
-            for (var i = 0; i < ordered.Count; i++) w.MeetSide(meeting, i, NumberOf(partition, ordered[i].Column), bounds[i].From, bounds[i].To);
+            var meeting = Gather(count, out var ordered);
             w.OverMeet(meeting);
             for (var i = 0; i < ordered.Count; i++)
             {

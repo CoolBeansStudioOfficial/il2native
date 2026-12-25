@@ -80,6 +80,9 @@ public enum Act
     /// <summary>Where the rows of a list of the first have the value found, and after the last of them. A is the number of the list.</summary>
     MeetFrom, MeetTo,
 
+    /// <summary>How many tuples of rows of the lists of the first have equal values.</summary>
+    MeetCount,
+
     LoadArray,
 
     /// <summary>The bytes of a number. A is 1 if it has a sign.</summary>

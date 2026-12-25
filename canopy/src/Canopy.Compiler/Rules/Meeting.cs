@@ -108,7 +108,22 @@ public enum Finding
 /// <summary>What is still to be done with a row of them that was found.</summary>
 [Fact(Combine.Any)] public readonly partial record struct SideStep(Ref<Node> User, int Number, Ref<Node> Step);
 
-[Stage(Reads = [typeof(Node), typeof(Inside)], Rules = [typeof(MetChains)])]
+/// <summary>The last of the joins that meet a near one.</summary>
+[Fact(Combine.Max)] public readonly partial record struct TopMet(Ref<Node> Near, int Number);
+
+/// <summary>That something after the lists are met uses what the rows of one of them have.</summary>
+[Fact(Combine.Any)] public readonly partial record struct UsesMetRows(Ref<Node> Near);
+
+/// <summary>Rules whose rows are gathered before they make facts.</summary>
+[Fact(Combine.Any)] public readonly partial record struct Gathers(Ref<Owner> Rule);
+
+/// <summary>
+/// Lists whose rows are only counted: nothing uses them, and the rule adds what it makes of each to a sum, so all rows with a value add as much
+/// as one, so many times over. No row of the lists is gone over then, which is what a count by hand does.
+/// </summary>
+[Fact(Combine.Any)] public readonly partial record struct OnlyCounted(Ref<Node> Near);
+
+[Stage(Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Declared), typeof(Field), typeof(Typed), typeof(Name), typeof(Has), typeof(NeededAfter)], Rules = [typeof(MetChains)])]
 public static class MetJoins
 {
     /// <summary>Whether a step is a join that meets.</summary>
@@ -130,6 +145,45 @@ public static class MetJoins
     [Rule] static Facts<MetSides> Far(Table<MetWith> all) => from one in all select new MetSides(one.Near, 1L);
 
     [Rule] static Facts<MetSides> OfNear(Table<MetWith> all) => from one in all where one.Far.Number == one.Near.FirstMet select new MetSides(one.Near, 1L);
+
+    [Rule] static Facts<TopMet> Top(Table<MetWith> all) => from one in all select new TopMet(one.Near, one.Far.Number);
+
+    [Rule]
+    static Facts<UsesMetRows> ByRowsOfFar(Table<MetWith> all, Table<MetWith> others, Table<Inside> parts) =>
+        from one in all
+        join other in others on one.Near equals other.Near
+        where one.Far.Number == one.Near.TopMet
+        join part in parts.Rows on other.Far equals part.Of
+        where part.Role == 1
+        from variable in part.Part.Has
+        where one.Far.NeededAfter.Contains(variable)
+        select new UsesMetRows(one.Near);
+
+    [Rule]
+    static Facts<UsesMetRows> ByRowsOfNear(Table<MetWith> all, Table<Inside> parts) =>
+        from one in all
+        where one.Far.Number == one.Near.TopMet
+        join part in parts.Rows on one.Near equals part.Of
+        where part.Role == 1
+        from variable in part.Part.Has
+        where one.Far.NeededAfter.Contains(variable)
+        select new UsesMetRows(one.Near);
+
+    [Rule]
+    static Facts<Gathers> Gathering(Table<Node> nodes) =>
+        from node in nodes.Rows where node.Kind == NodeKind.Group || node.Kind == NodeKind.Number || node.Kind == NodeKind.RunningTotal select new Gathers(node.Owner);
+
+    static bool IsSum(Ref<Declared> fact) => fact.Combine == Combining.Sum && fact.Columns.At(fact.Keys) is { } value && value.Type.Form == TypeForm.Primitive && value.Type.Primitive == Primitive.I64;
+
+    [Rule]
+    static Facts<OnlyCounted> Tallied(Table<MetWith> all) =>
+        from one in all
+        where !one.Near.UsesMetRows && !one.Near.Owner.Gathers && !one.Near.Owner.In.IsRepeat
+        from output in one.Near.Owner.Root.Second
+        where output.Kind == NodeKind.Emit
+        from fact in output.Declared
+        where IsSum(fact)
+        select new OnlyCounted(one.Near);
 
     [Rule] static Facts<LastKey> Last(Table<Inside> parts) => from part in parts.Rows where Meets(part.Of) && part.Role == 3 select new LastKey(part.Of, part.Place);
 
@@ -237,14 +291,14 @@ public static class Meeting
     static Facts<FirstSameSide> FirstOfSame(Table<SideOfStep> all, Table<Seek> sides) =>
         from one in all.Rows
         join side in sides.Rows on new { one.User, one.Number } equals new { side.User, side.Number }
-        where side.Relation.IsOfTable && !MetJoins.IsOfMeet(side.User)
+        where side.Relation.IsOfTable
         select new FirstSameSide(one.Rows, MustHaveBuckets(side), one);
 
     [Rule]
     static Facts<SameSide> Same(Table<SideOfStep> all, Table<FirstSameSide> firsts, Table<Seek> sides) =>
         from one in all.Rows
         join side in sides.Rows on new { one.User, one.Number } equals new { side.User, side.Number }
-        where side.Relation.IsOfTable && !MetJoins.IsOfMeet(side.User)
+        where side.Relation.IsOfTable
         join first in firsts on new { one.Rows, ByBuckets = MustHaveBuckets(side) } equals new { first.Rows, first.ByBuckets }
         where first.Side != one
         select new SameSide(one.User, one.Number, first.Side.User, first.Side.Number);

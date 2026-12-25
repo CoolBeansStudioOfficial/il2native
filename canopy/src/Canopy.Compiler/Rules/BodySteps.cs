@@ -242,6 +242,12 @@ public enum Happening
     /// <summary>All that follows is done for each value that all lists have, of as many as the number says, and each row with it of each.</summary>
     Meet,
 
+    /// <summary>
+    /// The rows of the lists are counted, of as many as the number says: the row is left out if there are none, and what the rule adds up from then
+    /// on is added so many times over.
+    /// </summary>
+    CountMeet,
+
     /// <summary>A variable that changes, what it is from now on, and what it is now.</summary>
     Vary, Set, Look,
 
@@ -486,7 +492,7 @@ public static class NestingOfBodies
     Reads = [
         typeof(Partition), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(Slot), typeof(Doing), typeof(Keeps),
         typeof(NextCame), typeof(BodyTask), typeof(Seek), typeof(SideKey), typeof(SideRows), typeof(FactRead), typeof(IsSearched), typeof(IsLookedFor), typeof(StillGrows), typeof(IsChainJoin), typeof(IsChainSide), typeof(WordsOfSide), typeof(BucketsAt), typeof(OrderKey), typeof(NeededTotal), typeof(GoesToGroup),
-        typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder),
+        typeof(MetWith), typeof(IsMeeting), typeof(MetPlace), typeof(MetSides), typeof(MetOrder), typeof(OnlyCounted),
         typeof(HandedTo), typeof(TableColumn), typeof(NestedHanded), typeof(NestedHandedBefore), typeof(LastNestedHanded), typeof(GrownOf), typeof(GrownFact), typeof(IsOnlyGoneThrough), typeof(ReferenceList), typeof(IsInFlow), typeof(IsFlowTask), typeof(MetBefore), typeof(RootRow), typeof(SetSource), typeof(IsListSet), typeof(CutSet)])]
 public static class BodyTelling
 {
@@ -724,8 +730,14 @@ public static class BodyTelling
     [Rule]
     static Facts<Happens> Meets(Table<BodyTask> all) =>
         from one in all.Rows
-        where Arrivals.GoesOnRows(one.Do) && one.Node.IsMeeting
+        where Arrivals.GoesOnRows(one.Do) && one.Node.IsMeeting && !one.Node.OnlyCounted
         select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.Meet, (int)one.Node.MetSides, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
+
+    [Rule]
+    static Facts<Happens> MetCounted(Table<BodyTask> all) =>
+        from one in all.Rows
+        where Arrivals.GoesOnRows(one.Do) && one.Node.OnlyCounted
+        select new Happens(one.In, one.Body, new Moment(one.Place, one.Part, Opens), Happening.CountMeet, (int)one.Node.MetSides, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), null, null, Nowhere());
 
     [Rule]
     static Facts<Happens> GivesOrder(Table<BodyTask> all) =>
@@ -983,7 +995,8 @@ public static class BodyTelling
         from one in all.Rows
         where one.Do == Task.GiveFact
         join part in parts.Rows on one.Node equals part.Of
-        select new Happens(one.In, one.Body, new Moment(one.Place, part.Place, 0), Happening.GiveValue, 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
+        from fact in one.Node.Declared
+        select new Happens(one.In, one.Body, new Moment(one.Place, part.Place, 0), Happening.GiveValue, part.Place == fact.Keys ? 1 : 0, Nowhere(), Marks.Kernel(), Marks.Kernel(), Marks.Kernel(), part.Part, null, Nowhere());
 
     [Rule]
     static Facts<Happens> GivesValue(Table<BodyTask> all) =>

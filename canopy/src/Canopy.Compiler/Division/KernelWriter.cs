@@ -333,6 +333,13 @@ sealed class KernelWriter
     /// <summary>Begins a loop over the values that all lists have, which <see cref="CloseLoops"/> ends.</summary>
     public void OverMeet(Leaf meeting) => Open(Act.OverMeet, 0, 0, meeting.Of);
 
+    /// <summary>How many rows of each list there are with each other, over all values that all lists have. No loop is gone over in the kernel.</summary>
+    public Leaf MeetCount(Leaf meeting)
+    {
+        GoesOver = true;
+        return Giving(Act.MeetCount, Primitive.I64, a: meeting.Of);
+    }
+
     public Leaf MeetFrom(Leaf meeting, int side) => Giving(Act.MeetFrom, Primitive.I32, x: side, a: meeting.Of);
 
     public Leaf MeetTo(Leaf meeting, int side) => Giving(Act.MeetTo, Primitive.I32, x: side, a: meeting.Of);

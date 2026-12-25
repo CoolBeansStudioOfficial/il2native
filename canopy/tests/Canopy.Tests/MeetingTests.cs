@@ -6,6 +6,24 @@ namespace CanopyTests;
 public class MeetingTests
 {
     [Fact]
+    public void Two_lists_are_counted_however_long_their_runs()
+    {
+        for (var seed = 0; seed < 4000; seed++)
+        {
+            var random = new Random(seed);
+            var values = random.Next(1, 200);
+            var (one, other) = (Run(random, values), Run(random, values));
+            var meeting = new Meeting(2);
+            meeting.Side(0, one, 0, one.Length);
+            meeting.Side(1, other, 0, other.Length);
+            var theirs = other.GroupBy(v => v).ToDictionary(g => g.Key, g => (long)g.Count());
+            Assert.Equal(one.Sum(v => theirs.GetValueOrDefault(v)), meeting.Count());
+        }
+
+        static int[] Run(Random random, int values) => [.. Enumerable.Range(0, random.Next(random.Next(2) == 0 ? 40 : 600)).Select(_ => random.Next(values)).Order()];
+    }
+
+    [Fact]
     public void Lists_are_put_in_order_and_met()
     {
         var workers = new Workers(4, 16);
@@ -47,6 +65,17 @@ public class MeetingTests
                     var place = (wanted + 1) % 5;
                     var (from, to) = (starts[place], starts[place + 1]);
                     meeting.Side(side, values, index.First(members, from, to, wanted), index.After(members, from, to, wanted));
+                }
+
+                var tuples = Enumerable.Range(0, sides)
+                    .Select(side => Enumerable.Range(0, lists[side].Key.Length).Where(row => lists[side].Key[row] == wanted).GroupBy(row => (uint)lists[side].Order[row]).ToDictionary(g => g.Key, g => (long)g.Count()))
+                    .Aggregate((one, other) => one.Where(o => other.ContainsKey(o.Key)).ToDictionary(o => o.Key, o => o.Value * other[o.Key]));
+                Assert.Equal(tuples.Values.Sum(), meeting.Count());
+                for (var side = 0; side < sides; side++)
+                {
+                    var (starts, members, values, _, _) = lists[side];
+                    var place = (wanted + 1) % 5;
+                    meeting.Side(side, values, index.First(members, starts[place], starts[place + 1], wanted), index.After(members, starts[place], starts[place + 1], wanted));
                 }
 
                 var found = new List<uint>();

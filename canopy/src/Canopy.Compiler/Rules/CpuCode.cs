@@ -102,6 +102,7 @@ static class CpuCode
         Act.RowOf => Write.Text("x") + Number(line.A) + Write.Text(".Row(") + Column(line.B) + Write.Text(", ") + Of(line, 0) + Write.Text(")"),
         Act.MeetFrom => Of(line, 0) + Write.Text(".From(") + Number(line.A) + Write.Text(")"),
         Act.MeetTo => Of(line, 0) + Write.Text(".To(") + Number(line.A) + Write.Text(")"),
+        Act.MeetCount => Of(line, 0) + Write.Text(".Count()"),
         Act.LoadArray => Of(line, 0) + Write.Text("[") + Of(line, 1) + Write.Text("]"),
         _ => Of(line, 0),
     };
