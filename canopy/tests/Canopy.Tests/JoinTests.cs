@@ -466,6 +466,50 @@ public class JoinTests
         foreach (var device in Devices.For(rows)) Assert.Equal(expected, (string)host.GetMethod("Read")!.Invoke(null, [input, device])!);
     }
 
+    // The pairs of a join of two tables come in the order of the first row and then of the second, on a processor as they are, so a fact of
+    // them is not sorted. Many rows of the second have the key of each row of the first.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(40_000)]
+    public void Pairs_of_a_join_are_in_order_as_they_come(int rows)
+    {
+        const string Source = """
+            [Table] public readonly partial record struct A(int K, int V);
+            [Table] public readonly partial record struct B(int K, int V);
+            [Fact(Combine.Any)] public readonly partial record struct Pair(Ref<A> A, Ref<B> B);
+            static class Rules
+            {
+                [Rule] static Facts<Pair> Met(Table<A> left, Table<B> right) => from a in left.Rows join b in right.Rows on a.K equals b.K where a.V + b.V != 3 select new Pair(a, b);
+            }
+            [Stage(Reads = [typeof(A), typeof(B)], Rules = [typeof(Rules)])] public static class S;
+            [Pipeline(Inputs = [typeof(A), typeof(B)], Stages = [typeof(S)], Outputs = [typeof(Pair)])] public static partial class Met;
+            public static class Host
+            {
+                public static object Fill(int rows)
+                {
+                    var random = new Random(rows);
+                    var input = new Met.Input();
+                    for (var i = 0; i < rows; i++)
+                    {
+                        input.A.Add(new(random.Next(rows / 8 + 1), random.Next(4)));
+                        input.B.Add(new(random.Next(rows / 8 + 1), random.Next(4)));
+                    }
+
+                    return input;
+                }
+            }
+            """;
+        var assembly = Build.Load(Source);
+        var pipeline = assembly.GetType("Met")!;
+        // A card without ordered buckets still sorts them.
+        var program = ((Func<ParallelProgram>)pipeline.GetProperty("Program", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)!.GetValue(null)!)();
+        Assert.DoesNotContain(CommandProgramTests.Inside(program.CpuSchedule.Commands), c => c is Sort);
+        var input = assembly.GetType("Host")!.GetMethod("Fill")!.Invoke(null, [rows])!;
+        var expected = Agreement.Run(pipeline, input, Device.Scalar);
+        foreach (var device in (Device[])[Device.SingleCore, Device.Cores]) Agreement.SameSolved(pipeline, input, expected, device, $"{rows} rows, {device.Name}");
+    }
+
     [Fact]
     public void Joins_go_over_no_more_than_they_must()
     {
