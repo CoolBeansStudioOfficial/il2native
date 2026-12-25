@@ -40,7 +40,7 @@ public enum Parameter
     CollapseFrom = 32 * (int)CommandKind.Collapse, CollapseTo, CollapseLinks, CollapseRows, CollapseGroup, CollapseIsEitherWay,
     GatherKey = 32 * (int)CommandKind.Gather, GatherValue, GatherRows, GatherPlaces, GatherStart, GatherMembers, GatherInOrder,
     FoldKernel = 32 * (int)CommandKind.Fold, FoldRows, FoldReads, FoldCounts, FoldGroupRows, FoldMapWords, FoldStartWords, FoldResults,
-    ProduceKernel = 32 * (int)CommandKind.Produce, ProduceRows, ProduceReads, ProduceCounts, ProduceMade, ProduceWrites, ProduceChanges, ProduceIsSet, ProduceInto, ProduceWords,
+    ProduceKernel = 32 * (int)CommandKind.Produce, ProduceRows, ProduceReads, ProduceCounts, ProduceMade, ProduceWrites, ProduceChanges, ProduceIsSet, ProduceInto, ProduceWords, ProduceFolds,
     AlongKernel = 32 * (int)CommandKind.Along, AlongMeasure, AlongRows, AlongReads, AlongCounts, AlongStates, AlongTotals, AlongResults, AlongChanges, AlongClass, AlongBefore,
     ClimbKernel = 32 * (int)CommandKind.Climb, ClimbRows, ClimbReads, ClimbCounts, ClimbLink, ClimbDone, ClimbWrites, ClimbLoops, ClimbLeft,
     AscendKernel = 32 * (int)CommandKind.Ascend, AscendRows, AscendReads, AscendCounts, AscendLink, AscendStart, AscendMembers, AscendWaits, AscendWrites, AscendLoops,

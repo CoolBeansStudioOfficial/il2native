@@ -48,7 +48,7 @@ namespace Canopy.Compiler.Rules;
 [Fact(Combine.Only)] public readonly partial record struct CutAt(Ref<Node> Rule, Ref<Node> Member, int Most);
 
 [Stage(
-    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(OneWordType), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(GrownFact), typeof(Slot)],
+    Reads = [typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(Typed), typeof(Field), typeof(Declared), typeof(Name), typeof(IsKnownBefore), typeof(HasOneWord), typeof(Partition), typeof(DividedRule), typeof(DividedRepeat), typeof(SpreadRepeat), typeof(UnitedRepeat), typeof(GrownFact), typeof(Slot)],
     Rules = [typeof(Following), typeof(HandingDown), typeof(Holding)])]
 public static class Shaping
 {
@@ -117,8 +117,6 @@ public static class Shaping
     // Which groups are sorted.
 
     [Rule] static Facts<HasKey> Keyed(Table<Inside> parts) => from part in parts.Rows where part.Of.Kind == NodeKind.Group && part.Role == 2 select new HasKey(part.Of);
-
-    [Rule] static Facts<HasOneWord> OneWord(Table<OneWordType> types) => from one in types select new HasOneWord(one.Type);
 
     [Rule] static Facts<IsSorted> WithoutKeys(Table<Node> nodes) => from node in nodes.Rows where node.Kind == NodeKind.Group && (!node.HasKey || !node.Owner.IsMerging) select new IsSorted(node);
 

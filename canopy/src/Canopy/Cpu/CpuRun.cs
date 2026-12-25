@@ -624,7 +624,12 @@ partial class CpuRun
         var parts = new CpuRows[shares.PartsOf(rows)];
         var (kernel, kinds) = (program.Cpu[produce.Kernel], Kinds(produce.Writes));
         var room = arrays.RoomFor(kernel, 0, rows) / parts.Length;
-        shares.For(rows, (part, from, to) => Run(kernel, from, to, parts[part] = new(kinds, arrays, room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, LookTwice = workers.Bounds.LookTwiceRows }));
+        shares.For(rows, (part, from, to) =>
+        {
+            var made = parts[part] = new(kinds, arrays, produce.Folds != 0 ? CpuRows.FoldingRoom : room) { IsShared = parts.Length > 1, IsSet = produce.IsSet, Folds = produce.Folds, Expected = produce.Folds != 0 ? room : 0, LookTwice = workers.Bounds.LookTwiceRows };
+            Run(kernel, from, to, made);
+            if (made.Folds != 0) made.Fold();
+        });
         var total = 0L;
         foreach (var part in parts) total += part.Count;
         arrays.Learn(kernel, 0, rows, total);
@@ -942,6 +947,8 @@ partial class CpuRun
     {
         var rows = counts[along.Rows];
         var parts = workers.PartsOf(rows);
+        if (along.Class < 0 && along.Measure >= 0 && parts > 1 && !PaysToDivide(along, rows, parts)) parts = 1;
+        var dividing = workers.In(parts > 1);
         var starts = new long[parts][];
         starts[0] = new long[along.States[0].Length + along.Totals];
         var kernel = program.Cpu[along.Kernel];
@@ -970,7 +977,7 @@ partial class CpuRun
                 Run(kernel, from, to, made[2 * part + 1] = Some(state));
                 known[part] = from;
             });
-        workers.For(rows, (part, from, to) =>
+        dividing.For(rows, (part, from, to) =>
         {
             Run(kernel, from, known[part], made[2 * part] = Some(starts[part] ?? []));
             made[2 * part + 1] ??= Some([], true);
@@ -1059,9 +1066,31 @@ partial class CpuRun
         for (var i = 0; i < kinds.Length; i++) kinds[i] = from.Columns[from.of[i]];
     });
 
+    /// <summary>How many rows are gone over from every state to see whether states meet.</summary>
+    const int SampledRows = 2048;
+
+    /// <summary>With fewer rows, dividing them costs little whatever the states do.</summary>
+    const int FewRows = 1 << 16;
+
     /// <summary>
-    /// Finds what is carried to each part. Each part is solved for every state that could reach it. States soon lead to
-    /// the same one, and from then on there is only one to follow.
+    /// A part that does not know what is carried to it is gone over once from each state that it could be, and states that have become the
+    /// same are followed once. Where more than half as many states as there are cores stay apart, that is more work for each core than one core
+    /// has with all rows, so it goes over them alone. Whether they do is seen on the first rows of the second part.
+    /// </summary>
+    bool PaysToDivide(Along along, int rows, int parts)
+    {
+        var states = along.States.Length;
+        if (rows < FewRows || 2 * states <= workers.Count) return true;
+        var (kernel, size) = (program.Cpu[along.Measure], along.States[0].Length);
+        var from = Workers.FirstOf(1, parts, rows);
+        var left = along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToList();
+        foreach (var carried in left) kernel(columns, from, Math.Min(rows, from + SampledRows), new("") { Carried = carried });
+        return 2 * left.DistinctBy(c => string.Join(' ', c.Take(size))).Count() <= workers.Count;
+    }
+
+    /// <summary>
+    /// Finds what is carried to each part. Each part is solved for every state that could reach it. States that have led to the
+    /// same one are followed once, and once all have, there is only one to follow.
     /// </summary>
     void Measure(Along along, int rows, long[][] starts, Action<int, int, int, long[]>? finish)
     {
@@ -1072,31 +1101,45 @@ partial class CpuRun
         {
             // The first part begins with the start itself, and nothing follows the last.
             if (part == starts.Length - 1 && finish is null) return;
-            var all = part == 0 ? [starts[0].ToArray()] : along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToArray();
+            // What is followed, and for each state that the part could begin with which of these it has become, and how much less or more has been
+            // counted from it than from the state that it met.
+            var all = part == 0 ? [starts[0].ToArray()] : along.States.Select(s => (long[])[.. s, .. new long[along.Totals]]).ToList();
+            var which = Enumerable.Range(0, all.Count).ToArray();
+            var besides = which.Select(_ => new long[along.Totals]).ToArray();
+            var given = all.Count;
             for (var step = 256; from < to; step *= 2)
             {
-                var end = Math.Min(to, from + step);
-                var isOne = all.All(a => a.AsSpan(0, size).SequenceEqual(all[0].AsSpan(0, size)));
-                if (isOne)
+                if (all.Count == 1)
                 {
                     // Everything that differs from here on is how much there was before.
                     var one = (long[])[.. all[0].Take(size), .. new long[along.Totals]];
                     if (finish is null) kernel(columns, from, to, new("") { Carried = one });
                     else finish(part, from, to, one);
-                    foreach (var carried in all)
-                    {
-                        one.AsSpan(0, size).CopyTo(carried);
-                        for (var t = size; t < one.Length; t++) carried[t] = unchecked(carried[t] + one[t]);
-                    }
-
+                    one.AsSpan(0, size).CopyTo(all[0]);
+                    for (var t = size; t < one.Length; t++) all[0][t] = unchecked(all[0][t] + one[t]);
                     break;
                 }
 
+                var end = Math.Min(to, from + step);
                 foreach (var carried in all) kernel(columns, from, end, new("") { Carried = carried });
                 from = end;
+                for (var i = all.Count - 1; i > 0; i--)
+                {
+                    var met = all.FindIndex(0, i, other => other.AsSpan(0, size).SequenceEqual(all[i].AsSpan(0, size)));
+                    if (met < 0) continue;
+                    for (var s = 0; s < given; s++)
+                        if (which[s] == i)
+                        {
+                            which[s] = met;
+                            for (var t = 0; t < along.Totals; t++) besides[s][t] = unchecked(besides[s][t] + all[i][size + t] - all[met][size + t]);
+                        }
+                        else if (which[s] > i) which[s]--;
+
+                    all.RemoveAt(i);
+                }
             }
 
-            maps[part] = all;
+            maps[part] = [.. Enumerable.Range(0, given).Select(s => (long[])[.. all[which[s]].Take(size), .. Enumerable.Range(0, along.Totals).Select(t => unchecked(all[which[s]][size + t] + besides[s][t]))])];
         });
         for (var part = 1; part < starts.Length; part++)
         {

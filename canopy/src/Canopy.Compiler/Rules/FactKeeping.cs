@@ -92,14 +92,12 @@ namespace Canopy.Compiler.Rules;
 
 [Stage(Reads = [
     typeof(Declared), typeof(Typed), typeof(Field), typeof(Name), typeof(Node), typeof(Inside), typeof(Owner), typeof(Together), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-    typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(RowOnce), typeof(PlanKnown)])]
+    typeof(PlanFact), typeof(PlanCover), typeof(HasOneWord), typeof(RowOnce), typeof(PlanKnown)])]
 public static class FactKeeping
 {
     [Rule] static Facts<PlanOwner> OfSteps(Table<PlanStepPart> all) => from one in all select new PlanOwner(one.In, one.Owner);
 
     [Rule] static Facts<PlanOwner> OfFunctions(Table<PlanCalls> all) => from one in all select new PlanOwner(one.In, one.Function);
-
-    [Rule] static Facts<HasOneWord> Words(Table<OneWordType> all) => from one in all select new HasOneWord(one.Type);
 
     // Who makes facts.
 
@@ -303,7 +301,7 @@ public static class FactKeeping
 [Pipeline(
     Inputs = [
         typeof(Name), typeof(Typed), typeof(Field), typeof(Declared), typeof(Node), typeof(Inside), typeof(Together), typeof(Owner), typeof(ForTarget), typeof(KeptPlan), typeof(PlanStepPart), typeof(PlanCalls),
-        typeof(PlanFact), typeof(PlanCover), typeof(OneWordType), typeof(PlanKnown), typeof(GrowsHere), typeof(byte)],
-    Stages = [typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting)],
+        typeof(PlanFact), typeof(PlanCover), typeof(PlanKnown), typeof(GrowsHere), typeof(byte)],
+    Stages = [typeof(FindingOneWords), typeof(SolvedRows), typeof(FactKeeping), typeof(RuleCutting)],
     Outputs = [typeof(FactUse), typeof(RowOnce), typeof(RuleCut), typeof(NameGivenUp), typeof(KeptAcross)])]
 public static partial class FactPlacing;
