@@ -1,4 +1,4 @@
-using Canopy.Parallel;
+﻿using Canopy.Parallel;
 
 namespace Canopy.Cuda;
 
@@ -1544,25 +1544,27 @@ sealed class CudaRecording
                 // Whoever looks for a key looks in some place, so there is always one, even if it is empty.
                 var (rows, places, counted) = (Rows(gather.Rows), NewCount(), NewSlot());
                 Add(Step.If, places, Rows(gather.Places), Rows(gather.Places), Rows(Schedule.One));
-                Place(counted, places);
-                Run(CudaCommands.Fill, [places, counted, 0, 4]);
+
+                // There is one more count than places, because each key's rows are counted one place further. See PlaceKeys.
+                var counts = NewCount();
+                Add(Step.Add, counts, places, Rows(Schedule.One));
+                Place(counted, counts);
+                Run(CudaCommands.Fill, [counts, counted, 0, 4]);
                 Run(CudaCommands.CountKeys, [rows, Slot(gather.Key), places, counted]);
                 yield return default;
                 var members = NewCount();
-                Total(counted, places, Slot(gather.Start), members);
+                Total(counted, counts, Slot(gather.Start), members);
                 yield return default;
                 var inOrder = gather.InOrder == true;
-                var (several, many) = inOrder ? (NewCount(), NewCount()) : (0, 0);
                 PlaceColumn(gather.Members, inOrder ? rows : members);
-                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members), several, many]);
+                Run(CudaCommands.PlaceKeys, [rows, Slot(gather.Key), places, counted, Slot(gather.Start), SlotOrNone(gather.Value), Slot(gather.Members)]);
                 if (inOrder)
                 {
                     // Rows of a key arrive in any order. Short lists are put in order where they are. If some list is long, all rows are sorted by
                     // their keys instead, which keeps rows of equal keys in their order, and puts those that are left out last.
+                    var (many, resorted) = (NewCount(), NewCount());
+                    Run(CudaCommands.OrderKeys, [places, Slot(gather.Start), Slot(gather.Members), many]);
                     yield return default;
-                    var (ordered, resorted) = (NewCount(), NewCount());
-                    Add(Step.If, ordered, places, several);
-                    Run(CudaCommands.OrderKeys, [ordered, Slot(gather.Start), Slot(gather.Members)]);
                     Add(Step.If, resorted, rows, many);
                     foreach (var pause in Sort([gather.Key], resorted, Slot(gather.Members))) yield return pause;
                 }

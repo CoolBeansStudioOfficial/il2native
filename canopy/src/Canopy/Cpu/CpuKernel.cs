@@ -172,9 +172,6 @@ public sealed class CpuColumns
 
     public KeyIndex Index(int start) => Indexes[start];
 
-    /// <summary>Where the rows of each place of a lookup begin.</summary>
-    public KeyStarts Starts(int start) => new(Narrow(start), Indexes[start]);
-
     /// <summary>As many numbers as a vector has, from bytes.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector<int> Widen(byte[] column, int row)
@@ -283,17 +280,6 @@ public sealed class CpuColumns
     public static T At<T>(T[] column, int row) where T : struct => (uint)row < (uint)column.Length ? column[row] : default;
 }
 
-/// <summary>The starts of the places of a lookup, however its keys are found.</summary>
-[EditorBrowsable(EditorBrowsableState.Never)]
-public readonly struct KeyStarts(int[] starts, KeyIndex index)
-{
-    public int this[int at]
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => index.Start(starts, at);
-    }
-}
-
 /// <summary>Finds the rows with a key. The rows of each place are next to each other.</summary>
 /// <param name="least">The smallest first word of a key.</param>
 /// <param name="leastSecond">The smallest second one.</param>
@@ -307,52 +293,6 @@ public readonly struct KeyStarts(int[] starts, KeyIndex index)
 [EditorBrowsable(EditorBrowsableState.Never)]
 public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int places, int shift)
 {
-    // Keys of one word of which no two rows have the same are found in one table of keys and rows, half of it empty: each is in the first
-    // place from that of its hash on that had none when it came, and a row of -1 marks what is still empty. So a look reads one place of
-    // memory where lists read two, the start and the list. A place is then twice the slot, so that what follows it says where its rows end.
-    readonly int[]? slots;
-
-    KeyIndex(int[] slots, int places) : this(0, 0, 0, places, 1) => this.slots = slots;
-
-    /// <summary>One table for keys of one word that no two rows share, in the members of a lookup, or null if two rows do.</summary>
-    /// <param name="slots">Two numbers for each slot, all -1.</param>
-    internal static KeyIndex? Table(int[] slots, int places, int[] word, int[]? left, int rows, Workers workers)
-    {
-        var index = new KeyIndex(slots, places);
-        var isShared = false;
-        workers.For(rows, (_, from, to) =>
-        {
-            ref var first = ref Unsafe.As<int, long>(ref MemoryMarshal.GetArrayDataReference(slots));
-            for (var i = from; i < to && !Volatile.Read(ref isShared); i++)
-            {
-                if (left is not null && left[i] < 0) continue;
-                var (key, entry) = (word[i], (uint)word[i] | (long)i << 32);
-                for (var slot = index.PlaceOf(CpuColumns.Hash(0, key)); ; slot = slot + 1 == places ? 0 : slot + 1)
-                {
-                    var seen = Interlocked.CompareExchange(ref Unsafe.Add(ref first, slot), entry, -1L);
-                    if (seen == -1L) break;
-                    if ((int)seen == key)
-                    {
-                        Volatile.Write(ref isShared, true);
-                        break;
-                    }
-                }
-            }
-        });
-        return isShared ? null : index;
-    }
-
-    /// <summary>Where the rows of a place begin, which is the next number where they end.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int Start(int[] starts, int at) => slots is null ? starts[at] : (at >> 1) + (at & (slots[at | 1] >= 0 ? 1 : 0));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    int Find(int word)
-    {
-        var slot = PlaceOf(CpuColumns.Hash(0, word));
-        while (slots![2 * slot + 1] >= 0 && slots[2 * slot] != word) slot = slot + 1 == places ? 0 : slot + 1;
-        return 2 * slot;
-    }
     /// <summary>The shift for keys of so many words that are found by their hash.</summary>
     internal static int ShiftFor(int words) => 32 - BitOperations.LeadingZeroCount((uint)words);
 
@@ -362,7 +302,7 @@ public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int 
 
     /// <summary>The place of a key. If each has its own, one that no row has gets the place after all, which has no rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int Place(int word) => slots is not null ? Find(word) : shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
+    public int Place(int word) => shift > 0 ? PlaceOf(CpuColumns.Hash(0, word)) : (int)Math.Min((uint)word - least, (uint)places);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Place(int word, int second)
@@ -400,7 +340,7 @@ public readonly struct KeyIndex(uint least, uint leastSecond, uint seconds, int 
 
     /// <summary>Whether the row there has a key, if it is at the place of that key.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool Has(int[] members, int at, int word) => shift == 0 || At(members, at) == word && (slots is null || Row(members, at) >= 0);
+    public bool Has(int[] members, int at, int word) => shift == 0 || At(members, at) == word;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Has(int[] members, int at, int word, int second) => shift == 0 || Pair(ref At(members, at)) == Pair(word, second);
