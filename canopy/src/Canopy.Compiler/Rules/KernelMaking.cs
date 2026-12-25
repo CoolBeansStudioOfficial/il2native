@@ -48,5 +48,5 @@ static class KernelMaking
         select new FoldPass(partition, slot.Number, PassAt(slot.Number), BodyAt(slot.Number));
 }
 
-[Stage(Reads = [typeof(Partition)], Rules = [typeof(KernelMaking)])]
+[Stage(Reads = [typeof(Partition), typeof(Slot)], Rules = [typeof(KernelMaking)])]
 public static class MakingKernels;
